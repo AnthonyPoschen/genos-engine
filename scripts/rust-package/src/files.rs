@@ -1,8 +1,8 @@
-use crate::Result;
+use crate::{Geometry, Result};
 use std::{
     collections::BTreeSet,
     fs::{self, File},
-    io::{self, BufWriter, Read, Write},
+    io::{self, BufWriter, Read, Seek, Write},
     path::{Component, Path, PathBuf},
 };
 use zip::{write::SimpleFileOptions, ZipWriter};
@@ -133,9 +133,17 @@ fn append(
             let mode = 0o644;
             let options = SimpleFileOptions::default()
                 .unix_permissions(mode)
-                .large_file(info.len() >= u64::from(u32::MAX))
-                .compression_method(zip::CompressionMethod::Deflated)
-                .compression_level(Some(1));
+                .large_file(info.len() >= u64::from(u32::MAX));
+            let mut magic = [0; 4];
+            if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("gcook")) && info.len() >= 4 {
+                file.read_exact(&mut magic)?;
+                file.rewind()?;
+            }
+            let options = if &magic == genos_load::runtime_model::MAGIC {
+                options.compression_method(zip::CompressionMethod::Stored)
+            } else {
+                options.compression_method(zip::CompressionMethod::Deflated).compression_level(Some(1))
+            };
             zip.start_file(format!("{prefix}/{name}"), options)?;
             io::copy(&mut file, zip)?;
         }
@@ -161,12 +169,16 @@ pub fn prepare_geometry(
     root: &Path,
     files: &mut BTreeSet<PathBuf>,
     exclude: &[PathBuf],
-    cook: bool,
-) -> Result<()> {
+    mode: Geometry,
+) -> Result<Vec<PathBuf>> {
     use genos_cook::{cook_sidecar, sidecar_dependencies, Outcome, Threads};
+    let cook = mode != Geometry::Verify;
     let mut outputs = BTreeSet::new();
     let mut rebuilt = 0;
-    for source in files.iter().filter(|path| model(path)) {
+    let models: Vec<_> = files.iter().filter(|path| model(path)).cloned().collect();
+    let mut buffers = BTreeSet::new();
+    let mut images = BTreeSet::new();
+    for source in &models {
         let output = genos_load::sidecar_path_for(source);
         if !outputs.insert(output.clone()) {
             return Err(format!("multiple models produce {}", output.display()).into());
@@ -175,10 +187,25 @@ pub fn prepare_geometry(
         if !cook && !files.contains(&output) {
             return Err(format!("{} is missing from the package", output.display()).into());
         }
-        for path in sidecar_dependencies(&full).map_err(|e| format!("{} is invalid ({e})", source.display()))? {
-            let path = path.canonicalize()?;
-            if !files.contains(path.strip_prefix(root)?) {
+        let dependencies = sidecar_dependencies(&full)
+            .map_err(|e| format!("{} is invalid ({e})", source.display()))?;
+        let model_buffers = if mode == Geometry::CookedOnly {
+            genos_cook::sidecar_buffers(&full)?
+        } else {
+            Vec::new()
+        };
+        for dependency in dependencies {
+            let path = dependency.canonicalize()?;
+            let relative = path.strip_prefix(root)?;
+            if !files.contains(relative) {
                 return Err(format!("{} needs {} in the package", source.display(), path.display()).into());
+            }
+            if mode == Geometry::CookedOnly {
+                if model_buffers.contains(&dependency) {
+                    buffers.insert(relative.to_owned());
+                } else {
+                    images.insert(relative.to_owned());
+                }
             }
         }
         if cook {
@@ -198,10 +225,14 @@ pub fn prepare_geometry(
     if cook {
         files.retain(|path| !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("gcook")));
         eprintln!("Geometry: {rebuilt} cooked, {} reused", outputs.len() - rebuilt);
+        if mode == Geometry::CookedOnly {
+            buffers.retain(|path| !images.contains(path));
+            files.retain(|path| !model(path) && !buffers.contains(path));
+        }
         files.extend(outputs);
         unique_names(files)?;
     }
-    Ok(())
+    Ok(models)
 }
 
 fn verify(path: &Path) -> Result<()> {
@@ -210,9 +241,15 @@ fn verify(path: &Path) -> Result<()> {
     })
 }
 
-pub fn verify_staged(root: &Path, files: &BTreeSet<PathBuf>) -> Result<()> {
-    for source in files.iter().filter(|path| model(path)) {
-        verify(&root.join(source))?;
+pub fn verify_staged(root: &Path, models: &[PathBuf], project: Option<&Path>) -> Result<()> {
+    for source in models {
+        if let Some(project) = project {
+            let staged = root.join(genos_load::sidecar_path_for(source));
+            genos_cook::verify_runtime_sidecar(&project.join(source), &staged)
+                .map_err(|error| format!("{} is invalid ({error})", staged.display()))?;
+        } else {
+            verify(&root.join(source))?;
+        }
     }
     Ok(())
 }

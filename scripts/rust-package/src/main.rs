@@ -19,11 +19,19 @@ const HELP: &str = "genos-package --bin NAME [options]
   --exclude PATH        Skip a subtree during traversal, repeatable
   --require-gcook       Require matching cooked geometry for packaged GLB and glTF files
   --cook-geometry       Update selected model sidecars before building any targets
+  --cooked-only         With --cook-geometry, ship sidecars without source models or buffers
   --cook-only           Prepare geometry and stop before compiling the game
   --runtime-dir DIR     Linux libraries, Windows DLLs or libMoltenVK.dylib
   --out DIR             Release directory (genos-debug/packages)
   --steam APP DEPOT     Write a SteamPipe build script for one target (numeric IDs)
   --help                Show these options";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Geometry {
+    Verify,
+    Cook,
+    CookedOnly,
+}
 
 #[derive(Default)]
 struct Options {
@@ -35,8 +43,7 @@ struct Options {
     targets: Vec<String>,
     include: Vec<PathBuf>,
     exclude: Vec<PathBuf>,
-    require_gcook: bool,
-    cook: bool,
+    geometry: Option<Geometry>,
     cook_only: bool,
     runtime: Option<PathBuf>,
     out: PathBuf,
@@ -61,6 +68,8 @@ impl Options {
             out: "genos-debug/packages".into(),
             ..Self::default()
         };
+        let mut cook = false;
+        let mut cooked_only = false;
         let mut args = env::args().skip(1);
         while let Some(arg) = args.next() {
             let mut value = || {
@@ -77,8 +86,9 @@ impl Options {
                 "--out" => opts.out = value()?.into(),
                 "--include" => opts.include.push(value()?.into()),
                 "--exclude" => opts.exclude.push(value()?.into()),
-                "--require-gcook" => opts.require_gcook = true,
-                "--cook-geometry" => opts.cook = true,
+                "--require-gcook" => opts.geometry = Some(Geometry::Verify),
+                "--cook-geometry" => cook = true,
+                "--cooked-only" => cooked_only = true,
                 "--cook-only" => opts.cook_only = true,
                 "--runtime-dir" => opts.runtime = Some(value()?.into()),
                 "--steam" => opts.steam = Some((value()?.parse()?, value()?.parse()?)),
@@ -87,6 +97,12 @@ impl Options {
         }
         if opts.bin.is_empty() {
             return Err(HELP.into());
+        }
+        if cooked_only && !cook {
+            return Err("--cooked-only requires --cook-geometry".into());
+        }
+        if cook || opts.cook_only {
+            opts.geometry = Some(if cooked_only { Geometry::CookedOnly } else { Geometry::Cook });
         }
         if opts.name.is_empty() {
             opts.name.clone_from(&opts.bin);
@@ -182,7 +198,12 @@ impl Options {
         Err(format!("Cargo did not report the executable for {}", self.bin).into())
     }
 
-    fn package(&self, target: &str, files: &std::collections::BTreeSet<PathBuf>) -> Result<()> {
+    fn package(
+        &self,
+        target: &str,
+        files: &std::collections::BTreeSet<PathBuf>,
+        models: &[PathBuf],
+    ) -> Result<()> {
         let root = self.manifest.parent().ok_or("missing project root")?;
         let label = format!("{}-{target}", self.name);
         let dest = self.out.join(&label);
@@ -209,9 +230,8 @@ impl Options {
             fs::create_dir_all(to.parent().ok_or("missing parent")?)?;
             fs::copy(root.join(file), to)?;
         }
-        if self.cook || self.require_gcook {
-            files::verify_staged(&resources, files)?;
-        }
+        let project = (self.geometry == Some(Geometry::CookedOnly)).then_some(root);
+        files::verify_staged(&resources, models, project)?;
         fs::create_dir_all(&resources)?;
         fs::write(
             resources.join("LiberationSans-OFL.txt"),
@@ -295,14 +315,16 @@ fn run() -> Result<()> {
     opts.out = opts.out.canonicalize()?;
     let root = opts.manifest.parent().ok_or("missing project root")?;
     let mut files = files::select(root, &opts.include, &opts.exclude, &opts.out)?;
-    if opts.cook || opts.cook_only || opts.require_gcook {
-        files::prepare_geometry(root, &mut files, &opts.exclude, opts.cook || opts.cook_only)?;
-    }
+    let models = if let Some(mode) = opts.geometry {
+        files::prepare_geometry(root, &mut files, &opts.exclude, mode)?
+    } else {
+        Vec::new()
+    };
     if opts.cook_only {
         return Ok(());
     }
     for target in &opts.targets {
-        opts.package(target, &files)?;
+        opts.package(target, &files, &models)?;
     }
     Ok(())
 }

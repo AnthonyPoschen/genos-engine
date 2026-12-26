@@ -23,6 +23,7 @@ Keep personal files outside that directory.
 | `--include PATH` | Select a project file or tree relative to the manifest. Repeat for each path. Defaults to `assets`. |
 | `--exclude PATH` | Skip a subtree when walking a selection. Explicit includes still apply. Repeat for each path. |
 | `--cook-geometry` | Cook missing or stale geometry for selected models before building all targets. |
+| `--cooked-only` | With `--cook-geometry`, omit source models and their external buffers from the release. |
 | `--cook-only` | Prepare geometry and stop before compiling or packaging the game. |
 | `--require-gcook` | Check existing sidecars without repairing them when used alone. |
 | `--target TRIPLE` | Select a Rust target. Repeat for multiple targets. Defaults to the host. |
@@ -35,6 +36,13 @@ With `--cook-geometry`, each selected GLB or glTF brings its matching
 `.gcook` into the package. Other `.gcook` files stay out. Include all
 external buffers and images. Each target verifies the staged copies before
 publishing the local release. See [geometry checks](loading.md#check-cooked-geometry-before-packaging).
+
+Use `--cook-geometry --cooked-only` to ship self-contained `.gcook` files.
+Select the source models, buffers and images as usual. The packager keeps
+external images in the release and leaves the project sources intact.
+It checks each staged record against the original model and its dependencies.
+The ZIP stores compressed records without compressing them again.
+Add `--cook-only` to prepare the project without building a release.
 
 Distribute the ZIP directly or use the matching `content/` tree for Steam.
 The ZIP adds one game directory and preserves Unix permissions.

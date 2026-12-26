@@ -179,7 +179,7 @@ fn cook_selected_models_and_repair_stale_geometry_before_shipping() -> Result<()
     assert_eq!(original, fs::read(&output)?);
     assert!(!root.join("target").exists());
 
-    let mut record = genos_cook::decode(&original)?;
+    let mut record = genos_cook::load_cooked(&output)?;
     record.settings[0] ^= 1;
     fs::write(&output, genos_cook::encode(&record))?;
     assert!(!run("--require-gcook")?.status.success());
@@ -212,5 +212,59 @@ fn cook_selected_models_and_repair_stale_geometry_before_shipping() -> Result<()
     assert!(!zip.file_names().any(|name| name.contains("unused") || name.contains(".gcook.tmp")));
     let missing = package(root, &["--cook-only", "--exclude", "assets/source", "--exclude", "assets/tri.bin"])?;
     assert!(!missing.status.success());
+    Ok(())
+}
+
+#[test]
+fn cooked_only_zip_replaces_models_and_their_buffers() -> Result<()> {
+    let dir = project()?;
+    let root = dir.path();
+    let assets = root.join("assets");
+    for name in ["tri.gltf", "tri.bin", "quad.png", "quad.glb"] {
+        fs::copy(Path::new("../../crates/load/fixtures").join(name), assets.join(name))?;
+    }
+    fs::write(assets.join("other.bin"), b"unrelated")?;
+    assert!(!package(root, &["--cooked-only"])?.status.success());
+    let warm = package(root, &["--cook-geometry", "--cooked-only", "--cook-only"])?;
+    assert!(warm.status.success(), "{}", String::from_utf8_lossy(&warm.stderr));
+    assert!(assets.join("quad.gcook").is_file());
+    assert!(!root.join("target").exists());
+    assert!(fs::read_dir(root.join("dist"))?.next().is_none());
+    let out = package(root, &["--cook-geometry", "--cooked-only"])?;
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+
+    let release = fs::read_dir(root.join("dist"))?.next().ok_or("missing release")??.path();
+    let mut zip = ZipArchive::new(fs::File::open(
+        release.join(release.file_name().ok_or("missing name")?).with_extension("zip")
+    )?)?;
+    let unpacked = tempfile::tempdir()?;
+    zip.extract(unpacked.path())?;
+    for name in ["tri.gltf", "tri.bin", "quad.glb"] {
+        assert!(assets.join(name).is_file());
+        assert!(!zip.file_names().any(|file| file.ends_with(name)), "{name}");
+    }
+    for name in ["quad.png", "other.bin"] {
+        assert!(zip.file_names().any(|file| file.ends_with(name)), "{name}");
+    }
+    // The texture may have other consumers. The cooked scene must not need it.
+    let image = zip.file_names().find(|file| file.ends_with("/quad.png")).ok_or("missing image")?;
+    fs::remove_file(unpacked.path().join(image))?;
+    for source in ["tri.gltf", "quad.glb"] {
+        let path = Path::new(source).with_extension("gcook");
+        let name = zip.file_names().find(|file| Path::new(file).ends_with(&path))
+            .ok_or("missing cooked model")?.to_owned();
+        assert_eq!(zip.by_name(&name)?.compression(), zip::CompressionMethod::Stored);
+        let staged = unpacked.path().join(name);
+        let model = fs::read(&staged)?;
+        let scene = genos_load::runtime_model::Model::open(&model)?.scene()?;
+        assert_eq!(scene, genos_load::load_gltf_file(assets.join(source))?);
+        let logical = staged.with_file_name(source);
+        let mut phases = genos_load::LoadPhases::default();
+        assert_eq!(scene, genos_load::load_gltf_file_phased(&logical, &mut phases)?);
+        assert_eq!(scene, genos_load::load_gltf_file(&staged)?);
+        genos_cook::verify_runtime_sidecar(&assets.join(source), &staged)?;
+        fs::write(&staged, &model[..model.len() - 1])?;
+        assert!(genos_load::load_gltf_file(&logical).is_err());
+    }
     Ok(())
 }
