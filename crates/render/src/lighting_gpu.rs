@@ -2888,7 +2888,7 @@ impl Gpu {
             || !self.lighting.settings.compose_reuse
             || !self.lighting.settings.gi.enabled
             || blocks > LIGHTING_COMPOSE_CAP
-            || (self.particle_stamped && !self.lighting.hdr.legacy_bytes)
+            || ((self.particle_stamped || self.heat.compose_needed()) && !self.lighting.hdr.legacy_bytes)
             || self.lighting.reach_arm != 0;
         if !lattice {
             return;
@@ -4595,7 +4595,7 @@ impl Gpu {
             || !self.lighting.settings.compose_reuse
             || !self.lighting.settings.gi.enabled
             || blocks > LIGHTING_COMPOSE_CAP
-            || (self.particle_stamped && !self.lighting.hdr.legacy_bytes);
+            || ((self.particle_stamped || self.heat.compose_needed()) && !self.lighting.hdr.legacy_bytes);
         // legacy_bytes keeps the plain compose shader. The HDR compile is the
         // one that stores scene radiance, and the AgX pass overwrites every
         // pixel of `out` from `scene_lin`, so the raster-to-out seed copy is
@@ -5210,6 +5210,7 @@ impl Gpu {
             // blend after this pass misses exposure and the halo.
             let scene = self.lighting.scene_lin.buffer;
             self.composite_particles_into_scene(w, h, scene)?;
+            self.warp_heat_in_scene(w, h, scene)?;
             // The card composite binds its own set. Bloom and AgX use this one.
             unsafe {
                 (self.fns.cmd_bind_set)(

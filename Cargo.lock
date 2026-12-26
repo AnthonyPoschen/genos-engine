@@ -543,6 +543,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "genos-heat"
+version = "0.1.0"
+dependencies = [
+ "genos-debug",
+ "genos-render",
+ "genos-scene",
+ "genos-window",
+]
+
+[[package]]
 name = "genos-input"
 version = "0.1.0"
 

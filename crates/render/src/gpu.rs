@@ -184,6 +184,7 @@ mod media_check;
 mod nanite_pass;
 pub use nanite_pass::{NaniteGpuFrameInput, NaniteGpuFrameReport};
 mod opening;
+mod heat_pass;
 mod particle_pass;
 mod profile;
 mod pass_sync;
@@ -1604,6 +1605,7 @@ impl Renderer {
             .note_reflections(world, camera, aspect, quad_first, water);
         self.gpu
             .note_particles(world, camera, aspect);
+        self.gpu.note_heat(world, camera, aspect);
         self.gpu.wire_on = wireframe;
         self.gpu.copy_picture = readback || self.keep_pictures;
         self.gpu.sync_lighting_settings(&world.scene)?;
@@ -2533,6 +2535,7 @@ struct Gpu {
     media_groups: u32,
     /// Stage-1 particle buffers. Absent until an emitter dispatches.
     particle_pass: Option<particle_pass::Pass>,
+    heat: heat_pass::State,
     /// The emitter the next compute step runs. None skips the dispatch.
     effect_bytes: Vec<u8>,
     effect_frame: Option<crate::effects::Frame>,
@@ -3543,6 +3546,7 @@ impl Gpu {
                 media_ms: None,
                 media_groups: 1,
                 particle_pass: None,
+                heat: heat_pass::State::new(),
                 effect_bytes: Vec::new(),
                 effect_frame: None,
                 particle_job: None,
@@ -4023,6 +4027,7 @@ impl Gpu {
         self.color_space = space;
         self.hdr_output = mode;
         self.destroy_particle_pass();
+        self.destroy_heat_pass();
         self.render_pass = self.make_render_pass(false, false)?;
         self.keep_pass = self.make_render_pass(true, false)?;
         self.render_pass_store = self.make_render_pass(false, true)?;
@@ -10025,6 +10030,7 @@ impl Gpu {
             self.destroy_hiz();
             self.destroy_plant_pass();
             self.destroy_particle_pass();
+            self.destroy_heat_pass();
             self.destroy_froxel();
             if !self.audio_fence.is_null() {
                 (self.fns.destroy_fence)(self.device, self.audio_fence, std::ptr::null());

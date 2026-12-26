@@ -303,6 +303,8 @@ pub struct Scene {
     /// GPU particle budget and the stage-1 emitter. Off until `enabled` and
     /// `count` are set, so an existing picture is unchanged.
     pub particles: crate::ParticleSettings,
+    /// Heat-haze warp of `scene_lin`. Empty source lists skip the pass.
+    pub heat: crate::HeatSettings,
     /// Virtualized geometry LOD, Hi-Z, streaming, and rasterizer knobs.
     pub geometry: GeometrySettings,
 }
