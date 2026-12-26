@@ -62,7 +62,7 @@ genos-editor: the scene editor
                     first thirty (repeatable). Pointer edits save to the scene file.
   --grass-brush     start with terrain painting active (B toggles). Wheel sets radius,
                     Ctrl+wheel sets length, Shift erases. Drags save <out>/foliage/grass.json.
-  --headless        open the proof window (no focus, for checks)
+  --headless        open the proof window without focus or background model cooking
   --viewer-gpu      draw the mesh viewer with the full GPU path (lit maps, ambient
                     specular) on a software device too (lavapipe review renders);
                     by default only a hardware GPU draws it
@@ -327,7 +327,7 @@ const MESH_SOURCE: genos_editor_dock::MeshSource = genos_editor_dock::MeshSource
 
 fn run(opts: &Options, project: Option<preview::Launch>) -> Result<i32, String> {
     #[cfg(feature = "autocook")]
-    let _cooking = autocook::start();
+    let _cooking = if opts.headless { None } else { autocook::start() };
     let (open, play) = match project {
         Some(preview::Launch::OnPlay(play)) => (None, Some(play)),
         Some(preview::Launch::Immediate(open)) => (Some(open), None),

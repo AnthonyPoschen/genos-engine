@@ -21,7 +21,7 @@ Find an object or project asset, inspect it, move a selection or ask an agent fo
 
 ## Background model cooking
 
-When the editor loads a `.glb` or `.gltf` file, a background worker checks its `.gcook` file.
+When the interactive editor loads a `.glb` or `.gltf` file, a background worker checks its `.gcook` file.
 It writes missing or stale geometry beside the model. The current scene keeps its loaded geometry.
 The next load can use the new file.
 
@@ -29,7 +29,8 @@ The worker checks file sizes and modification times once a second for up to 16,3
 It watches each model, its external inputs and its output. It skips assets that the editor never loads.
 If two models share an output path, the worker reports the conflict and watches only the first model.
 The editor reports writes and failures in its log. Closing the editor drains the queue.
-Standalone games do not start this worker.
+Headless checks and standalone games skip this worker. They can still use valid cooked geometry.
+Run `genos-cook --sidecar FILE` to refresh a model before a headless check.
 
 ## Antialiasing
 
