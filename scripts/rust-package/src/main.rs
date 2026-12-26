@@ -17,6 +17,7 @@ const HELP: &str = "genos-package --bin NAME [options]
   --target TRIPLE       Rust desktop target (host), repeat for multiple builds
   --include PATH        Project file or tree (assets), repeatable
   --exclude PATH        Skip a subtree during traversal, repeatable
+  --require-gcook       Require matching cooked geometry for packaged GLB and glTF files
   --runtime-dir DIR     Linux libraries, Windows DLLs or libMoltenVK.dylib
   --out DIR             Release directory (genos-debug/packages)
   --steam APP DEPOT     Write a SteamPipe build script for one target (numeric IDs)
@@ -32,6 +33,7 @@ struct Options {
     targets: Vec<String>,
     include: Vec<PathBuf>,
     exclude: Vec<PathBuf>,
+    require_gcook: bool,
     runtime: Option<PathBuf>,
     out: PathBuf,
     steam: Option<(std::num::NonZeroU32, std::num::NonZeroU32)>,
@@ -71,6 +73,7 @@ impl Options {
                 "--out" => opts.out = value()?.into(),
                 "--include" => opts.include.push(value()?.into()),
                 "--exclude" => opts.exclude.push(value()?.into()),
+                "--require-gcook" => opts.require_gcook = true,
                 "--runtime-dir" => opts.runtime = Some(value()?.into()),
                 "--steam" => opts.steam = Some((value()?.parse()?, value()?.parse()?)),
                 _ => return Err(format!("unknown option {arg}\n{HELP}").into()),
@@ -186,8 +189,11 @@ impl Options {
         {
             return Err(format!("refusing to replace unmanaged {}", dest.display()).into());
         }
-        let binary = self.build(root, target)?;
         let files = files::select(root, &self.include, &self.exclude, &self.out)?;
+        if self.require_gcook {
+            files::check_sidecars(root, &files)?;
+        }
+        let binary = self.build(root, target)?;
         let scratch = tempfile::tempdir_in(&self.out)?;
         let stage = scratch.path().join("new");
         let content = stage.join("content");

@@ -141,3 +141,18 @@ fn reject_incomplete_and_external_content() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn checked_release_requires_an_included_and_valid_geometry_sidecar() -> Result<()> {
+    let dir = project()?;
+    let root = dir.path();
+    fs::write(root.join("assets/truck.glb"), b"sample")?;
+    fs::write(root.join("assets/truck.gcook"), b"corrupt")?;
+    let excluded = package(root, &["--require-gcook", "--exclude", "assets/truck.gcook"])?;
+    assert!(!excluded.status.success());
+    assert!(String::from_utf8_lossy(&excluded.stderr).contains("truck.gcook is missing"));
+    let invalid = package(root, &["--require-gcook"])?;
+    assert!(!invalid.status.success());
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("truck.gcook is invalid"));
+    Ok(())
+}

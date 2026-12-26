@@ -707,6 +707,7 @@ dependencies = [
 name = "genos-package"
 version = "0.1.0"
 dependencies = [
+ "genos-load",
  "serde_json",
  "tempfile",
  "zip",

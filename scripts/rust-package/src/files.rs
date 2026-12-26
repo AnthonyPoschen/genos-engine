@@ -141,3 +141,33 @@ pub fn archive(content: &Path, prefix: &str, path: &Path) -> Result<()> {
     zip.finish()?.flush()?;
     Ok(())
 }
+
+/// Validate only the files selected for distribution, including exclusions.
+pub fn check_sidecars(root: &Path, files: &BTreeSet<PathBuf>) -> Result<()> {
+    let mut checked = 0;
+    for source in files {
+        if !matches!(source.extension().and_then(|s| s.to_str()), Some("glb" | "gltf")) {
+            continue;
+        }
+        let sidecar = genos_load::sidecar_path_for(source);
+        let message = |reason: &str| format!(
+            "{} {reason}. Run genos-cook --sidecar for {} and include the result",
+            sidecar.display(), source.display()
+        );
+        if !files.contains(&sidecar) {
+            return Err(message("is missing from the package").into());
+        }
+        let asset_id = genos_load::sha256(&fs::read(root.join(source))?);
+        let geometry = genos_load::decode_geometry(&fs::read(root.join(&sidecar))?)
+            .map_err(|error| message(&format!("is invalid ({error})")))?;
+        if geometry.asset_id != asset_id {
+            return Err(message("is stale").into());
+        }
+        if geometry.cluster_dags.is_empty() || geometry.cluster_dags.iter().all(|dag| dag.clusters.is_empty()) {
+            return Err(message("contains no cluster geometry").into());
+        }
+        checked += 1;
+    }
+    eprintln!("Verified {checked} cooked geometry sidecars");
+    Ok(())
+}

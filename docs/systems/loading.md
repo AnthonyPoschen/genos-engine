@@ -126,3 +126,13 @@ Assault Element reserves the two first-person receivers. A change to a
 sight only changes the attached geometry and procedural surfaces. Each
 reservation costs CPU memory for a draw template and space for unique tiles
 in the shared GPU atlases. Reserve a bounded set of interchangeable items.
+
+## Check cooked geometry before packaging
+
+Pass `--require-gcook` to `genos-package` to require a sibling
+`.gcook` for every selected `.glb` and `.gltf`. The packager checks
+the selected file set after exclusions, decodes the sidecar, checks the
+source file hash and requires cluster geometry before building the game.
+This check covers the main file only. Rebuild after changing any external
+buffer that a glTF file references. Regenerate each sidecar with
+`genos-cook --sidecar FILE`.
