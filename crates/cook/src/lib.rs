@@ -509,12 +509,11 @@ pub(crate) fn inputs_of(doc: &ImportDoc) -> Vec<Input> {
 /// Every recorded input still hashes the same. Reads files; decodes nothing.
 pub(crate) fn inputs_match(inputs: &[Input], source: &[u8], dir: &Path) -> bool {
     inputs.iter().all(|input| {
-        let bytes = if input.uri.is_empty() {
-            Some(source.to_vec())
+        if input.uri.is_empty() {
+            sha256(source) == input.hash
         } else {
-            std::fs::read(dir.join(&input.uri)).ok()
-        };
-        bytes.is_some_and(|b| sha256(&b) == input.hash)
+            std::fs::read(dir.join(&input.uri)).is_ok_and(|bytes| sha256(&bytes) == input.hash)
+        }
     })
 }
 
@@ -537,56 +536,96 @@ pub fn sidecar_settings_hash() -> [u8; 32] {
     h.finish()
 }
 
-/// Cook a sidecar `<source>.gcook` v3 containing one Nanite [`ClusterDag`] per
-/// non-empty primitive in `source` (skipping voxel SDF baking and discrete v2
-/// LOD chains). Skips work when the sidecar is already up to date.
+/// Files to watch in addition to the model and its generated sidecar.
 ///
 /// # Errors
+/// Returns an error if the source cannot be read or its URI list cannot be parsed.
+pub fn sidecar_dependencies(source: &Path) -> Result<Vec<PathBuf>, CookError> {
+    use std::io::Read;
+    // A GLB starts with a 12-byte header and the JSON chunk. The binary
+    // payload can be hundreds of MiB and contains no dependency names.
+    let mut file = std::fs::File::open(source)?;
+    let mut bytes = Vec::new();
+    file.by_ref().take(20).read_to_end(&mut bytes)?;
+    if let Some(header) = bytes.get(..20).filter(|h| h.starts_with(b"glTF") && &h[16..] == b"JSON") {
+        let length = u32::from_le_bytes([header[12], header[13], header[14], header[15]]);
+        file.take(u64::from(length)).read_to_end(&mut bytes)?;
+    } else {
+        file.read_to_end(&mut bytes)?;
+    }
+    let dir = source.parent().unwrap_or_else(|| Path::new("."));
+    Ok(genos_load::gltf_external_uris(&bytes)?
+        .into_iter()
+        .map(|uri| dir.join(uri))
+        .collect())
+}
+
+fn sidecar_inputs(bytes: &[u8], dir: &Path) -> Result<Vec<Input>, CookError> {
+    let mut inputs = vec![Input { uri: String::new(), hash: sha256(bytes) }];
+    for uri in genos_load::gltf_external_uris(bytes)? {
+        inputs.push(Input { hash: sha256(&std::fs::read(dir.join(&uri))?), uri });
+    }
+    Ok(inputs)
+}
+
+fn current(record: &Cooked, inputs: &[Input]) -> bool {
+    record.settings == sidecar_settings_hash()
+        && record.asset_id == inputs[0].hash
+        && record.inputs == inputs
+        && record.cluster_dags.iter().any(|dag| !dag.clusters.is_empty())
+}
+
+/// Check the record, including its trailer, settings and external inputs.
 ///
-/// A source read/decode failure or an output write failure.
+/// # Errors
+/// Returns an error if a file is missing, corrupt or stale.
+pub fn verify_sidecar(source: &Path) -> Result<(), CookError> {
+    let record = load_cooked(&genos_load::sidecar_path_for(source))?;
+    let dir = source.parent().unwrap_or_else(|| Path::new("."));
+    if !current(&record, &sidecar_inputs(&std::fs::read(source)?, dir)?) {
+        return Err(CookError::Corrupt("stale or empty sidecar"));
+    }
+    Ok(())
+}
+
+/// Cook one Nanite DAG per drawable primitive. Leave a current file untouched.
+///
+/// # Errors
+/// Returns an error for invalid geometry, missing inputs or a failed write.
 pub fn cook_sidecar(source: &Path, threads: Threads) -> Result<(Outcome, PathBuf), CookError> {
-    let source_bytes = std::fs::read(source)?;
-    let asset_id = sha256(&source_bytes);
-    let settings = sidecar_settings_hash();
     let out_path = genos_load::sidecar_path_for(source);
     let dir = source.parent().unwrap_or_else(|| Path::new("."));
-    if let Ok(existing) = std::fs::read(&out_path) {
-        if let Ok(header) = format::decode_header(&existing) {
-            if header.settings == settings && inputs_match(&header.inputs, &source_bytes, dir) {
-                return Ok((Outcome::UpToDate, out_path));
-            }
-        }
+    let source_bytes = std::fs::read(source)?;
+    let inputs = sidecar_inputs(&source_bytes, dir)?;
+    if load_cooked(&out_path).is_ok_and(|record| current(&record, &inputs)) {
+        return Ok((Outcome::UpToDate, out_path));
     }
-
     let scene = genos_load::load_gltf(&genos_load::MemorySource::new(&source_bytes), &|uri| {
         genos_load::FileSource::new(dir.join(uri)).read_bytes()
     })?;
-    let prims: Vec<&genos_load::Primitive> = scene
-        .meshes
-        .iter()
-        .flat_map(|m| m.primitives.iter())
+    let prims: Vec<_> = scene.meshes.iter()
+        .flat_map(|m| &m.primitives)
         .filter(|p| !p.positions.is_empty() && p.indices.len() >= 3)
         .collect();
     let limits = ClusterLimits::default();
-    let cluster_dags = map_by_cost(
-        &prims,
-        threads,
-        |p| p.indices.len(),
-        |p| build_primitive_cluster_dag(p, limits),
-    );
+    let cluster_dags = map_by_cost(&prims, threads, |p| p.indices.len(), |p| {
+        build_primitive_cluster_dag(p, limits)
+    });
+    if cluster_dags.iter().all(|dag| dag.clusters.is_empty()) {
+        return Err(CookError::NoScene);
+    }
+    if !inputs_match(&inputs, &std::fs::read(source)?, dir) {
+        return Err(CookError::Source("model changed during cooking".into()));
+    }
     let cooked = Cooked {
-        asset_id,
-        settings,
-        inputs: vec![Input {
-            uri: String::new(),
-            hash: asset_id,
-        }],
+        asset_id: inputs[0].hash,
+        settings: sidecar_settings_hash(),
+        inputs,
         meshes: Vec::new(),
         instances: Vec::new(),
         unsupported: Vec::new(),
         cluster_dags,
     };
-    let encoded = encode(&cooked);
-    genos_load::write_atomic(&out_path, &encoded)?;
+    genos_load::write_atomic(&out_path, &encode(&cooked))?;
     Ok((Outcome::Cooked, out_path))
 }

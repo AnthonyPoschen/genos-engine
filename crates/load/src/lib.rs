@@ -68,6 +68,7 @@ pub use emitters::{
 };
 pub use error::LoadError;
 pub use gltf::{
+    gltf_external_uris,
     image_spaces, transform_point, AlphaMode, GltfMesh, GltfScene, LoadPhases, MeshInstance,
     PbrMaterial, Primitive, Sampler, TextureSlot,
 };
@@ -124,6 +125,22 @@ pub fn load_gltf(
     gltf::decode_gltf(&read(source)?, resolve)
 }
 
+pub type ModelObserver = Box<dyn Fn(&std::path::Path) + Send + Sync>;
+
+static MODEL_OBSERVER: std::sync::RwLock<Option<ModelObserver>> = std::sync::RwLock::new(None);
+
+/// Observe successful file loads across scene and streaming threads.
+/// The callback runs on the loader thread and must not reenter the loader.
+pub fn set_model_observer(observer: Option<ModelObserver>) {
+    *MODEL_OBSERVER.write().unwrap_or_else(std::sync::PoisonError::into_inner) = observer;
+}
+
+fn notify_model_loaded(path: &std::path::Path) {
+    if let Some(observer) = MODEL_OBSERVER.read().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref() {
+        observer(path);
+    }
+}
+
 /// Decode a glTF 2.0 file; relative URIs are read from the file's directory.
 /// When a verified `<file>.gcook` v3 sidecar sits beside `path`, registers its
 /// per-primitive Nanite [`ClusterDag`]s for automatic streaming.
@@ -138,6 +155,7 @@ pub fn load_gltf_file(path: impl AsRef<std::path::Path>) -> Result<GltfScene, Lo
         FileSource::new(dir.join(uri)).read_bytes()
     })?;
     let _ = sidecar::load_sidecar_gcook(path, &bytes, &scene);
+    notify_model_loaded(path);
     Ok(scene)
 }
 
@@ -165,6 +183,7 @@ pub fn load_gltf_file_phased(
         phases,
     )?;
     let _ = sidecar::load_sidecar_gcook(path, &bytes, &scene);
+    notify_model_loaded(path);
     Ok(scene)
 }
 

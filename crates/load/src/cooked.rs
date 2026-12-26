@@ -52,6 +52,7 @@ impl From<std::io::Error> for CookedError {
 /// Geometry and instances from one `.gcook`. Materials stay in the source.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CookedGeometry {
+    pub inputs: Vec<(String, [u8; 32])>,
     pub asset_id: [u8; 32],
     /// Level 0 of each mesh. The draw path reads this.
     pub meshes: Vec<GltfMesh>,
@@ -290,9 +291,9 @@ pub fn decode_geometry(bytes: &[u8]) -> Result<CookedGeometry, CookedError> {
     }
     let asset_id = r.array()?;
     let _settings = r.array::<32>()?;
+    let mut inputs = Vec::new();
     for _ in 0..r.len()? {
-        let _uri = r.str()?;
-        let _hash = r.array::<32>()?;
+        inputs.push((r.str()?, r.array::<32>()?));
     }
     let mut meshes = Vec::new();
     let mut chains = Vec::new();
@@ -349,6 +350,7 @@ pub fn decode_geometry(bytes: &[u8]) -> Result<CookedGeometry, CookedError> {
         return Err(CookedError::Corrupt("gcook trailing"));
     }
     Ok(CookedGeometry {
+        inputs,
         asset_id,
         meshes,
         lods: chains,

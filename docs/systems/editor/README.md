@@ -19,6 +19,18 @@ Find an object or project asset, inspect it, move a selection or ask an agent fo
 - The rotation gizmo turns the object around its drawn center and saves its local rotation and any resulting change to its position.
 - The scale gizmo saves the changed axes of the local scale and leaves the authored dimensions alone.
 
+## Background model cooking
+
+When the editor loads a `.glb` or `.gltf` file, a background worker checks its `.gcook` file.
+It writes missing or stale geometry beside the model. The current scene keeps its loaded geometry.
+The next load can use the new file.
+
+The worker checks file sizes and modification times once a second for up to 16,384 distinct model paths per session.
+It watches each model, its external inputs and its output. It skips assets that the editor never loads.
+If two models share an output path, the worker reports the conflict and watches only the first model.
+The editor reports writes and failures in its log. Closing the editor drains the queue.
+Standalone games do not start this worker.
+
 ## Antialiasing
 
 In the `genos-engine` project window, choose **Settings → Rendering → Antialiasing**.

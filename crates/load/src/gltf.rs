@@ -663,6 +663,28 @@ fn u32_le(b: &[u8], at: usize) -> Result<u32, LoadError> {
     Ok(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
 }
 
+/// List the files resolved by the glTF reader in first-use order.
+///
+/// # Errors
+/// Returns a load error for a malformed container or JSON document.
+pub fn gltf_external_uris(bytes: &[u8]) -> Result<Vec<String>, LoadError> {
+    let (json, _) = split_glb(bytes)?;
+    let text = std::str::from_utf8(json).map_err(|_| LoadError::Unrecognized)?;
+    let doc = genos_json::parse(text).map_err(|_| LoadError::Unrecognized)?;
+    let mut files = Vec::new();
+    for item in list(&doc, "buffers").iter().chain(list(&doc, "images")) {
+        if let Some(uri) = item.get("uri").and_then(Value::as_str) {
+            if !uri.starts_with("data:") {
+                let name = percent_decode_str(uri);
+                if !files.contains(&name) {
+                    files.push(name);
+                }
+            }
+        }
+    }
+    Ok(files)
+}
+
 fn read_uri(
     uri: &str,
     resolve: &dyn Fn(&str) -> Result<Vec<u8>, LoadError>,

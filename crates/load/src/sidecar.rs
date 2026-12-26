@@ -97,6 +97,15 @@ pub fn load_sidecar_gcook(gltf_path: &Path, source_bytes: &[u8], scene: &GltfSce
     if decoded.asset_id != sha256(source_bytes) {
         return 0;
     }
+    let Ok(uris) = crate::gltf_external_uris(source_bytes) else { return 0 };
+    let dir = gltf_path.parent().unwrap_or_else(|| Path::new("."));
+    if decoded.inputs.len() != uris.len() + 1
+        || uris.iter().zip(decoded.inputs.iter().skip(1)).any(|(uri, (name, hash))| {
+            uri != name || !std::fs::read(dir.join(uri)).is_ok_and(|data| sha256(&data) == *hash)
+        })
+    {
+        return 0;
+    }
     let non_empty: Vec<&Primitive> = scene
         .meshes
         .iter()

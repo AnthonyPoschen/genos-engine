@@ -16,7 +16,12 @@ path = "src/main.rs"
 name = "genos-mesh"
 path = "src/mesh.rs"
 
+[features]
+default = ["autocook"]
+autocook = ["dep:genos-cook"]
+
 [dependencies]
+genos-cook = { path = "../crates/cook", optional = true }
 genos-foliage = { path = "../crates/foliage" }
 genos-json = { path = "../crates/json" }
 # mesh-workbench is linked here and nowhere else (ADR 0042).

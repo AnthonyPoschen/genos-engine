@@ -17,6 +17,8 @@ use genos_render::{Antialias, GpuKind, Renderer, ScreenLine, ScreenRect};
 use genos_scene::Camera;
 use genos_scene_program::{LiveScene, Program};
 
+#[cfg(feature = "autocook")]
+mod autocook;
 mod docs;
 mod documents;
 mod game;
@@ -324,6 +326,8 @@ const MESH_SOURCE: genos_editor_dock::MeshSource = genos_editor_dock::MeshSource
 };
 
 fn run(opts: &Options, project: Option<preview::Launch>) -> Result<i32, String> {
+    #[cfg(feature = "autocook")]
+    let _cooking = autocook::start();
     let (open, play) = match project {
         Some(preview::Launch::OnPlay(play)) => (None, Some(play)),
         Some(preview::Launch::Immediate(open)) => (Some(open), None),
