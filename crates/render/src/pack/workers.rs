@@ -113,7 +113,7 @@ impl Team {
         }
     }
 
-    pub(super) fn run<T: Send>(&mut self, batches: &mut [T], run: impl Fn(&mut T) + Sync) {
+    pub(crate) fn run<T: Send>(&mut self, batches: &mut [T], run: impl Fn(&mut T) + Sync) {
         while self.workers.len() + 1 < batches.len() {
             let Some(worker) = Worker::start() else { break };
             self.workers.push(worker);

@@ -363,7 +363,7 @@ pub(crate) fn prepare_visible_clusters(
     draw_objects: &[usize],
     draw_skins: &[(u32, u32)],
     ranges: &[CopyRanges],
-    memory: &FrameMemory,
+    memory: &mut FrameMemory,
     has_shape: impl Fn(u64) -> bool,
     has_skinned: impl Fn(u64) -> bool,
     has_plant: impl Fn(u64) -> bool,
@@ -597,23 +597,14 @@ pub(crate) fn prepare_visible_clusters(
             }
         }
     };
-    std::thread::scope(|scope| {
-        let extra = worker_threads.min(jobs_ref.len()).saturating_sub(1);
-        let handles: Vec<_> = (0..extra)
-            .filter_map(|_| {
-                std::thread::Builder::new()
-                    .name("nanite-vis".into())
-                    .spawn_scoped(scope, run_worker)
-                    .ok()
-            })
-            .collect();
-        collect(run_worker());
-        for handle in handles {
-            if let Ok(part) = handle.join() {
-                collect(part);
-            }
-        }
-    });
+    // Packing has joined. Its workers can borrow these slices until the
+    // draw loop needs the results, without starting new threads per view.
+    let lanes = worker_threads.min(jobs_ref.len());
+    let mut parts: Vec<_> = (0..lanes).map(|_| Vec::new()).collect();
+    memory.packing.run(&mut parts, |part| *part = run_worker());
+    for part in parts {
+        collect(part);
+    }
     out
 }
 
@@ -963,7 +954,7 @@ mod tests {
             &pack.draw_object,
             &pack.draw_skin,
             &ranges,
-            &memory,
+            &mut memory,
             |_| false,
             |_| false,
             |_| false,

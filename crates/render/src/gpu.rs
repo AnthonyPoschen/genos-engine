@@ -1412,7 +1412,7 @@ impl Renderer {
                 &pack.draw_object,
                 &pack.draw_skin,
                 &ranges,
-                &self.memory,
+                &mut self.memory,
             );
         }
         checkpoint("prepare");

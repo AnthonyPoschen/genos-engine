@@ -886,7 +886,7 @@ impl NaniteWorldCompiler {
         self.frame_built_uncooked
     }
 
-    /// Cluster newly visible Nanite misses in parallel across up to 6 worker threads
+    /// Reuse the packing workers to cluster newly visible geometry
     /// before the serial draw loop inserts them in deterministic draw order.
     pub(crate) fn prepare_visible_misses(
         &mut self,
@@ -895,7 +895,7 @@ impl NaniteWorldCompiler {
         draw_objects: &[usize],
         draw_skins: &[(u32, u32)],
         ranges: &[CopyRanges],
-        memory: &FrameMemory,
+        memory: &mut FrameMemory,
     ) {
         let threads = self.warmup.threads();
         let pool_map = &self.pool_map;
