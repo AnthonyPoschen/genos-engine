@@ -262,6 +262,13 @@ pub(crate) struct PendingPoolWrites {
 }
 
 impl PendingPoolWrites {
+    pub(crate) fn upload_bytes(&self) -> u64 {
+        let bytes = size_of_val(self.vertices.as_slice())
+            + size_of_val(self.indices.as_slice())
+            + size_of_val(self.clusters.as_slice());
+        u64::try_from(bytes).unwrap_or(u64::MAX)
+    }
+
     #[inline]
     pub(crate) fn is_empty(&self) -> bool {
         self.clusters.is_empty() && self.vertices.is_empty() && self.indices.is_empty()

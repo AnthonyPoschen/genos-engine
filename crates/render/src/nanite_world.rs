@@ -68,7 +68,7 @@ use crate::nanite_scene::{
     build_runtime_clusters_with_occ, GpuVoxelBrick, NaniteScenePack,
 };
 use crate::nanite_skin::SkinnedClusterBounds;
-use crate::nanite_stream::{NaniteStreamManager, RootPrefetch};
+use crate::nanite_stream::{NaniteStreamManager, RootPrefetch, UPLOAD_TARGET};
 use crate::nanite_vis::{
     GpuClusterRecord, GpuInstanceTransform, GpuPageRequest, NaniteMaterialDesc, INVALID_GPU_ID,
 };
@@ -951,11 +951,15 @@ impl NaniteWorldCompiler {
             24 << 20
         };
 
+        let spare = UPLOAD_TARGET.saturating_sub(self.pending_writes.upload_bytes());
+        if spare == 0 {
+            return;
+        }
         // Step 1: drain completed background jobs without blocking.
         let mut ready_batch = Vec::new();
         let live_start = self.pool_live_bytes();
         let mut projected_live = live_start;
-        self.warmup.drain_ready(world_id, per_frame_spec, |ready| {
+        self.warmup.drain_ready(world_id, spare.min(per_frame_spec), |ready| {
             if projected_live.saturating_add(ready.bytes) > spec_cap_bytes.min(live_start.saturating_add(per_frame_spec)) {
                 return false;
             }
@@ -992,7 +996,7 @@ impl NaniteWorldCompiler {
 
         // Step 2: scan rotating window and enqueue approaching unseen Nanite objects.
         let limit = spec_cap_bytes.min(live_start.saturating_add(per_frame_spec));
-        if self.pool_live_bytes() >= limit {
+        if self.pool_live_bytes() >= limit || self.pending_writes.upload_bytes() >= UPLOAD_TARGET {
             return;
         }
 
@@ -1044,6 +1048,10 @@ impl NaniteWorldCompiler {
                     RootPrefetch::Small if self.prefetched_root_bytes < root_cap => score * 0.5,
                     RootPrefetch::Small | RootPrefetch::Skip => continue,
                 }
+            } else if matches!(&object.kind, DrawKind::Mesh { vertices, .. } if vertices.len() >= 32_768) {
+                // A large uncooked mesh can take the entire visible build
+                // window on its own. Queue it ahead of small nearby work.
+                -0.5
             } else {
                 score
             };
@@ -1061,7 +1069,8 @@ impl NaniteWorldCompiler {
                 for h in dag.clusters.iter().filter(|h| h.page_id == dag.root_page.page_id) {
                     bytes += cluster_payload_bytes(0, usize::from(h.vertex_count), 3 * usize::from(h.triangle_count));
                 }
-                if !self.stream.contains(dag)
+                if self.pending_writes.upload_bytes() < UPLOAD_TARGET
+                    && !self.stream.contains(dag)
                     && self.pool_live_bytes().saturating_add(bytes) <= limit
                     && self.prefetched_root_bytes.saturating_add(bytes) <= root_cap
                 {

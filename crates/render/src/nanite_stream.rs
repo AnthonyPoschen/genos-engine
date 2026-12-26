@@ -21,6 +21,9 @@ use crate::nanite_vis::{GpuClusterRecord, GpuPageRequest, INVALID_GPU_ID};
 use crate::nanite_world::{cluster_payload_bytes, PoolSlice};
 use crate::NaniteClusterVertex;
 
+// Pages and offscreen warmup share a target. First-visible geometry
+// and single large uploads still obey their existing hard limits.
+pub(crate) const UPLOAD_TARGET: u64 = 8 * MIB;
 const ROOT_CACHE_BYTES: usize = 48 * 1024 * 1024;
 const MIB: u64 = 1024 * 1024;
 const STREAM_RELEVANCY_GRACE_FRAMES: u64 = 60;
@@ -493,7 +496,8 @@ impl NaniteStreamManager {
         }
 
         let evictions_before = self.pool.stats().evictions_total;
-        let tasks = self.pool.schedule_uploads(frame_seq);
+        let target = UPLOAD_TARGET.saturating_sub(pending_writes.upload_bytes());
+        let tasks = self.pool.schedule_uploads_paced(frame_seq, target);
 
         // Reconcile stream pages only when `schedule_uploads` actually evicted pages.
         if self.pool.stats().evictions_total > evictions_before {

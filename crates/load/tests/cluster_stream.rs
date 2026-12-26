@@ -905,3 +905,30 @@ fn large_scene_stress_and_cache_parity() {
         "20-frame 200-asset stress test took {hot_loop_elapsed:?}, expected < 100 ms"
     );
 }
+
+#[test]
+fn paced_uploads_drain_without_splitting_pages_or_exceeding_the_device_limit() {
+    let mut pool = ClusterStreamPool::new(ClusterStreamBudget {
+        per_frame_upload_bytes: 12,
+        ..ClusterStreamBudget::high()
+    });
+    let asset_id = asset_id(3);
+    pool.admit_asset(asset_id, 0, 1, linear_deps(4));
+    let request = |page_id, byte_size| PageRequest {
+        key: PageKey { asset_id, page_id },
+        group_id: page_id,
+        priority: 1.0,
+        byte_size,
+    };
+    pool.submit_feedback(1, &[request(1, 4), request(2, 4), request(3, 10), request(4, 14)]);
+    for frame in 1..=3 {
+        let tasks = pool.schedule_uploads_paced(frame, 6);
+        assert_eq!(tasks.len(), 1);
+        let task = &tasks[0];
+        assert_eq!(u64::from(task.key.page_id), frame);
+        let hash = page_hash(task.key, task.generation);
+        pool.complete_upload(frame, task.key, task.generation, hash, hash);
+        assert!(pool.is_page_resident(task.key));
+    }
+    assert!(pool.schedule_uploads_paced(4, 6).is_empty());
+}
