@@ -1700,6 +1700,7 @@ impl Renderer {
         self.memory.bone_scratch = std::mem::take(&mut pack.bones);
         checkpoint("palettes");
         self.gpu.write_instances(&instances)?;
+        checkpoint("instances");
         if self.memory.image_uploaded() {
             // The particle image is one shared buffer. Both frames can sample it.
             let (width, height) = self.memory.image_size();
@@ -1749,6 +1750,7 @@ impl Renderer {
         self.debug.apply(&mut pack);
         self.debug.view = saved_debug_view;
         self.gpu.upload_scene(&pack)?;
+        checkpoint("scene_bytes");
         self.gpu.reflection.relative_z = pack.relative_z;
         self.gpu.note_vertex_count(world_dynamic);
         self.gpu.set_draws(draws);
@@ -1778,6 +1780,7 @@ impl Renderer {
             self.gpu.nanite_frame_recycle = recycle;
             None
         };
+        checkpoint("nanite_finish");
         self.gpu.note_overlay_count(overlay_count);
         self.gpu
             .note_reflections(world, camera, aspect, quad_first, water);
@@ -1809,6 +1812,7 @@ impl Renderer {
         }
         self.gpu.copy_picture = readback || self.keep_pictures;
         self.gpu.sync_lighting_settings(&world.scene)?;
+        checkpoint("effects");
         self.gpu.sync_cone(world, [camera.position.x, camera.position.y, camera.position.z])?;
         self.gpu.set_froxel_frame(&world.scene, camera, aspect);
         checkpoint("scene");
@@ -5054,6 +5058,7 @@ impl Gpu {
                 if !self.froxel_wrote {
                     self.release_froxel_header()?;
                 }
+                self.frame_stamp(slot, FrameStamp::Froxel);
                 if lighting {
                     self.diagnostics.pass(self.cmd, "lighting");
                     self.lighting_passes(slot)?;
@@ -5208,53 +5213,6 @@ impl Gpu {
         Ok(pool)
     }
 
-    /// A frame timestamp for `GENOS_GPU_TIMES`, at the end of everything recorded so far.
-    fn frame_stamp(&self, slot: usize, stamp: FrameStamp) {
-        self.diagnostics.frame(self.cmd, stamp);
-        let Some(times) = self.gpu_times.as_ref() else {
-            return;
-        };
-        let first = slot as u32 * FRAME_STAMPS;
-        unsafe {
-            if stamp == FrameStamp::Start {
-                (self.fns.cmd_reset_query)(self.cmd, times.pool, first, FRAME_STAMPS);
-                (self.fns.cmd_write_timestamp)(self.cmd, 0x1, times.pool, first);
-            } else {
-                (self.fns.cmd_write_timestamp)(self.cmd, 0x2000, times.pool, first + stamp as u32);
-            }
-        }
-    }
-
-    /// Bloom and display timestamps from the previous frame. Zero when the device
-    /// has no timestamp queries or the pair was not written.
-    fn collect_hdr_time(&mut self, slot: usize) {
-        let base = self.lighting.hdr_query[slot];
-        if self.hdr_time_pool.is_null() || base == u32::MAX || self.timestamp_period <= 0.0 {
-            self.lighting.hdr_ms = 0.0;
-            return;
-        }
-        let mut raw = [0u64; 2];
-        let got = unsafe {
-            (self.fns.get_query_results)(
-                self.device,
-                self.hdr_time_pool,
-                base,
-                2,
-                16,
-                raw.as_mut_ptr() as *mut c_void,
-                8,
-                0x1,
-            )
-        };
-        self.lighting.hdr_ms = if got == 0 {
-            tick_delta(raw[0], raw[1], self.timestamp_bits) as f64
-                * f64::from(self.timestamp_period)
-                / 1.0e6
-        } else {
-            0.0
-        };
-    }
-
     /// Read a finished frame's stamps (its fence has been waited) and print the averages
     /// every `every` frames.
     #[allow(
@@ -5351,26 +5309,20 @@ impl Gpu {
         if got != 0 {
             return;
         }
+        let spans = std::array::from_fn(|i| {
+            tick_delta(raw[i], raw[i + 1], bits) as f64 * period / 1.0e6
+        });
+        let p = pass_times(&spans);
         if let Some(profile) = &mut self.profile {
             use std::fmt::Write;
-            let spans = std::array::from_fn(|i| {
-                tick_delta(raw[i], raw[i + 1], bits) as f64 * period / 1.0e6
-            });
-            let p = pass_times(&spans);
             let _ = writeln!(profile,
-                "GPU_MS collected_at={} slot={slot} frame={:.3} setup={:.3} gbuffer={:.3} lighting={:.3} reflections={:.3} glass={:.3} aa({antialias:?})={:.3} overlay={:.3} copy={:.3}",
+                "GPU_MS collected_at={} slot={slot} frame={:.3} setup={:.3} gbuffer={:.3} lighting={:.3} reflections={:.3} glass={:.3} aa({antialias:?})={:.3} overlay={:.3} copy={:.3} froxel={:.3}",
                 self.presented, p.frame, p.setup, p.gbuffer, p.lighting, p.reflections,
-                p.glass, p.aa, p.overlay, p.copy);
+                p.glass, p.aa, p.overlay, p.copy, p.froxel);
         }
-        let mut lighting_span = 0.0;
         if times.print {
-            for (k, w) in raw.windows(2).enumerate() {
-                let ms = tick_delta(w[0], w[1], bits) as f64 * period / 1.0e6;
-                // Span 2 is gbuffer bottom to lighting bottom: the GPU_MS lighting column.
-                if k == 2 {
-                    lighting_span = ms;
-                }
-                times.frame[k] += ms;
+            for (sum, ms) in times.frame.iter_mut().zip(spans) {
+                *sum += ms;
             }
             times
                 .frame_spans
@@ -5506,7 +5458,7 @@ impl Gpu {
                 self.lighting.last_ms = bucket_ms;
                 self.lighting.last_dispatches = counts;
                 self.lighting.pass_id_ms = pass_id_ms;
-                self.lighting.span_ms = lighting_span;
+                self.lighting.span_ms = p.lighting;
                 self.lighting.pass_samples = self.lighting.pass_samples.saturating_add(1);
                 if times.record {
                     let world_rays = std::mem::take(&mut times.pending_world_rays);
@@ -5539,7 +5491,7 @@ impl Gpu {
         let f = times.frame.map(|v| v / n);
         let passes = pass_times(&f);
         eprintln!(
-            "GPU_MS frames={} size={}x{} present={} setup={:.3} gbuffer={:.3} aa({:?})={:.3} overlay={:.3} copy={:.3} nonlight={:.3} lighting={:.3} frame={:.3} hdr={:.3} reflections={:.3} glass={:.3} | fps={:.0}",
+            "GPU_MS frames={} size={}x{} present={} setup={:.3} gbuffer={:.3} aa({:?})={:.3} overlay={:.3} copy={:.3} nonlight={:.3} lighting={:.3} frame={:.3} hdr={:.3} reflections={:.3} glass={:.3} froxel={:.3} | fps={:.0}",
             times.frames,
             self.extent_w,
             self.extent_h,
@@ -5556,6 +5508,7 @@ impl Gpu {
             self.lighting.hdr_ms,
             passes.reflections,
             passes.glass,
+            passes.froxel,
             n / seconds,
         );
         if let Some(line) = nanite_line {
@@ -6885,9 +6838,8 @@ impl Gpu {
     }
 
     fn upload_scene(&mut self, pack: &Pack) -> Result<(), String> {
-        let bytes = pack::scene_bytes(pack);
-        self.frame_bytes.clone_from(&bytes);
-        self.lighting.light_scene = lighting_scene_key(pack, &bytes);
+        self.frame_bytes = pack::encode_scene(pack, std::mem::take(&mut self.frame_bytes));
+        self.lighting.light_scene = lighting_scene_key(pack, &self.frame_bytes);
         self.lighting.trace_key = lighting_trace_key(pack);
         if self.cone.occluders != pack.occs {
             self.cone.occluders.clone_from(&pack.occs);

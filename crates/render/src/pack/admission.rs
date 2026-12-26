@@ -142,7 +142,7 @@ mod tests {
             half_z: 1.,
             color: [1.; 3],
         }));
-        world.objects = (0..1600).map(|i| prop(if i % 2 == 0 { 0.2 } else { 0.8 })).collect();
+        world.objects = (0..6400).map(|i| prop(if i % 2 == 0 { 0.2 } else { 0.8 })).collect();
         let mut memory = FrameMemory::default();
         for stride in [2, 7, 3] {
             for (i, object) in world.objects.iter_mut().enumerate() {
@@ -150,7 +150,7 @@ mod tests {
             }
             memory.begin_frame();
             let pack = pack_frame(&world, &identity_pose(), [0.; 3], &mut memory);
-            let expected: Vec<_> = (0..1600).filter(|i| i % stride != 0).collect();
+            let expected: Vec<_> = (0..6400).filter(|i| i % stride != 0).collect();
             assert_eq!(pack.draw_object, expected);
             memory.finish_frame();
         }

@@ -5,9 +5,9 @@ use std::collections::VecDeque;
 use super::{GiSample, Handle};
 
 /// Frame timestamps per flight slot for `GENOS_GPU_TIMES`.
-pub(super) const FRAME_STAMPS: u32 = 10;
+pub(super) const FRAME_STAMPS: u32 = 11;
 /// Intervals between [`FRAME_STAMPS`] (one fewer than the stamps).
-const FRAME_SPANS: usize = 9;
+const FRAME_SPANS: usize = FRAME_STAMPS as usize - 1;
 /// Frames averaged per `GENOS_GPU_TIMES` line unless it gives a number.
 pub(super) const GPU_TIMES_FRAMES: u32 = 120;
 
@@ -157,6 +157,19 @@ pub(super) enum FrameStamp {
     Resolve = 7,
     Overlay = 8,
     Copy = 9,
+    Froxel = 10,
+}
+
+impl FrameStamp {
+    /// Keep diagnostic checkpoint IDs stable. Only the timestamp pool splits lighting.
+    pub(super) const fn query_index(self) -> u32 {
+        match self {
+            Self::Start | Self::Setup | Self::Gbuffer => self as u32,
+            Self::Froxel => Self::Gbuffer as u32 + 1,
+            Self::Lighting | Self::Reflections | Self::Glass | Self::EarlyOverlay
+            | Self::Resolve | Self::Overlay | Self::Copy => self as u32 + 1,
+        }
+    }
 }
 
 /// `GPU_MS` buckets. `nonlight` is every pass except the lighting span.
@@ -169,6 +182,8 @@ pub(super) struct PassTimes {
     pub(super) overlay: f64,
     pub(super) copy: f64,
     pub(super) nonlight: f64,
+    /// From the G-buffer through froxel processing or header release, included in lighting.
+    pub(super) froxel: f64,
     pub(super) lighting: f64,
     pub(super) frame: f64,
 }
@@ -183,14 +198,9 @@ pub(super) const fn present_name(mode: i32) -> &'static str {
 
 /// Split one frame's stamp intervals into the `GPU_MS` line.
 pub(super) fn pass_times(span: &[f64; FRAME_SPANS]) -> PassTimes {
-    let setup = span[0];
-    let gbuffer = span[1];
-    let lighting = span[2];
-    let reflections = span[3];
-    let glass = span[4];
-    let overlay = span[5] + span[7];
-    let aa = span[6];
-    let copy = span[8];
+    let [setup, gbuffer, froxel, remaining_light, reflections, glass, early, aa, late, copy] = *span;
+    let lighting = froxel + remaining_light;
+    let overlay = early + late;
     let nonlight = setup + gbuffer + reflections + glass + aa + overlay + copy;
     PassTimes {
         setup,
@@ -201,6 +211,7 @@ pub(super) fn pass_times(span: &[f64; FRAME_SPANS]) -> PassTimes {
         overlay,
         copy,
         nonlight,
+        froxel,
         lighting,
         frame: nonlight + lighting,
     }
@@ -336,14 +347,73 @@ impl Default for GpuTimes {
     }
 }
 
+impl super::Gpu {
+    /// A frame timestamp for `GENOS_GPU_TIMES`, at the end of everything recorded so far.
+    pub(super) fn frame_stamp(&self, slot: usize, stamp: FrameStamp) {
+        if stamp != FrameStamp::Froxel {
+            self.diagnostics.frame(self.cmd, stamp);
+        }
+        let Some(times) = self.gpu_times.as_ref() else {
+            return;
+        };
+        let first = slot as u32 * FRAME_STAMPS;
+        unsafe {
+            if stamp == FrameStamp::Start {
+                (self.fns.cmd_reset_query)(self.cmd, times.pool, first, FRAME_STAMPS);
+                (self.fns.cmd_write_timestamp)(self.cmd, 0x1, times.pool, first);
+            } else {
+                (self.fns.cmd_write_timestamp)(self.cmd, 0x2000, times.pool, first + stamp.query_index());
+            }
+        }
+    }
+
+    /// Bloom and display timestamps from the previous frame. Zero when the device
+    /// has no timestamp queries or the pair was not written.
+    pub(super) fn collect_hdr_time(&mut self, slot: usize) {
+        let base = self.lighting.hdr_query[slot];
+        if self.hdr_time_pool.is_null() || base == u32::MAX || self.timestamp_period <= 0.0 {
+            self.lighting.hdr_ms = 0.0;
+            return;
+        }
+        let mut raw = [0u64; 2];
+        let got = unsafe {
+            (self.fns.get_query_results)(
+                self.device,
+                self.hdr_time_pool,
+                base,
+                2,
+                16,
+                raw.as_mut_ptr() as *mut std::ffi::c_void,
+                8,
+                0x1,
+            )
+        };
+        self.lighting.hdr_ms = if got == 0 {
+            super::tick_delta(raw[0], raw[1], self.timestamp_bits) as f64
+                * f64::from(self.timestamp_period)
+                / 1.0e6
+        } else {
+            0.0
+        };
+    }
+}
+
 #[cfg(test)]
 mod pass_time_tests {
-    use super::pass_times;
+    use super::{FrameStamp, pass_times};
+
+    #[test]
+    fn froxel_splits_the_interval_between_gbuffer_and_lighting() {
+        use FrameStamp::*;
+        let stamps = [Start, Setup, Gbuffer, Froxel, Lighting, Reflections, Glass, EarlyOverlay, Resolve, Overlay, Copy];
+        assert!(stamps.iter().map(|s| s.query_index()).eq(0..super::FRAME_STAMPS));
+    }
 
     #[test]
     fn nonlight_leaves_out_the_lighting_span() {
-        let span = [0.20, 1.50, 8.00, 2.00, 0.40, 0.05, 0.30, 0.10, 0.15];
+        let span = [0.20, 1.50, 0.75, 7.25, 2.00, 0.40, 0.05, 0.30, 0.10, 0.15];
         let times = pass_times(&span);
+        assert!((times.froxel - 0.75).abs() < 1e-9);
         assert!((times.lighting - 8.0).abs() < 1e-9);
         assert!((times.reflections - 2.0).abs() < 1e-9);
         assert!((times.glass - 0.40).abs() < 1e-9);

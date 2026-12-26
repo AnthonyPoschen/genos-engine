@@ -1,0 +1,176 @@
+use super::{build_grid, push_f32, push_u32, Pack, MAX_LAMPS, MAX_OCCLUDERS, SCENE_CAPACITY, SCENE_TAIL};
+
+/// Bytes matching the std430 scene block the shaders read (scene_data.glsl): the fixed
+/// fields, then a tail of 16-byte words with the lamps (two words each), the occluders
+/// (four each) and the grid words (four per tail word). Past [`SCENE_CAPACITY`] the
+/// last lamps, occluders or grid cells are dropped, never written out of bounds.
+pub fn scene_bytes(pack: &Pack) -> Vec<u8> {
+    encode_scene(pack, Vec::new())
+}
+
+pub(crate) fn encode_scene(pack: &Pack, mut bytes: Vec<u8>) -> Vec<u8> {
+    let tail_words =
+        |lamps: usize, occs: usize, grid: usize| lamps * 2 + occs * 4 + grid.div_ceil(4);
+    let projectors = if crate::gate::guard(crate::gate::PROJECTORS) {
+        pack.projectors.iter().flatten().count()
+    } else {
+        0
+    };
+    let room = (SCENE_CAPACITY - SCENE_TAIL) / 16 - projectors * 3 - pack.spotlights.len() * 2;
+    let mut lamp_count = pack.lamps.len().min(MAX_LAMPS);
+    let mut occ_count = pack.occs.len().min(MAX_OCCLUDERS);
+    let fallback;
+    let mut grid = &pack.grid;
+    if tail_words(lamp_count, occ_count, grid.words.len()) > room {
+        // Over capacity: keep the lamps and occluders, drop the grid lists (every cell
+        // empty), then trim the lists themselves if even that does not fit.
+        fallback = build_grid(&[], &[], pack.eye, genos_scene::CAMERA_FAR);
+        grid = &fallback;
+        lamp_count = lamp_count.min(room / 4);
+        occ_count = occ_count.min((room - lamp_count * 2) / 4);
+    }
+    let spots = &pack.spotlights[..pack.spotlights.partition_point(|(i, _)| *i < lamp_count)];
+    let words = tail_words(lamp_count, occ_count, grid.words.len()) + spots.len() * 2;
+    bytes.clear();
+    bytes.reserve(SCENE_TAIL + (words + projectors * 3) * 16);
+    let mut lamp_grid = grid.lamp;
+    if projectors != 0 {
+        lamp_grid[3] = f32::from_bits(u32::try_from(words * 4 + projectors).unwrap_or(0));
+    }
+    push_u32(&mut bytes, lamp_count as u32);
+    push_u32(&mut bytes, occ_count as u32);
+    push_u32(&mut bytes, pack.objects.len() as u32);
+    push_u32(&mut bytes, 0);
+    push_f32(&mut bytes, pack.eye[0]);
+    push_f32(&mut bytes, pack.eye[1]);
+    push_f32(&mut bytes, pack.eye[2]);
+    push_f32(&mut bytes, pack.terrain_horizon_m);
+    push_f32(&mut bytes, pack.fire.position[0]);
+    push_f32(&mut bytes, pack.fire.position[1]);
+    push_f32(&mut bytes, pack.fire.position[2]);
+    push_f32(&mut bytes, pack.fire.strength);
+    push_f32(&mut bytes, pack.fire.color[0]);
+    push_f32(&mut bytes, pack.fire.color[1]);
+    push_f32(&mut bytes, pack.fire.color[2]);
+    push_f32(&mut bytes, 0.0);
+    push_f32(&mut bytes, pack.floor_center[0]);
+    push_f32(&mut bytes, pack.floor_center[1]);
+    push_f32(&mut bytes, pack.floor_center[2]);
+    push_f32(&mut bytes, pack.floor_half_x);
+    push_f32(&mut bytes, pack.floor_half_z);
+    push_f32(&mut bytes, pack.floor_color[0]);
+    push_f32(&mut bytes, pack.floor_color[1]);
+    push_f32(&mut bytes, pack.floor_color[2]);
+    push_f32(&mut bytes, pack.view_right[0]);
+    push_f32(&mut bytes, pack.view_right[1]);
+    push_f32(&mut bytes, pack.view_right[2]);
+    push_f32(&mut bytes, pack.view_tan);
+    push_f32(&mut bytes, pack.view_up[0]);
+    push_f32(&mut bytes, pack.view_up[1]);
+    push_f32(&mut bytes, pack.view_up[2]);
+    push_f32(&mut bytes, pack.view_parallel);
+    push_f32(&mut bytes, pack.view_forward[0]);
+    push_f32(&mut bytes, pack.view_forward[1]);
+    push_f32(&mut bytes, pack.view_forward[2]);
+    push_f32(&mut bytes, pack.view_aspect);
+    for value in pack.ceiling {
+        push_f32(&mut bytes, value);
+    }
+    for value in pack.sky {
+        push_f32(&mut bytes, value);
+    }
+    push_f32(&mut bytes, pack.relative_z);
+    for value in grid.occ.into_iter().chain(lamp_grid) {
+        push_f32(&mut bytes, value);
+    }
+    for value in grid.dims {
+        push_u32(&mut bytes, value);
+    }
+    let lamp_at = 0u32;
+    let occ_at = lamp_at + lamp_count as u32 * 2;
+    let spot_at = occ_at + occ_count as u32 * 4;
+    let grid_at = spot_at + u32::try_from(spots.len()).unwrap_or(0) * 2;
+    for value in [lamp_at, occ_at, grid_at, grid.suns] {
+        push_u32(&mut bytes, value);
+    }
+    for value in grid.at.into_iter().chain([pack.debug_view]) {
+        push_u32(&mut bytes, value);
+    }
+    for value in pack.scope_mask.map_or([0.; 8], crate::scope::ScopeMask::lighting_words) {
+        push_f32(&mut bytes, value);
+    }
+    for value in pack.monitor.unwrap_or_default().into_iter().flatten() {
+        push_f32(&mut bytes, value);
+    }
+    debug_assert_eq!(bytes.len(), SCENE_TAIL);
+    let mut next_spot = 0;
+    for (i, lamp) in pack.lamps[..lamp_count].iter().enumerate() {
+        push_f32(&mut bytes, lamp.pos[0]);
+        push_f32(&mut bytes, lamp.pos[1]);
+        push_f32(&mut bytes, lamp.pos[2]);
+        // A negative tag points to the cone word after the occluders.
+        let tag = if spots.get(next_spot).is_some_and(|(index, _)| *index == i) {
+            let offset = spot_at + u32::try_from(next_spot).unwrap_or(0) * 2;
+            next_spot += 1;
+            -(offset as f32)
+        } else {
+            f32::from(lamp.directional)
+        };
+        push_f32(&mut bytes, tag);
+        push_f32(&mut bytes, lamp.color[0]);
+        push_f32(&mut bytes, lamp.color[1]);
+        push_f32(&mut bytes, lamp.color[2]);
+        push_f32(&mut bytes, if lamp.directional { 0.0 } else { lamp.range });
+    }
+    for occ in &pack.occs[..occ_count] {
+        let (s, c) = occ.yaw.sin_cos();
+        push_f32(&mut bytes, occ.center[0]);
+        push_f32(&mut bytes, occ.center[1]);
+        push_f32(&mut bytes, occ.center[2]);
+        push_f32(&mut bytes, occ.shape);
+        push_f32(&mut bytes, occ.half_x);
+        push_f32(&mut bytes, occ.height);
+        push_f32(&mut bytes, occ.half_z);
+        push_f32(&mut bytes, occ.radius);
+        push_f32(&mut bytes, occ.albedo[0]);
+        push_f32(&mut bytes, occ.albedo[1]);
+        push_f32(&mut bytes, occ.albedo[2]);
+        push_f32(&mut bytes, occ.absorption);
+        push_f32(&mut bytes, occ.reflectance);
+        push_f32(&mut bytes, occ.color_mix);
+        push_f32(&mut bytes, c);
+        push_f32(&mut bytes, s);
+    }
+    for &(index, spot) in spots {
+        for value in [spot.axis.x, spot.axis.y, spot.axis.z, spot.outer_cos] {
+            push_f32(&mut bytes, value);
+        }
+        push_u32(&mut bytes, u32::try_from(index).unwrap_or(u32::MAX));
+        push_u32(&mut bytes, u32::from(spot.soft_spill));
+        bytes.extend_from_slice(&[0; 8]);
+    }
+    for word in &grid.words {
+        push_u32(&mut bytes, *word);
+    }
+    while !bytes.len().is_multiple_of(16) {
+        push_u32(&mut bytes, 0);
+    }
+    for light in pack.projectors.iter().flatten().take(projectors) {
+        let p = light.origin;
+        let d = light.direction.normalize();
+        let [r, g, b] = light.color;
+        for value in [
+            p.x, p.y, p.z, light.range,
+            d.x, d.y, d.z, light.radius,
+            r, g, b, light.spread,
+        ] {
+            push_f32(&mut bytes, value);
+        }
+    }
+    debug_assert!(
+        bytes.len() <= SCENE_CAPACITY,
+        "scene block is {} bytes",
+        bytes.len()
+    );
+    bytes
+}
