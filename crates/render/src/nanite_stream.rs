@@ -49,6 +49,7 @@ struct StreamedDag {
 
 /// Manages live `.gcook` v3 [`ClusterDag`] residency, page streaming, and GPU feedback.
 pub(crate) struct NaniteStreamManager {
+    roots: HashMap<usize, (Arc<ClusterDag>, ClusterPage)>,
     pool: ClusterStreamPool,
     next_gpu_asset_id: u16,
     dags: HashMap<usize, StreamedDag>,
@@ -65,6 +66,7 @@ pub(crate) struct NaniteStreamManager {
 impl Default for NaniteStreamManager {
     fn default() -> Self {
         Self {
+            roots: HashMap::new(),
             pool: ClusterStreamPool::new(ClusterStreamBudget::high()),
             next_gpu_asset_id: 1,
             dags: HashMap::new(),
@@ -85,6 +87,7 @@ impl NaniteStreamManager {
         let budget = self.pool.budget();
         self.pool = ClusterStreamPool::new(budget);
         self.next_gpu_asset_id = 1;
+        self.roots.clear();
         self.dags.clear();
         self.stream_dag_addrs.clear();
         self.asset_to_dag.clear();
@@ -169,7 +172,11 @@ impl NaniteStreamManager {
             return PoolSlice::default();
         }
 
-        let Ok(root) = dag.root_page.decoded() else {
+        let root = if let Some((_, page)) = self.roots.remove(&dag_addr) {
+            std::borrow::Cow::Owned(page)
+        } else if let Ok(page) = dag.root_page.decoded() {
+            page
+        } else {
             return PoolSlice::default();
         };
         let has_stream_pages = !dag.stream_pages.is_empty();
@@ -386,6 +393,7 @@ impl NaniteStreamManager {
     pub(crate) fn process_feedback(
         &mut self,
         feedback: &[GpuPageRequest],
+        threads: usize,
         frame_seq: u64,
         vertex_alloc: &mut FreeListSpanAllocator,
         index_alloc: &mut FreeListSpanAllocator,
@@ -518,74 +526,142 @@ impl NaniteStreamManager {
             }
         }
 
-        // Complete scheduled page uploads into free-list pool slots and patch cluster headers.
-        for task in tasks {
-            let Some(&dag_addr) = self.hash_to_dag.get(&task.key.asset_id) else {
-                continue;
-            };
-            let Some(dag_entry) = self.dags.get_mut(&dag_addr) else {
-                continue;
-            };
-            let Some(page) = dag_entry.dag.page(task.key.page_id) else {
-                continue;
-            };
-            // Compact pages verify their hash during expansion. A rejected page must
-            // still finish its in-flight request so the pool releases the budget.
-            let decoded = page.decoded();
-            let actual_sha = match &decoded {
-                Ok(std::borrow::Cow::Owned(_)) => page.sha256,
-                _ => page.content_hash(),
-            };
-            let outcome = self.pool.complete_upload(
-                frame_seq,
-                task.key,
-                task.generation,
-                actual_sha,
-                page.sha256,
-            );
-            if !matches!(
-                outcome,
-                UploadOutcome::GroupActivated { .. }
-                    | UploadOutcome::PageInstalledWaitingSiblings { .. }
-            ) {
-                continue;
-            }
-
-            let Ok(page) = decoded else { continue };
-            let clusters_on_page = dag_entry
-                .page_cluster_indices
-                .get(&task.key.page_id)
-                .map_or(&[][..], Vec::as_slice);
-            let (verts, idxs, offsets) =
-                decode_page_clusters(&dag_entry.dag, &page, clusters_on_page);
-            let v_span = vertex_alloc.allocate(u32::try_from(verts.len()).unwrap_or(0));
-            let i_span = index_alloc.allocate(u32::try_from(idxs.len()).unwrap_or(0));
-            pending_writes.push_vertices(v_span.offset, &verts);
-            pending_writes.push_indices(i_span.offset, &idxs);
-
-            for (local_ci, v_off, i_off) in offsets {
-                if let Some(rec) = dag_entry.base_records.get_mut(local_ci) {
-                    rec.vertex_offset = v_span.offset.saturating_add(v_off);
-                    rec.index_offset = i_span.offset.saturating_add(i_off);
-                    let global_slot = dag_entry
-                        .cluster_slice
-                        .cluster_base
-                        .saturating_add(u32::try_from(local_ci).unwrap_or(0));
-                    pending_writes.patch_cluster(global_slot, *rec);
+        // Bound temporary decoded payloads even with a large upload budget.
+        // Only expand immutable data in parallel. Commit in scheduler order
+        // so generation checks, sibling activation and free-list offsets agree.
+        for batch in tasks.chunks(256) {
+            let decoded = self.decode_batch(batch, threads);
+            for (task, result) in batch.iter().zip(decoded) {
+                let Some(result) = result else { continue };
+                let outcome = self.pool.complete_upload(
+                    frame_seq,
+                    task.key,
+                    task.generation,
+                    result.actual,
+                    result.expected,
+                );
+                if !matches!(
+                    outcome,
+                    UploadOutcome::GroupActivated { .. } | UploadOutcome::PageInstalledWaitingSiblings { .. }
+                ) {
+                    continue;
                 }
+
+                let Some((verts, idxs, offsets)) = result.payload else {
+                    continue;
+                };
+                let Some(dag_entry) = self.dags.get_mut(&result.addr) else {
+                    continue;
+                };
+                let v_span = vertex_alloc.allocate(u32::try_from(verts.len()).unwrap_or(0));
+                let i_span = index_alloc.allocate(u32::try_from(idxs.len()).unwrap_or(0));
+                pending_writes.push_vertices(v_span.offset, &verts);
+                pending_writes.push_indices(i_span.offset, &idxs);
+
+                for (local_ci, v_off, i_off) in offsets {
+                    if let Some(rec) = dag_entry.base_records.get_mut(local_ci) {
+                        rec.vertex_offset = v_span.offset.saturating_add(v_off);
+                        rec.index_offset = i_span.offset.saturating_add(i_off);
+                        let global_slot = dag_entry
+                            .cluster_slice
+                            .cluster_base
+                            .saturating_add(u32::try_from(local_ci).unwrap_or(0));
+                        pending_writes.patch_cluster(global_slot, *rec);
+                    }
+                }
+                if let Some(old_slot) = dag_entry.resident_pages.insert(
+                    task.key.page_id,
+                    StreamedPageSlot {
+                        vertex_span: v_span,
+                        index_span: i_span,
+                    },
+                ) {
+                    vertex_alloc.free_deferred(old_slot.vertex_span, frame_seq);
+                    index_alloc.free_deferred(old_slot.index_span, frame_seq);
+                }
+                self.residency_dirty = true;
             }
-            if let Some(old_slot) = dag_entry.resident_pages.insert(
-                task.key.page_id,
-                StreamedPageSlot {
-                    vertex_span: v_span,
-                    index_span: i_span,
-                },
-            ) {
-                vertex_alloc.free_deferred(old_slot.vertex_span, frame_seq);
-                index_alloc.free_deferred(old_slot.index_span, frame_seq);
-            }
-            self.residency_dirty = true;
         }
+    }
+
+    // A turn can expose several large compact roots at once. Expand at
+    // most one per worker and keep all pool changes on the draw thread.
+    pub(crate) fn prepare_roots<'a>(
+        &mut self,
+        visible: impl Iterator<Item = &'a Arc<ClusterDag>>,
+        threads: usize,
+    ) {
+        self.roots.clear();
+        if threads < 2 {
+            return;
+        }
+        let mut jobs = Vec::new();
+        let mut seen = HashSet::new();
+        for dag in visible {
+            let root = &dag.root_page;
+            if root.encoded.len() < 128 * 1024 || !root.positions_q.is_empty() || self.contains(dag) {
+                continue;
+            }
+            let addr = Arc::as_ptr(dag).addr();
+            if seen.insert(addr) {
+                jobs.push((addr, dag));
+            }
+        }
+        jobs.sort_unstable_by_key(|(_, dag)| std::cmp::Reverse(dag.root_page.encoded.len()));
+        let mut remaining = 16 * 1024 * 1024;
+        jobs.retain(|(_, dag)| {
+            let bytes = dag.root_page.encoded.len();
+            if bytes > remaining {
+                return false;
+            }
+            remaining -= bytes;
+            true
+        });
+        jobs.truncate(threads);
+        if jobs.len() < 2 {
+            return;
+        }
+        for (key, value) in parallel_map(&jobs, threads, |&(addr, dag)| {
+            let page = dag.root_page.decoded().ok()?.into_owned();
+            Some((addr, (Arc::clone(dag), page)))
+        })
+        .into_iter()
+        .flatten()
+        {
+            self.roots.insert(key, value);
+        }
+    }
+
+    fn decode_batch(&self, tasks: &[genos_load::UploadTask], threads: usize) -> Vec<Option<DecodedUpload>> {
+        parallel_map(tasks, threads.min(tasks.len() / 8), |task| {
+            self.decode_upload(task.key)
+        })
+    }
+
+    fn decode_upload(&self, key: PageKey) -> Option<DecodedUpload> {
+        let &addr = self.hash_to_dag.get(&key.asset_id)?;
+        let entry = self.dags.get(&addr)?;
+        let page = entry.dag.page(key.page_id)?;
+        // Compact pages verify during expansion. Report failed checks to
+        // complete_upload as well, to retire their in-flight reservations.
+        let decoded = page.decoded();
+        let actual = match &decoded {
+            Ok(std::borrow::Cow::Owned(_)) => page.sha256,
+            _ => page.content_hash(),
+        };
+        let payload = decoded.ok().filter(|_| actual == page.sha256).map(|data| {
+            let indices = entry
+                .page_cluster_indices
+                .get(&key.page_id)
+                .map_or(&[][..], Vec::as_slice);
+            decode_page_clusters(&entry.dag, &data, indices)
+        });
+        Some(DecodedUpload {
+            addr,
+            actual,
+            expected: page.sha256,
+            payload,
+        })
     }
 
     /// Build the GPU residency word buffer whenever streamed DAG residency or
@@ -673,6 +749,43 @@ fn compute_dag_asset_hash(dag: &ClusterDag, dag_addr: usize) -> [u8; 32] {
 
 fn estimate_page_gpu_bytes(page: &ClusterPage) -> u64 {
     cluster_payload_bytes(0, page.positions_q.len(), page.indices.len()).max(256)
+}
+
+fn parallel_map<T: Sync, U: Send>(
+    tasks: &[T],
+    threads: usize,
+    map: impl Fn(&T) -> Option<U> + Sync,
+) -> Vec<Option<U>> {
+    let mut output: Vec<_> = std::iter::repeat_with(|| None).take(tasks.len()).collect();
+    let decode = |(input, slots): (&[T], &mut [Option<U>])| {
+        for (task, slot) in input.iter().zip(slots) {
+            *slot = map(task);
+        }
+    };
+    let workers = threads.min(tasks.len()).max(1);
+    if workers == 1 {
+        decode((tasks, &mut output));
+    } else {
+        std::thread::scope(|scope| {
+            let size = tasks.len().div_ceil(workers);
+            let mut chunks = tasks.chunks(size).zip(output.chunks_mut(size));
+            let first = chunks.next();
+            for chunk in chunks {
+                scope.spawn(move || decode(chunk));
+            }
+            if let Some(chunk) = first {
+                decode(chunk);
+            }
+        });
+    }
+    output
+}
+
+struct DecodedUpload {
+    addr: usize,
+    actual: [u8; 32],
+    expected: [u8; 32],
+    payload: Option<DecodedPageClusters>,
 }
 
 type DecodedPageClusters = (Vec<NaniteClusterVertex>, Vec<u32>, Vec<(usize, u32, u32)>);
@@ -903,6 +1016,54 @@ mod tests {
     }
 
     #[test]
+    fn streamed_pages_stay_with_their_parents_when_one_upload_fails() -> Result<(), String> {
+        let mut mgr = NaniteStreamManager::default();
+        let mut clusters = FreeListSpanAllocator::default();
+        let mut vertices = FreeListSpanAllocator::default();
+        let mut indices = FreeListSpanAllocator::default();
+        let mut pending = PendingPoolWrites::default();
+        let (mut pages, mut groups) = (0, 0);
+        let mut requests = Vec::new();
+        for i in 0_u16..19 {
+            let mut dag = make_two_level_dag();
+            let leaf = &mut Arc::make_mut(&mut dag).stream_pages[0];
+            leaf.quant_origin[0] = f32::from(i);
+            leaf.sha256 = leaf.content_hash();
+            leaf.positions_q.clear();
+            if i == 8 {
+                leaf.sha256[0] ^= 1;
+            }
+            mgr.get_or_admit_dag(
+                &dag, 1, &mut clusters, &mut vertices, &mut indices, &mut pending,
+                &mut pages, &mut groups,
+            );
+            let root = pending.take_delta(clusters.high_water(), vertices.high_water(), indices.high_water())
+                .ok_or("missing root upload")?;
+            requests.push(GpuPageRequest {
+                asset_id: root.clusters[1].asset_and_mip >> 16,
+                page_id: u32::from(i),
+                priority: f32::from(i + 1),
+                flags: 1,
+            });
+        }
+        mgr.process_feedback(&requests, 3, 2, &mut vertices, &mut indices, &mut pending);
+        let updates = pending.take_delta(clusters.high_water(), vertices.high_water(), indices.high_water())
+            .ok_or("missing streamed triangles")?;
+        assert_eq!(updates.vertices.len(), 18 * 3);
+        assert_eq!(updates.cluster_writes.len(), 18);
+        for (write, triangle) in updates.cluster_writes.iter().zip(updates.vertices.as_chunks::<3>().0) {
+            let parent = u16::try_from(write.dst_offset / 2).map_err(|_| "bad asset index")?;
+            assert_eq!(triangle[0].pos_u[0], f32::from(parent));
+        }
+        let state = mgr.take_residency_update(pages, groups).ok_or("missing residency")?;
+        assert_eq!(state.len(), 57);
+        for (i, group) in state[38..].iter().enumerate() {
+            assert_eq!(*group, u32::from(i != 8), "only the corrupt child falls back");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn root_only_admission_streams_on_group_feedback_and_evicts_on_budget_shrink() {
         let mut dag = make_two_level_dag();
         let source = Arc::make_mut(&mut dag);
@@ -954,6 +1115,7 @@ mod tests {
                 priority: 12.0,
                 flags: 1,
             }],
+            6,
             2,
             &mut v_alloc,
             &mut i_alloc,
@@ -962,7 +1124,7 @@ mod tests {
         assert_eq!(mgr.resident_stream_page_count(), 0, "no headroom for the child page");
         assert_eq!(v_alloc.live_elems(), 3, "root remains available under pressure");
         mgr.set_budget(saved);
-        mgr.process_feedback(&[], 3, &mut v_alloc, &mut i_alloc, &mut pending);
+        mgr.process_feedback(&[], 1, 3, &mut v_alloc, &mut i_alloc, &mut pending);
         assert_eq!(mgr.resident_stream_page_count(), 1, "deferred request survives the pressure");
         assert_eq!(v_alloc.live_elems(), 6, "both root and leaf vertices now resident");
         let delta1 = pending
@@ -988,7 +1150,7 @@ mod tests {
             relevancy_hold_frames: 60,
             dwell_frames: 0,
         });
-        mgr.process_feedback(&[], 4, &mut v_alloc, &mut i_alloc, &mut pending);
+        mgr.process_feedback(&[], 1, 4, &mut v_alloc, &mut i_alloc, &mut pending);
         assert_eq!(mgr.resident_stream_page_count(), 0, "stream page evicted under tight budget");
         assert_eq!(v_alloc.live_elems(), 3, "evicted stream page vertices deferred-freed");
         let res2 = mgr.take_residency_update(pages_len, groups_len).expect("post-eviction residency");

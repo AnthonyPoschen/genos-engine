@@ -624,6 +624,7 @@ impl NaniteWorldCompiler {
         let saved = self.stream.limit_uploads(self.growth_bytes);
         self.stream.process_feedback(
             feedback,
+            self.warmup.threads(),
             self.frame_seq,
             &mut self.vertex_alloc,
             &mut self.index_alloc,
@@ -906,6 +907,10 @@ impl NaniteWorldCompiler {
             self.frame_build_deadline,
         );
         self.frame_built_uncooked += self.precomputed.shapes.len();
+        self.stream.prepare_roots(
+            draw_objects.iter().filter_map(|&index| world.cooked_dag(index)),
+            threads,
+        );
     }
 
     /// Background scenery warmup for approaching offscreen Nanite meshes and terrain patches.
