@@ -134,6 +134,9 @@ pub const SCOPE_LIGHTING: &str = "scope_lighting";
 /// Draw the selected branch range for each placement.
 pub const PLANT_FORKS: &str = "plant_forks";
 
+/// Project atlas panels with the same camera matrix as the surrounding mesh.
+pub const ATLAS_PANEL_VIEW: &str = "atlas_panel_view";
+
 /// A magnified optic is a screen-space lens: the frame is rendered once at
 /// 1x and the lens magnifies it (`scope::ScopeView::render_tan`, ADR 0052).
 ///
@@ -328,6 +331,7 @@ mod tests {
         assert!(super::guard(super::CONE_WORLD_FADE));
         assert!(super::guard(super::CONE_SPECULAR));
         assert!(super::guard(super::CONE_CLIP_STABLE));
+        assert!(super::guard(super::ATLAS_PANEL_VIEW));
         assert!(super::guard(super::SCOPE_SCREEN_LENS));
         assert!(super::guard(super::SCOPE_EXIT_PUPIL));
         assert!(super::guard(super::SCOPE_LENS_ACCUMULATES));

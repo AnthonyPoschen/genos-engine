@@ -582,6 +582,11 @@ pub trait Preview {
         None
     }
 
+    /// A physical display for the current atlas, independent of the camera feed.
+    fn atlas_panels(&self) -> [Option<genos_render::monitor::AtlasPanel>; 2] {
+        [None; 2]
+    }
+
     /// The optic for this frame of the live scene. Return None to lower it.
     fn scope(&self) -> Option<genos_render::scope::ScopeView> {
         None
@@ -790,6 +795,7 @@ pub(super) fn draw_quads(
     viewport: [f32; 2],
 ) -> Result<(), String> {
     renderer.set_defocus(preview.map_or(0.0, Preview::defocus));
+    renderer.set_atlas_panels(preview.map_or([None; 2], Preview::atlas_panels));
     renderer.set_overlay_atlas(preview.and_then(Preview::overlay_atlas))?;
     let quads = preview.and_then(|p| p.overlay_quads(viewport));
     renderer.set_overlay_quads(quads.as_deref().unwrap_or_default());

@@ -701,19 +701,21 @@ impl Gpu {
             (self.fns.cmd_viewport)(self.cmd, 0, 1, viewport.as_ptr());
             let scissor = [0i32, 0, width.cast_signed(), height.cast_signed()];
             (self.fns.cmd_scissor)(self.cmd, 0, 1, scissor.as_ptr());
-            let ortho = pixel_matrix(width as f32, height as f32);
-            (self.fns.cmd_push)(
-                self.cmd,
-                self.layout,
-                1,
-                0,
-                64,
-                ortho.as_ptr() as *const c_void,
-            );
             let vb = [self.vertex.buffer];
             let off = [0u64];
             (self.fns.cmd_bind_vb)(self.cmd, 0, 1, vb.as_ptr(), off.as_ptr());
-            (self.fns.cmd_draw)(self.cmd, self.overlay_count, 1, self.vertex_count, 0);
+            let draw = |matrix: &[f32; 16], start, count| {
+                (self.fns.cmd_push)(self.cmd, self.layout, 1, 0, 64, matrix.as_ptr().cast());
+                (self.fns.cmd_draw)(self.cmd, count, 1, self.vertex_count + start, 0);
+            };
+            let mut count = self.overlay_count;
+            for matrix in self.panel_matrices.iter().rev().flatten() {
+                count -= 6;
+                draw(matrix, count, 6);
+            }
+            if count > 0 {
+                draw(&pixel_matrix(width as f32, height as f32), 0, count);
+            }
         }
     }
 

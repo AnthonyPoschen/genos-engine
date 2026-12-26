@@ -12,6 +12,61 @@ pub struct Screen {
     pub up: Vec3,
 }
 
+/// A region of the overlay atlas on an unobstructed display in model coordinates.
+#[derive(Clone, Copy)]
+pub struct AtlasPanel {
+    pub model: genos_math::Mat4,
+    pub screen: Screen,
+    pub uv: [f32; 4],
+}
+
+impl AtlasPanel {
+    pub(crate) fn projection(
+        self,
+        eye: Vec3,
+        mut matrix: [f32; 16],
+        relative_z: f32,
+    ) -> Option<[f32; 16]> {
+        use genos_math::Mat4;
+        let mut model = self.model;
+        let offset = Vec3::new(model.cols[12], model.cols[13], model.cols[14]) - eye;
+        let Screen { center, right, up } = self.screen;
+        let normal = model
+            .transform_vector(right)
+            .cross(model.transform_vector(up));
+        if normal.dot(offset + model.transform_vector(center)) >= 0.0 {
+            return None;
+        }
+        if relative_z != 0.0 {
+            matrix[12..].copy_from_slice(&[0., 0., relative_z, 0.]);
+            model.cols[12..15].copy_from_slice(&[offset.x, offset.y, offset.z]);
+        }
+        let start = center - right + up;
+        let panel = Mat4::from_cols([
+            2. * right.x,
+            2. * right.y,
+            2. * right.z,
+            0.,
+            -2. * up.x,
+            -2. * up.y,
+            -2. * up.z,
+            0.,
+            0.,
+            0.,
+            0.,
+            0.,
+            start.x,
+            start.y,
+            start.z,
+            1.,
+        ]);
+        if !crate::gate::guard(crate::gate::ATLAS_PANEL_VIEW) {
+            return Some((model * panel).cols);
+        }
+        Some((Mat4::from_cols(matrix) * model * panel).cols)
+    }
+}
+
 /// An active feed. Both screens should have the same aspect ratio.
 #[derive(Clone, Debug)]
 pub struct MonitorView {

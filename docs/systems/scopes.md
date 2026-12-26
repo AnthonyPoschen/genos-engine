@@ -54,6 +54,15 @@ stays at 1× while the wall moves to 4×.
 
 ## Displays with a separate camera
 
+For a chart or other flat image, return up to two `AtlasPanel` values from `Preview::atlas_panels`
+and the image from `Preview::overlay_atlas`. Supply the display model transform
+and the screen center and half axes in model coordinates. The renderer maps
+each UV rectangle to its screen with the current scene projection. Hide covered
+panels. The overlay pass does not test depth.
+
+Run `cargo test -p genos-render --test scope_picture atlas_stays` to compare
+the visible panel with a mesh from several eye angles.
+
 Use `Preview::monitor` or `Renderer::set_monitor` for a live feed on one or
 two unobstructed panels. Pass the camera and each panel's world centre,
 half-width vector to the right and half-height vector up. Both panels use

@@ -176,6 +176,8 @@ use crate::world::World;
 include!(concat!(env!("OUT_DIR"), "/shaders.rs"));
 
 mod atlas;
+mod overlay;
+use overlay::screen_quads_ext;
 mod times;
 pub use times::{
     check_gi_metrics_arg, check_gpu_times_arg, gi_metrics_flag_needs_value,
@@ -346,6 +348,7 @@ pub struct Renderer {
     overlay_lines: Vec<ScreenLine>,
     /// Alpha-blended SDF rounded quads and textured RGBA sprites drawn over the overlay.
     overlay_quads: Vec<ScreenQuad>,
+    atlas_panels: [Option<crate::monitor::AtlasPanel>; 2],
     overlay_verts: Vec<crate::pack::GpuVertex>,
     /// Every frame copies its picture into host memory, for `read_earlier_frame`.
     keep_pictures: bool,
@@ -396,6 +399,7 @@ impl Renderer {
             overlay_rects: Vec::new(),
             overlay_lines: Vec::new(),
             overlay_quads: Vec::new(),
+            atlas_panels: [None; 2],
             overlay_verts: Vec::new(),
             keep_pictures: false,
             kept_picture: None,
@@ -462,6 +466,11 @@ impl Renderer {
                 color: [0.0; 3],
             });
         }
+    }
+
+    /// Project the atlas onto a visible world panel before ordinary UI overlays.
+    pub fn set_atlas_panels(&mut self, panels: [Option<crate::monitor::AtlasPanel>; 2]) {
+        self.atlas_panels = panels;
     }
 
     /// Upload an RGBA8888 sprite atlas for textured [`ScreenQuad`] overlays.
@@ -1348,7 +1357,22 @@ impl Renderer {
             self.overlay_rects.clear();
             self.overlay_rects.extend_from_slice(overlay);
         }
-        let overlay_verts = self.overlay_verts.clone();
+        let mut overlay_verts = self.overlay_verts.clone();
+        self.gpu.panel_matrices = self.atlas_panels.map(|panel| {
+            let panel = panel?;
+            let projection = panel.projection(camera.position, matrix, relative_z)?;
+            overlay_verts.extend(screen_quads_ext(&[ScreenQuad {
+                x: 0.,
+                y: 0.,
+                w: 1.,
+                h: 1.,
+                color: [1.; 3],
+                alpha: 1.,
+                radius: 0.,
+                uv: Some(panel.uv),
+            }]));
+            Some(projection)
+        });
         self.wire_on = wireframe;
         checkpoint("pack");
         let demand = self.gpu.demand_cache.views(
@@ -2445,63 +2469,6 @@ fn screen_lines(lines: &[ScreenLine]) -> Vec<GpuVertex> {
     verts
 }
 
-fn screen_quads_ext(quads: &[ScreenQuad]) -> Vec<GpuVertex> {
-    let mut verts = Vec::with_capacity(quads.len() * 6);
-    for q in quads {
-        if q.w <= 0.0 || q.h <= 0.0 || q.alpha <= 0.001 {
-            continue;
-        }
-        let x0 = q.x;
-        let y0 = q.y;
-        let x1 = q.x + q.w;
-        let y1 = q.y + q.h;
-        let alpha = q.alpha.clamp(0.0, 1.0);
-        if let Some([u0, v0, u1, v1]) = q.uv {
-            let shade = -(3.0 + alpha);
-            let corner = |x: f32, y: f32, u: f32, v: f32| GpuVertex {
-                pos: [x, y, 0.0],
-                albedo: q.color,
-                normal: [0.0; 3],
-                shade,
-                uv: [u, v],
-                joints: [0; 4],
-                weights: [0; 4],
-            };
-            verts.extend([
-                corner(x0, y0, u0, v0),
-                corner(x1, y0, u1, v0),
-                corner(x1, y1, u1, v1),
-                corner(x0, y0, u0, v0),
-                corner(x1, y1, u1, v1),
-                corner(x0, y1, u0, v1),
-            ]);
-        } else {
-            let hw = q.w * 0.5;
-            let hh = q.h * 0.5;
-            let shade = -(1.0 + alpha);
-            let normal = [hw, hh, q.radius];
-            let corner = |x: f32, y: f32, lx: f32, ly: f32| GpuVertex {
-                pos: [x, y, 0.0],
-                albedo: q.color,
-                normal,
-                shade,
-                uv: [lx, ly],
-                joints: [0; 4],
-                weights: [0; 4],
-            };
-            verts.extend([
-                corner(x0, y0, -hw, -hh),
-                corner(x1, y0, hw, -hh),
-                corner(x1, y1, hw, hh),
-                corner(x0, y0, -hw, -hh),
-                corner(x1, y1, hw, hh),
-                corner(x0, y1, -hw, hh),
-            ]);
-        }
-    }
-    verts
-}
-
 /// Column-major map from pixel space to Vulkan NDC. (0, 0) is the top-left.
 fn pixel_matrix(width: f32, height: f32) -> [f32; 16] {
     let mut matrix = [0.0; 16];
@@ -2577,6 +2544,7 @@ struct Gpu {
     draws: Vec<DrawSpan>,
     vertex_count: u32,
     overlay_count: u32,
+    panel_matrices: [Option<[f32; 16]>; 2],
     render_pass: Handle,
     pipeline: Handle,
     /// Depth only, over the opaque shapes, before `pipeline` (aa_gpu.rs raster_scene).
@@ -3646,6 +3614,7 @@ impl Gpu {
                 draws: Vec::new(),
                 vertex_count: 0,
                 overlay_count: 0,
+                panel_matrices: [None; 2],
                 render_pass: std::ptr::null_mut(),
                 pipeline: std::ptr::null_mut(),
                 depth_pipeline: std::ptr::null_mut(),
@@ -4081,7 +4050,7 @@ impl Gpu {
         self.depth_pipeline = block(|| self.make_depth_pipeline())?;
         self.note_pipeline_time("depth", start);
         let start = Instant::now();
-        self.overlay_pipeline = block(|| self.make_pipeline(false, true, false))?;
+        self.overlay_pipeline = block(|| self.make_overlay_pipeline())?;
         self.note_pipeline_time("overlay", start);
         let start = Instant::now();
         self.wire_pipeline = block(|| self.make_pipeline(false, false, true))?;
@@ -4250,7 +4219,7 @@ impl Gpu {
         self.keep_pass_store = self.make_render_pass(true, true)?;
         self.pipeline = block(|| self.make_pipeline(true, true, false))?;
         self.depth_pipeline = block(|| self.make_depth_pipeline())?;
-        self.overlay_pipeline = block(|| self.make_pipeline(false, true, false))?;
+        self.overlay_pipeline = block(|| self.make_overlay_pipeline())?;
         self.wire_pipeline = block(|| self.make_pipeline(false, false, true))?;
         self.ensure_glass_pipeline()?;
         self.remake_gbuffer_pipe()?;

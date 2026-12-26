@@ -422,3 +422,67 @@ fn two_displays_share_a_remote_zoom_and_keep_the_middle_clear() {
         previous = left;
     }
 }
+
+#[test]
+fn atlas_stays_on_the_display_when_the_eye_turns() {
+    use genos_math::{Mat4, Vec3};
+    use genos_render::{
+        OverlayAtlas,
+        monitor::{AtlasPanel, Screen},
+    };
+
+    let (_gpu, mut owner) = open();
+    let renderer = &mut *owner.device;
+    let window = &mut *owner.window;
+    let mut eye = base_camera();
+    let model = Mat4::from_translation(eye.position);
+    let screen = Screen {
+        center: -Vec3::Z,
+        right: Vec3::X * 0.24,
+        up: Vec3::Y * 0.16,
+    };
+    let mut world = sf::dark_world();
+    world.objects.push(sf::mesh(
+        sf::quad(screen.center, Vec3::X, Vec3::Y, [0.24, 0.16]),
+        [1.; 3],
+        [2.; 3],
+        model.cols,
+        None,
+    ));
+    renderer
+        .set_overlay_atlas(Some(&OverlayAtlas {
+            width: 1,
+            height: 1,
+            rgba: vec![255; 4],
+            key: 7,
+        }))
+        .expect("white panel");
+    for (yaw, pitch, roll) in [(0., 0., 0.), (0.32, -0.18, 0.23), (-0.4, 0.13, -0.2)] {
+        eye.yaw = yaw;
+        eye.pitch = pitch;
+        eye.roll = roll;
+        world.objects.last_mut().expect("display").hidden = false;
+        renderer.set_atlas_panels([None; 2]);
+        let mesh = settle_n(window, renderer, &world, &eye, SETTLE).luma();
+        world.objects.last_mut().expect("display").hidden = true;
+        renderer.set_atlas_panels([
+            Some(AtlasPanel {
+                model,
+                screen,
+                uv: [0., 0., 1., 1.],
+            }),
+            None,
+        ]);
+        let map = settle_n(window, renderer, &world, &eye, SETTLE).luma();
+        let covered = mesh.iter().filter(|v| **v > 100.).count();
+        let mismatch = mesh
+            .iter()
+            .zip(&map)
+            .filter(|(a, b)| (**a > 100.) != (**b > 100.))
+            .count();
+        assert!(
+            covered > 1000 && mismatch < 500,
+            "yaw {yaw}: {mismatch} pixels differ across {covered} display pixels"
+        );
+    }
+}
