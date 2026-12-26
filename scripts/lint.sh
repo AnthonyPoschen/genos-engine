@@ -19,6 +19,8 @@ bash scripts/max-file-size.sh
 python3 scripts/tests/test_git_hooks.py
 python3 scripts/tests/test_quit_gap_needed.py
 python3 scripts/tests/test_ci_affected.py
+python3 scripts/lint-ci-summary.py --self-test
+python3 scripts/lint-ci-summary.py
 python3 scripts/tests/test_ci_rerun_unacquired.py
 python3 scripts/verdict/tests/test_4070.py
 python3 scripts/vk-validation-gate.py --self-test
