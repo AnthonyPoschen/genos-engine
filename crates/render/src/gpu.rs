@@ -4752,6 +4752,9 @@ impl Gpu {
         for extra in &mut overflow {
             self.drop_staged(extra);
         }
+        // A scene upload can exceed half a GiB. The overflow buffers
+        // already served it. Only grow the reusable slot for routine updates.
+        let filled = filled.min(16 << 20);
         if filled > main_size && main_size > 0 {
             let cap = filled
                 .max(4096)
@@ -4788,7 +4791,7 @@ impl Gpu {
             let ptr = unsafe { slot.main.mapped.add(offset) };
             return Ok((slot.main.buffer.buffer, aligned, ptr));
         }
-        let cap = size.max(4096).checked_next_power_of_two().unwrap_or(size);
+        let cap = size.max(4096);
         let extra = self.make_stage(cap, &families)?;
         let handle = extra.buffer.buffer;
         let ptr = extra.mapped;

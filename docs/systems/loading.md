@@ -8,10 +8,17 @@ After a large import, a game can call `native_mesh::release_texture_cache()`
 to release the source and packed maps. Active snapshots keep their pixels.
 A later request for an evicted map can read the file again.
 
-When an RGBA atlas exceeds the device image limit, the renderer shares the
-original pixels with the world. It filters pairs of folded rows for the first
-mip and rearranges the base pixels in batches during upload. This saves a
-full CPU copy. The Vulkan staging buffer still holds the complete transfer.
+The renderer shares RGBA atlas pixels with the world. When the image exceeds
+the device limit, it rearranges the rows into strips. It keeps filtered mips
+of 4 MiB or less and regenerates larger ones in batches when a page is due.
+Each step uses the same box filter and rounding as the full chain. Repeated
+uploads trade CPU time for less retained RAM. Cooked block textures keep
+their supplied mip data. The Vulkan texture buffer holds the complete transfer.
+
+Each reusable command buffer keeps up to 16 MiB of mapped staging space for
+routine updates. Larger scene uploads use temporary buffers released on reuse
+after the fence signals. A single large import no longer sizes the standing
+allocation for subsequent frames.
 
 For output, `genos_load::encode_rgb` writes tightly packed RGB8 rows
 to a PNG in memory. The debug tools and project server use this encoder

@@ -294,7 +294,7 @@ impl Layout {
         atlas: &crate::world::MaterialAtlas,
         limit: u32,
     ) -> Result<Option<(Self, UploadChain)>, String> {
-        use crate::material_stream::{downsample, rgba_chain};
+        use crate::material_stream::downsample;
         let (w, h) = (atlas.width, atlas.height);
         if limit == 0 {
             return Err("invalid Vulkan maxImageDimension2D".into());
@@ -338,19 +338,15 @@ impl Layout {
                     (m.width, m.height, m.rgba.as_slice())
                 });
             if width.max(height) <= limit {
-                let chain = match reduced {
-                    Some(m) => rgba_chain(width, height, m.rgba),
-                    None if atlas.rgba.len() == texels * 4 => rgba_chain(w, h, atlas.rgba.clone()),
-                    None => crate::material_stream::mip_chain(w, h, &atlas.rgba)
-                        .ok_or("invalid RGBA atlas")?,
-                };
-                return Ok(Some((
-                    Self {
-                        base,
-                        ..Self::DIRECT
+                let source = reduced.unwrap_or_else(|| MipLevel {
+                    width, height,
+                    rgba: if atlas.rgba.len() == texels * 4 {
+                        atlas.rgba.clone()
+                    } else {
+                        atlas.rgba[..texels * 4].to_vec().into()
                     },
-                    chain.into(),
-                )));
+                });
+                return Ok(Some((Self { base, ..Self::DIRECT }, UploadChain::rgba(source, [1, 1]))));
             }
             let columns = height.div_ceil(limit);
             let rows = width.div_ceil(limit);
@@ -365,18 +361,7 @@ impl Layout {
             };
             let layout = Self { grid, base };
             let source = reduced.unwrap_or_else(|| MipLevel { width, height, rgba: atlas.rgba.clone() });
-            let level = UploadLevel {
-                width: width.div_ceil(grid[1]) * grid[0],
-                height: height.div_ceil(grid[0]) * grid[1],
-                source,
-                grid,
-            };
-            let next = level.first_mip();
-            let mut chain = UploadChain::from(rgba_chain(next.width, next.height, next.rgba));
-            chain.width = level.width;
-            chain.height = level.height;
-            chain.levels.insert(0, level);
-            return Ok(Some((layout, chain)));
+            return Ok(Some((layout, UploadChain::rgba(source, grid))));
         }
     }
 }
@@ -386,6 +371,38 @@ pub(super) struct UploadChain {
     pub height: u32,
     pub format: i32,
     pub levels: Vec<UploadLevel>,
+}
+
+impl UploadChain {
+    fn rgba(source: MipLevel, grid: [u32; 2]) -> Self {
+        let width = source.width.div_ceil(grid[1]) * grid[0];
+        let height = source.height.div_ceil(grid[0]) * grid[1];
+        let mut level = UploadLevel { width, height, source, grid, parents: Vec::new() };
+        let mut levels = Vec::new();
+        // Keep only the small tail. Generate larger levels from the original
+        // rows, including all intermediate rounding, whenever a page is due.
+        while level.bytes() > 4 << 20 || (grid != [1, 1] && levels.is_empty()) {
+            let mut parents = level.parents.clone();
+            parents.push([level.width, level.height]);
+            let next = UploadLevel {
+                width: (level.width / 2).max(1),
+                height: (level.height / 2).max(1),
+                source: level.source.clone(),
+                grid,
+                parents,
+            };
+            levels.push(level);
+            level = next;
+        }
+        let pixels = if level.parents.is_empty() && grid == [1, 1] {
+            level.source.rgba
+        } else {
+            level.filtered().into()
+        };
+        let tail = Self::from(crate::material_stream::rgba_chain(level.width, level.height, pixels));
+        levels.extend(tail.levels);
+        Self { width, height, format: 37, levels }
+    }
 }
 
 impl From<Chain> for UploadChain {
@@ -398,6 +415,7 @@ impl From<Chain> for UploadChain {
                 width: source.width,
                 height: source.height,
                 source,
+                parents: Vec::new(),
                 grid: [1, 1],
             }).collect(),
         }
@@ -408,12 +426,13 @@ pub(super) struct UploadLevel {
     pub width: u32,
     pub height: u32,
     source: MipLevel,
+    parents: Vec<[u32; 2]>,
     grid: [u32; 2],
 }
 
 impl UploadLevel {
     pub fn bytes(&self) -> u64 {
-        if self.grid == [1, 1] {
+        if self.grid == [1, 1] && self.parents.is_empty() {
             self.source.rgba.len() as u64
         } else {
             u64::from(self.width) * u64::from(self.height) * 4
@@ -422,8 +441,8 @@ impl UploadLevel {
 
     fn fold_rows(&self, first: usize, dst: &mut [u8]) {
         let columns = self.grid[0] as usize;
-        let strip = self.width as usize * 4 / columns;
-        let rows = self.height as usize / self.grid[1] as usize;
+        let strip = self.source.width.div_ceil(self.grid[1]) as usize * 4;
+        let rows = self.source.height.div_ceil(self.grid[0]) as usize;
         let pitch = self.source.width as usize * 4;
         for (i, out) in dst.chunks_exact_mut(strip).enumerate() {
             let y = first + i / columns;
@@ -438,38 +457,48 @@ impl UploadLevel {
         }
     }
 
-    fn first_mip(&self) -> MipLevel {
-        let width = self.width / 2;
-        let height = self.height / 2;
-        let pitch = width as usize * 4;
-        let mut pixels = vec![0; pitch * height as usize];
+    fn rows(&self, parents: &[[u32; 2]], first: usize, dst: &mut [u8], scratch: &mut [u8]) {
+        let Some((&[w, h], rest)) = parents.split_last() else {
+            self.fold_rows(first, dst);
+            return;
+        };
+        let pitch = (w / 2).max(1) as usize * 4;
+        let (pair, scratch) = scratch.split_at_mut(w as usize * 4 * h.min(2) as usize);
+        for (i, out) in dst.chunks_exact_mut(pitch).enumerate() {
+            self.rows(rest, (first + i) * 2, pair, scratch);
+            crate::material_stream::filter_rows(w, pitch, pair, out);
+        }
+    }
+
+    fn scratch(&self) -> Vec<u8> {
+        vec![0; self.parents.iter().map(|[w, _]| *w as usize * 8).sum()]
+    }
+
+    fn filtered(&self) -> Vec<u8> {
+        let pitch = self.width as usize * 4;
+        let mut pixels = vec![0; pitch * self.height as usize];
         let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
-        let rows = (height as usize).div_ceil(workers);
+        let rows = (self.height as usize).div_ceil(workers);
         std::thread::scope(|scope| {
             for (i, chunk) in pixels.chunks_mut(rows * pitch).enumerate() {
-                scope.spawn(move || {
-                    let mut pair = vec![0; self.width as usize * 8];
-                    for (j, out) in chunk.chunks_exact_mut(pitch).enumerate() {
-                        self.fold_rows(2 * (i * rows + j), &mut pair);
-                        crate::material_stream::filter_rows(self.width, pitch, &pair, out);
-                    }
-                });
+                scope.spawn(move || self.rows(&self.parents, i * rows, chunk, &mut self.scratch()));
             }
         });
-        MipLevel { width, height, rgba: pixels.into() }
+        pixels
     }
 
     pub fn upload(&self, mut write: impl FnMut(&[u8]) -> Result<(), String>) -> Result<(), String> {
-        if self.grid == [1, 1] {
+        if self.grid == [1, 1] && self.parents.is_empty() {
             return write(&self.source.rgba);
         }
         let pitch = self.width as usize * 4;
         let height = self.height as usize;
         let rows = ((4 << 20) / pitch).clamp(1, height);
         let mut buffer = vec![0; pitch * rows];
+        let mut scratch = self.scratch();
         for first in (0..height).step_by(rows) {
             let chunk = &mut buffer[..pitch * rows.min(height - first)];
-            self.fold_rows(first, chunk);
+            self.rows(&self.parents, first, chunk, &mut scratch);
             write(chunk)?;
         }
         Ok(())
@@ -481,6 +510,25 @@ mod tests {
     use super::Layout;
     use crate::material_stream::MipLevel;
     use crate::world::MaterialAtlas;
+
+    #[test]
+    fn large_mips_reupload_the_same_bytes_without_retaining_the_filtered_images() {
+        for (w,h,limit) in [(2051, 2053, 4096), (1024, 4101, 4096), (4101, 1024, 4096)] {
+            let pixels = (0..w*h*4).map(|i| (i % 239) as u8).collect();
+            let atlas = MaterialAtlas::from_rgba(w, h, pixels);
+            let (_, chain) = Layout::prepare(&atlas, limit).unwrap().unwrap();
+            let base = uploaded(&chain.levels[0]);
+            let reference = crate::material_stream::mip_chain(chain.width, chain.height, &base).unwrap();
+            assert_eq!(chain.levels.len(), reference.levels.len());
+            for (level, expected) in chain.levels.iter().zip(reference.levels) {
+                assert_eq!(uploaded(level), *expected.rgba);
+                if level.bytes() > 4 << 20 {
+                    assert!(std::sync::Arc::ptr_eq(&level.source.rgba, &atlas.rgba));
+                    assert_eq!(uploaded(level), *expected.rgba);
+                }
+            }
+        }
+    }
 
     fn uploaded(level: &super::UploadLevel) -> Vec<u8> {
         let mut pixels = Vec::new();

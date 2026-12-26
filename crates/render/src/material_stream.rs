@@ -37,6 +37,7 @@ pub struct Chain {
 
 /// `rgba` is the full image. A short buffer is not a chain.
 #[must_use]
+#[cfg(test)]
 pub fn mip_chain(width: u32, height: u32, rgba: &[u8]) -> Option<Chain> {
     let texels = usize::try_from(u64::from(width) * u64::from(height) * 4).ok()?;
     if width == 0 || height == 0 || rgba.len() < texels {
