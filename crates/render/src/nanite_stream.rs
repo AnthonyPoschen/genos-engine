@@ -62,7 +62,9 @@ pub(crate) struct NaniteStreamManager {
     stream_dag_addrs: Vec<usize>,
     asset_to_dag: HashMap<u16, usize>,
     hash_to_dag: HashMap<[u8; 32], usize>,
-    residency_dirty: bool,
+    changed_dags: HashSet<usize>,
+    page_words: Vec<u32>,
+    group_words: Vec<u32>,
     last_layout: (u32, u32),
     last_frame_requests: u32,
     any_stream_pages: bool,
@@ -81,7 +83,9 @@ impl Default for NaniteStreamManager {
             stream_dag_addrs: Vec::new(),
             asset_to_dag: HashMap::new(),
             hash_to_dag: HashMap::new(),
-            residency_dirty: false,
+            changed_dags: HashSet::new(),
+            page_words: Vec::new(),
+            group_words: Vec::new(),
             last_layout: (0, 0),
             last_frame_requests: 0,
             any_stream_pages: false,
@@ -102,7 +106,9 @@ impl NaniteStreamManager {
         self.stream_dag_addrs.clear();
         self.asset_to_dag.clear();
         self.hash_to_dag.clear();
-        self.residency_dirty = false;
+        self.changed_dags.clear();
+        self.page_words.clear();
+        self.group_words.clear();
         self.last_layout = (0, 0);
         self.last_frame_requests = 0;
         self.any_stream_pages = false;
@@ -360,7 +366,7 @@ impl NaniteStreamManager {
         if has_stream_pages {
             self.any_stream_pages = true;
             self.stream_dag_addrs.push(dag_addr);
-            self.residency_dirty = true;
+            self.changed_dags.insert(dag_addr);
             self.asset_to_dag.insert(gpu_asset_id, dag_addr);
             self.hash_to_dag.insert(asset_hash, dag_addr);
         }
@@ -522,7 +528,7 @@ impl NaniteStreamManager {
                     if let Some(slot) = dag_entry.resident_pages.remove(&pid) {
                         vertex_alloc.free_deferred(slot.vertex_span, frame_seq);
                         index_alloc.free_deferred(slot.index_span, frame_seq);
-                        self.residency_dirty = true;
+                        self.changed_dags.insert(dag_addr);
                     }
                 }
             }
@@ -581,7 +587,7 @@ impl NaniteStreamManager {
                     vertex_alloc.free_deferred(old_slot.vertex_span, frame_seq);
                     index_alloc.free_deferred(old_slot.index_span, frame_seq);
                 }
-                self.residency_dirty = true;
+                self.changed_dags.insert(result.addr);
             }
         }
     }
@@ -754,14 +760,18 @@ impl NaniteStreamManager {
             return None;
         }
         let layout = (pool_pages_len, pool_groups_len);
-        if !self.residency_dirty && self.last_layout == layout {
+        if self.changed_dags.is_empty() && self.last_layout == layout {
             return None;
         }
-        let group_offset = pool_pages_len.max(1);
-        let total = group_offset.saturating_add(pool_groups_len).max(1);
-        let mut words = vec![1_u32; usize::try_from(total).unwrap_or(1)];
-
-        for &dag_addr in &self.stream_dag_addrs {
+        // All group dependencies are local to an asset. New allocations
+        // append to each address space, but move the group section on the GPU.
+        // Keep the two sections separate until we publish the complete snapshot.
+        if pool_pages_len < self.last_layout.0 || pool_groups_len < self.last_layout.1 {
+            self.changed_dags.extend(self.stream_dag_addrs.iter().copied());
+        }
+        self.page_words.resize(usize::try_from(pool_pages_len.max(1)).ok()?, 1);
+        self.group_words.resize(usize::try_from(pool_groups_len).ok()?, 1);
+        for dag_addr in self.changed_dags.drain() {
             let Some(dag_entry) = self.dags.get(&dag_addr) else {
                 continue;
             };
@@ -769,7 +779,7 @@ impl NaniteStreamManager {
             for local_p in 0..dag_entry.page_count {
                 let gp = usize::try_from(dag_entry.page_base.saturating_add(local_p))
                     .unwrap_or(usize::MAX);
-                let Some(slot) = words.get_mut(gp) else {
+                let Some(slot) = self.page_words.get_mut(gp) else {
                     continue;
                 };
                 if local_p == root_id {
@@ -790,21 +800,15 @@ impl NaniteStreamManager {
                 }
             }
             for local_g in 0..dag_entry.group_count {
-                let gg = usize::try_from(
-                    group_offset
-                        .saturating_add(dag_entry.group_base)
-                        .saturating_add(local_g),
-                )
-                .unwrap_or(usize::MAX);
-                if let Some(slot) = words.get_mut(gg) {
+                let gg = usize::try_from(dag_entry.group_base.saturating_add(local_g)).unwrap_or(usize::MAX);
+                if let Some(slot) = self.group_words.get_mut(gg) {
                     *slot = u32::from(self.pool.is_group_ready(dag_entry.asset_hash, local_g));
                 }
             }
         }
 
-        self.residency_dirty = false;
         self.last_layout = layout;
-        Some(words)
+        Some([self.page_words.as_slice(), self.group_words.as_slice()].concat())
     }
 
     /// Return the total count of currently resident stream pages (excluding root pages) across all DAGs.
@@ -1269,6 +1273,13 @@ mod tests {
         }
         let state = mgr.take_residency_update(pages, groups).ok_or("missing residency")?;
         assert_eq!(state.len(), 57);
+        assert!(mgr.take_residency_update(pages, groups).is_none());
+        // Unstreamed meshes append always-resident pages and move the group section.
+        let grown = mgr.take_residency_update(pages + 3, groups + 1).ok_or("missing layout change")?;
+        assert_eq!(&grown[..38], &state[..38]);
+        assert_eq!(&grown[38..41], &[1; 3]);
+        assert_eq!(&grown[41..60], &state[38..]);
+        assert_eq!(grown[60], 1);
         for (i, group) in state[38..].iter().enumerate() {
             assert_eq!(*group, u32::from(i != 8), "only the corrupt child falls back");
         }
