@@ -533,3 +533,67 @@ The release smoke check in `prod/` completed 550 frames with 548 GPU timestamps.
 The isolated 089a5214 engine with the final lookup and test passed 335 renderer unit checks and 42 moving-shadow, stability, scope and landscape checks. The extended lamp check passed both distances. One optional sweep stayed ignored. During concurrent atlas work the shared checkout initially failed an atlas test and a build reported unused mip code. The subsequent shared workspace build and all 336 renderer unit tests passed. No atlas changes are part of this work.
 
 Next, separate the rare expensive frames by pass and camera motion. The reduction in box visits is reliable for this sample, but the pooled p99 result makes a moving-camera comparison more useful than another cutoff sweep.
+
+## Turning and slow frames
+
+Start with engine 10dbc6d7 and Assault Element b35db7c3 in an isolated build. Keep the 64 m lookup. The earlier p99 comparison used fixed cameras. In its second night launch the first cone interval reached 8.03 ms. This interval includes preparation of replacement landscape lighting. Establish whether the same outliers recur during rotation, check CPU work and separate GPU passes before choosing a fix.
+
+Use the cooked Long Rise game with 550 startup frames. Hold the world and eye fixed after spawning, settle for 140 draws and rotate 1.5 degrees per draw at a pitch of −0.14 radians. Record a first 360°, a repeat and a reverse turn. Follow with 180 draws at each of two fixed headings. Capture twelve views 30° apart in a separate pass. Use GPU timestamps and wall time around the renderer call. Include the first turn and keep screenshot readback outside timed samples. This measures rendering and submission under a moving view. It excludes simulation, input and networking. Compare image differences with repeats and check that any replacement work still finishes.
+
+### Landscape preparation hypothesis
+
+In the two earlier night replays, nine of the ten slowest GPU frames in each launch spent more than 2 ms in the first cone interval. The peaks in those sets reached 8.87 and 8.03 ms. These spikes occurred in a short span during background light preparation. They affected both lookup settings. The block a spike fell into could change the earlier p99 result.
+
+Check a dispatch inefficiency before lowering the preparation budget. Each pair of distant link lanes currently loads the same surface twice. The shader discards one lane by parity, then divides the surviving index by two. The cursor starts at zero and advances by two or four, so each distant surface always receives exactly the consecutive half-range of link pairs. Test dispatching that half-range directly, retaining the original local sequence, pair order, barriers and completion cursor. Record the total work and time to handoff as well as p99. Do not treat deferring expensive work past the end of the replay as a saving.
+
+### Separate the CPU and GPU stalls
+
+The first unpinned control peaked at 340 ms during a concurrent compile. Exclude it. Two clean exploratory launches, one with compact link dispatch, peaked at 74.87 and 70.38 ms on the same first turn draw (index 89). The draw loop alone took 51.15 and 47.94 ms. Extra checkpoints identified four newly visible cooked roots taking 18.37, 11.89, 5.87 and 2.34 ms in one diagnostic launch. On the return trip the dominant stall was different. At index 141, processing streamed geometry took 21.59 ms with 244 requests and a 16 MiB increase in residency. The idle GPU cannot fix those CPU stalls.
+
+1. Compacting distant pairs alone left 5.59 ms p99 in the first cone interval. Target the lesser of 22% of the measured base frame and the remaining time to 18.5 ms, clamped to 0.6–3 ms. This controls the next batch estimate. It cannot cap a dispatch that has already started. Keep the previous complete field active until replacement finishes.
+2. Expand independent requested pages concurrently in batches of at most 256. Use the existing worker count (at most six, including the caller) and at least eight requests per worker before splitting. Preserve scheduler order when validating generations, activating siblings, patching headers and allocating pool space. Keep the upload and residency limits.
+3. For simultaneous cold compact roots of at least 128 KiB, expand at most one per worker, with 16 MiB total encoded input. This bounds the encoded input. Decoded data can require more CPU memory. Keep single and oversized roots on the existing path. Admit all visible roots synchronously in draw order.
+
+The exploratory runs used random game time. For the comparison, pin the lobby clock to minute 360 (midnight) in the isolated fixture only. Rebase both measurements on engine 1dbca72b to include the unrelated atlas fix identically. Run control, candidate, candidate, control in separate processes. Keep the same package and renderer settings. Track replacement latency and check repeat captures independently of timing.
+
+### Batch size trial
+
+Across two runs per version, the 22% target with parallel decoding brought turning p99 from 35.74 to 24.42 ms around the renderer and from 14.39 to 12.49 ms on the GPU. But 720 fixed draws after those turns got worse on the GPU, from 10.62 to 12.18 ms p99. A valid replacement took 7.24–7.48 s on the second build against 5.84–6.12 s. The work was still running after the camera stopped. The second control and candidate both handled 140,384 link groups per second build. On the first launch the corresponding link time increased from 229 to 356 ms, spread across 243 draws instead of 96.
+
+Try 35% with a 3 ms target ceiling. Limit links to 1,152 groups and direct light to 128 so that cheap ranges do not produce oversized batches on entering a dense area. Keep the 0.6 ms floor and 32 group minimum. Expand roots after collecting visible uncooked work to preserve its first opportunity within the frame deadline.
+
+### Keep the 35% target and parallel page expansion
+
+Two more fresh launches tested the revised limits against the same two pinned controls. This last pair ran after the four alternating launches. Use nearest-rank percentiles pooled across equal-length runs. Attribute GPU timestamps to the draw two frames earlier. Wall time includes renderer work and any driver or fence waits. The two clocks overlap and cannot be added together. Hardware was a Ryzen 7 9800X3D and RTX 4070 on Linux Vulkan at 1366 × 768.
+
+| Long Rise, ms | Samples per version | Median before → after | p95 before → after | p99 before → after | Worst before → after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| First turn, renderer | 480 | 13.63 → 13.04 | 25.83 → 22.54 | 36.52 → 31.37 | 72.16 → 55.99 |
+| Repeat and reverse, renderer | 960 | 10.83 → 10.08 | 17.18 → 15.86 | 32.06 → 22.72 | 42.78 → 27.60 |
+| All turns, renderer | 1,440 | 11.98 → 10.89 | 21.24 → 19.82 | 35.74 → 24.62 | 72.16 → 55.99 |
+| All turns, GPU frame | 1,440 | 8.80 → 8.12 | 12.45 → 12.13 | 14.39 → 13.55 | 16.24 → 15.24 |
+| All turns, GPU lighting | 1,440 | 6.29 → 5.58 | 9.63 → 9.43 | 11.94 → 10.87 | 13.84 → 12.71 |
+| Fixed after turning, renderer | 720 | 9.68 → 9.88 | 11.52 → 11.64 | 17.35 → 16.46 | 22.13 → 26.72 |
+| Fixed after turning, GPU frame | 720 | 8.63 → 8.77 | 10.05 → 10.20 | 10.62 → 10.76 | 11.27 → 12.64 |
+| Full replay, renderer | 2,160 | 10.59 → 10.31 | 19.06 → 18.07 | 32.06 → 24.06 | 72.16 → 55.99 |
+| Full replay, GPU frame | 2,160 | 8.70 → 8.51 | 11.92 → 11.39 | 14.14 → 13.31 | 16.24 → 15.24 |
+
+Turning renderer p99 improved 31%. Individual controls measured 34.10 and 35.74 ms, versus 24.24 and 24.85 ms. Calls over 25 ms fell from 41 to 12. The preparation phase fell from 15.08 to 6.82 ms at p99. The first turn still took 49.31 and 55.99 ms at index 89. Next investigate preparing those large roots ahead of visibility without pinning speculative GPU pages. Keep a synchronous fallback for a sudden camera cut.
+
+The GPU tradeoff is real. The smaller target gave better turning GPU p99. The chosen limit gave similar renderer p99, shorter replacement times and much less spill into the fixed interval. The second replacement was valid in all four runs and took 5.84 and 6.12 s before, 6.96 and 6.97 s after. Both initial controls discarded one stale build. Both candidates finished their initial build with valid inputs. This measures pacing. Smaller batches can increase total dispatch time. The fixed GPU p99 still increased by 0.14 ms. This replay includes rotation and different camera poses from the earlier traversal test. It cannot establish that the earlier fixed-camera regression disappeared on every view.
+
+### Image review and reproduction
+
+Compared twelve headings per launch after the turns. The maximum normalized RGB RMSE was 0.00118 for the first pair and 0.01213 for the second. Repeating the control alone reached 0.01107. Candidate repeats reached 0.00192. The largest difference was the 330° view. Mean channel intensity was 0.33185 and 0.32208 in controls, then 0.33186 and 0.33280. The second control was darker. Inspection showed the same buildings, lamps, lit walls, ground detail and shadow edges. These are close images with exposure variation. They do not guarantee identical pixels or rule out brief differences during streaming.
+
+Local evidence is in `genos-debug/turning`. H and H2 are the controls, K and K2 the lower target, L and L2 the chosen build. In an isolated checkout insert `loop` in the editor game playback function before its final readback and set the Assault Element lobby clock seed to 360. Build the release game with the game feature and run the cooked package with `GENOS_GPU_TIMES=1`, `--performance-profile --frames 550` and a fresh output directory. Keep compilation and other GPU loads outside the replay. From the evidence directory run `node report H/turn.log H2/turn.log` and repeat for L and L2. Passes 1–3 are the turns and 4–5 the fixed views. Columns after the count are median, p95, p99, maximum and counts over 16.667 and 25 ms. No replay code or clock override ships.
+
+### Verification record
+
+Genos commits c480deb0 and acda06f9 passed the locked workspace build and all 338 renderer unit tests. The 12 landscape and hard day/night tests passed. Moving shadows, cone stability, scope and the selected Nanite suites contributed 57 more passes. The moving lamp measurement is marked ignored. Rebuilt the release editor, checked the cooked Humvee body from the game checkout and ran the production Assault Element release without overrides for 550 presented frames.
+
+The extra cooked-package suite passed its geometry and corruption check. Its two glTF picture checks failed identically in the isolated 1dbca72b control and the changed engine. The ramp measured 18.829/255 mean absolute error and the Sponza floor 7.777/255 against a 3/255 threshold. Keep that separate material parity issue open. Strict Clippy remains blocked by existing diagnostics including genos-ui documentation and older renderer tests. No thresholds were changed.
+
+These results apply to a local Linux renderer replay. They do not measure Windows driver behavior, full gameplay frame time or performance on an 8 GB GPU.
+
+The default Assault Element test run passed 200 library tests with two ignored. It stopped later at the loopback burst_udp integration test. That test also failed alone at tests/burst_udp.rs line 235, reporting a masked health value of 2 where 3 was expected. The default game test dependency tree excludes genos-render. No gameplay or test expectations changed.
