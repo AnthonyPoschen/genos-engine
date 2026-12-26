@@ -11,8 +11,8 @@ use super::buffers::{
 use super::vk_ops::{
     cmd_buffer_barriers, cmd_copy_buffer, cmd_copy_buffer_regions, read_u32s, BufferCopyRegion,
     COMPUTE_STAGE, FRAGMENT_STAGE, HOST_READ, HOST_STAGE, HOST_WRITE, INDEX_READ, SHADER_READ,
-    TRANSFER_READ, TRANSFER_STAGE, TRANSFER_WRITE, VERTEX_ATTR_READ, VERTEX_INPUT_STAGE,
-    VERTEX_SHADER_STAGE,
+    SHADER_WRITE, TRANSFER_READ, TRANSFER_STAGE, TRANSFER_WRITE, VERTEX_ATTR_READ,
+    VERTEX_INPUT_STAGE, VERTEX_SHADER_STAGE,
 };
 use crate::nanite_pool::{NanitePoolDelta, PoolWrite};
 use crate::nanite_vis::{GpuClusterRecord, GpuPageRequest};
@@ -304,6 +304,15 @@ pub(super) fn record_feedback_readback(
             bufs.live_feedback_cnt[slot].buffer,
             bufs.live_feedback_reqs[slot].buffer,
         ],
+    );
+    cmd_buffer_barriers(
+        gpu,
+        cmd,
+        TRANSFER_STAGE,
+        COMPUTE_STAGE,
+        TRANSFER_READ,
+        SHADER_READ | SHADER_WRITE,
+        &[bufs.feedback_cnt.buffer, bufs.requests.buffer],
     );
 }
 

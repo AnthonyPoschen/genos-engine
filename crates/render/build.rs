@@ -278,6 +278,16 @@ fn write_shader_glue(
     }
     for file in [
         "vis_hw.frag",
+        "nanite_depth_resolve.frag",
+    ] {
+        println!("cargo:rerun-if-changed=shaders/{file}");
+        let _ = compile_args(
+            &format!("shaders/{file}"),
+            &out.join(format!("{file}.spv")),
+            &["--target-env=vulkan1.2"],
+        );
+    }
+    for file in [
         "vis_classify.comp",
         "nanite_shade_args.comp",
         "nanite_post_args.comp",
@@ -287,7 +297,6 @@ fn write_shader_glue(
         "cluster_task.task",
         "cluster_mesh.mesh",
         "nanite_vis_to_hiz.comp",
-        "nanite_depth_resolve.frag",
     ] {
         println!("cargo:rerun-if-changed=shaders/{file}");
         let _ = compile_args(
