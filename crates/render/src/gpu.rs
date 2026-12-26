@@ -4077,6 +4077,10 @@ impl Gpu {
         let start = Instant::now();
         self.wire_pipeline = block(|| self.make_pipeline(false, false, true))?;
         self.note_pipeline_time("wire", start);
+        // Compile after the first clear, before a turn can reveal the first pane.
+        let start = Instant::now();
+        self.ensure_glass_pipeline()?;
+        self.note_pipeline_time("glass", start);
         let start = Instant::now();
         self.make_aa_pipes()?;
         self.note_pipeline_time("aa", start);
@@ -4239,6 +4243,7 @@ impl Gpu {
         self.depth_pipeline = block(|| self.make_depth_pipeline())?;
         self.overlay_pipeline = block(|| self.make_pipeline(false, true, false))?;
         self.wire_pipeline = block(|| self.make_pipeline(false, false, true))?;
+        self.ensure_glass_pipeline()?;
         self.remake_gbuffer_pipe()?;
         self.create_targets(self.native[0], self.native[1])
     }
