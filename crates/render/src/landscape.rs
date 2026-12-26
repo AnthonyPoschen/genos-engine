@@ -31,6 +31,13 @@ fn word(value: usize) -> u32 {
 
 // A node stores min.xyz, skip size, max.xyz, count. Its payload immediately
 // follows it. The skip size is in words from this node.
+fn node(words: &mut Vec<u32>, bounds: Aabb, skip: usize, count: usize) {
+    words.extend(bounds.min.map(f32::to_bits));
+    words.push(word(skip));
+    words.extend(bounds.max.map(f32::to_bits));
+    words.push(word(count));
+}
+
 fn encode(
     bounds: &[Aabb],
     tree: Option<Bvh>,
@@ -54,23 +61,68 @@ fn encode(
             }
         }
         offsets.push(words.len());
-        ends.push(end);
-        words.extend(box3.min.map(f32::to_bits));
-        words.push(0);
-        words.extend(box3.max.map(f32::to_bits));
-        words.push(word(items.len()));
+        // A static leaf hit would transform the ray for every instance.
+        // Test each world box first. For a pair, testing the enclosing box
+        // as well costs more than going straight to the two children.
+        // Triangle trees keep their cooked topology and grouped payloads.
+        let separate = roots.is_none() && items.len() > 1;
+        if !separate || items.len() > 2 {
+            ends.push((words.len(), end));
+            node(&mut words, box3, 0, if separate { 0 } else { items.len() });
+        }
         for &item in items {
             let Ok(at) = usize::try_from(item) else {
                 unreachable!("32-bit item index")
             };
+            if separate {
+                node(&mut words, bounds[at], NODE_WORDS + INSTANCE_WORDS, 1);
+            }
             emit(&mut words, at);
         }
     }
     offsets.push(words.len());
-    for (i, end) in ends.into_iter().enumerate() {
-        words[offsets[i] + 3] = word(offsets[end] - offsets[i]);
+    for (at, end) in ends {
+        words[at + 3] = word(offsets[end] - at);
     }
     words
+}
+
+#[test]
+fn static_rays_only_enter_instances_under_the_ray() {
+    // Trace along Z at fixed X through a row of disjoint boxes. The GPU
+    // skips a missed subtree by its word count before reading any payload.
+    for count in [2_u16, 3, 4, 5, 17, 65] {
+        let boxes: Vec<_> = (0..count).map(|i| {
+            let x = f32::from(i * 2);
+            Aabb { min: [x, 0., 0.], max: [x + 1., 1., 1.] }
+        }).collect();
+        let words = encode(&boxes, None, None, |data, id| {
+            data.extend([word(id + 1); INSTANCE_WORDS]);
+        });
+        assert!(words.len() <= usize::from(count) * (2 * NODE_WORDS + INSTANCE_WORDS));
+        for step in 0..2 * count {
+            let x = f32::from(step) + 0.5;
+            let mut at = 0;
+            let mut visited = Vec::new();
+            while at < words.len() {
+                if x < f32::from_bits(words[at]) || x > f32::from_bits(words[at + 4]) {
+                    let skip = usize::try_from(words[at + 3]).unwrap_or(0);
+                    assert!(skip >= NODE_WORDS);
+                    at += skip;
+                    continue;
+                }
+                let instances = words[at + 7];
+                at += NODE_WORDS;
+                for _ in 0..instances {
+                    visited.push(words[at]);
+                    at += INSTANCE_WORDS;
+                }
+            }
+            assert_eq!(at, words.len());
+            let expected = (step % 2 == 0).then_some(u32::from(step / 2 + 1));
+            assert_eq!(visited, expected.as_slice(), "x={x} in a row of {count}");
+        }
+    }
 }
 
 // A cost-based split can change the node count as the objects rotate.
@@ -377,6 +429,8 @@ impl InstanceTrees {
         let mut rebuild = self.geometry != geometry;
         let mut promoted = false;
         if rebuild {
+            // Each internal node still has at least two children, so N
+            // instance leaves need at most 2N - 1 nodes per nonempty tree.
             self.capacity = 2 + parts.iter().map(|p| p.roots.len()).sum::<usize>()
                 * (2 * NODE_WORDS + INSTANCE_WORDS);
             self.pack_triangles(parts, self.capacity);

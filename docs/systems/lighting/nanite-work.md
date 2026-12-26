@@ -346,3 +346,81 @@ Of 36 original versus mask screenshot pairs, 29 matched pixel for pixel. Maximum
 Local evidence in `genos-debug/coherence/` includes the candidate in `mask.patch`, the comparison harness under `tools/h-src/`, daylight runs `h/` and `hr/`, and night run `hrr/`. Each launch has a trial log, statistics, captures, a contact sheet and image errors. Label 0 is original and label 3 is the mask. The candidate smoke run is under `production/`.
 
 After restoring the original shaders, all 42 graphics checks passed again with one optional sweep ignored. The rebuilt release game completed 550 frames, recorded 548 GPU samples and used the original 440,443,904-byte lighting buffer. The rebuilt editor completed both fixture renders. The final game and editor captures and logs are under `genos-debug/coherence/final/`.
+
+## Individual landscape ray costs
+
+Start at 7b64c47e. Use Long Rise to count world boxes, instance transitions, mesh boxes and triangle tests for individual lamp and sun rays. Sample whole workgroups so the longest rays can be compared with their neighbours. Separate gather, resolve and fill. Counters and GPU readback belong only in diagnostic runs. Use the distribution to choose an exact traversal change, then compare ordinary GPU timestamps with counters removed. Preserve triangle order, moving and retired references, trim rules, reach, precision and shadow edges. Check paired images against original repeats and gate the decision on total lighting and GPU frames.
+
+### Measured work per ray
+
+The first night replay on the RTX 4070 sampled every 37th workgroup for one frame per direction after warm-up. Each sampled lane recorded up to 16 queries in order. No lane overflowed. Counts below exclude the separate shadow-edge and probe passes. An instance visit includes checking for a retired reference. Total tests count world boxes, mesh boxes and triangles, with equal weight. The last column compares average and longest test counts within consecutive groups of 32 lanes at the same query ordinal, averaged over groups with at least eight participating rays. It estimates variation in work, not measured GPU cycles.
+
+| Path | Rays | Mean world boxes | Mean instances | Mean mesh boxes | Mean triangles | Total p50 / p95 / p99 / max | Group mean / longest |
+| --- | ---: | ---: | ---: | ---: | ---: | --- | --- |
+| Gather lamps | 56,424 | 81.64 | 6.79 | 25.23 | 14.96 | 109 / 226 / 317 / 437 | 121.8 / 131.6 |
+| Resolve sun | 54,873 | 60.89 | 1.67 | 4.87 | 3.29 | 74 / 88 / 135 / 428 | 69.3 / 71.4 |
+| Fill lamps | 3,574 | 75.90 | 5.90 | 22.49 | 13.37 | 110 / 244 / 314 / 504 | 111.9 / 173.3 |
+
+Fill has the largest within-group disparity. Most gather and sun rays already have similar costs to their neighbours. World boxes account for 67% of gather tests and 88% of resolve sun tests. The original world leaf can send up to four instances through a matrix transform and local tree check on one broad hit. Test individual static bounds in original order, retaining the parent, replacing it, or retaining it only for three or four siblings. Leave the animated tree and mesh trees alone. Count the extra world tests against the avoided transforms and measure the complete frame.
+
+### Static instance bounds screen
+
+Use a temporary replay selector to rebuild the static tree at block changes. Reuse the same world, movers, triangle data, lighting and shaders within a launch. Discard the first six GPU timestamps of each 26-frame block, including the switch and upload. CPU rebuilds here are a diagnostic convenience. Production builds the static tree on geometry changes. The first daylight screen ran 0, 1, 2, 3, 0, 3, 2, 1, 0 after 140 warm-up frames at each direction.
+
+| Tree | Shade + resolve + fill p50 / p95 | Lighting p50 / p95 | Frame p50 / p95 |
+| --- | --- | --- | --- |
+| 0. Original | 3.412 / 4.487 | 5.130 / 6.203 | 7.721 / 8.654 |
+| 1. Keep parents | 3.314 / 3.993 | 5.265 / 6.111 | 7.660 / 8.466 |
+| 2. Replace parents | 3.277 / 4.128 | 4.975 / 6.223 | 7.432 / 8.619 |
+| 3. Keep parents with three or more children | 3.001 / 3.876 | 5.079 / 6.138 | 7.489 / 8.380 |
+
+All times are GPU milliseconds. Repeat variant 3 in two ABBA cycles because it had the lowest median and p95 for the three passes and improved total lighting and frame times. Compare per-ray counters in a separate binary against 0 and 2. Verify that the existing worst-case allocation accommodates the extra nodes.
+
+### Counter check on the same night world
+
+Run the instrumented original (label 4), variant 3 and variant 2 back to back. Compare by workgroup, lane and query ordinal. All 56,424 sampled gather rays and 54,818 resolve rays agreed on hit status, query kind and number of triangle tests between the original and variant 3. Fill uses an unordered queue, so its samples compare distributions only.
+
+| Original → variant 3 | Mean world tests | Mean instance visits | Instance visits p99 | Mean mesh tests | Mean triangle tests |
+| --- | --- | --- | --- | --- | --- |
+| Gather | 82.36 → 89.62 | 7.25 → 3.17 | 21 → 11 | 25.85 → 21.77 | 15.03 → 15.03 |
+| Resolve sun | 60.41 → 62.88 | 2.46 → 1.23 | 12 → 5 | 5.79 → 4.55 | 3.52 → 3.52 |
+| Fill | 78.80 → 88.58 | 7.93 → 2.99 | 29 → 11 | 25.80 → 21.62 | 14.34 → 15.09 |
+
+Individual world boxes cost extra comparisons. The gain comes from avoiding instance data loads, transforms and local tree entries. Removing all parents in variant 2 raised gather world tests to 97.02 with the same 3.17 instance visits. Keep the enclosing test for three or more instances. The bound on space still holds because every internal node has at least two children. The existing reservation covers two headers and one payload per instance. More of those bytes are now written when the static tree changes. The dynamic tree and per-frame update rules stay unchanged.
+
+### Implementation checks
+
+The production encoder keeps a word offset for each original node, including the start of a replaced pair. It patches subtree skips after writing all children. Each new child stores the fixed skip past its header and transform. The owner still points to the payload so a retiring object can zero its mesh reference. The existing triangle encoder still emits grouped triangles. A new CPU test traces through rows of 2, 3, 4, 5, 17 and 65 static instances. Rays in gaps visit no instance and rays through boxes visit only the correct instance. The test also checks the reservation and termination of each walk.
+
+A separate Rust comparison of the benchmark and production encoders produced byte-identical words for 515 trees with 0 through 512, 2,048 and 150,000 instances. All 334 renderer unit tests passed with the change isolated against 7b64c47e. The workspace build passed. During this work another change in the shared checkout added a Nanite streaming test. An intermediate shared run failed in that test, then all 335 tests passed on rerun after the concurrent edits. The isolated graphics run passed 42 checks for moving shadows, stability, scopes and landscape lighting. One optional sweep stayed ignored. The shared renderer lint check still reported errors and cast budget failures outside the changed file.
+
+The rebuilt release game completed 550 frames with 548 GPU samples. The release editor rendered both Humvee body fixtures from the game root. The game and editor captures showed intact geometry and shadows. These are smoke checks. Use only the uninstrumented matched blocks below for performance.
+
+### Matched timing protocol
+
+Run the cooked Long Rise package on Linux Vulkan at 1366×768 on an RTX 4070. Start with 550 game frames, then hold the eye at the spawn point. For yaw 0, 1.6 and 3.2 radians at pitch −0.14, warm for 140 frames and run original, candidate, candidate, original twice. Keep the last 20 of 26 GPU samples per block. Compare captures 1–2, 3–4, 5–6 and 7–8 against 1–4 and 5–8 as original repeats. Inspect each sheet. Record static rebuilds separately from steady-state GPU costs. Do not add these percentages to earlier measurements from a different world state.
+
+### Decision and measurements
+
+Keep variant 3. Each launch improved median lighting and GPU frame time. Across both launches all three directions improved at the median. The 960 retained frames split evenly between paths. Values below are GPU milliseconds, original → production candidate. The three-pass row sums the stages on each frame before taking percentiles.
+
+| Measurement | Median | p95 | p99 |
+| --- | --- | --- | --- |
+| Gather | 1.445 → 1.359 | 2.172 → 2.048 | 2.387 → 2.272 |
+| Resolve | 1.259 → 1.279 | 2.052 → 2.013 | 2.450 → 2.531 |
+| Fill | 0.870 → 0.649 | 1.476 → 1.167 | 1.839 → 1.577 |
+| Gather + resolve + fill | 3.704 → 3.433 | 4.859 → 4.531 | 5.529 → 4.718 |
+| All lighting | 5.685 → 5.453 | 7.179 → 6.798 | 11.221 → 9.984 |
+| GPU frame | 8.017 → 7.823 | 9.553 → 9.288 | 13.832 → 12.118 |
+
+Fill fell 25.4%, the three passes fell 7.3%, total lighting fell 4.1% and GPU frame time fell 2.4%. Resolve increased 0.020 ms at the median. The 25% target for total lighting remains open.
+
+- Dusk lighting median fell from 5.763 to 5.518 ms. Lighting p95 rose from 7.335 to 8.366 ms. Frame p95 rose from 9.631 to 11.097 ms.
+- Daylight lighting median fell from 5.592 to 5.434 ms. Lighting p95 fell from 6.958 to 6.524 ms. Frame p95 fell from 9.217 to 8.741 ms. This run logged scene deltas for both trees.
+- At yaw 1.6 the pooled frame p95 increased from 10.278 to 11.706 ms. The fixed views and mixed tails leave turning hitches unresolved. Other development and test processes shared the machine during this work. Repeat on Windows and in motion before drawing conclusions for other hardware.
+
+The second run reported 149,408 meshes and 126 movers. The active instance data grew from 4,235,071 to 5,890,647 words, an extra 6.32 MiB within the same allocation. The median CPU field update on 12 forced rebuilds per path went from 119.76 to 122.22 ms. The replay deliberately forces full static rebuilds to change variants. Ordinary frames reuse the tree. Measure the frequency of compaction when many static objects start moving because the larger tree leaves less spare space.
+
+Of 24 paired captures, 17 matched pixel for pixel. Maximum normalized RMSE was 0.002536 versus 0.002595 for original repeats. The largest difference was around the hangar and boundary wall. Both original captures showed similar variation. The inspected sheets and full-size crop showed no missing geometry, lost shadows or visible change in lighting quality.
+
+Local evidence under `genos-debug/ray-traversal/` includes `ray/` and `raypair/` for counters, `raytree/` for the screen, `raytreea/` and `raytreeb/` for matched replays, `combined` for pooled results and `rayprod/` for the release smoke check. The temporary replay patches against 7b64c47e are under `tools/src/`. Set `RAY_SEQUENCE=0,0,3,3,0,0,3,3,0` in the tree harness and launch with `--performance-profile --frames 550 --out` followed by a fresh output directory. Run `node tools/stats` with both trial logs. The release build contains no benchmark switches or counter buffers.
