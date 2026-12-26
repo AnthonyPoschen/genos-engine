@@ -404,6 +404,16 @@ fn an_evicted_mip_can_be_uploaded_again_after_staging_is_cleared() {
     }
 }
 
+// The shape upload counter measures the legacy vertex cache. Solid
+// cards use the separate Nanite cluster pool on capable devices.
+fn draw_wire(window: &mut Window, renderer: &mut Renderer, world: &World, camera: &Camera) {
+    let _ = window.pump();
+    renderer
+        .draw_with_overlay(world, camera, &[], true, true)
+        .expect("wireframe draw")
+        .expect("readback");
+}
+
 #[test]
 fn a_turn_reuses_nearby_geometry_until_the_vram_reserve_is_needed() {
     let (_gpu, mut owner) = open();
@@ -422,14 +432,14 @@ fn a_turn_reuses_nearby_geometry_until_the_vram_reserve_is_needed() {
     back.yaw = std::f32::consts::PI;
     let gib = 1_u64 << 30;
     renderer.set_heap_budget_override(Some((4 * gib, gib)));
-    draw(window, renderer, &world, &front);
+    draw_wire(window, renderer, &world, &front);
     let both = renderer.shape_upload_bytes();
     assert!(both > 0);
     for (used, expected) in [(gib, 0), (3 * gib + gib / 4, both / 2), (4 * gib, both)] {
         renderer.set_heap_budget_override(Some((4 * gib, used)));
         let before = renderer.shape_upload_bytes();
-        draw(window, renderer, &world, &back);
-        draw(window, renderer, &world, &front);
+        draw_wire(window, renderer, &world, &back);
+        draw_wire(window, renderer, &world, &front);
         assert_eq!(renderer.shape_upload_bytes() - before, expected, "usage {used}");
     }
 }
@@ -447,17 +457,17 @@ fn a_distant_mesh_survives_a_turn_but_yields_after_travel() {
     let mut away = front.clone();
     away.yaw = std::f32::consts::PI;
     renderer.set_heap_budget_override(Some((4 << 30, 1 << 30)));
-    draw(window, renderer, &world, &front);
+    draw_wire(window, renderer, &world, &front);
     let initial = renderer.shape_upload_bytes();
     assert!(initial > 0);
-    draw(window, renderer, &world, &away);
-    draw(window, renderer, &world, &front);
+    draw_wire(window, renderer, &world, &away);
+    draw_wire(window, renderer, &world, &front);
     assert_eq!(renderer.shape_upload_bytes(), initial);
     for _ in 0..3 {
         away.position.x += 500.0;
-        draw(window, renderer, &world, &away);
+        draw_wire(window, renderer, &world, &away);
     }
-    draw(window, renderer, &world, &front);
+    draw_wire(window, renderer, &world, &front);
     assert_eq!(renderer.shape_upload_bytes(), 2 * initial);
 }
 
@@ -760,6 +770,18 @@ fn preview_reuses_the_world_atlas_until_the_heap_needs_it() {
             draw(window, renderer, &preview, &camera);
         }
         assert_eq!(renderer.material_texel(), [99, 99]);
+        let mut bench = world();
+        bench.color_atlas = solid_atlas(64, 47);
+        renderer.push_world_layer();
+        for _ in 0..6 {
+            draw(window, renderer, &bench, &camera);
+        }
+        assert_eq!(renderer.material_texel(), [47, 47]);
+        let allocated = renderer.vk_traffic().create_image;
+        renderer.pop_world_layer();
+        draw(window, renderer, &preview, &camera);
+        assert_eq!(renderer.material_texel(), [99, 99]);
+        assert_eq!(renderer.vk_traffic().create_image, allocated);
         if pressure {
             renderer.set_heap_budget_override(Some((4 << 30, 4 << 30)));
             draw(window, renderer, &preview, &camera);

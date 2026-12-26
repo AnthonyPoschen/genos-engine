@@ -639,6 +639,11 @@ pub trait Preview {
         None
     }
 
+    /// Number of suspended parent views below the currently displayed world.
+    fn world_layer_depth(&self) -> usize {
+        usize::from(self.world().is_some())
+    }
+
     fn menu(&self) -> Option<PlayMenu> {
         None
     }
@@ -752,7 +757,7 @@ pub(super) fn apply_graphics(
     default_aa: genos_render::Antialias,
     forced_aa: Option<genos_render::Antialias>,
 ) {
-    renderer.set_preview_world(preview.and_then(Preview::world).is_some());
+    renderer.set_world_layer_depth(preview.map_or(0, Preview::world_layer_depth));
     renderer.set_view_quality(
         preview.and_then(Preview::draw_distance).map(super::f32_of),
         preview.and_then(Preview::shadow_quality),

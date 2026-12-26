@@ -1,4 +1,4 @@
-//! Keep one sampled world across a preview. All its GPU references retire
+//! Keep sampled ancestors while the heap has room. All its GPU references retire
 //! before the swap, so the saved images can be released on allocation pressure.
 use super::{atlas, Buffer, Gpu, Image, Memory, StreamPage, StreamSource, World};
 use std::mem::swap;
@@ -89,7 +89,7 @@ impl Saved {
 }
 
 impl Gpu {
-    pub(super) fn save_materials(&mut self, preview: &World) -> Result<(), String> {
+    pub(super) fn save_materials(&mut self, preview: &World, depth: usize) -> Result<(), String> {
         if self.stream_sources.is_empty() {
             return Ok(());
         }
@@ -110,7 +110,9 @@ impl Gpu {
         }
         let mut saved = Box::new(Saved::empty(self));
         saved.swap(self);
-        self.saved_materials.set(Some(saved));
+        let mut parents = self.saved_materials.take();
+        parents.push((depth, saved));
+        self.saved_materials.set(parents);
         self.sampled_color = self.make_atlas_image(1, 1, 37, 1)?;
         self.sampled_normal = self.make_atlas_image(1, 1, 37, 1)?;
         self.atlas_readback = self.make_buffer(4, 0x2, Memory::Readback)?;
@@ -119,10 +121,22 @@ impl Gpu {
         self.write_buffer(&self.page_readback, &[0; 4])
     }
 
-    pub(super) fn restore_materials(&mut self, world: &World) -> bool {
-        let Some(mut saved) = self.saved_materials.take() else {
-            return false;
-        };
+    pub(super) fn trim_materials(&self, depth: usize) {
+        let mut parents = self.saved_materials.take();
+        while parents.last().is_some_and(|(level, _)| *level >= depth) {
+            if let Some((_, saved)) = parents.pop() {
+                saved.release(self);
+            }
+        }
+        self.saved_materials.set(parents);
+    }
+
+    pub(super) fn restore_materials(&mut self, world: &World, depth: usize) -> bool {
+        self.trim_materials(depth + 1);
+        let mut parents = self.saved_materials.take();
+        let saved = parents.pop_if(|(level, _)| *level == depth);
+        self.saved_materials.set(parents);
+        let Some((_, mut saved)) = saved else { return false };
         saved.swap(self);
         let matched = self.materials_current(world);
         if !matched {
@@ -136,10 +150,11 @@ impl Gpu {
     }
 
     pub(super) fn discard_saved_materials(&self) -> bool {
-        let Some(saved) = self.saved_materials.take() else {
-            return false;
-        };
-        saved.release(self);
-        true
+        let parents = self.saved_materials.take();
+        let released = !parents.is_empty();
+        for (_, saved) in parents {
+            saved.release(self);
+        }
+        released
     }
 }

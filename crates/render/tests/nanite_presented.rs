@@ -527,13 +527,27 @@ fn standard_world_room_renders_exclusively_through_nanite() {
     camera.pitch = -0.05;
 
     let mut presented = Vec::new();
-    for _ in 0..2 {
+    // Reuse the first flight slot to collect its asynchronous GPU timestamps.
+    for _ in 0..3 {
         let frame = match renderer.draw(&world, &camera, true) {
             Ok(Some(pixels)) => pixels,
             Ok(None) => panic!("Renderer::draw returned no pixels on readback"),
             Err(err) => panic!("Renderer::draw failed: {err}"),
         };
         presented = frame;
+    }
+
+    if std::env::args().any(|arg| arg == "--performance-profile") {
+        let profile = renderer.take_performance_samples().expect("requested profile");
+        assert!(profile.contains("NANITE_CAPS ") && profile.contains("atomic_int64_buffer=true"));
+        assert!(profile.contains("NANITE_PATH frame=1 path=nanite"));
+        assert!(profile.contains("runtime_builds="));
+        if profile.contains("timestamps=true") {
+            let pass = profile.lines().find(|s| s.starts_with("NANITE_MS ")).expect("Nanite timestamps");
+            for field in ["total=", "legacy=", "cull=", "reqs=", "strm_mb=", "evict=", "frame="] {
+                assert!(pass.contains(field), "missing {field} in {pass}");
+            }
+        }
     }
 
     let mut rgb = Vec::with_capacity(presented.len() / 4 * 3);

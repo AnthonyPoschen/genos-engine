@@ -315,14 +315,18 @@ impl MaterialStats {
     }
 }
 
-struct SceneExposure {
+struct ParentLayer {
+    identity: u64,
+    shape_keys: Vec<Option<u64>>,
     scale: f32,
     ev100: f64,
     look: Option<crate::hdr_output::HdrLook>,
 }
 
 pub struct Renderer {
-    scene_exposure: Option<SceneExposure>,
+    layers: Vec<ParentLayer>,
+    drawn_depth: usize,
+    expected_parent: Option<u64>,
     returning_from_preview: bool,
     gpu: Gpu,
     water_worker: crate::water_worker::WaterWorker,
@@ -379,7 +383,9 @@ impl Renderer {
             height,
             wire_on: false,
             world_identity: 0,
-            scene_exposure: None,
+            layers: Vec::new(),
+            drawn_depth: 0,
+            expected_parent: None,
             returning_from_preview: false,
             water_worker: crate::water_worker::WaterWorker::default(),
             memory: FrameMemory::default(),
@@ -1235,14 +1241,29 @@ impl Renderer {
         };
         // A different world is a scene switch: the cached texels belong to the
         // old one (docs/systems/lighting/surface-cache-wall-leak.md).
-        if world.identity() != self.world_identity {
+        let depth = self.layers.len();
+        if world.identity() != self.world_identity || depth != self.drawn_depth {
+            let returning = self.expected_parent.take().is_some_and(|id| id == world.identity());
+            let linked = depth > 0 || returning;
             if self.world_identity != 0 {
                 self.reset_lighting_cache();
             }
             self.gpu.temporal.previous = None;
-            self.switch_shape_world(world.identity());
-            self.nanite_world.clear();
-            self.gpu.invalidate_nanite_cache();
+            if linked {
+                // Compiled geometry is content keyed. Only the view, instance
+                // bindings and explicit scene batches depend on this layer.
+                if !returning {
+                    self.shape_keys.clear();
+                }
+                self.nanite_world.switch_layer();
+                self.gpu.invalidate_nanite_view();
+            } else {
+                self.shape_keys.clear();
+                self.warmup = shapes::Warmup::default();
+                self.nanite_world.clear();
+                self.gpu.invalidate_nanite_cache();
+            }
+            self.drawn_depth = depth;
             self.world_identity = world.identity();
         }
         // A lamp added, removed, recoloured or dimmed is followed incrementally
@@ -1250,7 +1271,7 @@ impl Renderer {
         // the old bounce), not by dropping the cache: a reset showed the frame
         // after a power step with no bounce at all, a pop below both levels.
         checkpoint("switch");
-        self.gpu.sync_materials(world, self.scene_exposure.is_some())?;
+        self.gpu.sync_materials(world, depth)?;
         checkpoint("atlas");
         // A resize may arrive before the next snapshot. Keep the projection
         // and the worker's near-plane waterline on the same aspect meanwhile.
@@ -1374,7 +1395,7 @@ impl Renderer {
             self.gpu.nanite_frame_recycle = Some(recycled);
         }
         self.nanite_world
-            .configure_frame(world.scene.geometry, self.gpu.vram.ceiling());
+            .configure_frame(world.scene.geometry, self.gpu.vram, self.gpu.transfer_bytes);
         let slice_budget = (!readback && !self.keep_pictures && self.gpu.presented > 0)
             .then_some(std::time::Duration::from_millis(5));
         self.nanite_world.begin_frame_with_budget(slice_budget);
@@ -1395,7 +1416,7 @@ impl Renderer {
         checkpoint("prepare");
         let mut nanite_skip_instance = Vec::new();
         let mut nanite_plant_candidates = 0_usize;
-        let track_legacy = self.gpu.gpu_times.as_ref().is_some_and(|t| t.print);
+        let track_legacy = self.gpu.measure_nanite();
         let (mut leg_draws, mut leg_strand, mut leg_cut, mut leg_occ, mut leg_det, mut leg_fin, mut leg_oth) =
             (0_u32, 0_u64, 0_u64, 0_u64, 0_u64, 0_u64, 0_u64);
         for (draw_i, item) in pack.draws.iter().enumerate() {
@@ -1581,7 +1602,7 @@ impl Renderer {
         let visible_vertices = self.shapes.pending().len();
         if !readback && world.terrain_horizon_m > 0. {
             self.warm_scenery(world, eye, radius, &matrix, nanite_rigid && single_view);
-            if nanite_rigid && single_view && self.scene_exposure.is_none() {
+            if nanite_rigid && single_view && self.layers.is_empty() {
                 self.nanite_world.warm_scenery(
                     world,
                     eye,
@@ -1589,7 +1610,7 @@ impl Renderer {
                     &matrix,
                     &mut self.memory,
                     &mut self.shape_keys,
-                    self.gpu.vram,
+                    self.gpu.frame_dt,
                 );
             }
         }
@@ -1762,6 +1783,28 @@ impl Renderer {
             .note_particles(world, camera, aspect);
         self.gpu.note_heat(world, camera, aspect);
         self.gpu.wire_on = wireframe;
+        if self.gpu.profile.is_some() {
+            use std::fmt::Write;
+            let path = if self.gpu.has_nanite_work(world) {
+                "nanite"
+            } else if !self.gpu.nanite_caps.atomic_int64_buffer {
+                "legacy_no_atomic_int64_buffer"
+            } else if wireframe {
+                "legacy_wireframe"
+            } else if !self.gpu.lighting_active() {
+                "legacy_unlit"
+            } else if self.gpu.nanite_frame.is_none() {
+                "legacy_disabled"
+            } else {
+                "legacy_no_candidates"
+            };
+            let streamed = self.gpu.nanite_frame.as_ref().is_some_and(|f| f.stream_active);
+            if let Some(profile) = &mut self.gpu.profile {
+                let _ = writeln!(profile,
+                    "NANITE_PATH frame={} path={path} streamed={streamed} runtime_builds={} legacy_draws={leg_draws}",
+                    self.gpu.presented + 1, self.nanite_world.uncooked_builds());
+            }
+        }
         self.gpu.copy_picture = readback || self.keep_pictures;
         self.gpu.sync_lighting_settings(&world.scene)?;
         self.gpu.sync_cone(world, [camera.position.x, camera.position.y, camera.position.z])?;
@@ -2623,7 +2666,8 @@ struct Gpu {
     stream_pages: Vec<StreamPage>,
     preview_materials: bool,
     allocation_failure: std::cell::Cell<Option<String>>,
-    saved_materials: std::cell::Cell<Option<Box<preview_materials::Saved>>>,
+    material_depth: usize,
+    saved_materials: std::cell::Cell<Vec<(usize, Box<preview_materials::Saved>)>>,
     /// Signalled by a transfer submit the next graphics submit must see.
     transfer_done: Handle,
     /// The graphics submit waits on `transfer_done` once.
@@ -3656,7 +3700,8 @@ impl Gpu {
                 stream_pages: Vec::new(),
                 preview_materials: false,
                 allocation_failure: std::cell::Cell::new(None),
-                saved_materials: std::cell::Cell::new(None),
+                material_depth: 0,
+                saved_materials: std::cell::Cell::default(),
                 transfer_done: std::ptr::null_mut(),
                 transfer_wait: false,
                 mesh_field: Buffer::empty(),
@@ -3765,10 +3810,12 @@ impl Gpu {
                     // VkPhysicalDeviceProperties starts with five words and deviceName[256].
                     let word = |i| u32::from_ne_bytes(prop_bytes[i..i+4].try_into().unwrap());
                     let name = String::from_utf8_lossy(&prop_bytes[20..276]);
+                    let caps = nanite_enable.caps();
                     format!(
-                        "GPU model={:?} vendor_id={:04x} device_id={:04x} driver_raw={} vulkan_raw={} local_bytes={} timestamps={}\n",
+                        "GPU model={:?} vendor_id={:04x} device_id={:04x} driver_raw={} vulkan_raw={} local_bytes={} timestamps={}\nNANITE_CAPS shader_int64={} atomic_int64_buffer={} atomic_int64_image={} mesh_shader={} subgroup_size={}\n",
                         name.trim_end_matches('\0'), word(8), word(12), word(4), word(0),
-                        memory_props.device_local_bytes, timestamp_period > 0.0
+                        memory_props.device_local_bytes, timestamp_period > 0.0,
+                        caps.shader_int64, caps.atomic_int64_buffer, caps.atomic_int64_image, caps.mesh_shader, caps.subgroup_size
                     )
                 }),
                 gpu_times: {
@@ -5248,6 +5295,10 @@ impl Gpu {
             [0; LIGHTING_STATS_WORDS]
         };
         let nanite_line = self.collect_nanite_live_times(slot);
+        if let (Some(profile), Some(line)) = (&mut self.profile, &nanite_line) {
+            profile.push_str(line);
+            profile.push('\n');
+        }
         let cascade = if self.gpu_times.as_ref().is_some_and(|times| times.print) {
             self.read_cascade_times();
             Some(self.lighting.cascade_times)
@@ -6919,12 +6970,14 @@ impl Gpu {
         Ok(())
     }
 
-    fn sync_materials(&mut self, world: &World, preview: bool) -> Result<(), String> {
-        let entering = preview && !self.preview_materials;
-        self.preview_materials = preview;
+    fn sync_materials(&mut self, world: &World, depth: usize) -> Result<(), String> {
+        self.preview_materials = depth != 0;
+        let previous = self.material_depth;
         if self.materials_current(world) {
-            if !preview {
-                self.discard_saved_materials();
+            // A child borrowing identical images does not need a saved copy.
+            if previous > depth {
+                self.trim_materials(depth);
+                self.material_depth = depth;
             }
             return Ok(());
         }
@@ -6932,11 +6985,12 @@ impl Gpu {
         self.budget_tick = 0;
         self.transfer_busy = false;
         self.transfer_bytes = 0;
-        if !preview && self.restore_materials(world) {
+        self.material_depth = depth;
+        if previous > depth && self.restore_materials(world, depth) {
             return self.write_raster_sets();
         }
-        if entering {
-            self.save_materials(world)?;
+        if depth > previous {
+            self.save_materials(world, previous)?;
         }
         self.drop_stream_resources();
         self.streamer.replace_atlas();
@@ -8376,6 +8430,11 @@ impl Gpu {
             .saturating_add(self.non_texture_extra)
             .saturating_add(pixels);
         self.refresh_vram(non_texture);
+        // The heap sample includes lighting, geometry buffers and resident images.
+        // Without EXT_memory_budget the device allocation ledger supplies the floor.
+        if self.heap_override.is_none() && !self.vram.extension {
+            self.vram.heap_usage = self.vram.heap_usage.max(self.device_bytes.get());
+        }
         if self.preview_materials && self.vram.heap_usage > self.vram.ceiling() {
             self.discard_saved_materials();
         }

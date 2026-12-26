@@ -101,6 +101,10 @@ impl Gpu {
         self.nanite_pass.bufs.pool_vertex_bytes = 0;
         self.nanite_pass.bufs.pool_index_bytes = 0;
         self.nanite_pass.bufs.pool_residency_filled_bytes = 0;
+        self.invalidate_nanite_view();
+    }
+
+    pub(in crate::gpu) fn invalidate_nanite_view(&mut self) {
         self.nanite_pass.bufs.uploaded_instances_hash = 0;
         self.nanite_pass.bufs.uploaded_revision = 0;
         self.nanite_pass.bufs.shared_desc_key = 0;
@@ -133,7 +137,7 @@ impl Gpu {
     }
 
     /// Collect live Nanite sub-pass GPU timestamps and cluster counters for `slot`
-    /// after its flight fence has completed (active only when `GENOS_GPU_TIMES` prints).
+    /// after its flight fence has completed (active for a performance profile or printed GPU times).
     pub(in crate::gpu) fn collect_nanite_live_times(&mut self, slot: usize) -> Option<String> {
         let flight = slot & 1;
         if !self.nanite_pass.bufs.live_profile_pending[flight] {
@@ -172,6 +176,7 @@ impl Gpu {
         let post = read_u32s(self, &self.nanite_pass.bufs.live_post_readback[flight], 0, 8)
             .unwrap_or_else(|_| vec![0; 8]);
         let meta = self.nanite_pass.bufs.live_profile_meta[flight];
+        let frame = meta.frame;
         let legacy_ms = to_ms(raw[10], raw[11]);
         let cls_start = if self.monitor.is_none() { raw[11] } else { raw[7] };
         let nan_setup = to_ms(raw[0], raw[1]);
@@ -215,7 +220,7 @@ impl Gpu {
         let free_mb = u64_to_f64(meta.pool_free_bytes) / (1024.0 * 1024.0);
         let strm_mb = u64_to_f64(meta.stream_bytes) / (1024.0 * 1024.0);
         Some(format!(
-            "NANITE_MS total={:.3} legacy={:.3} setup={:.3} cull={:.3} hw={:.3} sw={:.3} hiz1={:.3} p2_cull={:.3} p2_rast={:.3} vox={:.3} depth={:.3} hiz={:.3} cls={:.3} shade={:.3} | cand={} vis={} hw_cnt={} sw_cnt={} post={} p2_hw={} p2_sw={} vox_cnt={} inst={} mats={} pool_cl={} pool_mb={:.1}/{:.1} free_mb={:.1} evict={} bg={} reqs={} strm_mb={:.1} hiz_on={} | leg_d={} strand={} cut={} occ={} det={} fin={} oth={}",
+            "NANITE_MS total={:.3} legacy={:.3} setup={:.3} cull={:.3} hw={:.3} sw={:.3} hiz1={:.3} p2_cull={:.3} p2_rast={:.3} vox={:.3} depth={:.3} hiz={:.3} cls={:.3} shade={:.3} | cand={} vis={} hw_cnt={} sw_cnt={} post={} p2_hw={} p2_sw={} vox_cnt={} inst={} mats={} pool_cl={} pool_mb={:.1}/{:.1} free_mb={:.1} evict={} bg={} reqs={} strm_mb={:.1} hiz_on={} | leg_d={} strand={} cut={} occ={} det={} fin={} oth={} frame={frame}",
             nan_tot,
             legacy_ms,
             nan_setup,
@@ -259,7 +264,7 @@ impl Gpu {
         ))
     }
 
-    /// Record legacy-specialty draw counts for the active frame when `GENOS_GPU_TIMES` prints.
+    /// Record legacy-specialty draw counts for the active frame when collecting GPU times.
     pub(in crate::gpu) fn set_nanite_legacy_breakdown(
         &mut self,
         legacy_draws: u32,
@@ -282,9 +287,13 @@ impl Gpu {
         };
     }
 
+    pub(in crate::gpu) fn measure_nanite(&self) -> bool {
+        self.profile.is_some() || self.gpu_times.as_ref().is_some_and(|t| t.print)
+    }
+
     /// Stamp start (`end = false`) or end (`end = true`) of `raster_scene_after_nanite` in the live Nanite query pool.
     pub(in crate::gpu) fn stamp_nanite_legacy_raster(&mut self, end: bool) -> Result<(), String> {
-        if !self.gpu_times.as_ref().is_some_and(|t| t.print) || self.timestamp_period <= 0.0 {
+        if !self.measure_nanite() || self.timestamp_period <= 0.0 {
             return Ok(());
         }
         if self.nanite_pass.pipes.live_query_pool.is_null() {
@@ -324,7 +333,7 @@ impl Gpu {
     ) -> bool {
         let bufs = &self.nanite_pass.bufs;
         let pipes = &self.nanite_pass.pipes;
-        let profile_live = self.gpu_times.as_ref().is_some_and(|t| t.print)
+        let profile_live = self.measure_nanite()
             && self.timestamp_period > 0.0;
         if pipes.cull.pipeline.is_null()
             || pipes.post_args.pipeline.is_null()
@@ -461,7 +470,7 @@ impl Gpu {
             self.flight_live[other] = false;
         }
 
-        let profile_live = self.gpu_times.as_ref().is_some_and(|t| t.print)
+        let profile_live = self.measure_nanite()
             && self.timestamp_period > 0.0;
         let mut pass = std::mem::take(&mut self.nanite_pass);
         if profile_live && pass.pipes.live_query_pool.is_null() {
@@ -671,7 +680,7 @@ impl Gpu {
                 Memory::Readback,
             )?;
         }
-        let profile_live = self.gpu_times.as_ref().is_some_and(|t| t.print)
+        let profile_live = self.measure_nanite()
             && !pass.pipes.live_query_pool.is_null()
             && self.timestamp_period > 0.0;
         if profile_live {
@@ -764,6 +773,7 @@ impl Gpu {
             .unwrap_or(u32::MAX);
             let leg = pass.bufs.next_legacy_meta;
             pass.bufs.live_profile_meta[slot] = LiveProfileMeta {
+                frame: self.presented + 1,
                 candidates: total_work,
                 instances: instance_count,
                 materials: material_count,

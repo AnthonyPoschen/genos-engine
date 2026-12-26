@@ -115,6 +115,20 @@ impl NaniteStreamManager {
         self.pool.set_budget(budget);
     }
 
+    pub(crate) fn contains(&self, dag: &Arc<ClusterDag>) -> bool {
+        self.dags.contains_key(&std::ptr::from_ref(dag.as_ref()).addr())
+    }
+
+    /// Temporary limit on growth from this frame's heap sample. A live
+    /// parent stays available when a child must wait for more memory.
+    pub(crate) fn limit_uploads(&mut self, bytes: u64) -> ClusterStreamBudget {
+        let saved = self.pool.budget();
+        let mut limited = saved;
+        limited.per_frame_upload_bytes = saved.per_frame_upload_bytes.min(bytes);
+        self.pool.set_budget(limited);
+        saved
+    }
+
     pub(crate) fn has_stream_pages(&self) -> bool {
         self.any_stream_pages
     }
@@ -908,6 +922,7 @@ mod tests {
 
         // GPU emits a child-group fallback request (`flags == 1`, `page_id == global_group_id == 0`).
         let asset_id = delta0.clusters[1].asset_and_mip >> 16;
+        let saved = mgr.limit_uploads(0);
         mgr.process_feedback(
             &[GpuPageRequest {
                 asset_id,
@@ -920,7 +935,11 @@ mod tests {
             &mut i_alloc,
             &mut pending,
         );
-        assert_eq!(mgr.resident_stream_page_count(), 1, "stream page 1 uploaded on feedback");
+        assert_eq!(mgr.resident_stream_page_count(), 0, "no headroom for the child page");
+        assert_eq!(v_alloc.live_elems(), 3, "root remains available under pressure");
+        mgr.set_budget(saved);
+        mgr.process_feedback(&[], 3, &mut v_alloc, &mut i_alloc, &mut pending);
+        assert_eq!(mgr.resident_stream_page_count(), 1, "deferred request survives the pressure");
         assert_eq!(v_alloc.live_elems(), 6, "both root and leaf vertices now resident");
         let delta1 = pending
             .take_delta(c_alloc.high_water(), v_alloc.high_water(), i_alloc.high_water())
@@ -942,7 +961,7 @@ mod tests {
             relevancy_hold_frames: 60,
             dwell_frames: 0,
         });
-        mgr.process_feedback(&[], 3, &mut v_alloc, &mut i_alloc, &mut pending);
+        mgr.process_feedback(&[], 4, &mut v_alloc, &mut i_alloc, &mut pending);
         assert_eq!(mgr.resident_stream_page_count(), 0, "stream page evicted under tight budget");
         assert_eq!(v_alloc.live_elems(), 3, "evicted stream page vertices deferred-freed");
         let res2 = mgr.take_residency_update(pages_len, groups_len).expect("post-eviction residency");

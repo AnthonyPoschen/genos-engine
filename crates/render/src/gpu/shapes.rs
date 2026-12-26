@@ -56,7 +56,6 @@ fn radius_m(budget: genos_load::VramBudget, horizon_m: f32, resident: u64) -> f3
 pub(super) struct Warmup {
     worker: worker::Worker,
     threads: Option<usize>,
-    saved: Option<(u64, Vec<Option<u64>>)>,
     look: [f32; 3],
     next: usize,
     sampled_resident: u64,
@@ -71,26 +70,8 @@ impl Warmup {
 }
 
 impl Renderer {
-    pub(super) fn switch_shape_world(&mut self, id: u64) {
-        if self.scene_exposure.is_some() {
-            if self.warmup.saved.is_none() {
-                self.warmup.saved = Some((self.world_identity, std::mem::take(&mut self.shape_keys)));
-            }
-            self.shape_keys.clear();
-            return;
-        }
-        if let Some((saved, keys)) = self.warmup.saved.take() {
-            if saved == id {
-                self.shape_keys = keys;
-                return;
-            }
-        }
-        self.shape_keys.clear();
-        self.warmup = Warmup::default();
-    }
-
     pub(super) fn begin_geometry(&mut self, requested: u64) {
-        let preview = self.scene_exposure.is_some();
+        let preview = !self.layers.is_empty();
         if preview && !self.shapes.preview {
             // Clear the previous scene's admission records before the smaller
             // preview budget can evict its resident pages via take_dropped.

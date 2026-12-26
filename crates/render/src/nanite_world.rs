@@ -433,6 +433,8 @@ pub(crate) struct NaniteWorldCompiler {
     stream: NaniteStreamManager,
     precomputed: PreparedVisibleClusters,
     warmup: NaniteWarmupWorker,
+    growth_bytes: u64,
+    prefetched_root_bytes: u64,
     frame_shapes: Vec<ShapeSubmission>,
     frame_skinned: Vec<SkinnedSubmission>,
     frame_cooked: Vec<CookedSubmission>,
@@ -470,6 +472,8 @@ impl Default for NaniteWorldCompiler {
             stream: NaniteStreamManager::default(),
             precomputed: PreparedVisibleClusters::default(),
             warmup: NaniteWarmupWorker::default(),
+            growth_bytes: u64::MAX,
+            prefetched_root_bytes: 0,
             frame_shapes: Vec::new(),
             frame_skinned: Vec::new(),
             frame_cooked: Vec::new(),
@@ -483,6 +487,61 @@ impl Default for NaniteWorldCompiler {
             frame_build_deadline: None,
             frame_built_uncooked: 0,
         }
+    }
+}
+
+// Account for texture uploads submitted after the heap query and leave room
+// for growth of the backing buffers, transfer staging and lighting targets.
+fn geometry_growth(vram: genos_load::VramBudget, texture_transfer: u64) -> u64 {
+    let used = vram.heap_usage.max(vram.non_texture);
+    vram.ceiling().saturating_sub(used).saturating_sub(texture_transfer) / 2
+}
+
+struct Prediction {
+    eye: [f32; 3],
+    forward: [f32; 3],
+    moving: bool,
+}
+
+impl Prediction {
+    fn new(
+        eye: [f32; 3],
+        look: [f32; 3],
+        previous: Option<([f32; 3], [f32; 3])>,
+        dt: f32,
+        radius: f32,
+    ) -> Self {
+        let stationary = Self { eye, forward: look, moving: false };
+        let Some((old_eye, old_look)) = previous else { return stationary };
+        if !(0.001..=0.25).contains(&dt) {
+            return stationary;
+        }
+        let delta: [f32; 3] = std::array::from_fn(|i| eye[i] - old_eye[i]);
+        let speed = delta.iter().map(|x| x * x).sum::<f32>().sqrt() / dt;
+        if speed > 150.0 {
+            return stationary;
+        }
+        // Look ahead 150 ms into a turn and 600 ms along the travel
+        // direction. Clamp displacement so reversing never loses the spawn ring.
+        let lead = (radius * 0.4 / speed.max(0.01)).min(0.6) / dt;
+        let forward: [f32; 3] = std::array::from_fn(|i| look[i] + (look[i] - old_look[i]) * (0.15 / dt));
+        let norm = forward.iter().map(|x| x * x).sum::<f32>().sqrt().max(1.0);
+        Self {
+            eye: std::array::from_fn(|i| eye[i] + delta[i] * lead),
+            forward: forward.map(|x| x / norm),
+            moving: speed > 1.0 || norm > 1.001,
+        }
+    }
+
+    fn score(&self, center: [f32; 3], frame: u64) -> f32 {
+        let delta: [f32; 3] = std::array::from_fn(|i| center[i] - self.eye[i]);
+        let distance = delta.iter().map(|x| x * x).sum::<f32>().sqrt();
+        // Sweep all directions while stationary and every fourth moving frame.
+        if !self.moving || frame.is_multiple_of(4) {
+            return distance;
+        }
+        let projected = delta.into_iter().zip(self.forward).map(|(a, b)| a * b).sum::<f32>();
+        distance - projected * 0.75
     }
 }
 
@@ -533,7 +592,14 @@ impl NaniteWorldCompiler {
     }
 
     /// Update active [`GeometrySettings`] and dynamic runtime pool budget from GPU VRAM ceiling.
-    pub(crate) fn configure_frame(&mut self, settings: GeometrySettings, vram_ceiling: u64) {
+    pub(crate) fn configure_frame(
+        &mut self,
+        settings: GeometrySettings,
+        vram: genos_load::VramBudget,
+        texture_transfer: u64,
+    ) {
+        let vram_ceiling = vram.ceiling();
+        self.growth_bytes = geometry_growth(vram, texture_transfer);
         self.geometry_settings = settings;
         self.stream.sync_settings(settings);
         let setting_bytes = u64::from(settings.max_resident_cluster_mb.max(1)) << 20;
@@ -546,10 +612,16 @@ impl NaniteWorldCompiler {
         } else {
             setting_bytes.max(DEFAULT_RUNTIME_POOL_BUDGET_BYTES)
         };
+        // Preserve the existing live set below the 90% LRU trigger. Visible
+        // draws can still evict cold meshes as the active set moves.
+        let live = self.pool_live_bytes();
+        let ceiling = live.saturating_add(self.growth_bytes).max(live.saturating_mul(10) / 9 + 1);
+        self.runtime_budget_bytes = self.runtime_budget_bytes.min(ceiling);
     }
 
     /// Ingest post-fence GPU [`GpuPageRequest`] feedback into the cooked `.gcook` v3 stream pool.
     pub(crate) fn process_gpu_feedback(&mut self, feedback: &[GpuPageRequest]) {
+        let saved = self.stream.limit_uploads(self.growth_bytes);
         self.stream.process_feedback(
             feedback,
             self.frame_seq,
@@ -557,6 +629,8 @@ impl NaniteWorldCompiler {
             &mut self.index_alloc,
             &mut self.pending_writes,
         );
+        self.stream.set_budget(saved);
+        self.growth_bytes = self.growth_bytes.saturating_sub(self.stream.stats().bytes_uploaded_this_frame);
     }
 
     /// Re-attach an unconsumed `NaniteFrameUpload` (e.g. after a skipped `OUT_OF_DATE` resize
@@ -646,6 +720,12 @@ impl NaniteWorldCompiler {
             .free_deferred(entry.index_span, self.frame_seq);
     }
 
+    /// Explicit batch revisions are local to a world. Rebind them on return,
+    /// while content-keyed meshes and cooked pages follow normal eviction.
+    pub(crate) fn switch_layer(&mut self) {
+        self.explicit_revision = None;
+    }
+
     /// Drop all pooled geometry metadata and bump the pool epoch on a world switch.
     pub(crate) fn clear(&mut self) {
         self.pool_epoch = self.pool_epoch.wrapping_add(1).max(1);
@@ -662,6 +742,7 @@ impl NaniteWorldCompiler {
         self.pending_writes.clear();
         self.idle_upload_frames = 0;
         self.stream.clear();
+        self.prefetched_root_bytes = 0;
         self.precomputed.shapes.clear();
         self.precomputed.skinned.clear();
         self.precomputed.plants.clear();
@@ -791,6 +872,11 @@ impl NaniteWorldCompiler {
         self.precomputed.plants.clear();
     }
 
+    /// Rigid shapes that required runtime cluster construction this frame.
+    pub(crate) fn uncooked_builds(&self) -> usize {
+        self.frame_built_uncooked
+    }
+
     /// Cluster newly visible Nanite misses in parallel across up to 6 worker threads
     /// before the serial draw loop inserts them in deterministic draw order.
     pub(crate) fn prepare_visible_misses(
@@ -838,14 +924,23 @@ impl NaniteWorldCompiler {
         matrix: &[f32; 16],
         memory: &mut FrameMemory,
         shape_keys: &mut [Option<u64>],
-        vram: genos_load::VramBudget,
+        frame_dt: f32,
     ) {
         if radius <= 0.0 || world.objects.is_empty() {
             return;
         }
         let world_id = world.identity();
+        let look = [matrix[3], matrix[7], matrix[11]];
+        let previous = self.warmup.previous_view.replace((eye, look));
+        let prediction = Prediction::new(eye, look, previous, frame_dt, radius);
+        // Roots cannot be evicted individually. Limit speculative roots over
+        // the entire world lifetime, even when the player travels continuously.
+        let root_cap = (self.runtime_budget_bytes / 16).min(64 << 20);
         let spec_cap_bytes = self.runtime_budget_bytes.saturating_mul(80) / 100;
-        let per_frame_spec = if vram.heap_budget <= 8 << 30 {
+        if self.growth_bytes < 128 << 20 || self.pool_live_bytes() >= spec_cap_bytes {
+            return;
+        }
+        let per_frame_spec = if self.runtime_budget_bytes <= 2 << 30 {
             6 << 20
         } else {
             24 << 20
@@ -856,7 +951,7 @@ impl NaniteWorldCompiler {
         let live_start = self.pool_live_bytes();
         let mut projected_live = live_start;
         self.warmup.drain_ready(world_id, per_frame_spec, |ready| {
-            if projected_live.saturating_add(ready.bytes) > spec_cap_bytes {
+            if projected_live.saturating_add(ready.bytes) > spec_cap_bytes.min(live_start.saturating_add(per_frame_spec)) {
                 return false;
             }
             projected_live = projected_live.saturating_add(ready.bytes);
@@ -891,19 +986,10 @@ impl NaniteWorldCompiler {
         }
 
         // Step 2: scan rotating window and enqueue approaching unseen Nanite objects.
-        let free_vram = vram.ceiling().saturating_sub(vram.heap_usage);
-        if self.pool_live_bytes() >= spec_cap_bytes
-            || (vram.ceiling() > 0 && free_vram < (256 << 20))
-            || !self.warmup.has_room()
-        {
+        let limit = spec_cap_bytes.min(live_start.saturating_add(per_frame_spec));
+        if self.pool_live_bytes() >= limit {
             return;
         }
-
-        let look = [matrix[3], matrix[7], matrix[11]];
-        let forward = std::array::from_fn::<_, 3, _>(|i| {
-            look[i] + (look[i] - self.warmup.look[i]) * 6.0
-        });
-        self.warmup.look = look;
 
         let start = std::time::Instant::now();
         let scan_count = world.objects.len().min(4096);
@@ -925,11 +1011,8 @@ impl NaniteWorldCompiler {
             {
                 continue;
             }
-            if world.cooked_dag(index).is_some() {
-                continue;
-            }
             let b = object.bounds;
-            if (0..3).any(|i| (b.center[i] - eye[i]).abs() > radius + b.half[i]) {
+            if (0..3).any(|i| (b.center[i] - prediction.eye[i]).abs() > radius + b.half[i]) {
                 continue;
             }
             if !matches!(
@@ -944,23 +1027,43 @@ impl NaniteWorldCompiler {
                     continue;
                 }
             }
-            let delta = std::array::from_fn::<_, 3, _>(|i| b.center[i] - eye[i]);
-            let distance = delta.iter().map(|x| x * x).sum::<f32>().sqrt();
-            let projected = delta
-                .into_iter()
-                .zip(forward)
-                .map(|(a, b)| a * b)
-                .sum::<f32>();
-            candidates.push((distance - projected * 0.75, index));
+            let cooked = world.cooked_dag(index);
+            if cooked.is_some_and(|dag| self.prefetched_root_bytes >= root_cap || self.stream.contains(dag) || dag.clusters.len() > 1024) {
+                continue;
+            }
+            let score = prediction.score(b.center, self.frame_seq);
+            candidates.push((if cooked.is_some() { score * 0.5 } else { score }, index));
         }
         candidates.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
 
-        while self.warmup.has_room()
-            && start.elapsed() < std::time::Duration::from_millis(1)
-        {
+        while start.elapsed() < std::time::Duration::from_millis(1) {
             let Some((_, index)) = candidates.pop() else {
                 break;
             };
+            if let Some(dag) = world.cooked_dag(index) {
+                let root = &dag.root_page;
+                let bytes = cluster_payload_bytes(dag.clusters.len(), root.positions_q.len(), root.indices.len());
+                if !self.stream.contains(dag)
+                    && self.pool_live_bytes().saturating_add(bytes) <= limit
+                    && self.prefetched_root_bytes.saturating_add(bytes) <= root_cap
+                {
+                    self.prefetched_root_bytes += bytes;
+                    self.stream.get_or_admit_dag(
+                        dag,
+                        self.frame_seq,
+                        &mut self.cluster_alloc,
+                        &mut self.vertex_alloc,
+                        &mut self.index_alloc,
+                        &mut self.pending_writes,
+                        &mut self.pool_pages_len,
+                        &mut self.pool_groups_len,
+                    );
+                }
+                continue;
+            }
+            if !self.warmup.has_room() {
+                continue;
+            }
             let Some(object) = world.objects.get(index) else {
                 continue;
             };
@@ -2444,6 +2547,39 @@ mod tests {
     use crate::terrain::{TerrainPatch, TerrainSample, TerrainVertex};
     use crate::world::{identity_pose, Surface};
     use genos_scene::{Floor, Scene, Vec3};
+
+    #[test]
+    fn warmup_follows_turns_and_travel_but_scans_behind_spawn() {
+        let eye = [0.0; 3];
+        let look = [0.0, 0.0, 1.0];
+        let rear = [0.0, 0.0, -8.0];
+        let front = [0.0, 0.0, 10.0];
+        let spawn = Prediction::new(eye, look, None, 0.05, 100.0);
+        assert!(spawn.score(rear, 1) < spawn.score(front, 1));
+        let right = [10.0, 0.0, 0.0];
+        let turn = Prediction::new(eye, look, Some((eye, [-0.6, 0.0, 0.8])), 0.05, 100.0);
+        assert!(turn.score(right, 1) < turn.score(front, 1));
+        assert!(turn.score(rear, 4) < turn.score(front, 4));
+        let drive = Prediction::new(eye, look, Some(([-1.0, 0.0, 0.0], look)), 0.05, 100.0);
+        assert!(drive.score(right, 1) < drive.score(front, 1));
+        let teleport = Prediction::new(eye, look, Some(([-500.0, 0.0, 0.0], look)), 0.05, 100.0);
+        assert!(teleport.score(rear, 1) < teleport.score(front, 1));
+    }
+
+    #[test]
+    fn geometry_admission_accounts_for_lighting_and_pending_mip_uploads() {
+        let mut vram = genos_load::VramBudget {
+            heap_budget: 6144 << 20,
+            headroom: 512 << 20,
+            heap_usage: 5120 << 20,
+            non_texture: 4096 << 20,
+            extension: true,
+        };
+        assert_eq!(geometry_growth(vram, 512 << 20), 0);
+        assert!(geometry_growth(vram, 64 << 20) > 0);
+        vram.non_texture = 5632 << 20;
+        assert_eq!(geometry_growth(vram, 0), 0);
+    }
 
     fn terrain_world() -> (World, usize, u64) {
         let mut world = World::from_scene(Scene::empty(Floor {

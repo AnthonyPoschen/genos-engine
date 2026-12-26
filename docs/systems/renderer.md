@@ -1113,3 +1113,64 @@ retry. The record includes the requested bytes, memory type and allocation
 site when available. A process or driver crash may leave only the preceding
 transition. Run the Vulkan allocation and pressure checks with
 `cargo test --locked -p genos-render --test material_stream -- --test-threads=1`.
+
+## Keep the field ready under a menu
+
+Use `Renderer::push_world_layer` before drawing a child and
+`pop_world_layer` before drawing its parent. A project implementing
+`Preview` reports the stack depth through `world_layer_depth`. The field
+is depth zero, a wardrobe is one and its workbench is two. The project
+owns the worlds and draws only the top one.
+
+The renderer saves exposure and shape keys for each parent. It reuses
+content-keyed geometry across layers and resets view-dependent feedback.
+Saved texture images can be evicted under pressure. Drawing a different
+root clears the geometry caches. Use the nested preview test in
+`material_stream` to check image reuse, pressure and root replacement.
+
+## Trace Nanite in a packaged game
+
+Run with `--performance-profile`. The profile starts with `NANITE_CAPS`
+for the Vulkan device. `NANITE_PATH` identifies each frame that uses
+Nanite, or explains the legacy path. A Nanite frame can still contain
+legacy draws. `runtime_builds` counts rigid shapes built during visible
+preparation and drawing. Compare it with `RENDER_US prepare` and
+`draws` to locate CPU stalls. The separate `GEOMETRY misses` count
+covers the legacy mesh cache.
+
+On devices with timestamps, `NANITE_MS` records GPU pass times, legacy
+raster time, candidate and visible counts, geometry pool usage and
+capacity in MiB, evictions, page requests and streamed bytes in MiB.
+Match its frame number to the submitting frame. The record arrives
+after the flight fence, so the last frames can lack GPU results.
+
+Run the profile check on a supported Vulkan device with
+`cargo test --locked --release -p genos-render --test nanite_presented standard_world_room_renders_exclusively_through_nanite -- -- --performance-profile`.
+
+## Warm geometry before a turn
+
+In a terrain world, Nanite scans nearby objects in all directions at rest.
+During motion it estimates the next 150 ms of camera rotation and 600 ms
+of travel from consecutive views. Every fourth frame ranks objects by
+distance around the predicted eye. The other frames favour the expected
+view direction. Large position jumps reset prediction.
+
+The scan prioritises small cooked roots and leaves higher detail to GPU
+feedback. It checks a 1 ms deadline between admissions. A single admission
+can overrun the deadline. A root with more than 1,024 cluster records waits
+for visibility. Speculative root uploads over the lifetime of the field
+cannot exceed 64 MiB or one sixteenth of the current pool target. Existing
+roots remain resident if that target shrinks.
+
+Texture streaming and Nanite share the device heap sample and its reserved
+headroom. Geometry growth uses at most half the remaining estimate after
+accounting for non-texture work and outstanding texture transfers. This
+limits optional resident pages and warmup. Visible geometry, root pages,
+allocator padding and render targets can still require additional space.
+When there is no room for a child page the parent stays visible, and
+feedback can resume when pressure drops.
+
+Run `cargo test --locked -p genos-render --lib nanite` for the prediction,
+memory pressure and parent fallback cases. The two legacy cache tests in
+`material_stream` use wireframe so the legacy shape upload counter tracks
+the geometry being tested.

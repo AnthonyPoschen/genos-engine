@@ -652,7 +652,7 @@ pub(crate) struct BgReady {
 pub(crate) struct NaniteWarmupWorker {
     queues: Option<(SyncSender<BgJob>, Receiver<BgReady>)>,
     in_flight: HashSet<u64>,
-    pub(crate) look: [f32; 3],
+    pub(crate) previous_view: Option<([f32; 3], [f32; 3])>,
     pub(crate) scan_cursor: usize,
     pub(crate) ready_total: u64,
     threads_cached: Option<usize>,
@@ -678,7 +678,7 @@ impl NaniteWarmupWorker {
 
     pub(crate) fn reset(&mut self) {
         self.in_flight.clear();
-        self.look = [0.0; 3];
+        self.previous_view = None;
         self.scan_cursor = 0;
         if let Some((_, rx)) = &self.queues {
             while rx.try_recv().is_ok() {}

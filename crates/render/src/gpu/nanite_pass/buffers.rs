@@ -142,6 +142,7 @@ const _: () = assert!(size_of::<ShadePush>() == 4);
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct LiveProfileMeta {
+    pub(super) frame: u64,
     pub(super) candidates: u32,
     pub(super) instances: u32,
     pub(super) materials: u32,
