@@ -645,8 +645,9 @@ pub(crate) fn pack_frame_with_lens(
     let mut draw_occluder = Vec::with_capacity(staged.len());
     let mut draw_skin = Vec::with_capacity(staged.len());
     let mut objects = Vec::with_capacity(staged.len());
-    for item in staged {
+    for item in staged.drain(..) {
         match item {
+            StagedDraw::Skip => {}
             StagedDraw::Ready {
                 draw,
                 color,
@@ -766,6 +767,7 @@ pub(crate) fn pack_frame_with_lens(
             }
         }
     }
+    memory.staging.draws = staged;
     let lamps = lamps_of(world);
     let grid = build_grid(&lamps, &occs, eye, genos_scene::CAMERA_FAR);
     panes.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -826,6 +828,7 @@ pub(crate) fn pack_frame_with_lens(
 }
 
 enum StagedDraw {
+    Skip,
     Ready {
         draw: PackedDraw,
         color: [f32; 3],
@@ -873,11 +876,18 @@ fn packed_material_flags(flags: u32) -> u32 {
     }
 }
 
-// A stable lane owns each object's geometry key even when visibility changes.
-// Restore scene order before relief, admission, particle and palette processing.
+#[derive(Default)]
+pub(crate) struct DrawScratch {
+    draws: Vec<StagedDraw>,
+    pending: [crate::budget::PendingKeys; crate::budget::PACK_LANES],
+}
+
+// Adjacent objects often have similar costs. Let each free worker take the
+// next block and write directly to its final positions in scene order.
 fn stage_visible(world: &World, eye: [f32; 3], visible: &[usize], memory: &mut FrameMemory) -> Vec<StagedDraw> {
-    use crate::budget::{MeshKeys, PACK_LANES};
-    let stage = |index: usize, keys: &mut MeshKeys| {
+    use crate::budget::KeyAccess;
+    const BLOCK: usize = 64;
+    let stage = |index: usize, keys: &mut KeyAccess<'_>| {
         let object = &world.objects[index];
         let color = object_color(world, object);
         if particle_cards(object) {
@@ -887,29 +897,37 @@ fn stage_visible(world: &World, eye: [f32; 3], visible: &[usize], memory: &mut F
         Some(StagedDraw::Ready { draw, color, object_index: index })
     };
     let width = memory.packing.width(visible.len());
+    let mut staged = std::mem::take(&mut memory.staging.draws);
+    staged.clear();
+    staged.reserve(visible.len());
     if width == 1 {
-        let mut staged = Vec::with_capacity(visible.len());
-        staged.extend(visible.iter().filter_map(|&i| stage(i, &mut memory.mesh_keys[i % PACK_LANES])));
+        let mut keys = KeyAccess::Direct(&mut memory.mesh_keys);
+        staged.extend(visible.iter().filter_map(|&i| stage(i, &mut keys)));
         return staged;
     }
-    let mut lanes: [Vec<Option<StagedDraw>>; PACK_LANES] = Default::default();
-    let chunk = PACK_LANES / width;
-    let mut batches: Vec<_> = lanes.chunks_mut(chunk).zip(memory.mesh_keys.chunks_mut(chunk))
-        .enumerate().collect();
-    memory.packing.run(&mut batches, |(batch, (out, keys))| {
-        let start = *batch * chunk;
-        for lane in out.iter_mut() {
-            lane.reserve(visible.len().div_ceil(PACK_LANES));
-        }
-        for &index in visible {
-            let lane = index % PACK_LANES;
-            if (start..start + chunk).contains(&lane) {
-                out[lane - start].push(stage(index, &mut keys[lane - start]));
+    staged.resize_with(visible.len(), || StagedDraw::Skip);
+    let pending = &mut memory.staging.pending[..width];
+    let work = std::sync::Mutex::new(visible.chunks(BLOCK).zip(staged.chunks_mut(BLOCK)));
+    let known = &memory.mesh_keys;
+    memory.packing.run(pending, |updates| {
+        updates.clear();
+        let mut keys = KeyAccess::Batch(known, updates);
+        loop {
+            // Release the lock before touching any scene data.
+            let next = work.lock().unwrap_or_else(std::sync::PoisonError::into_inner).next();
+            let Some((indices, slots)) = next else { break };
+            for (&i, slot) in indices.iter().zip(slots) {
+                if let Some(draw) = stage(i, &mut keys) {
+                    *slot = draw;
+                }
             }
         }
     });
-    let mut ready = lanes.map(Vec::into_iter);
-    visible.iter().filter_map(|&i| ready[i % PACK_LANES].next().flatten()).collect()
+    for updates in pending {
+        memory.mesh_keys.merge(updates);
+    }
+    staged.retain(|item| !matches!(item, StagedDraw::Skip));
+    staged
 }
 
 pub(crate) fn pack_draw(
@@ -921,7 +939,7 @@ pub(crate) fn pack_draw(
     color: [f32; 3],
     memory: &mut FrameMemory,
 ) -> Option<PackedDraw> {
-    let keys = &mut memory.mesh_keys[object_index % crate::budget::PACK_LANES];
+    let keys = &mut crate::budget::KeyAccess::Direct(&mut memory.mesh_keys);
     draw_with_keys(world, object_index, object, eye, place, color, keys)
 }
 
@@ -932,7 +950,7 @@ fn draw_with_keys(
     eye: [f32; 3],
     place: Option<AtlasPlace>,
     color: [f32; 3],
-    memory: &mut crate::budget::MeshKeys,
+    memory: &mut crate::budget::KeyAccess<'_>,
 ) -> Option<PackedDraw> {
     match &object.kind {
         DrawKind::Fixed(FixedPart::Floor) => {

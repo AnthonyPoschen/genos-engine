@@ -135,7 +135,7 @@ mod tests {
     }
 
     #[test]
-    fn a_large_camera_turn_keeps_scene_order_across_cache_lanes() {
+    fn a_large_camera_turn_keeps_scene_order_across_batches() {
         let mut world = World::from_scene(Scene::empty(Floor {
             position: Vec3::ZERO,
             half_x: 1.,
@@ -144,7 +144,7 @@ mod tests {
         }));
         world.objects = (0..6400).map(|i| prop(if i % 2 == 0 { 0.2 } else { 0.8 })).collect();
         let mut memory = FrameMemory::default();
-        for stride in [2, 7, 3] {
+        for stride in [2, 7, 1, 3, 2] {
             for (i, object) in world.objects.iter_mut().enumerate() {
                 object.hidden = i % stride == 0;
             }

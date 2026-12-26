@@ -91,7 +91,26 @@ pub(crate) struct MeshKeys {
     mesh_keys: HashMap<usize, (MeshFingerprint, u64)>,
 }
 
+#[derive(Default)]
+pub(crate) struct PendingKeys(Vec<(usize, (MeshFingerprint, u64))>);
+
+impl PendingKeys {
+    pub(crate) fn clear(&mut self) { self.0.clear(); }
+}
+
 impl MeshKeys {
+    pub(crate) fn merge(&mut self, updates: &mut PendingKeys) {
+        self.mesh_keys.extend(updates.0.drain(..));
+    }
+}
+
+// Visible indices are unique. No batch needs another batch's writes.
+pub(crate) enum KeyAccess<'a> {
+    Direct(&'a mut MeshKeys),
+    Batch(&'a MeshKeys, &'a mut PendingKeys),
+}
+
+impl KeyAccess<'_> {
     pub(crate) fn cached_mesh_key(
         &mut self,
         input: &MeshKeyInput<'_>,
@@ -108,13 +127,22 @@ impl MeshKeys {
             input.shade,
             input.morph,
         );
-        if let Some(&(cached_fp, key)) = self.mesh_keys.get(&input.object_index) {
+        let known = match self {
+            Self::Direct(keys) => &keys.mesh_keys,
+            Self::Batch(keys, _) => &keys.mesh_keys,
+        };
+        if let Some(&(cached_fp, key)) = known.get(&input.object_index) {
             if cached_fp == fp {
                 return key;
             }
         }
         let key = compute();
-        self.mesh_keys.insert(input.object_index, (fp, key));
+        match self {
+            Self::Direct(keys) => {
+                keys.mesh_keys.insert(input.object_index, (fp, key));
+            }
+            Self::Batch(_, pending) => pending.0.push((input.object_index, (fp, key))),
+        }
         key
     }
 }
@@ -156,7 +184,8 @@ pub struct FrameMemory {
     frames: Vec<ParticleFrame>,
     pub(crate) relief_clearance: HashMap<usize, (u64, [f32; 3], f32)>,
     pub(crate) packing: crate::pack::workers::Team,
-    pub(crate) mesh_keys: [MeshKeys; PACK_LANES],
+    pub(crate) mesh_keys: MeshKeys,
+    pub(crate) staging: crate::pack::DrawScratch,
     // Returned after the upload. Only the allocation survives a frame.
     pub(crate) bone_scratch: Vec<crate::world::BoneDualQuat>,
 }
@@ -188,7 +217,8 @@ impl FrameMemory {
             frames: Vec::new(),
             relief_clearance: HashMap::new(),
             packing: crate::pack::workers::Team::default(),
-            mesh_keys: Default::default(),
+            mesh_keys: MeshKeys::default(),
+            staging: crate::pack::DrawScratch::default(),
             bone_scratch: Vec::new(),
         }
     }
@@ -465,4 +495,36 @@ fn downsample(src: &[u8], src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> Vec
         }
     }
     out
+}
+
+#[cfg(test)]
+mod mesh_key_tests {
+    use super::{KeyAccess, MeshKeyInput, MeshKeys, PendingKeys, MESH_KEY_CACHE_MIN_VERTS};
+
+    #[test]
+    fn mesh_keys_follow_objects_across_batches_and_serial_frames() {
+        let positions = [[1.; 3]; MESH_KEY_CACHE_MIN_VERTS];
+        let mut input = MeshKeyInput {
+            world_id: 1,
+            object_index: 42,
+            positions: &positions,
+            uvs: &[],
+            colors: &[],
+            shade: 1.,
+            morph: &[],
+        };
+        let mut known = MeshKeys::default();
+        let mut pending = PendingKeys::default();
+        let mut other = PendingKeys::default();
+        assert_eq!(KeyAccess::Batch(&known, &mut pending).cached_mesh_key(&input, || 11), 11);
+        known.merge(&mut pending);
+        assert_eq!(KeyAccess::Batch(&known, &mut other).cached_mesh_key(&input, || 22), 11);
+        input.shade = 1.2;
+        assert_eq!(KeyAccess::Batch(&known, &mut other).cached_mesh_key(&input, || 33), 33);
+        known.merge(&mut other);
+        assert_eq!(KeyAccess::Direct(&mut known).cached_mesh_key(&input, || 44), 33);
+        input.world_id = 2;
+        assert_eq!(KeyAccess::Direct(&mut known).cached_mesh_key(&input, || 55), 55);
+        assert_eq!(KeyAccess::Batch(&known, &mut pending).cached_mesh_key(&input, || 66), 55);
+    }
 }
