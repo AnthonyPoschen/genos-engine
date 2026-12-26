@@ -15,6 +15,7 @@ mod spawn;
 pub(crate) mod stage;
 mod static_mesh;
 pub(crate) mod textures;
+pub use textures::release_texture_cache;
 pub use crate::placed::Transform;
 pub use animated::{AnimatedInstance, AnimatedMesh, PreparedAnimatedMesh};
 use corrected_skin::CorrectedSkin;

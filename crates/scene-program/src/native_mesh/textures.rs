@@ -70,6 +70,17 @@ fn cache() -> MutexGuard<'static, TextureCache> {
     KEPT.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// Release cached source and packed maps at the end of a loading phase.
+/// Live snapshots keep their own references. Later requests can read the files again.
+pub fn release_texture_cache() {
+    let entries = {
+        let mut kept = cache();
+        kept.bytes = 0;
+        std::mem::take(&mut kept.entries)
+    };
+    drop(entries);
+}
+
 pub(super) fn packed_maps(paths: [&str; 3], preview: (u32, u32)) -> Option<PackedMaps> {
     let [a, n, o] = paths.map(|p| std::fs::metadata(p).ok()?.modified().ok().map(|t| (p.to_owned(), t)));
     let sources = [a?, n?, o?];
