@@ -659,7 +659,7 @@ impl NaniteStreamManager {
     }
 
     // A turn can expose several large compact roots at once. Expand at
-    // most one per worker and keep all pool changes on the draw thread.
+    // most 16 MiB of encoded data and keep all pool changes on the draw thread.
     pub(crate) fn prepare_roots<'a>(
         &mut self,
         visible: impl Iterator<Item = &'a Arc<ClusterDag>>,
@@ -673,7 +673,7 @@ impl NaniteStreamManager {
         let mut seen = HashSet::new();
         for dag in visible {
             let root = &dag.root_page;
-            if root.encoded.len() < 128 * 1024 || !root.positions_q.is_empty() || self.contains(dag) {
+            if root.encoded.is_empty() || !root.positions_q.is_empty() || self.contains(dag) {
                 continue;
             }
             let addr = Arc::as_ptr(dag).addr();
@@ -691,11 +691,16 @@ impl NaniteStreamManager {
             remaining -= bytes;
             true
         });
-        jobs.truncate(threads);
-        if jobs.len() < 2 {
+        jobs.truncate(512);
+        if jobs.len() < 2 || jobs.iter().map(|(_, dag)| dag.root_page.encoded.len()).sum::<usize>() < 128 * 1024 {
             return;
         }
-        for (key, value) in parallel_map(&jobs, threads, |&(addr, dag)| {
+        // parallel_map assigns contiguous slices. Stripe the largest
+        // roots across those slices so one worker does not get them all.
+        let width = jobs.len().div_ceil(threads);
+        let lanes = jobs.len().div_ceil(width);
+        let balanced: Vec<_> = (0..lanes).flat_map(|lane| jobs.iter().skip(lane).step_by(lanes).copied()).collect();
+        for (key, value) in parallel_map(&balanced, threads, |&(addr, dag)| {
             Some((addr, PreparedRoot::decode(dag)?))
         })
         .into_iter()
@@ -1130,17 +1135,17 @@ mod tests {
         })
     }
 
-    fn large_compact_root() -> Arc<ClusterDag> {
+    fn compact_root(count: u32) -> Arc<ClusterDag> {
         let mut dag = make_two_level_dag();
         let data = Arc::make_mut(&mut dag);
         let root = data.clusters[1];
-        data.root_page.encoded = data.root_page.encoded.repeat(5000);
+        data.root_page.encoded = data.root_page.encoded.repeat(usize::try_from(count).unwrap_or_default());
         data.root_page.sha256 = data.root_page.content_hash();
         data.root_page.positions_q.clear();
         data.root_page.normals.clear();
         data.root_page.uvs.clear();
         data.root_page.indices.clear();
-        for i in 1..5000 {
+        for i in 1..count {
             data.clusters.push(ClusterHeader {
                 id: i + 1,
                 vertex_offset: i * 3,
@@ -1149,6 +1154,24 @@ mod tests {
             });
         }
         dag
+    }
+
+    #[test]
+    fn compact_roots_batched_on_a_turn_match_immediate_admission() -> Result<(), String> {
+        let dags: Vec<_> = (0..11).map(|_| compact_root(600)).collect();
+        assert!(dags[0].root_page.encoded.len() < 128 * 1024);
+        let mut batch = NaniteStreamManager::default();
+        let mut immediate = NaniteStreamManager::default();
+        batch.prepare_roots(dags.iter().chain(dags.iter()), 4);
+        assert_eq!(batch.roots.len(), dags.len());
+        for dag in dags.iter().rev() {
+            let expected = admit_root(&mut immediate, dag)?;
+            let actual = admit_root(&mut batch, dag)?;
+            assert_eq!(actual.vertices, expected.vertices);
+            assert_eq!(actual.indices, expected.indices);
+            assert_eq!(actual.clusters, expected.clusters);
+        }
+        Ok(())
     }
 
     fn admit_root(
@@ -1176,7 +1199,7 @@ mod tests {
 
     #[test]
     fn a_camera_cut_before_or_after_prefetch_uploads_the_same_root() -> Result<(), String> {
-        let dag = large_compact_root();
+        let dag = compact_root(5000);
         let mut cold = NaniteStreamManager::default();
         let mut warm = NaniteStreamManager::default();
         for mgr in [&mut cold, &mut warm] {
