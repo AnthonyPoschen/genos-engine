@@ -780,3 +780,59 @@ Compared 12 settled directions with the instrumented control and 17 first-turn f
 The native Linux replay and Windows GNU build under Wine used the same host GPU. Wine presented 550 frames with affinity limited to four logical CPUs and logged 548 GPU timing records. Exercised the large-turn test with two and four CPUs and the material tests with simulated heap pressure. This leaves native Windows drivers, a physical lower-spec GPU and a fog-heavy scene unverified. Local evidence is in genos-debug/scene-updates.
 
 The workspace and release editor built. All 346 renderer unit tests and 57 selected integration tests passed, including Nanite, skinned meshes, landscape, glass, scopes and material streaming. The existing 12 renderer Clippy errors and three unrelated file size violations remain.
+
+## CPU contention and lighting buffer traffic
+
+Start at 031a992b. Run the same release Long Rise replay with four logical CPUs, 550 startup frames, 140 warmup draws, three 240-frame rotations and two stationary views. Compare staging, worker waits, packing, CPU frame tails and GPU shade, resolve, fill and total lighting. Inspect settled headings and first-turn captures separately. Count shader payload from the actual gather grid. This machine lacks a hardware DRAM profiler, so keep logical bytes separate from elapsed GPU time. Preserve exact visibility values, object order, quality settings and resolution.
+
+### First candidate
+
+Split the visible list into one contiguous range per worker. Share the previous mesh keys read-only and merge misses in scene order. Retain the staging buffers. For exact fill, group the three raw components and four visibility shares by component and skip empty lamp slots. The first pair exposed an imbalance. Mean time waiting for a helper rose from 0.091 to 0.255 ms. Most valid cells had three or four lamps, so skipping empty slots alone left most writes intact. Try distributing small blocks across helpers and tagging exact unit visibility separately.
+
+### Second candidate
+
+Distribute blocks of 128 visible indices round-robin across the available workers. Each worker writes to disjoint slices of the retained staging vector. Merge only mesh key misses after the join. Compact skipped draws before relief and budget admission. Preserve the previous cooldown after long waits. Check changes in visibility, empty frames, shade changes, world identity and switching between parallel and serial frames.
+
+For the ranked scale-two path, bit 15 of the packed lamp ID records exactly 1.0 visibility. The engine allows 4,096 lamps and the Rust assertion protects this boundary. The packed visibility in bits 16 through 31 stays unchanged. Resolve masks the flag from the ID. Fill uses 1.0 only for tagged lamps and reads the original full float otherwise, even when its packed representation rounded to the maximum. Empty entries still terminate the list. The three raw irradiance values stay full precision. No earlier frame can supply a shadow result.
+
+Read the GPU gather buffer after each of 12 settled headings at 1366 × 768. Both builds had 2,195,546 valid cells, 35,493 exact reuse requests and 142,191 fresh fill requests in total. Of the 8,782,184 possible visibility words, 7,401,546 slots contained lamps and only 14,636 required a separate float. The shader writes three raw words per valid cell plus those floats. Exact reuse payload fell from 5.123 to 2.200 MB per frame (57.0%). Including the five packed words per valid cell and one sentinel per invalid cell, gather writes fell 32.1%. This counts logical stores. It does not measure DRAM transactions, reduce the reserved buffer size or imply a proportional timing improvement.
+
+The first two second-candidate runs overlapped an unrelated game test and builds. Keep them separate. On the first run a 1,008 ms frame spent 895 ms in shape preparation and 9.55 ms in packing. The second run reached 31.72 ms CPU p99. Do not attribute that stall to a worker wait or claim that the new packing strategy fixes it.
+
+### Image and shader checks
+
+Compare the baseline readback run with the second candidate. The maximum normalized RMSE across 12 settled headings was 0.00485. In a separate capture of draws 139 through 155 on the first turn, the maximum was 0.00957. Contact sheets showed the same structures, ground detail, shadow edges and illumination. These frames are not pixel-identical. Retain the same lighting samples, shadow tests, resolution and geometry settings.
+
+After moving the gather layout and lamp packing helpers to their own GLSL includes, compiled shade, fill and resolve with glslc. All three SPIR-V modules matched the measured candidate after stripping debug records and compacting IDs. The profiler reads the gather grid only after each screenshot and outside the timed rotations.
+
+### Balancing expensive blocks
+
+The quieter 550-frame startup runs stopped at different heights before the character had settled. Increase startup to 850 frames and check the logged camera eye before accepting a timing comparison. The baseline and fixed-block runs then started at (−12242.728, 208.71593, −16364.544). On the three turns, mean staging fell from 0.907 to 0.869 ms, but mean helper wait grew from 0.020 to 0.037 ms and mean packing from 3.013 to 3.133 ms. The fixed assignment can still give one worker many expensive objects.
+
+Try 64-object blocks claimed on demand. Hold the mutex only to remove the next disjoint pair of input and output slices from the iterator. Do all draw preparation, key lookup and key creation outside it. The ordered output and per-worker pending keys stay unchanged. Use the same serial path below the parallel threshold. Check the 99th percentile of helper wait and packing separately from whole-frame time.
+
+### Final verification
+
+On Linux with the RTX 4070, restrict the game to logical CPUs 0–3. Use the instrumented release game and the same cooked Long Rise fixture. Count worker wait after the caller finishes its work, with zero on serial frames. Capture screenshots separately from the timed turns. Each timed run has 720 rotation frames, 360 stationary frames and 12 readback views. The replay instrumentation and logs are local in genos-debug/contention. The production build does not read back the gather buffer every frame.
+
+All 347 renderer unit tests and 57 selected integration tests passed, including the two- and four-CPU order checks, Nanite rendering, skinned regions, glass, landscape shadows, scope pictures and material streaming. The workspace and release editor built. The editor rendered both cooked Humvee body fixtures identically. The final on-demand version showed no visible regression against the control in 12 settled views (maximum normalized RMSE 0.00218) and 17 first-turn frames (0.00677). These tests do not cover every scene or GPU. The same 12 Clippy findings and two unrelated file-size violations remain.
+
+### Matched results and decision
+
+Run control then on-demand, followed by on-demand then control. All four 850-frame starts reached the same camera coordinates. Pool the 1,440 rotation frames per build separately from the 720 stationary frames. Times below are milliseconds. CPU draw duration includes waits and presentation. GPU times are timestamp intervals and overlap CPU work.
+
+| Rotation metric | Control mean | Updated mean | Control p99 | Updated p99 |
+|---|---:|---:|---:|---:|
+| Helper wait | 0.025 | 0.010 | 0.687 | 0.129 |
+| Visible draw staging | 0.949 | 0.869 | 4.201 | 3.134 |
+| Scene packing | 3.104 | 3.067 | 7.082 | 6.376 |
+| CPU draw | 9.996 | 10.122 | 16.638 | 17.130 |
+| GPU shade | 1.508 | 1.504 | 2.680 | 2.737 |
+| GPU resolve | 1.171 | 1.159 | 2.168 | 2.183 |
+| GPU fill | 0.955 | 0.998 | 2.134 | 2.263 |
+| GPU lighting | 5.936 | 6.025 | 10.176 | 9.454 |
+| GPU frame | 8.515 | 8.581 | 13.029 | 12.266 |
+
+Helper wait p99 improved in both orders (0.600 to 0.223 and 0.687 to 0.038). Packing p99 changed from 6.365 to 6.542 in the first pair and 7.889 to 5.757 in the reverse pair. CPU draw p99 changed from 15.319 to 17.456 and 16.960 to 16.031 respectively. For the stationary cameras, CPU draw p99 fell from 12.947 to 12.147 and GPU frame p99 from 10.921 to 10.534. Mean stationary fill rose from 0.641 to 0.742. The final first pair reproduced the same valid cell and full-float counts as above.
+
+Keep on-demand scheduling for the lower helper waits and the planar cache for lower logical writes and improved pooled GPU tails. Two pairs do not prove a general frame-rate improvement. Total CPU draw p99 rose 3.0% and mean GPU lighting rose 1.5%. The 25% lighting goal remains open. Next isolate fill reads versus stores on hardware with DRAM counters, then trace shape preparation during memory pressure separately from CPU packing. Repeat on native Windows and a lower-memory GPU before generalizing.
