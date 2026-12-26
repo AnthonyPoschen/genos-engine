@@ -43,3 +43,7 @@ Native game frames 120–360, pack plus movers plus fields, median and p95 in ms
 ### 3. Classify surface tiles — rejected
 
 Use final Nanite and legacy G-buffer distances so a tile with one valid surface still runs the full resolve. Check all 64 pixels before populating the shared gather cache. The two barriers and atomic flag cost as much as the skipped work. Three alternating runs per build gave resolve medians of 0.644–0.648 ms before and 0.648–0.650 after. GPU frame medians were 5.476–5.809 and 5.397–5.579. The small frame difference was within run variation. The fixed views retained the ground shadow and bright edge of the roof. Maximum normalized RMSE across the first pair was 0.000054. No shader change retained. See 3.patch, results3, diff3x and pair3x.jpg.
+
+### 4. Deduplicate probe requests — rejected
+
+A 128-entry shared table per 8 by 8 workgroup used the exact nonzero neighbour key. Collisions followed the old lookup. Own requests kept the counted and uncounted paths. Three runs per build increased insertion from 0.1167–0.1178 to 0.1403–0.1406 ms. Median GPU frames spanned 5.650–5.885 and 5.665–5.870 ms. The extra shared atomics outweighed any lookup savings on this GPU. The first pair matched at all six checkpoints. See 4.patch, results4 and pair4x.jpg.
