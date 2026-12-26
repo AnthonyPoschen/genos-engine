@@ -114,3 +114,69 @@ Measure the actual packaged Long Rise world on the RTX 4070. Use the same game p
 2. Test removing hidden probes from the inner loop. Keep surviving samples in order.
 3. Test avoiding near landscape reads where a fully resident distant sample has all the blend weight. Keep partial coverage and edge fallbacks.
 4. Compare the strongest candidates in the game, check frame tails and image differences, run graphics tests and record the decision here.
+
+### Measurement setup
+
+Use a temporary comparison build of ae-game with the cooked-only Long Rise content, native Linux RTX 4070, 1366 by 768. Freeze the world after fly-in. Render three directions at the same point, yaw 0, 1.6 and 3.2 radians with pitch −0.14. Use 26-frame blocks and discard the first six samples of each block for delayed timestamps and settling. Read back the final frame. Streaming may still change a block. The initial harness accidentally replaced a comment instead of a shader include. The SPIR-V checksums exposed the duplicate code. Discard all of those timings. Verify each distinct binary before comparing variants.
+
+### Confirmed costs
+
+The first valid run used 500 game frames before the replay. All seven gather binaries and all seven fill binaries had distinct checksums. The middle original block separates the forward and reverse sequence of three candidates.
+
+| Candidate | Median gather + fill (ms) | Median GPU frame (ms) |
+| --- | ---: | ---: |
+| Original | 2.915 | 8.577 |
+| Stop when the probe list is empty | 2.953 | 8.602 |
+| Also compact hidden probes | 2.969 | 8.692 |
+| Read distant coverage first past 12 m | 3.025 | 8.705 |
+
+Reject all three. In separate diagnostic blocks removing lamp shadow traversal reduced gather plus fill to 0.355 ms. Removing probe integration yielded 3.141 ms. Forcing full landscape coverage yielded 2.965 ms. These are diagnostic substitutions with different output and fewer samples. They identify point-lamp visibility as the next target.
+
+### Point-lamp traversal
+
+Preserve the origin at the lamp, ray direction, offscreen and moving geometry, leaf order, trim fade, near cutoff and exact triangle intersection. Test six variants in forward then reverse order with original blocks at the start, middle and end. Compare skipping branches, descending to the next leaf before testing a mesh, flattening the two levels of traversal, early count reads and two variants specialized for the zero local ray origin. Check distinct binaries and compare original repeats before making a decision.
+
+The six-way screen ran after 550 frames. All fourteen pass binaries were distinct. Each candidate had 120 samples against 180 original samples.
+
+| Traversal | Median gather + fill (ms) | GPU frame median (ms) |
+| --- | ---: | ---: |
+| Original | 3.332 | 8.948 |
+| Select next node before branching | 3.023 | 8.685 |
+| Descend until leaf | 3.715 | 9.284 |
+| Single loop for world and mesh nodes | 2.575 | 8.304 |
+| Load count early | 3.252 | 8.913 |
+| Select next node and specialize origin | 3.171 | 8.847 |
+| Descend and specialize origin | 3.876 | 9.847 |
+
+Retest the single loop against the original alone. The screen showed image drift even across original blocks. Allow 140 warm-up frames per direction, then two ABBA cycles of 26 frames with six discarded per block. Repeat from a fresh launch. Require gains across directions and compare each capture with its adjacent original and repeats. Check the integrated shader and the moving-shadow, stability and scope suites before accepting it.
+
+### Decision after the two matched runs
+
+Keep the single loop for point lamps. Each ray keeps its position in the world tree while it visits the current instance's triangle tree. The GPU can test both kinds of box in the same instruction sequence. Skip retired instances, finish the last mesh even when the world cursor reaches the end and return on the first blocker. The lamp remains the ray origin. Sun and diffuse rays retain the nested traversal and their separate origin offsets. No extra buffers, reduced resolution, ray limits or changes to probe weights.
+
+The two launches reached the same position (−12242.728, 208.716, −16364.544) after 550 frames. The first was daylight and the second was dark. Compare within each launch. Both used the same cooked content. Each shader had 80 samples per view per launch. The table pools 480 samples per shader. Times are GPU milliseconds. Sum gather and fill on each frame before computing percentiles.
+
+| Stage | Before median | After median | Before p95 | After p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Gather | 1.537 | 1.414 | 2.364 | 2.127 |
+| Fill | 1.357 | 0.918 | 2.081 | 1.561 |
+| Gather + fill | 2.879 | 2.336 | 4.161 | 3.173 |
+| Lighting | 5.898 | 5.340 | 7.131 | 6.530 |
+| GPU frame | 8.370 | 7.730 | 9.609 | 8.767 |
+
+| Median gather + fill | Yaw 0 | Yaw 1.6 | Yaw 3.2 | All directions |
+| --- | ---: | ---: | ---: | ---: |
+| Daylight | 3.443 → 2.570 | 2.274 → 2.216 | 2.743 → 2.236 | 2.783 → 2.329 |
+| Dark | 3.579 → 2.454 | 2.515 → 2.256 | 2.851 → 2.301 | 2.920 → 2.336 |
+
+Fill made the largest contribution. Gather alone rose from 1.425 to 1.486 ms in daylight and fell from 1.589 to 1.376 ms in darkness. Combined work fell 18.9%, lighting fell 9.5% and the GPU frame fell 7.6%. The original 25% lighting target remains open. This fixed-camera test does not establish Windows performance, CPU frame time or turning behaviour. Test those separately before predicting player FPS.
+
+### Visual checks and reproduction
+
+Across the two ABBA cycles per direction, 16 of 24 adjacent original and candidate pairs matched pixel for pixel. The largest normalized RGB image RMSE was 0.00100242, compared with 0.00100771 between original repeats. Each direction had an exact match in both launches. Inspected the day and night comparisons and the lit hangar crop. No persistent change to light coverage, silhouettes or shadow edges was visible. The comparison swaps only gather and fill. Startup and resolve also call the shared lamp helper in production. Check those paths in the integrated build.
+
+The [experiment patches](experiments/nanite/gather/) follow the table order, numbered from 1 after the original. Use a scratch directory outside the repository with copies of the corresponding shader from 440cb51d. Apply one patch with git apply there. All nine reproduced their test sources byte for byte. For lamp variants substitute the patched landscape_sun.glsl only into the gather include for shade and fill. Never install variants 5 or 6 as general shaders. They assume a zero ray origin. Variant 3 and the cleaned production implementation generate identical gather and fill SPIR-V after stripping debug information and compacting IDs.
+
+Local evidence is under genos-debug/gather-fill. The gamegfa and gamegfb directories hold the screens. The gamegfc and gamegfcr directories hold the two final runs. Use the stats script on both trial.log files together. Suffix 0 is the original and 3 is the selected shader. PNG names encode pose and block. Compare blocks 1–2, 3–4, 5–6 and 7–8, with 1–4 and 5–8 as original controls. The experimental pipelines and replay code stay out of the runtime.
+
+The release game without the harness completed 550 frames with 548 GPU samples and a clean quit. Inspected its Long Rise night capture and the rebuilt release editor's vehicle renders from the game checkout. The workspace built with the existing audio-check manifest warning. All 333 renderer library tests passed. Moving-shadow, stability and scope tests passed 31 checks, with one measurement sweep ignored by design.

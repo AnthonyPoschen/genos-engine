@@ -1,0 +1,34 @@
+--- a/landscape_sun.glsl
++++ b/landscape_sun.glsl
+@@ -48,12 +48,14 @@
+     uint at = root;
+     [[dont_unroll]] while (at < end) {
+         uint next = at + mesh_field.words[at + 3u];
++        uint n = mesh_field.words[at + 7u];
+         if (!landscape_box(at, eye, origin, inv, limit)) {
+             at = next;
+             continue;
+         }
+-        uint count = mesh_field.words[at + 7u];
++        uint count = n;
+         at += LANDSCAPE_NODE;
++        if (count == 0u) continue;
+         [[dont_unroll]] for (uint i = 0u; i < count; i++, at += LANDSCAPE_TRIANGLE) {
+             if (landscape_hit(at, eye, origin, dir, nearest, limit, normal) && !nearest) return true;
+         }
+@@ -74,12 +76,14 @@
+     uint at = root + 2u;
+     [[dont_unroll]] while (at < end) {
+         uint next = at + mesh_field.words[at + 3u];
++        uint n = mesh_field.words[at + 7u];
+         if (!landscape_box(at, eye, origin, inv, limit)) {
+             at = next;
+             continue;
+         }
+-        uint count = mesh_field.words[at + 7u];
++        uint count = n;
+         at += LANDSCAPE_NODE;
++        if (count == 0u) continue;
+         [[dont_unroll]] for (uint i = 0u; i < count; i++, at += LANDSCAPE_INSTANCE) {
+             // A zero offset retires a static reference after its owner moves.
+             if (mesh_field.words[at] == 0u) continue;

@@ -1,0 +1,34 @@
+--- a/cone_gather.glsl
++++ b/cone_gather.glsl
+@@ -335,13 +335,17 @@
+ vec4 landscape_irradiance(vec3 pos, vec3 n) {
+     if ((pc.lamp.x & (1u << 25u)) == 0u || !cone_bounce_on()) return vec4(0.0);
+     land_level = 0u;
+-    vec4 detail = land_sample(pos,n);
++
+     vec3 delta = abs(scene.eye.xyz-pos);
+     float distance_to_eye = max(delta.x,max(delta.y,delta.z));
+     const float NEAR_FADE_START = 6.0;
+     const float NEAR_FADE_END = 12.0;
+     float near_weight = 1.0-smoothstep(NEAR_FADE_START,NEAR_FADE_END,distance_to_eye);
+-    if (detail.w == 1.0 && near_weight == 1.0) return detail;
++    vec4 detail = vec4(0.0);
++    if (near_weight > 0.0) {
++        detail = land_sample(pos,n);
++        if (detail.w == 1.0 && near_weight == 1.0) return detail;
++    }
+     uint table = land_regions();
+     uint count = ccoarse.cw[table];
+     const float REGION_HALF_EXTENT = 128.0;
+@@ -359,6 +363,11 @@
+     }
+     land_level = selected;
+     vec4 distant = selected == 0u ? vec4(0.0) : land_sample(pos,n);
++    if (near_weight == 0.0) {
++        if (distant.w == 1.0) return distant;
++        land_level = 0u;
++        detail = land_sample(pos,n);
++    }
+     float weight = mix(detail.w,min(near_weight,detail.w),distant.w);
+     return mix(vec4(distant.rgb * distant.w, distant.w), vec4(detail.rgb, 1.0), weight);
+ }

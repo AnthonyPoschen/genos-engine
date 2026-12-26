@@ -1,0 +1,13 @@
+--- a/cone_gather.glsl
++++ b/cone_gather.glsl
+@@ -214,6 +214,10 @@
+             }
+         }
+     }
++    if (count == 0) {
++        shade_dark = 1.0;
++        return vec3(0.0);
++    }
+     float faced = 0.0;
+     float unlit = 0.0;
+     uint theta = cone_theta(0);

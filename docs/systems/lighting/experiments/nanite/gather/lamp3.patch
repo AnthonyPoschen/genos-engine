@@ -1,0 +1,75 @@
+--- a/landscape_sun.glsl
++++ b/landscape_sun.glsl
+@@ -106,8 +106,61 @@
+ }
+
+ // A point lamp only sees blockers between the receiver and the bulb.
+ // Use the resident triangle tree even outside the camera's voxel field.
++bool lamp_blocked(bool structural, vec3 lamp, vec3 ray, float limit, out bool trim) {
++    uint root = mesh_field.words[4];
++    uint split = root + mesh_field.words[root];
++    uint end = structural ? split : root + mesh_field.words[root + 1u];
++    uint cursor = root + 2u;
++    uint left = 0u;
++    uint node = 0u;
++    uint stop = 0u;
++    vec3 eye = lamp;
++    vec3 dir = ray;
++    vec3 inv = landscape_inverse(ray);
++    vec3 world_inv = inv;
++    trim = false;
++    [[dont_unroll]] while (true) {
++        bool mesh = node < stop;
++        if (!mesh && left > 0u) {
++            uint item = cursor;
++            cursor += LANDSCAPE_INSTANCE;
++            --left;
++            uint offset = mesh_field.words[item];
++            if (offset == 0u) continue;
++            mat3 rotation = transpose(mat3(landscape_point(item + 1u),
++                landscape_point(item + 5u), landscape_point(item + 9u)));
++            vec3 translation = vec3(mf_f(item + 4u), mf_f(item + 8u), mf_f(item + 12u));
++            eye = rotation * lamp + translation;
++            dir = rotation * ray;
++            inv = landscape_inverse(dir);
++            trim = item >= split;
++            node = root + offset;
++            stop = node + mesh_field.words[node + 3u];
++            mesh = true;
++        }
++        if (!mesh && cursor >= end) return false;
++        uint at = mesh ? node : cursor;
++        uint next = at + mesh_field.words[at + 3u];
++        uint count = mesh_field.words[at + 7u];
++        bool hit = landscape_box(at, mesh ? eye : lamp, vec3(0.0), mesh ? inv : world_inv, limit);
++        uint after = hit ? at + LANDSCAPE_NODE : next;
++        if (!hit) count = 0u;
++        if (mesh) {
++            node = after + count * LANDSCAPE_TRIANGLE;
++            vec3 normal = vec3(0);
++            [[dont_unroll]] for (uint i = 0u; i < count; i++, after += LANDSCAPE_TRIANGLE) {
++                if (landscape_hit(after, eye, vec3(0.0), dir, false, limit, normal)) return true;
++            }
++        } else {
++            cursor = after;
++            left = count;
++        }
++    }
++    return false;
++}
++
+ float landscape_lamp_visibility(vec3 from, vec3 target, bool mapped) {
+     if (mesh_field.words[4] == 0u) return 1.0;
+     vec3 toward = target - from;
+     float limit = length(toward);
+@@ -119,9 +172,9 @@
+     float fade = mapped ? 0.0 : smoothstep(TRIM_FADE_START, TRIM_FADE_END, distance(scene.eye.xyz, from));
+     vec3 normal;
+     bool trim;
+     // Start at the light so nearby receivers traverse the same branches.
+-    if (!landscape_trace(fade >= 1.0, target, vec3(0.0), -toward / limit, false, limit, normal, trim)) return 1.0;
++    if (!lamp_blocked(fade >= 1.0, target, -toward / limit, limit, trim)) return 1.0;
+     return trim ? fade : 0.0;
+ }
+
+ bool landscape_occluded(vec3 eye, vec3 origin, vec3 toward) {
