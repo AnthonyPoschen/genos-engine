@@ -35,16 +35,6 @@ pub struct Chain {
     pub format: i32,
 }
 
-impl Chain {
-    #[must_use]
-    pub fn level_bytes(&self) -> Vec<u64> {
-        self.levels
-            .iter()
-            .map(|level| u64::try_from(level.rgba.len()).unwrap_or(u64::MAX))
-            .collect()
-    }
-}
-
 /// `rgba` is the full image. A short buffer is not a chain.
 #[must_use]
 pub fn mip_chain(width: u32, height: u32, rgba: &[u8]) -> Option<Chain> {
@@ -798,7 +788,7 @@ pub(crate) fn downsample(w: u32, h: u32, source: &[u8]) -> MipLevel {
     MipLevel { width, height, rgba: rgba.into() }
 }
 
-fn filter_rows(w: u32, out_pitch: usize, source: &[u8], rgba: &mut [u8]) {
+pub(crate) fn filter_rows(w: u32, out_pitch: usize, source: &[u8], rgba: &mut [u8]) {
     let pitch = texel_count(w, 1);
     let mut rows = source.chunks_exact(pitch);
     for output in rgba.chunks_exact_mut(out_pitch) {

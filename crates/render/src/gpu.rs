@@ -2931,7 +2931,7 @@ struct StreamSource {
     /// This chain is the image the fragment shader fetches.
     sampled: bool,
     original: [u32; 2],
-    chain: crate::material_stream::Chain,
+    chain: atlas::UploadChain,
     /// Mip last copied into the device atlas. `None` until the first copy.
     shown: Option<u32>,
 }
@@ -7055,7 +7055,7 @@ impl Gpu {
             }
         }
         let started = Instant::now();
-        let bytes = chain.level_bytes();
+        let bytes: Vec<_> = chain.levels.iter().map(|m| m.bytes()).collect();
         let total = bytes.iter().sum();
         let index = self.streamer.texture_count();
         // UV derivatives are normalized to the source atlas, before folding.
@@ -8571,7 +8571,7 @@ impl Gpu {
                     mip.height.max(1),
                     block_texel(chain.format),
                 );
-                copied += mip.rgba.len() as u64;
+                copied += mip.bytes();
                 self.stream_pages[slot].copied = true;
                 self.stream_pages[slot].layout = 6;
             }
@@ -8711,7 +8711,7 @@ impl Gpu {
                 continue;
             }
             let chain = &self.stream_sources[page.index].chain;
-            let len = chain.levels[page.level as usize].rgba.len() as u64;
+            let len = chain.levels[page.level as usize].bytes();
             if len != 0 {
                 due.push((slot, size));
                 size += len.next_multiple_of(16);
@@ -8738,7 +8738,12 @@ impl Gpu {
         for &(slot, offset) in due {
             let page = &self.stream_pages[slot];
             let chain = &self.stream_sources[page.index].chain;
-            self.write_buffer_at(buffer, offset, &chain.levels[page.level as usize].rgba)?;
+            let mut at = offset;
+            chain.levels[page.level as usize].upload(|chunk| {
+                self.write_buffer_at(buffer, at, chunk)?;
+                at += chunk.len() as u64;
+                Ok(())
+            })?;
         }
         Ok(())
     }
@@ -8772,7 +8777,7 @@ impl Gpu {
     fn needs_resident_page(&self, index: usize, level: u32) -> bool {
         let source = &self.stream_sources[index];
         !source.sampled
-            || source.chain.levels[level as usize].rgba.len() < 1024 * 1024
+            || source.chain.levels[level as usize].bytes() < 1024 * 1024
             || (source.shown != Some(level) && self.streamer.finest_resident(index) == Some(level))
     }
 
