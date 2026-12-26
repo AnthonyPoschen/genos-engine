@@ -101,11 +101,17 @@ bool landscape_query(vec3 eye, vec3 origin, vec3 toward, bool nearest, inout flo
 // Walk both levels in one loop so adjacent rays can test boxes together
 // even when only some have entered a mesh. Keep the world cursor parked
 // at the next instance until the current mesh runs out of nodes.
-bool landscape_lamp_blocked(bool structural, vec3 lamp, vec3 ray, float limit, out bool trim) {
+bool landscape_lamp_blocked(uint id, bool structural, vec3 lamp, vec3 ray, float limit, out bool trim) {
     uint root = mesh_field.words[4];
     uint split = root + mesh_field.words[root];
     uint end = structural ? split : root + mesh_field.words[root + 1u];
     uint cursor = root + 2u;
+#ifdef CONE_GATHER_STARTS
+    if (id < CONE_INDEXED_LAMPS && limit <= CONE_START_REACH) {
+        uint octant = (ray.x > 0.0 ? 1u : 0u) | (ray.y > 0.0 ? 2u : 0u) | (ray.z > 0.0 ? 4u : 0u);
+        cursor = cwork.w[cone_starts_at() + id * 8u + octant];
+    }
+#endif
     uint instances = 0u;
     uint node = 0u;
     uint mesh_end = 0u;
@@ -156,7 +162,7 @@ bool landscape_lamp_blocked(bool structural, vec3 lamp, vec3 ray, float limit, o
     return false;
 }
 
-float landscape_lamp_visibility(vec3 from, vec3 target, bool mapped) {
+float landscape_lamp_visibility(uint id, vec3 from, vec3 target, bool mapped) {
     if (mesh_field.words[4] == 0u) return 1.0;
     vec3 toward = target - from;
     float limit = length(toward);
@@ -168,8 +174,13 @@ float landscape_lamp_visibility(vec3 from, vec3 target, bool mapped) {
     float fade = mapped ? 0.0 : smoothstep(TRIM_FADE_START, TRIM_FADE_END, distance(scene.eye.xyz, from));
     bool trim;
     // Start at the light so nearby receivers traverse the same branches.
-    if (!landscape_lamp_blocked(fade >= 1.0, target, -toward / limit, limit, trim)) return 1.0;
+    if (!landscape_lamp_blocked(id, fade >= 1.0, target, -toward / limit, limit, trim)) return 1.0;
     return trim ? fade : 0.0;
+}
+
+// Spotlights, startup and probe-ranked scenes use the complete tree.
+float landscape_lamp_visibility(vec3 from, vec3 target, bool mapped) {
+    return landscape_lamp_visibility(~0u, from, target, mapped);
 }
 
 bool landscape_occluded(vec3 eye, vec3 origin, vec3 toward) {

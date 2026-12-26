@@ -29,7 +29,15 @@ void main() {
         cwork.w[slot] = CONE_GATHER_NONE;
         return;
     }
-    uint word = lighting_pack_rgb9e5(cone_pixel_gather(p.y * pc.dims.x + p.x, pos, n, true));
+    vec3 raw = cone_pixel_gather(p.y * pc.dims.x + p.x, pos, n, true);
+    if (scale > 1u && landscape_rank_lamps()) {
+        uint cache = cone_reuse_at(cell, cells);
+        cone_put3(cache, raw);
+        for (uint k = 0u; k < CONE_PIXEL_LAMPS; ++k) {
+            cwork.w[cache + 3u + k] = floatBitsToUint(gather_seen[k]);
+        }
+    }
+    uint word = lighting_pack_rgb9e5(raw);
     cwork.w[slot] = word == CONE_GATHER_NONE ? word - 1u : word;
     for (uint k = 0u; k < CONE_PIXEL_LAMPS; k++) {
         cwork.w[slot + 1u + k] = cone_lamp_word(gather_lamp[k], gather_seen[k]);

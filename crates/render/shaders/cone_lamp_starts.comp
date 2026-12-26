@@ -1,0 +1,40 @@
+#version 450
+// A short ray lies inside the box between its lamp and the far corner
+// of its octant. Skip only the leading subtrees outside that box. Solid,
+// trim and moving roots remain in their original order. No temporal state.
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 32) in;
+#include "lighting_common.glsl"
+#include "cone_common.glsl"
+#include "landscape_sun.glsl"
+
+void main() {
+    uint lane = gl_GlobalInvocationID.x;
+    uint id = lane / 8u;
+    if (id >= scene.lamp_count || id >= CONE_INDEXED_LAMPS) return;
+    uint root = mesh_field.words[4];
+    if (root == 0u) return;
+
+    uvec3 bits = uvec3(lane % 8u) & uvec3(1u, 2u, 4u);
+    vec3 side = mix(vec3(-1.0), vec3(1.0), notEqual(bits, uvec3(0u)));
+    const float HALF_REACH = CONE_START_REACH * 0.5;
+    // Pad the box for rounding at large world coordinates.
+    vec3 center = scene_lamp(id).pos.xyz + side * HALF_REACH;
+    uint at = root + 2u;
+    uint end = root + mesh_field.words[root + 1u];
+    // Stop early at a small subtree or on budget exhaustion. Starting
+    // earlier only costs more box tests, never a missing blocker.
+    const uint SMALL_TREE = 256u;
+    for (uint i = 0u; i < 384u && at < end; ++i) {
+        uint size = mesh_field.words[at + 3u];
+        vec3 gap = max(landscape_point(at) - center, center - landscape_point(at + 4u));
+        if (any(greaterThan(gap, vec3(HALF_REACH + 0.25)))) {
+            at += size;
+        } else if (size > SMALL_TREE && mesh_field.words[at + 7u] == 0u) {
+            at += LANDSCAPE_NODE;
+        } else {
+            break;
+        }
+    }
+    cwork.w[cone_starts_at() + lane] = at;
+}

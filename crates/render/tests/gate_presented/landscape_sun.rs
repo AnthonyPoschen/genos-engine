@@ -238,6 +238,16 @@ pub(super) fn a_near_lamp_survives_a_crowded_landscape_and_still_casts_shadows()
         (band.iter().copied().fold(f64::MAX, f64::min), light[mid])
     };
     let (_, blocked) = sample(&world, &camera);
+    // Promote the panel to the moving tree, then bring it back through the
+    // indexed lamp's neighbourhood. Both stale and missed shadows matter.
+    for (dx, in_shadow) in [(24.0, false), (-24.0, true)] {
+        let genos_render::DrawKind::Mesh { pose, .. } = &mut world.objects[caster].kind else {
+            unreachable!("panel is a mesh")
+        };
+        pose[12] += dx;
+        let (_, center) = sample(&world, &camera);
+        assert!(if in_shadow { center < 6.0 } else { center > 60.0 }, "moving panel at {dx}, light {center}");
+    }
     world.objects[caster].hidden = true;
     let (low, clear) = sample(&world, &camera);
     assert!(clear > 60. && blocked < clear * 0.1, "blocked {blocked}, clear {clear} (guard {})", genos_render::LANDSCAPE_SUN);

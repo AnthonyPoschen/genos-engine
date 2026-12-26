@@ -118,7 +118,7 @@ const CONE_PIPE_NAMES: [&str; CONE_PIPES] = [
     "cone-weights",
     "cone-merge",
     "cone-shade",
-    "cone-lamps",
+    "cone-lamp-starts",
     "cone-spread",
     "cone-light",
     "cone-world",
@@ -215,11 +215,6 @@ fn pack_moving_occluders(shapes: &[crate::MovingOccluder], words: &mut Vec<u32>)
         words[0] += 1;
     }
 }
-/// Points on each lamp's sphere (`cone_lamps.comp`), and the field levels it
-/// is written at: the most lamp-hash entries one lamp can fill.
-const CONE_LAMP_POINTS: u64 = 256;
-const CONE_LAMP_ENTRIES: u64 = CONE_LAMP_POINTS * 8;
-const CONE_LAMP_WORDS: u64 = 9;
 /// Lamps a probe's target list holds (`cone_common.glsl` CONE_TARGETS), and
 /// the header words of the lists' offsets, one a cascade.
 const CONE_TARGETS: u64 = 16;
@@ -227,6 +222,12 @@ const CONE_TARGET_LAYOUT_AT: u64 = 98;
 /// Words a gathered pixel holds: its light, and the lamps it carries
 /// (`cone_common.glsl` CONE_GATHER_WORDS). The grid rounds each screen axis up separately.
 const CONE_GATHER_WORDS: u64 = 5;
+/// Directional starts in cone_lamp_starts.comp. Larger scenes fall back
+/// to the original root for lamps beyond this table.
+const CONE_INDEXED_LAMPS: u32 = 2048;
+const CONE_START_WORDS: u64 = CONE_INDEXED_LAMPS as u64 * 8;
+/// Unpacked irradiance and four shares for the exact gather pixel.
+const CONE_REUSE_WORDS: u64 = 7;
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 struct ConeScreen {
@@ -265,9 +266,6 @@ struct ConeLayout {
     dirs: [u64; 5],
     visibility: [u32; 5],
     count: u32,
-    /// The lamp hash: entries (a power of two) and word offset.
-    lamp_hash: u64,
-    lamp_at: u64,
     /// The sun list (`cone_sun.comp`): a word a screen pixel.
     sun_at: u64,
     /// One record per gather cell and one fill-list slot per screen pixel.
@@ -285,7 +283,7 @@ struct ConeLayout {
 
 /// `world` is cascade 0's room for the world layer's probes
 /// ([`CONE_WORLD_CAP`]; none under the table-cap knockout).
-fn cone_layout(theta: u32, count: u32, pixels: u64, probe_px: u32, lamps: u64, screen: ConeScreen, world: u64) -> ConeLayout {
+fn cone_layout(theta: u32, count: u32, pixels: u64, probe_px: u32, screen: ConeScreen, ranked: bool, world: u64) -> ConeLayout {
     let px = u64::from(probe_px.max(1));
     let base = pixels.div_ceil(px * px).max(1) * CONE_PROBE_SLACK;
     let count = count.min(5);
@@ -311,9 +309,6 @@ fn cone_layout(theta: u32, count: u32, pixels: u64, probe_px: u32, lamps: u64, s
         at += 2 * u64::from(l.visibility[c]);
         cap = cap.div_ceil(CONE_CASCADE_SHARE);
     }
-    l.lamp_hash = (2 * lamps.max(1) * CONE_LAMP_ENTRIES).next_power_of_two();
-    l.lamp_at = at;
-    at += l.lamp_hash * CONE_LAMP_WORDS;
     for c in 0..count as usize {
         l.targets_at[c] = at;
         at += l.cap[c] * CONE_TARGETS;
@@ -327,8 +322,12 @@ fn cone_layout(theta: u32, count: u32, pixels: u64, probe_px: u32, lamps: u64, s
     at += l.half_words;
     l.sun_at = at;
     at += screen.pixels();
+    at += CONE_START_WORDS;
     l.gather_at = at;
     at += screen.cells() * CONE_GATHER_WORDS;
+    if ranked && screen.scale > 1 {
+        at += screen.cells() * CONE_REUSE_WORDS;
+    }
     l.fill_at = at;
     at += screen.pixels();
     l.specular_at = at;
@@ -345,9 +344,7 @@ impl ConeLayout {
         for at in l.hash_at.iter_mut().chain(&mut l.probes_at).chain(&mut l.cones_at).chain(&mut l.targets_at) {
             *at += by;
         }
-        for at in [&mut l.lamp_at, &mut l.seen_at] {
-            *at += by;
-        }
+        l.seen_at += by;
         l
     }
 
@@ -364,7 +361,9 @@ impl ConeLayout {
         let w = |v: u64| u32::try_from(v).unwrap_or(u32::MAX);
         (0..5)
             .flat_map(|c| [w(self.hash[c]), w(self.cap[c]), w(self.hash_at[c]), w(self.probes_at[c]), w(self.cones_at[c])])
-            .chain([w(self.lamp_hash), w(self.lamp_at), w(self.sun_at)])
+            // The light grid replaced the per-frame voxel lamp hash. Keep
+            // its disabled header slots so the sun and gather offsets stay put.
+            .chain([0, 0, w(self.sun_at)])
             .collect()
     }
 }
@@ -431,8 +430,8 @@ struct ConeGpu {
     /// the layout the last recorded frame used.
     half: u64,
     last_layout: ConeLayout,
-    /// The work buffer's shape (theta, cascades, screen, probe_px, lamps, mapped lamps).
-    work_shape: (u32, u32, ConeScreen, u32, u64, u64),
+    /// The work buffer's shape (theta, cascades, screen, probe_px, ranked grid, mapped lamps).
+    work_shape: (u32, u32, ConeScreen, u32, bool, u64),
     /// The lamp maps' word offset in the work buffer, the lamps mapped, and
     /// whether the maps are still to be cleared (a new buffer).
     maps_at: u64,
@@ -621,7 +620,7 @@ fn cone_frustum_planes(m: &[f32; 16]) -> [u32; 24] {
 }
 
 /// What a cone-cascade field depends on: the world and its glTF model. The
-/// lamps are written each frame (`cone_lamps.comp`), so a lamp that moves or
+/// light grid updates each frame, so a lamp that moves or
 /// changes does not rebuild it.
 fn cone_world_key(world: &World) -> u64 {
     use std::hash::{Hash, Hasher};
@@ -629,16 +628,6 @@ fn cone_world_key(world: &World) -> u64 {
     world.identity().hash(&mut h);
     world.gltf_surface.as_ref().map(|g| g.key()).hash(&mut h);
     h.finish()
-}
-
-/// The scene's point lamps (a sun is not a sphere in the field).
-fn cone_point_lamps(scene: &genos_scene::Scene) -> u64 {
-    (0..scene.light_len())
-        .filter(|&i| {
-            let d = scene.light(i).direction;
-            d.x == 0.0 && d.y == 0.0 && d.z == 0.0
-        })
-        .count() as u64
 }
 
 /// The share of the faces whose sun share the light pass marches again each
@@ -1080,8 +1069,6 @@ impl Gpu {
         }
         let (screen, spacing) = self.cone_grid();
         let pixels = screen.pixels();
-        // Room for at least 16 lamps, so lamps added in play rarely resize it.
-        let lamps = cone_point_lamps(&world.scene).max(16).next_power_of_two();
         self.cone.scene_lights = u32::try_from(world.scene.light_len()).unwrap_or(u32::MAX);
         self.cone.sun_index = (0..world.scene.light_len())
             .find(|&i| {
@@ -1106,14 +1093,15 @@ impl Gpu {
         }
         // A map for each of the scene's lights (a sun's is never asked for).
         let mapped = if cone.lamp_map_tiles == 0 { 0 } else { (world.scene.light_len() as u64).max(16).next_power_of_two().min(CONE_MAP_LAMPS) };
-        let shape = (cone.theta, cone.count, screen, spacing, lamps, mapped);
+        let ranked = u64::from(self.cone.scene_lights) > CONE_TARGETS;
+        let shape = (cone.theta, cone.count, screen, spacing, ranked, mapped);
         if pixels > 0 && (self.cone.work_shape != shape || self.cone.work.buffer.is_null()) {
             // Knockout only: tables for a share of the screen and no room for
             // the world layer (its room alone held a small scene's probes,
             // and the knocked-out gate stayed green).
             let guarded = crate::gate::guard(crate::gate::CONE_TABLE_CAP);
             let sized = if guarded { pixels } else { pixels / CONE_KNOCKOUT_SHARE };
-            let layout = cone_layout(cone.theta, cone.count, sized, spacing, lamps, screen, if guarded { CONE_WORLD_CAP } else { 0 });
+            let layout = cone_layout(cone.theta, cone.count, sized, spacing, screen, ranked, if guarded { CONE_WORLD_CAP } else { 0 });
             let maps_at = layout.words;
             let words = maps_at + CONE_MAP_LIST + mapped * CONE_MAP_LAMP_WORDS;
             self.idle_device();
@@ -1137,7 +1125,7 @@ impl Gpu {
             self.cone.time_pool = self.make_query_pool_n(2 * CONE_STAMPS)?;
         }
         if self.cone.pipes[0].is_null() && self.lighting.ready {
-            let codes: [&[u8]; CONE_PIPES] = [CONE_INSERT_SPV, CONE_COMPACT_SPV, CONE_CHAIN_SPV, CONE_TRACE_SPV, CONE_WEIGHTS_SPV, CONE_MERGE_SPV, CONE_SHADE_SPV, CONE_LAMPS_SPV, CONE_SPREAD_SPV, CONE_LIGHT_SPV, CONE_WORLD_SPV, CONE_SUN_SPV, CONE_RESOLVE_SPV, CONE_FILL_SPV, CONE_TARGETS_SPV, CONE_LAMP_SPV, CONE_MAP_LIST_SPV, CONE_MAP_TRACE_SPV, CONE_SPECULAR_SPV, CONE_STARTUP_DIRECT_SPV, CONE_TRACE_SPV, CONE_LANDSCAPE_SPV];
+            let codes: [&[u8]; CONE_PIPES] = [CONE_INSERT_SPV, CONE_COMPACT_SPV, CONE_CHAIN_SPV, CONE_TRACE_SPV, CONE_WEIGHTS_SPV, CONE_MERGE_SPV, CONE_SHADE_SPV, CONE_LAMP_STARTS_SPV, CONE_SPREAD_SPV, CONE_LIGHT_SPV, CONE_WORLD_SPV, CONE_SUN_SPV, CONE_RESOLVE_SPV, CONE_FILL_SPV, CONE_TARGETS_SPV, CONE_LAMP_SPV, CONE_MAP_LIST_SPV, CONE_MAP_TRACE_SPV, CONE_SPECULAR_SPV, CONE_STARTUP_DIRECT_SPV, CONE_TRACE_SPV, CONE_LANDSCAPE_SPV];
             let mut batch = compute_batch::Batch::new(self);
             for (index, ((target, name), code)) in self.cone.pipes.iter_mut().zip(CONE_PIPE_NAMES).zip(codes).enumerate() {
                 // Disable CONE_TRACE_OCCLUDERS in the second trace pipeline.
@@ -1720,6 +1708,12 @@ impl Gpu {
         self.cone_stamp(2);
         // Cascade 0 from the pixels, then each cascade from the one below it
         // (its compact first, so its probes are numbered).
+        // The starts and probe insertion write disjoint ranges and share
+        // the barrier below. Read current transforms, including moving roots.
+        if cone.direct_lamps && u64::from(self.cone.scene_lights) > CONE_TARGETS {
+            let lights = self.cone.scene_lights.min(CONE_INDEXED_LAMPS);
+            self.cone_dispatch(7, push(0), (lights.div_ceil(4), 1));
+        }
         self.cone_dispatch(0, push(0), pixels);
         compute(self);
         self.cone_stamp(3);
@@ -1845,6 +1839,7 @@ impl Gpu {
         compute(self);
         self.cone_stamp(15);
         let mut spread_push = push(0);
+        spread_push[3] = pick;
         spread_push[11] = scale;
         self.cone_dispatch(12, spread_push, pixels);
         compute(self);
@@ -2099,16 +2094,20 @@ mod cone_field_tests {
 
     #[test]
     fn both_cascade_histories_fit_before_one_screen_of_scratch() {
-        use super::{cone_layout, ConeScreen, CONE_GATHER_WORDS, CONE_TARGETS, CONE_WORLD_CAP};
+        use super::{cone_layout, ConeScreen, CONE_GATHER_WORDS, CONE_REUSE_WORDS, CONE_START_WORDS, CONE_TARGETS, CONE_WORLD_CAP};
         for scale in 1..=4 {
             let screen = ConeScreen::new([1921, 1081, 0, 0], scale);
-            let first = cone_layout(2, 5, screen.pixels(), 12, 32, screen, CONE_WORLD_CAP);
+            let first = cone_layout(2, 5, screen.pixels(), 12, screen, true, CONE_WORLD_CAP);
+            let small = cone_layout(2, 5, screen.pixels(), 12, screen, false, CONE_WORLD_CAP);
+            assert_eq!(small.fill_at - small.gather_at, screen.cells() * CONE_GATHER_WORDS);
             let second = first.shifted(first.half_words);
             assert_eq!(first.seen_at + first.cap[0] * CONE_TARGETS, second.hash_at[0]);
             assert_eq!(second.seen_at + second.cap[0] * CONE_TARGETS, first.sun_at);
             for frame in [first, second] {
-                assert_eq!(frame.sun_at + screen.pixels(), frame.gather_at);
-                assert_eq!(frame.gather_at + screen.cells() * CONE_GATHER_WORDS, frame.fill_at);
+                assert_eq!(frame.sun_at + screen.pixels() + CONE_START_WORDS, frame.gather_at);
+                let extra = if scale > 1 { CONE_REUSE_WORDS } else { 0 };
+                assert_eq!(frame.gather_at + screen.cells() * (CONE_GATHER_WORDS + extra), frame.fill_at);
+                assert_eq!(frame.header()[25..27], [0, 0]);
                 assert_eq!(frame.fill_at + screen.pixels(), frame.specular_at);
                 assert_eq!(frame.specular_at + screen.pixels(), first.words);
             }

@@ -444,7 +444,15 @@ void main() {
         }
     } else {
         // The fill pass resolves unmatched surfaces and close ground shadow edges.
-        cwork.w[cone_fill_at() + atomicAdd(cwork.w[CONE_FILL_COUNT], 1u)] = pixel;
+        // Each pixel appends once. Grow from opposite ends so lanes with
+        // exact samples run together without a second allocation or dispatch.
+        uint index;
+        if (diffuse_grid && pixel + 1u != pc.dims.w && all(equal(p, cone_gather_pixel(p / scale, scale)))) {
+            index = pc.dims.x * pc.dims.y - 1u - atomicAdd(cwork.w[CONE_REUSE_COUNT], 1u);
+        } else {
+            index = atomicAdd(cwork.w[CONE_FILL_COUNT], 1u);
+        }
+        cwork.w[cone_fill_at() + index] = pixel;
     }
     // Evaluate moving beams on the actual receiver. Probe slots and cached
     // bounce stay available to stationary lamps when a vehicle turns.

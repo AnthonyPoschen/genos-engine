@@ -180,3 +180,75 @@ The [experiment patches](experiments/nanite/gather/) follow the table order, num
 Local evidence is under genos-debug/gather-fill. The gamegfa and gamegfb directories hold the screens. The gamegfc and gamegfcr directories hold the two final runs. Use the stats script on both trial.log files together. Suffix 0 is the original and 3 is the selected shader. PNG names encode pose and block. Compare blocks 1–2, 3–4, 5–6 and 7–8, with 1–4 and 5–8 as original controls. The experimental pipelines and replay code stay out of the runtime.
 
 The release game without the harness completed 550 frames with 548 GPU samples and a clean quit. Inspected its Long Rise night capture and the rebuilt release editor's vehicle renders from the game checkout. The workspace built with the existing audio-check manifest warning. All 333 renderer library tests passed. Moving-shadow, stability and scope tests passed 31 checks, with one measurement sweep ignored by design.
+
+## Follow-up on local shadow casters and duplicate fill
+
+Use cc13640a as the new control. The original matched baseline of 5.898 ms gives a 4.424 ms goal. Recheck the control within each experiment. Genos already indexes lamps by the receiver's world cell and separates fixed and moving geometry in both the solid and trim layers. First test clipping the existing hierarchy to each lamp's neighbourhood. Reuse references rather than duplicating triangles. A bounded traversal must fall back to the whole tree on overflow, on a long ray or without a valid index. Include preparation in the measured pass. Match the original order and account for objects moving into or out of the light in the same frame.
+
+Then test exact same-frame reuse when fill requests the pixel already sampled by gather. Preserve unquantized light and all lamp shares. Keep the existing paths for unmatched pixels, debug picks and invalid samples. Measure the extra storage and bandwidth against work saved. Compare isolated variants in alternating order at Long Rise with fixed cameras and judge combined gather and fill, full lighting, frame tails and paired pictures. Reject a slower implementation even if it removes work. Keep shadow ranges, all samples, probe density, cadence and precision fixed.
+
+### Initial comparison
+
+After 550 frames at Long Rise, warm each direction for 140 frames. Run original, variants 1 to 5, original, variants 5 to 1, original. Keep the final 20 of 26 samples per block. The comparison reserves the same scratch space in every block. The first three use one GPU pipeline with different subtree limits. Each prepares up to 62 references per lamp from the current world and moving trees before gather, with a 384-node budget and fallback. The last two use one unquantized record per gather cell.
+
+| Variant | Gather + fill median / p95 (ms) | Lighting median (ms) | GPU frame median / p95 (ms) |
+| --- | ---: | ---: | ---: |
+| Original | 2.440 / 3.194 | 5.793 | 8.073 / 10.347 |
+| Subtrees up to 65,536 words | 2.523 / 3.538 | 5.867 | 8.142 / 9.477 |
+| Subtrees up to 8,192 words | 2.671 / 3.376 | 6.072 | 8.241 / 9.386 |
+| Subtrees up to 1,024 words | 2.642 / 3.444 | 5.807 | 8.062 / 9.746 |
+| Reuse raw irradiance and lamp shares | 2.415 / 3.355 | 5.635 | 7.844 / 10.499 |
+| Reuse lamp shares alone | 2.301 / 3.183 | 5.715 | 7.923 / 14.180 |
+
+Reject the lists. Next test a single start offset per light and separate duplicate pixels from other fill work. Read back the queue after captures to check how many pixels qualify. Keep readback outside timed samples.
+
+### Start offsets and split fill queues
+
+The scene has 515 lamps. The first two experiments bounded the index to the first 256, falling back for the rest. The second stored just the first potentially relevant node, then resumed normal traversal. At 16, 32 and 128 metres the median gather and fill costs were 2.347, 2.468 and 2.547 ms against 2.387 ms. A 16 m start saved 0.040 ms in this run. Check all lamps and separate directions before accepting it.
+
+Separating duplicate and ordinary requests at opposite ends of the same queue gave 2.349 ms with seven extra floats per gather cell, or 2.113 ms with four. The latter increased GPU frame p95 from 9.742 to 12.886 ms. Readbacks on control captures showed 0/5,367, 3/2,536 and 7,101/29,345 fill pixels coinciding with a gather sample. At most one group of 32 consecutive pixels consisted entirely of duplicates. The last direction is the important test for actual reuse. Apparent gains in the first two cannot be credited to avoiding duplicate rays.
+
+Test eight direction-dependent start offsets per light for up to 2,048 lights. Separately use the existing packed lamp IDs at the exact same receiver near the camera. A surviving ranked lamp in this range has binary landscape visibility before moving occlusion. Recompute the moving share at full precision instead of reading the quantized value. Keep distant rays and unranked scenes on their original path. Compare using the original and split queues.
+
+### Directional starts and integration
+
+The third screen compared directional start reaches of 16, 32 and 64 m against a 2.384 ms gather and fill control. The medians were 2.313, 2.333 and 2.343 ms respectively. Reusing only the IDs with the existing queue gave 2.339 ms. With the split queue this gave 2.306 ms, but lighting p95 rose from 7.565 to 11.138 ms. Skip the specialized ID-only reconstruction. It depends on the trim fade rule and repeats moving coverage.
+
+Repeat with four blocks of each variant per camera in forward, reverse and shuffled orders. The table shows 300 original and 240 candidate samples per row in milliseconds.
+
+| Change | Gather + fill | Lighting | GPU frame |
+| --- | ---: | ---: | ---: |
+| Original | 2.386 | 5.654 | 7.924 |
+| 16 m directional starts | 2.419 | 5.623 | 7.919 |
+| Split queue with lamp shares | 2.216 | 5.696 | 7.890 |
+| Starts plus lamp shares | 2.205 | 5.681 | 7.836 |
+| Split queue with full sample | 2.182 | 5.666 | 7.947 |
+| Starts plus full sample | 2.398 | 5.749 | 8.052 |
+
+The separate preparation dispatch and barrier did not pay for themselves reliably. Move preparation alongside probe insertion so they share a barrier. Retest the complete implementation against the original shaders. Include the insertion cost and total lighting. Use the full sample to avoid all repeated gather work at matching pixels. Reclaim the obsolete voxel lamp hash reservation for both features. The per-probe code has been using the scene grid and the hash producer was no longer dispatched. The hash header now reports zero capacity.
+
+### Integrated result
+
+Keep the bounded directional index and exact sample reuse. At the start of each frame the GPU records eight offsets per indexed lamp. A 16 m segment lies inside the padded half-box in the ray's octant. Walk past disjoint subtrees and descend through overlapping parents until the first possible small subtree, leaf or budget limit. Continue ordinary traversal from there. This skips a prefix, never changes the light's range and makes no assumption that 99% of node visits can be removed. The data costs 64 KiB total. The first 2,048 lamps can use it. Longer rays, higher indices, startup, spotlights and probe-ranked scenes use the original root. On first motion the existing tree update retires the object's fixed references and the moving tree takes over. Neither a per-light copy of the mesh nor a cache invalidation list is required.
+
+When there are more than 16 lights and gather runs below full resolution, reserve seven floats per gather cell. In a ranked landscape store unquantized RGB irradiance and four visibility shares. The current maximum of 4,096 lights fits the 16-bit IDs already in the grid. Only enqueue a reuse request when the exact surface pixel was gathered this frame and is not the diagnostic pick. Resolve appends ordinary requests at the front and exact matches at the back. One append per pixel bounds their sum by the screen size. The existing indirect dispatch processes both ends. Fill still applies the receiver's material, ambient occlusion and specular response. The higher resolution does increase scratch memory with pixel count. At 1366 by 768 and scale two, the cache is 7,343,616 bytes. Removing both old lamp hash reservations saved 288 MiB in this scene. The logged work buffer dropped from 735,024,640 to 440,443,904 bytes, a net saving of 280.9 MiB. This measures the lighting work buffer, not whole-process VRAM.
+
+Repeat the Long Rise replay with two fresh launches, daylight and dusk. After 550 game frames, use 140 warm-up frames per direction and two ABBA cycles. Keep 480 GPU samples per version. Both paths use the same new memory layout and indirect count calculation. The control uses the original cc13640a gather, resolve and fill shaders and skips the new dispatch. The test uses the production shaders with preparation timed in insertion. Compare within the replay, not against the earlier launch's absolute frame time.
+
+| GPU milliseconds | Original median | Integrated median | Original p95 | Integrated p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Insert including start preparation | 0.125 | 0.136 | 0.164 | 0.360 |
+| Gather | 1.480 | 1.455 | 1.950 | 1.921 |
+| Resolve | 1.270 | 1.226 | 1.835 | 1.828 |
+| Fill | 0.952 | 0.860 | 1.438 | 1.317 |
+| Gather + fill | 2.441 | 2.304 | 3.139 | 3.029 |
+| Lighting | 5.625 | 5.428 | 7.636 | 6.809 |
+| GPU frame | 7.853 | 7.687 | 10.183 | 9.142 |
+
+Median lighting improved in each direction and in both launches. Daylight went from 5.631 to 5.527 ms, dusk from 5.570 to 5.269 ms. Pooled gather and fill improved 5.6%, lighting 3.5% and GPU frame time 2.1%. The insertion stage became more expensive. Gather and fill p99 rose from 3.424 to 3.482 ms. Frame p99 was effectively unchanged at 13.776 versus 13.782 ms. The previous 4.424 ms goal remains open. Re-run the original baseline on the same build of the game before claiming a cumulative percentage. These results are fixed views on native Linux, not measurements of turning or Windows performance.
+
+Of 24 adjacent pairs, 17 matched pixel for pixel. The maximum normalized image RMSE of 0.00241413 also occurred between original repeats. The shadow-edge direction with 7,101 duplicate requests matched exactly in every pair. Inspected both comparison sheets. No persistent change to shading, light coverage or shadow boundaries was visible.
+
+Local evidence under genos-debug/local-lamps includes the initial lists (la), single starts (lb), directional starts (lc), combinations (ld), final daylight (le) and dusk (ler) runs. The tools directory holds comparison patches, shader sources, timing and screenshot scripts. From the evidence directory run `node tools/p99 le/trial.log ler/trial.log` for the table. The all-0 and all-3 rows show median, p95 and p99. The game and engine release executables contain no comparison pipelines.
+
+The release game completed 550 frames with 548 GPU samples and a clean quit. Its work buffer matched the comparison build. Checked the night capture and the release editor's vehicle views from the game directory. The workspace built with the existing audio-check manifest warning. All 333 renderer library tests, 31 moving-shadow, scope and stability checks and 11 landscape tests passed. One optional measurement sweep stayed ignored. The crowded lamp test now moves the shadow caster 24 m out and back before hiding it, checking that the old shadow clears and the new one returns.

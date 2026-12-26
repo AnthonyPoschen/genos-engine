@@ -123,6 +123,7 @@ const uint CONE_LAMP_DROPPED = 48u; // lamp points that found no lamp-hash slot
 const uint CONE_LAMP_LAYOUT = 89u;  // the lamp hash's size and word offset
 const uint CONE_SUN_COUNT = 50u;    // pixels listed for the sun pass (cone_sun.comp)
 const uint CONE_SUN_LAYOUT = 91u;   // the sun list's word offset: a pixel index a word
+const uint CONE_REUSE_COUNT = 54u; // gather pixels at the other end of the fill list
 const uint CONE_FILL_COUNT = 51u;   // pixels listed for the fill pass (cone_fill.comp)
 const uint CONE_KEPT = 56u;     // cones kept from last frame, per cascade (cone_trace.comp)
 // Last frame's tables. The work buffer holds two frames' cascades, this
@@ -159,6 +160,9 @@ const uint CONE_SEEN_LAYOUT = 103u;
 // in the low half and the share of it seen in the high half.
 const uint CONE_PIXEL_LAMPS = 4u;
 const uint CONE_GATHER_WORDS = 5u;
+const uint CONE_REUSE_WORDS = 3u + CONE_PIXEL_LAMPS;
+const uint CONE_INDEXED_LAMPS = 2048u;
+const float CONE_START_REACH = 16.0;
 // Half the width of a lamp's shadow edge, as a share of the blend from a
 // probe that sees the lamp to one that does not.
 const float CONE_LAMP_EDGE = 0.5;
@@ -563,8 +567,8 @@ vec3 cone_bin_dir(uint bin, uint theta) {
 }
 
 // ---- The lamps ----
-// Every point lamp is written each frame into a hash keyed by field level and
-// cell (cone_lamps.comp), so the march reads a lamp where it is now. An entry:
+// Legacy lamp hash layout. The renderer disables it with a zero size and
+// reads lamps from the scene grid. An entry contains the
 // key, then the area and the light its points add, in fixed point.
 
 const uint CONE_LAMP_POINTS = 256u;
@@ -611,6 +615,16 @@ uint cone_gather_at() {
 }
 uint cone_fill_at() {
     return cwork.w[CONE_GATHER_LAYOUT + 1u];
+}
+// Each lamp owns one start per direction octant in this frame's world tree.
+uint cone_starts_at() {
+    return cone_gather_at() - CONE_INDEXED_LAMPS * 8u;
+}
+// Resolve uses the packed grid. Only an exact same-frame fill may consume
+// these floats. No cache is allocated at scale one.
+uint cone_reuse_at(uvec2 cell, uvec2 cells) {
+    uint index = cell.y * cells.x + cell.x;
+    return cone_fill_at() - (cells.x * cells.y - index) * CONE_REUSE_WORDS;
 }
 // The gather grid: one gathered pixel for each square of `scale` pixels.
 uvec2 cone_gather_cells(uint scale) {

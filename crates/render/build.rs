@@ -152,7 +152,7 @@ fn compile_lighting_modules(out: &std::path::Path) -> Vec<(&'static str, PathBuf
         ("CONE_WEIGHTS_SPV", "cone_weights.comp"),
         ("CONE_MERGE_SPV", "cone_merge.comp"),
         ("CONE_SHADE_SPV", "cone_shade.comp"),
-        ("CONE_LAMPS_SPV", "cone_lamps.comp"),
+        ("CONE_LAMP_STARTS_SPV", "cone_lamp_starts.comp"),
         ("CONE_SPREAD_SPV", "cone_spread.comp"),
         ("CONE_LIGHT_SPV", "cone_light.comp"),
         ("CONE_LANDSCAPE_SPV", "cone_landscape.comp"),

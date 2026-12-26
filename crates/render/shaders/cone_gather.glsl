@@ -1,4 +1,5 @@
 #include "cone_landscape_lamps.glsl"
+#define CONE_GATHER_STARTS
 #include "landscape_sun.glsl"
 // Cone-traced cascades: the probe light a pixel gathers. Included by the
 // gather pass (cone_shade.comp, a share of the pixels) and the fill pass
@@ -161,7 +162,7 @@ void gather_landscape_lamps(vec3 from, vec3 normal, bool two_sided) {
                 float offset = clamp(dot(across, view) * WALL_SIDE_BLEND_PER_METRE, -1.0, 1.0) * radius;
                 if (offset * dot(across, dir) >= 0.0) receiver += across * offset;
             }
-            seen = landscape_lamp_visibility(receiver, target, ids[k] - 1u < cone_map_lamps());
+            seen = landscape_lamp_visibility(ids[k] - 1u, receiver, target, ids[k] - 1u < cone_map_lamps());
             if (seen <= 0.0) continue;
             seen *= cone_moving_visibility(from, normal, dir, true, dist);
         }
