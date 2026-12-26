@@ -689,3 +689,59 @@ Use the previous replay instructions with the local files in `genos-debug/upload
 Normalized RGB RMSE peaked at 0.01369 and 0.00786 against the control during streaming. The two candidate captures differed by up to 0.02085. Across twelve settled headings, maxima were 0.00008 and 0.00547, compared with 0.00711 between controls. Inspect `cold.jpg`, `turn.jpg` and the full-resolution crop in `detail.png`. Shadow edges shift slightly between runs. Tent poles, chairs, the perimeter wall, ground texture and the long cast shadow remain visible. No visible detail loss appeared in these views. This check cannot rule out slower refinement during other camera moves. The release editor also rendered both versions of the cooked Humvee body from the Assault Element root (RMSE 0.000026).
 
 Genos 89689350 and fd013094 passed the locked workspace and release editor builds, 115 loader tests, 339 renderer unit tests, 26 Nanite integration checks, 15 landscape, day/night and glass checks and 9 scope picture checks. The new loader test exercises deferred pages, a page larger than the target and rejection above the device ceiling. The uninstrumented release game presented 550 frames from the cooked package and exited normally. Strict Clippy still reports 12 diagnostics outside changed lines. This replay covers Linux on one GPU.
+
+## Scene packing, draw preparation and palettes
+
+Start with Genos fa713086 and Assault Element b35db7c3. Split the pack timer at the scene walk, admission and draw assembly. Measure skin scheduling separately from palette hashing and upload. Recheck first-turn draws 172–175 and repeat-turn draw 147, plus p99, peak and misses of the 16.67 ms budget across all turns. Use the same fixed midnight replay and compare both streaming and settled pictures. Preserve draw order, visibility, animation data, lighting invalidation and the two independent in-flight buffers.
+
+### Find the CPU costs
+
+The first control reached 8.45 ms p99 packing. The scene walk and mesh keys took 7.58 ms p99 and admission took 0.15 ms. At draw 173 the renderer received 8,110 draws. A separate probe attributed 6.51 ms to rigid mesh packing and 7.56 ms to rigid Nanite submissions there. At draw 89, admitting 79 cooked roots that took more than 10 µs each cost 6.33 ms in aggregate. Skinned submissions repeatedly cost about 1.1 ms even with a fixed pose. The previous 16.39 ms palette spike did not recur in the first control. The largest palette phase was 1.25 ms.
+
+Split visible work across four geometry key caches for large batches. Restore original object order before relief, budget admission, particle handling and palette assembly. Decode batches of compact roots in parallel under the existing 16 MiB encoded limit, with at most 512 roots. Compare preparation plus draws to account for work moved between phases. Reuse skinned cluster bounds only for the same pose and corrective table. Keep one snapshot per mesh, with independent references for submissions using other poses.
+
+Each flight tracks up to 2 MiB of exact palette bytes. On an unchanged frame reuse the lighting key and skip the dynamic upload. On edits, hash the full current palette and upload the span of changed 4 KiB blocks. An initial trial skipped 669 of 720 dynamic writes but rewrote the whole prefix when the palette length changed. Test retaining matching leading blocks across length changes and retaining corrective tables whose end-relative offsets stay the same.
+
+### Check the palette stall and the long tail
+
+The second control reproduced the stall on repeat draw 200. The palette phase took 16.47 ms, including 0.17 ms to hash the bytes and 16.16 ms after hashing in the upload path. Both candidates skipped the dynamic write at that draw. The first two pairs each processed 32,228,457 palette records per replay. Dynamic writes fell from 720 to 51 and from 983.53 to 0.97 MiB per 720 draws. This count excludes the immutable corrective tables. The large saving depends on this fixed replay. A character changing every joint each frame will still upload its changed blocks.
+
+The second candidate had an outlier at reverse draw 237 (48.59 ms). Packing took 12.98 ms, preparation 11.43 ms, scene updates 15.85 ms and the palette phase 0.40 ms. The first stationary hold then peaked at 84.66 ms, with 48.60 ms in scene updates. A separate asset build was active on this host. The timings cannot establish causation. Retain the outliers and run another pair in reverse order.
+
+### Visual evidence and regression checks
+
+Read back first-turn draws 139–155 separately. The largest normalized RGB RMSE was 0.00212 rounded up. The roof line, perimeter wall, light pole, gravel texture, chairs and shadow edges remained visible. Inspect the twelve headings after the turns in the same replay. The two control captures differed by up to 0.00092 and the first two candidate captures by up to 0.00370. The release editor rendered the two cooked Humvee body fixtures with RMSE 0.000075. These are body-only fixtures.
+
+The locked workspace and release editor builds passed. All 343 renderer unit tests passed. New checks cover a turn with more than 1,024 visible objects, immediate versus batched roots in reverse admission order, shared meshes with different poses, and edits that reach the partial final palette block. The root fixture uses one manager per path so both paths assign asset IDs in the same order. All 51 selected GPU checks passed, including animated skinning, corrective tables, hidden regions, glass, landscapes and scopes. The normal release game presented 550 frames in the cooked package and exited cleanly. Clippy reports the same 12 existing diagnostics, all outside changed lines.
+
+### Reproduce the CPU comparison
+
+Use the Linux RTX 4070 and Ryzen 7 9800X3D fixture above. Use the isolated replay with the same camera, world, 550 startup frames, fixed midnight clock and separate pipeline cache per launch. The raw logs, screenshots and helpers are under local `genos-debug/scene-cpu`. Use `paceloop` in the isolated game harness. Apply `control-probe` to fa713086 and `cpuprobe` to the candidate in isolated checkouts. The candidate timers count dirty payload bytes. The control timers split hash and write time. The timed build predates two defensive changes to allocation capacity and failed writes. The production build and tests include both changes.
+
+Run `node cpustats cpuBase/turn.log cpuBase2/turn.log`, then substitute `cpuC` and `cpuC2`. Use `node report` on the same logs to include GPU timestamps. Compare `cpuC3` with `cpuBase3` separately. The first two pairs ran control then candidate. The last ran candidate then control. Use the raw COUNT and BONES lines for frames 691–1410 to check workload and transfer volume. Exclude the separate screenshot runs from the timings.
+
+### Results at 1366×768
+
+Each column below pools the first two launches of a build. Each has 1,440 turning frames. Use nearest-rank p99 per phase and wall time for the complete renderer call. The combined preparation row sums both timers on each draw before taking the percentile.
+
+| Metric | Control | Candidate |
+| --- | ---: | ---: |
+| Packing p99, ms | 8.74 | 6.36 |
+| Draw loop p99, ms | 5.93 | 2.04 |
+| Preparation plus draw loop p99, ms | 7.77 | 6.08 |
+| Palettes median / p99 / max, ms | 0.31 / 0.96 / 16.47 | 0.09 / 0.40 / 0.58 |
+| Draw 173 on first turn, ms | 29.51 / 30.56 | 23.37 / 25.92 |
+| First turn p99 / max, ms | 26.42 / 30.56 | 22.44 / 28.69 |
+| Repeat and reverse p99 / max, ms | 20.86 / 32.10 | 21.10 / 48.59 |
+| All turns median / p95 / p99, ms | 11.30 / 19.08 / 25.12 | 10.92 / 17.80 / 22.26 |
+| All turns over 16.67 / 25 ms | 135 / 15 | 107 / 9 |
+| GPU frame / lighting p99, ms | 14.82 / 11.97 | 15.06 / 12.15 |
+| Stationary p99 / max, ms | 17.42 / 20.84 | 34.58 / 84.66 |
+
+All-turn p99 changed from 24.90 to 20.84 ms in the first pair and from 25.12 to 25.44 ms in the second. The engine spent less time on the three target phases overall. The results do not establish an improvement in worst-case frame time or GPU lighting cost.
+
+### CPU contention remains open
+
+During the reverse-order pair a separate asset build ran about six mesh workers. Record the pair separately because the load varied. Across 720 turning frames per build, p99 packing went from 13.64 to 18.44 ms, preparation plus drawing from 13.23 to 12.83 ms and palettes from 1.86 to 0.92 ms. Renderer p99 increased from 40.94 to 49.42 ms and the peak from 50.29 to 69.01 ms. Both versions submitted about 2.52 million draws and 32,228,457 palette records. The third pair reproduced the same dynamic transfer totals as the first two pairs. The largest settled image difference was 0.00973 at heading 11. Both captures show the same barriers, lamps, buildings, mountain outline and ground detail, with small lighting differences.
+
+Keep the CPU contention result as a regression until isolated. The host also slowed down on small batches that used serial packing. The next experiment should compare fixed serial, two-worker and four-worker packing with the same controlled background load and camera trace. Measure thread startup, time waiting for the last worker, and scene updates separately. Track the 16.67 ms budget as well as phase times. See `runs` and `images` in the local evidence directory. Files named `Base.stats` and `C.stats` pool all three runs, including the load test.
