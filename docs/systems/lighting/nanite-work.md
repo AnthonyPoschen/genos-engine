@@ -745,3 +745,38 @@ All-turn p99 changed from 24.90 to 20.84 ms in the first pair and from 25.12 to 
 During the reverse-order pair a separate asset build ran about six mesh workers. Record the pair separately because the load varied. Across 720 turning frames per build, p99 packing went from 13.64 to 18.44 ms, preparation plus drawing from 13.23 to 12.83 ms and palettes from 1.86 to 0.92 ms. Renderer p99 increased from 40.94 to 49.42 ms and the peak from 50.29 to 69.01 ms. Both versions submitted about 2.52 million draws and 32,228,457 palette records. The third pair reproduced the same dynamic transfer totals as the first two pairs. The largest settled image difference was 0.00973 at heading 11. Both captures show the same barriers, lamps, buildings, mountain outline and ground detail, with small lighting differences.
 
 Keep the CPU contention result as a regression until isolated. The host also slowed down on small batches that used serial packing. The next experiment should compare fixed serial, two-worker and four-worker packing with the same controlled background load and camera trace. Measure thread startup, time waiting for the last worker, and scene updates separately. Track the 16.67 ms budget as well as phase times. See `runs` and `images` in the local evidence directory. Files named `Base.stats` and `C.stats` pool all three runs, including the load test.
+
+## Follow-up on worker contention, scene uploads and lighting invalidation
+
+Skip the cumulative original-engine comparison for this pass. Start from 7ae2ed4d and use focused Long Rise checks on the existing fixture. Split the old CPU scene timer into instances, scene_bytes, nanite_finish, effects and the remaining scene synchronisation. The first trace showed 7.37 ms in Nanite assembly at draw 173 and only 0.07 ms preparing the serialized scene. The resident Vulkan path already compares 256-byte blocks. Keep that comparison, reuse the frame allocation and borrow the grid words during serialization.
+
+A page arrival or eviction previously rechecked every page and group in every streamed asset. Keep the page and group results in two CPU arrays. Recheck all dependencies of each affected asset on admission, upload and eviction. Publish a complete snapshot when either address space grows so group indices move with the page count. Reset on world clear. On the focused turn, assembly p99 fell from 9.64 to 2.73 ms and draw 173 took 0.48 ms for assembly. Serialization p99 fell from 0.128 to 0.072 ms. These are single diagnostic runs and do not establish a cumulative frame rate gain.
+
+### Visibility lifetime and lighting cost
+
+Revisit the prior cpuC and cpuC2 profiles. The screen passes account for about 64% of mean lighting time. The light interval accounts for about two thirds of the extra GPU time on the slowest 5% of frames. It includes scene updates, landscape visibility, voxel lighting and apron work. The new GPU_MS froxel field splits fog injection and integration including header handling out for inspection. It remains part of lighting and is counted once in the frame. It measured 0.014 ms at p99 in the first instrumented Long Rise run. This includes header release when fog is inactive. It does not measure a fog-heavy scene.
+
+The cone path already retains sun shares across steady frames and reuses landscape visibility between rebuilds. Avoid caching a final point-light result by object or screen pixel. In cone_gather.glsl the camera footprint and wall inset change the receiver. The unmapped fade in landscape_sun.glsl depends on view distance. A reusable static result would need the exact adjusted ray, light and mapping state and a revision covering every static caster along the segment, including offscreen changes. Reapply view fade and moving occlusion on every draw. Test hit agreement, thin walls and moving shadows before enabling any reuse. The current change keeps these visibility tests intact.
+
+### Intermediate storage
+
+In cone_shade.comp each valid cell writes five 32-bit words for resolve. Ranked lamps at gather scales above one add seven words for exact reuse in fill. At 1920 × 1080 with scale two and full coverage that is 518,400 cells, or 10.37 MB for resolve plus 14.52 MB for reuse per frame. These are logical shader writes. Cache hits, reads and actual memory traffic require separate hardware counters. Invalid cells only write the sentinel. Keep full precision in the reuse path. Next compare the number of reuse reads with valid cells written and check device memory counters before changing this layout.
+
+### CPU worker scheduling
+
+Keep up to three helpers per frame memory, created on demand. The caller participates. Below 2,048 visible objects or four available logical CPUs, work stays serial. Use two lanes above those thresholds and four from 4,096 objects and eight CPUs. Retain per-object cache ownership and restore visible order. A wait over 2 ms selects serial packing for the next 30 calls. Borrowed jobs must finish before returning or resuming a panic. Test both caller and helper panic paths and reuse afterwards.
+
+| Long Rise turn p99 in ms | Instrumented control | Incremental residency and serialization | With persistent workers |
+|---|---:|---:|---:|
+| Nanite assembly | 9.640 | 2.731 | 2.628 |
+| Scene packing | 10.928 | 9.665 | 11.128 |
+
+The worker run overlapped Windows compilation. Packing did not show a reliable win. Keep contention open and collect helper wait and serial fallback counts under real gameplay load. Do not infer a change in total lighting or completion of the 25% goal from these CPU observations.
+
+### Verification and limits
+
+Compared 12 settled directions with the instrumented control and 17 first-turn frames with the earlier cpuCShot control. Maximum normalized RMSE was 0.0115 and 0.0174 respectively. The images differ slightly. Review of the contact sheets showed consistent geometry, lighting and shadows. No shader, resolution, sampling or visibility quality setting changed.
+
+The native Linux replay and Windows GNU build under Wine used the same host GPU. Wine presented 550 frames with affinity limited to four logical CPUs and logged 548 GPU timing records. Exercised the large-turn test with two and four CPUs and the material tests with simulated heap pressure. This leaves native Windows drivers, a physical lower-spec GPU and a fog-heavy scene unverified. Local evidence is in genos-debug/scene-updates.
+
+The workspace and release editor built. All 346 renderer unit tests and 57 selected integration tests passed, including Nanite, skinned meshes, landscape, glass, scopes and material streaming. The existing 12 renderer Clippy errors and three unrelated file size violations remain.
