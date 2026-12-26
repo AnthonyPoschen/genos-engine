@@ -7301,7 +7301,7 @@ impl Gpu {
     }
 
     fn record_region_copy(&self, src: Handle, dst: Handle, regions: &[(u64, u64)]) -> Result<(), String> {
-        let pool = self.cache_copy_pool()?;
+        let pool = self.copy_pool(1)?;
         let cmd = match self.cache_copy_cmd(pool) {
             Ok(cmd) => cmd,
             Err(err) => {
@@ -7337,7 +7337,7 @@ impl Gpu {
         submitted
     }
 
-    fn cache_copy_pool(&self) -> Result<Handle, String> {
+    fn copy_pool(&self, flags: u32) -> Result<Handle, String> {
         #[repr(C)]
         struct PoolInfo {
             s_type: i32,
@@ -7348,7 +7348,7 @@ impl Gpu {
         let pool_info = PoolInfo {
             s_type: 39,
             next: std::ptr::null(),
-            flags: 1,
+            flags,
             family: self.queue_family,
         };
         let mut pool = std::ptr::null_mut();

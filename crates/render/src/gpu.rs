@@ -2563,6 +2563,7 @@ struct Gpu {
     shapes: Vec<Buffer>,
     retired_shapes: [Vec<Buffer>; 2],
     shape_upload_bytes: u64,
+    shape_updates: Option<shapes::Updates>,
     shape_copy: Option<(Handle, Handle, Buffer)>,
     /// One instance buffer per frame in flight. The vertex shader reads the
     /// buffer for its flight. A moving box can update the idle flight without
@@ -3634,6 +3635,7 @@ impl Gpu {
                 shapes: Vec::new(),
                 retired_shapes: Default::default(),
                 shape_upload_bytes: 0,
+                shape_updates: None,
                 shape_copy: None,
                 instance_bufs: [Buffer::empty(), Buffer::empty()],
                 bone_bufs: [Buffer::empty(), Buffer::empty()],
@@ -4520,9 +4522,10 @@ impl Gpu {
     }
 
     // Upload and draw are ordered on the graphics queue by the vertex
-    // input barrier. Keep the staging slab and command pool until the
+    // input barrier. Keep copy resources until the
     // copy fence retires, even if acquiring the next image fails.
     fn finish_shape_copy(&mut self) -> Result<(), String> {
+        self.finish_shape_updates()?;
         if let Some((fence, pool, mut buffer)) = self.shape_copy.take() {
             let result = self.wait_fence(fence, "shape copy");
             self.drop_copy_pool(pool);
@@ -4554,6 +4557,9 @@ impl Gpu {
             return Err("shape staging spans do not match the pending records".into());
         }
         self.finish_shape_copy()?;
+        if shapes::inline_update(total, spans.len()) {
+            return self.update_shapes(verts, spans);
+        }
         let mut staging = if total == 0 {
             Buffer::empty()
         } else {
@@ -4578,7 +4584,7 @@ impl Gpu {
                     cursor += size;
                 }
             }
-            let pool = self.cache_copy_pool()?;
+            let pool = self.copy_pool(1)?;
             let cmd = match self.cache_copy_cmd(pool) {
                 Ok(cmd) => cmd,
                 Err(err) => {

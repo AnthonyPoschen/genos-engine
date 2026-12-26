@@ -435,7 +435,7 @@ fn a_turn_reuses_nearby_geometry_until_the_vram_reserve_is_needed() {
     draw_wire(window, renderer, &world, &front);
     let both = renderer.shape_upload_bytes();
     assert!(both > 0);
-    for (used, expected) in [(gib, 0), (3 * gib + gib / 4, both / 2), (4 * gib, both)] {
+    for (used, expected) in [(gib, 0), (3 * gib + gib / 4, both / 2), (4 * gib, both), (4 * gib, both), (gib, 0)] {
         renderer.set_heap_budget_override(Some((4 * gib, used)));
         let before = renderer.shape_upload_bytes();
         draw_wire(window, renderer, &world, &back);

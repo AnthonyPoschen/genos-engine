@@ -423,7 +423,7 @@ impl Gpu {
             self.extent_h,
             self.flight_live,
             self.flight,
-            self.shape_copy.is_some(),
+            self.shape_copy.is_some() || self.shape_updates_pending(),
             self.transfer_wait,
             d.nv.is_some()
         );

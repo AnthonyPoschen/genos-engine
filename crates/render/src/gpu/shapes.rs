@@ -323,6 +323,7 @@ impl Renderer {
 impl Gpu {
     pub(super) fn release_shape_pages(&mut self) {
         let _ = self.finish_shape_copy();
+        self.release_shape_updates();
         for mut page in std::mem::take(&mut self.retired_shapes).into_iter().flatten() {
             self.destroy_buffer(&mut page);
         }
@@ -535,4 +536,109 @@ fn background_work_scales_without_changing_visible_detail() {
     assert_eq!(return_budget(budget, 1024 * mib, 4096 * mib), 512 * mib);
     assert_eq!(return_budget(budget, 32 * mib, 4096 * mib), 32 * mib);
     assert_eq!(return_budget(budget, 0, 4096 * mib), 0);
+}
+
+// Bound both command storage and recording overhead. Larger batches still
+// use the staging slab. Vertex stride aligns every update to four bytes.
+pub(super) fn inline_update(bytes: u64, spans: usize) -> bool {
+    (1..=65536).contains(&bytes) && (1..=32).contains(&spans)
+}
+
+pub(super) struct Updates {
+    pool: super::Handle,
+    cmd: super::Handle,
+    fence: super::Handle,
+    pending: bool,
+}
+
+impl Gpu {
+    pub(super) fn shape_updates_pending(&self) -> bool {
+        self.shape_updates.as_ref().is_some_and(|u| u.pending)
+    }
+
+    pub(super) fn finish_shape_updates(&mut self) -> Result<(), String> {
+        if let Some(updates) = &mut self.shape_updates {
+            if updates.pending {
+                let fence = updates.fence;
+                self.wait_fence(fence, "shape updates")?;
+                if let Some(done) = &mut self.shape_updates {
+                    done.pending = false;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn release_shape_updates(&mut self) {
+        if let Some(updates) = self.shape_updates.take() {
+            self.drop_copy_pool(updates.pool);
+            unsafe { (self.fns.destroy_fence)(self.device, updates.fence, std::ptr::null()) };
+        }
+    }
+
+    // The caller validates all destination ranges and the total vertex
+    // count and retires the previous submission before any page is reused.
+    pub(super) fn update_shapes(
+        &mut self,
+        verts: &[GpuVertex],
+        spans: &[(usize, u32, u32)],
+    ) -> Result<(), String> {
+        let (cmd, fence) = if let Some(updates) = &self.shape_updates {
+            debug_assert!(!updates.pending);
+            let (cmd, fence) = (updates.cmd, updates.fence);
+            unsafe {
+                super::check((self.fns.reset_cmd)(cmd, 0), "reset shape updates")?;
+                super::check((self.fns.reset_fences)(self.device, 1, &fence), "reset shape fence")?;
+            }
+            self.begin_reused(cmd)?;
+            (cmd, fence)
+        } else {
+            // TRANSIENT | RESET_COMMAND_BUFFER, on the graphics queue.
+            let pool = self.copy_pool(3)?;
+            let pair = self.cache_copy_cmd(pool).and_then(|cmd| self.make_plain_fence().map(|f| (cmd, f)));
+            let (cmd, fence) = match pair {
+                Ok(pair) => pair,
+                Err(error) => {
+                    self.drop_copy_pool(pool);
+                    return Err(error);
+                }
+            };
+            self.shape_updates = Some(Updates { pool, cmd, fence, pending: false });
+            (cmd, fence)
+        };
+        self.diagnostics.pass(cmd, "shape_copy_begin");
+        // Earlier draws on this queue may still use the destination page.
+        self.oracle_barrier(cmd, 0x4, 0x1000, 0x6, 0x1000);
+        let mut remaining = verts;
+        for &(page, offset, count) in spans {
+            if count == 0 {
+                continue;
+            }
+            let (src, rest) = remaining.split_at(count as usize);
+            remaining = rest;
+            let dst = &self.shapes[page];
+            self.diagnostics.page("copy_dst", page, dst);
+            // vkCmdUpdateBuffer copies the data into the command immediately.
+            unsafe {
+                (self.fns.cmd_update_buffer)(cmd, dst.buffer, u64::from(offset) * STRIDE,
+                    u64::from(count) * STRIDE, src.as_ptr().cast());
+            }
+        }
+        self.oracle_barrier(cmd, 0x1000, 0x4, 0x1000, 0x6);
+        self.diagnostics.pass(cmd, "shape_copy_end");
+        unsafe { super::check((self.fns.end_cmd)(cmd), "end shape updates")? };
+        self.submit_copy(cmd, fence)?;
+        if let Some(updates) = &mut self.shape_updates {
+            updates.pending = true;
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn inline_uploads_bound_command_size_and_count() {
+    assert!(inline_update(65536, 32));
+    assert!(!inline_update(65537, 1));
+    assert!(!inline_update(64, 33));
+    assert!(!inline_update(0, 0));
 }
