@@ -68,7 +68,7 @@ use crate::nanite_scene::{
     build_runtime_clusters_with_occ, GpuVoxelBrick, NaniteScenePack,
 };
 use crate::nanite_skin::SkinnedClusterBounds;
-use crate::nanite_stream::NaniteStreamManager;
+use crate::nanite_stream::{NaniteStreamManager, RootPrefetch};
 use crate::nanite_vis::{
     GpuClusterRecord, GpuInstanceTransform, GpuPageRequest, NaniteMaterialDesc, INVALID_GPU_ID,
 };
@@ -1001,6 +1001,9 @@ impl NaniteWorldCompiler {
         let mut candidates: Vec<(f32, usize)> = Vec::with_capacity(64);
         for _ in 0..scan_count {
             let index = self.warmup.scan_cursor % world.objects.len();
+            if index == 0 {
+                self.stream.begin_root_scan();
+            }
             self.warmup.scan_cursor = index + 1;
             let object = &world.objects[index];
             if object.hidden {
@@ -1032,12 +1035,19 @@ impl NaniteWorldCompiler {
                     continue;
                 }
             }
-            let cooked = world.cooked_dag(index);
-            if cooked.is_some_and(|dag| self.prefetched_root_bytes >= root_cap || self.stream.contains(dag) || dag.clusters.len() > 1024) {
-                continue;
-            }
             let score = prediction.score(b.center, self.frame_seq);
-            candidates.push((if cooked.is_some() { score * 0.5 } else { score }, index));
+            let priority = if let Some(dag) = world.cooked_dag(index) {
+                // Drain completed work before distance-ordered candidates
+                // exhaust the time slice. All upload limits still apply.
+                match self.stream.prefetch_root(dag) {
+                    RootPrefetch::Ready => -1.,
+                    RootPrefetch::Small if self.prefetched_root_bytes < root_cap => score * 0.5,
+                    RootPrefetch::Small | RootPrefetch::Skip => continue,
+                }
+            } else {
+                score
+            };
+            candidates.push((priority, index));
         }
         candidates.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
 

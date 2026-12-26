@@ -21,6 +21,7 @@ use crate::nanite_vis::{GpuClusterRecord, GpuPageRequest, INVALID_GPU_ID};
 use crate::nanite_world::{cluster_payload_bytes, PoolSlice};
 use crate::NaniteClusterVertex;
 
+const ROOT_CACHE_BYTES: usize = 48 * 1024 * 1024;
 const MIB: u64 = 1024 * 1024;
 const STREAM_RELEVANCY_GRACE_FRAMES: u64 = 60;
 
@@ -49,7 +50,9 @@ struct StreamedDag {
 
 /// Manages live `.gcook` v3 [`ClusterDag`] residency, page streaming, and GPU feedback.
 pub(crate) struct NaniteStreamManager {
-    roots: HashMap<usize, (Arc<ClusterDag>, ClusterPage)>,
+    roots: HashMap<usize, PreparedRoot>,
+    root_scans: u8,
+    warming: Option<std::thread::JoinHandle<Option<PreparedRoot>>>,
     pool: ClusterStreamPool,
     next_gpu_asset_id: u16,
     dags: HashMap<usize, StreamedDag>,
@@ -67,6 +70,8 @@ impl Default for NaniteStreamManager {
     fn default() -> Self {
         Self {
             roots: HashMap::new(),
+            root_scans: 0,
+            warming: None,
             pool: ClusterStreamPool::new(ClusterStreamBudget::high()),
             next_gpu_asset_id: 1,
             dags: HashMap::new(),
@@ -88,6 +93,8 @@ impl NaniteStreamManager {
         self.pool = ClusterStreamPool::new(budget);
         self.next_gpu_asset_id = 1;
         self.roots.clear();
+        self.warming = None;
+        self.root_scans = 0;
         self.dags.clear();
         self.stream_dag_addrs.clear();
         self.asset_to_dag.clear();
@@ -172,11 +179,7 @@ impl NaniteStreamManager {
             return PoolSlice::default();
         }
 
-        let root = if let Some((_, page)) = self.roots.remove(&dag_addr) {
-            std::borrow::Cow::Owned(page)
-        } else if let Ok(page) = dag.root_page.decoded() {
-            page
-        } else {
+        let Some(root) = self.roots.remove(&dag_addr).or_else(|| PreparedRoot::decode(dag)) else {
             return PoolSlice::default();
         };
         let has_stream_pages = !dag.stream_pages.is_empty();
@@ -264,7 +267,7 @@ impl NaniteStreamManager {
             }
 
             // Estimate decoded GPU payload bytes per page for ClusterStreamPool accounting.
-            page_gpu_bytes.insert(root_id, estimate_page_gpu_bytes(&root));
+            page_gpu_bytes.insert(root_id, root.gpu_bytes);
             for page in &dag.stream_pages {
                 let mut bytes = 0u64;
                 for &index in page_cluster_indices.get(&page.page_id).into_iter().flatten() {
@@ -293,12 +296,7 @@ impl NaniteStreamManager {
         };
         *pool_groups_len = pool_groups_len.saturating_add(group_count);
 
-        // Decode and upload ONLY the root page immediately.
-        let root_clusters = page_cluster_indices
-            .get(&root_id)
-            .map_or(&[][..], Vec::as_slice);
-        let (root_verts, root_indices, root_offsets) =
-            decode_page_clusters(dag, &root, root_clusters);
+        let (root_verts, root_indices, root_offsets) = root.payload;
         let root_vert_span =
             vertex_alloc.allocate(u32::try_from(root_verts.len()).unwrap_or(0));
         let root_idx_span =
@@ -584,6 +582,78 @@ impl NaniteStreamManager {
         }
     }
 
+    // Mark at the start of each rotating scenery scan. A prepared root
+    // survives while the scan still finds it inside the warmup radius.
+    pub(crate) fn begin_root_scan(&mut self) {
+        self.root_scans = self.root_scans.saturating_add(1);
+        self.roots.retain(|_, root| {
+            let keep = root.usage == RootUse::Nearby;
+            root.usage = RootUse::Unseen;
+            keep
+        });
+    }
+
+    // Never expand a large compact root in the synchronous warmup loop.
+    // One background job may run at a time. If a camera cut gets there
+    // first, normal admission can still decode the same immutable page.
+    pub(crate) fn prefetch_root(&mut self, dag: &Arc<ClusterDag>) -> RootPrefetch {
+        if self.contains(dag) {
+            return RootPrefetch::Skip;
+        }
+        if let Some(root) = self.roots.get_mut(&Arc::as_ptr(dag).addr()) {
+            root.usage = RootUse::Nearby;
+            return RootPrefetch::Ready;
+        }
+        let bytes = dag.root_page.encoded.len();
+        if bytes < 256 * 1024 || !dag.root_page.positions_q.is_empty() {
+            return if dag.clusters.len() <= 1024 {
+                RootPrefetch::Small
+            } else {
+                RootPrefetch::Skip
+            };
+        }
+        // An encoded index can expand from one to four bytes. Check the
+        // actual retained capacities again when the result arrives.
+        // Give the largest uploads the first two sweeps before smaller
+        // roots consume the lifetime allowance for speculative GPU pages.
+        if self.root_scans <= 2 && bytes < 2 * 1024 * 1024 {
+            return RootPrefetch::Skip;
+        }
+        if self.warming.is_none() && self.has_root_room(bytes.saturating_mul(4)) {
+            let asset = Arc::clone(dag);
+            self.warming = std::thread::Builder::new()
+                .name("nanite-root".into())
+                .spawn(move || PreparedRoot::decode(&asset))
+                .ok();
+        }
+        RootPrefetch::Skip
+    }
+
+    fn has_root_room(&self, bytes: usize) -> bool {
+        let used = self.roots.values().map(PreparedRoot::bytes).sum::<usize>();
+        bytes <= ROOT_CACHE_BYTES.saturating_sub(used)
+    }
+
+    fn collect_root(&mut self) {
+        self.roots
+            .retain(|_, root| root.usage != RootUse::Visible && root.owner.strong_count() != 0);
+        if !self
+            .warming
+            .as_ref()
+            .is_some_and(std::thread::JoinHandle::is_finished)
+        {
+            return;
+        }
+        let Some(mut root) = self.warming.take().and_then(|job| job.join().ok()).flatten() else {
+            return;
+        };
+        let addr = root.owner.as_ptr().addr();
+        if !self.dags.contains_key(&addr) && self.has_root_room(root.bytes()) {
+            root.usage = RootUse::Nearby;
+            self.roots.insert(addr, root);
+        }
+    }
+
     // A turn can expose several large compact roots at once. Expand at
     // most one per worker and keep all pool changes on the draw thread.
     pub(crate) fn prepare_roots<'a>(
@@ -591,7 +661,7 @@ impl NaniteStreamManager {
         visible: impl Iterator<Item = &'a Arc<ClusterDag>>,
         threads: usize,
     ) {
-        self.roots.clear();
+        self.collect_root();
         if threads < 2 {
             return;
         }
@@ -603,7 +673,7 @@ impl NaniteStreamManager {
                 continue;
             }
             let addr = Arc::as_ptr(dag).addr();
-            if seen.insert(addr) {
+            if !self.roots.contains_key(&addr) && seen.insert(addr) {
                 jobs.push((addr, dag));
             }
         }
@@ -622,8 +692,7 @@ impl NaniteStreamManager {
             return;
         }
         for (key, value) in parallel_map(&jobs, threads, |&(addr, dag)| {
-            let page = dag.root_page.decoded().ok()?.into_owned();
-            Some((addr, (Arc::clone(dag), page)))
+            Some((addr, PreparedRoot::decode(dag)?))
         })
         .into_iter()
         .flatten()
@@ -747,8 +816,50 @@ fn compute_dag_asset_hash(dag: &ClusterDag, dag_addr: usize) -> [u8; 32] {
     h.finish()
 }
 
-fn estimate_page_gpu_bytes(page: &ClusterPage) -> u64 {
-    cluster_payload_bytes(0, page.positions_q.len(), page.indices.len()).max(256)
+pub(crate) enum RootPrefetch {
+    Ready,
+    Small,
+    Skip,
+}
+
+#[derive(PartialEq, Eq)]
+enum RootUse {
+    Visible,
+    Nearby,
+    Unseen,
+}
+
+// A weak reference keeps the address unique without retaining the whole asset.
+struct PreparedRoot {
+    owner: std::sync::Weak<ClusterDag>,
+    usage: RootUse,
+    gpu_bytes: u64,
+    payload: DecodedPageClusters,
+}
+
+impl PreparedRoot {
+    fn decode(dag: &Arc<ClusterDag>) -> Option<Self> {
+        let page = dag.root_page.decoded().ok()?;
+        let clusters: Vec<_> = dag
+            .clusters
+            .iter()
+            .enumerate()
+            .filter_map(|(id, header)| (header.page_id == page.page_id).then_some(id))
+            .collect();
+        Some(Self {
+            owner: Arc::downgrade(dag),
+            usage: RootUse::Visible,
+            gpu_bytes: cluster_payload_bytes(0, page.positions_q.len(), page.indices.len()).max(256),
+            payload: decode_page_clusters(dag, &page, &clusters),
+        })
+    }
+
+    fn bytes(&self) -> usize {
+        let (vertices, indices, offsets) = &self.payload;
+        vertices.capacity() * size_of::<NaniteClusterVertex>()
+            + indices.capacity() * size_of::<u32>()
+            + offsets.capacity() * size_of::<(usize, u32, u32)>()
+    }
 }
 
 fn parallel_map<T: Sync, U: Send>(
@@ -1013,6 +1124,80 @@ mod tests {
             assemblies: Vec::new(),
             wind_bones: Vec::new(),
         })
+    }
+
+    fn large_compact_root() -> Arc<ClusterDag> {
+        let mut dag = make_two_level_dag();
+        let data = Arc::make_mut(&mut dag);
+        let root = data.clusters[1];
+        data.root_page.encoded = data.root_page.encoded.repeat(5000);
+        data.root_page.sha256 = data.root_page.content_hash();
+        data.root_page.positions_q.clear();
+        data.root_page.normals.clear();
+        data.root_page.uvs.clear();
+        data.root_page.indices.clear();
+        for i in 1..5000 {
+            data.clusters.push(ClusterHeader {
+                id: i + 1,
+                vertex_offset: i * 3,
+                triangle_offset: i,
+                ..root
+            });
+        }
+        dag
+    }
+
+    fn admit_root(
+        mgr: &mut NaniteStreamManager,
+        dag: &Arc<ClusterDag>,
+    ) -> Result<crate::nanite_pool::NanitePoolDelta, String> {
+        let mut clusters = FreeListSpanAllocator::default();
+        let mut vertices = FreeListSpanAllocator::default();
+        let mut indices = FreeListSpanAllocator::default();
+        let mut writes = PendingPoolWrites::default();
+        mgr.get_or_admit_dag(
+            dag,
+            1,
+            &mut clusters,
+            &mut vertices,
+            &mut indices,
+            &mut writes,
+            &mut 0,
+            &mut 0,
+        );
+        writes
+            .take_delta(clusters.high_water(), vertices.high_water(), indices.high_water())
+            .ok_or_else(|| "missing root geometry".into())
+    }
+
+    #[test]
+    fn a_camera_cut_before_or_after_prefetch_uploads_the_same_root() -> Result<(), String> {
+        let dag = large_compact_root();
+        let mut cold = NaniteStreamManager::default();
+        let mut warm = NaniteStreamManager::default();
+        for mgr in [&mut cold, &mut warm] {
+            for _ in 0..3 {
+                mgr.begin_root_scan();
+            }
+            assert!(matches!(mgr.prefetch_root(&dag), RootPrefetch::Skip));
+        }
+        let first = admit_root(&mut cold, &dag)?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            warm.prepare_roots(std::iter::empty(), 1);
+            if matches!(warm.prefetch_root(&dag), RootPrefetch::Ready) {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "root never became ready");
+            std::thread::yield_now();
+        }
+        assert!(!warm.contains(&dag), "preparation must not pin GPU pages");
+        let second = admit_root(&mut warm, &dag)?;
+        assert_eq!(first.vertices.len(), 15000);
+        assert_eq!(first.vertices, second.vertices);
+        assert_eq!(first.indices, second.indices);
+        assert_eq!(first.clusters, second.clusters);
+        Ok(())
     }
 
     #[test]
