@@ -223,6 +223,7 @@ pub(super) fn a_near_lamp_survives_a_crowded_landscape_and_still_casts_shadows()
             color: [0.1; 3],
         });
     }
+    let lamp_index = world.scene.lights().count();
     world.scene.push_light(Light {
         position: centre + Vec3::new(0., 3.6, 3.6),
         direction: Vec3::ZERO,
@@ -259,6 +260,19 @@ pub(super) fn a_near_lamp_survives_a_crowded_landscape_and_still_casts_shadows()
     camera.set_pose(centre + Vec3::new(0., 0., 8.), 0., 0.);
     let (moved, _) = sample(&world, &camera);
     assert!(moved > clear * 0.9, "after moving {moved}, before {clear}");
+
+    // The same offscreen panel must block a diagonal ray inside the
+    // indexed range (51 m) and beyond it (76 m). Scale power with distance².
+    for scale in [10.0, 15.0] {
+        let lamp = world.scene.light_mut(lamp_index);
+        lamp.position = centre + Vec3::new(0., 3.6 * scale, 3.6 * scale);
+        lamp.color = [2. * scale * scale; 3];
+        world.objects[caster].hidden = false;
+        let (_, dark) = sample(&world, &camera);
+        world.objects[caster].hidden = true;
+        let (_, lit) = sample(&world, &camera);
+        assert!(lit > 60. && dark < lit * 0.1, "lamp scale {scale}, blocked {dark}, clear {lit}");
+    }
 }
 
 pub(super) fn temporal_aa_stabilises_a_pan_across_thin_ribs() {

@@ -162,7 +162,8 @@ const uint CONE_PIXEL_LAMPS = 4u;
 const uint CONE_GATHER_WORDS = 5u;
 const uint CONE_REUSE_WORDS = 3u + CONE_PIXEL_LAMPS;
 const uint CONE_INDEXED_LAMPS = 2048u;
-const float CONE_START_REACH = 16.0;
+// Only the octant lookup is bounded. Longer rays walk from the world root.
+const float CONE_START_REACH = 64.0;
 // Half the width of a lamp's shadow edge, as a share of the blend from a
 // probe that sees the lamp to one that does not.
 const float CONE_LAMP_EDGE = 0.5;

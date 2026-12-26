@@ -424,3 +424,112 @@ The second run reported 149,408 meshes and 126 movers. The active instance data 
 Of 24 paired captures, 17 matched pixel for pixel. Maximum normalized RMSE was 0.002536 versus 0.002595 for original repeats. The largest difference was around the hangar and boundary wall. Both original captures showed similar variation. The inspected sheets and full-size crop showed no missing geometry, lost shadows or visible change in lighting quality.
 
 Local evidence under `genos-debug/ray-traversal/` includes `ray/` and `raypair/` for counters, `raytree/` for the screen, `raytreea/` and `raytreeb/` for matched replays, `combined` for pooled results and `rayprod/` for the release smoke check. The temporary replay patches against 7b64c47e are under `tools/src/`. Set `RAY_SEQUENCE=0,0,3,3,0,0,3,3,0` in the tree harness and launch with `--performance-profile --frames 550 --out` followed by a fresh output directory. Run `node tools/stats` with both trial logs. The release build contains no benchmark switches or counter buffers.
+
+## World hierarchy traversal
+
+Use f7158cf6 as the control and the same cooked Assault Element package. Isolate the benchmark sources from concurrent engine and game work. Count world boxes by subtree size in gather, resolve and fill. Check how often large subtrees can be skipped. Test removing redundant internal boxes while preserving leaf order, per-instance rejection, the solid and trim boundary, mesh data and motion updates. Compare the GPU cost with counters removed. Require repeatable gains in total lighting, compare screenshot pairs with control repeats and check memory and rebuild cost before keeping a change.
+
+### Broad internal boxes
+
+Compare the surface area of a static internal box with that of its nearest retained ancestor. If the ratio is close to one, the two boxes tend to admit the same rays. Promote the children into the parent's stackless walk. The parent still skips all descendants on a miss. On a hit, the children perform their existing exact tests. Removing too many boxes can increase child visits, so compare thresholds of 90%, 70%, 50% and 35% in both orders against the original. Leave moving trees, all instance tests, triangle trees and lamp settings unchanged. Use the existing subtree end index to patch skips after promotion.
+
+For a separate diagnostic launch, count world leaves and internal nodes with packed sizes below 256 words, 256–8,191 words and at least 8,192 words. Record box hits as well as visits. The intervals describe packed sizes in each variant, so a node can change class after compaction. Use total visits for comparisons. Collect one frame per pose and configuration, sampling every 37th workgroup. Do not use those frames for timings.
+
+An independent CPU walk through 104 generated trees of up to 150,000 instances checked 106,496 combinations of ray and threshold. All visited the same instances in the same order. The original took 854,459 box tests. The four thresholds took 848,658, 806,085, 799,209 and 849,316. The synthetic reduction did not carry through to the first Long Rise timing run.
+
+| Internal box threshold | Instance words | Gather + resolve + fill median | Lighting median / p95 | GPU frame median |
+| --- | ---: | ---: | --- | ---: |
+| Original | 5,890,647 | 3.415 | 5.406 / 6.459 | 7.737 |
+| 90% | 5,872,495 | 3.488 | 5.488 / 9.137 | 7.693 |
+| 70% | 5,841,727 | 3.407 | 5.437 / 7.614 | 7.738 |
+| 50% | 5,718,415 | 3.468 | 5.415 / 7.505 | 7.572 |
+| 35% | 5,614,503 | 3.485 | 5.419 / 7.850 | 7.732 |
+
+Reject global flattening. The original world tree stays intact. Next test tighter per-lamp intervals for short rays. The existing octant table skips a prefix. Find the last possibly relevant subtree as well, or skip an independent prefix at the trim boundary. Charge preparation to insertion. Fall back to the full remaining range when the search exhausts its budget.
+
+The first timing screen at night had 15 pixel-identical comparisons, including the three control repeats. The subsequent counter run showed why collapsing the broadest nodes failed. Gather rays visited 88.01 world boxes on average. Of these, 8.55 were leaves and 12.17, 28.62 and 38.67 were small, medium and large internal boxes. Only 21.38 of the large boxes admitted the ray. Removing a parent can expose several children on a miss.
+
+| Mean visits | Original | 90% | 70% | 50% | 35% |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Gather lamps | 88.01 | 91.06 | 93.08 | 93.84 | 96.88 |
+| Resolve sun | 62.39 | 64.43 | 66.06 | 68.45 | 71.47 |
+| Fill lamps | 86.15 | 85.81 | 86.22 | 84.16 | 88.38 |
+
+The counter run recorded 56,424 gather rays and 54,759 resolve rays per layout. The unordered fill sample ranged from 3,594 to 3,595 rays. The diagnostic switch rebuilds static references and can compact retired entries. Use this table for traversal cost and the matched captures for visual agreement.
+
+### Lamp intervals
+
+For the first three variants walk up to 384 nodes during setup. Record both ends of the range that can intersect the padded lamp octant. A partially searched tree retains the unsearched suffix. For variants 4 and 5 prepare independent starts at the solid and trim roots and advance to the second start at the layer boundary. The sixth variant only changes the size at which the original prefix walk stops. Longer rays always use the original full tree. All timing variants reserve two words per lamp octant to keep offsets equal. The control uses the original single-word lookup.
+
+| Setup, reach and subtree cutoff | Gather boxes | Fill boxes | Insertion | Three passes | Lighting | Frame |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Original 16 m, 256 words | 88.25 | 85.53 | 0.138 | 3.387 | 5.448 | 7.708 |
+| Both ends 16 m, 256 | 83.96 | 85.69 | 0.197 | 3.320 | 5.507 | 7.754 |
+| Both ends 16 m, 2,048 | 84.22 | 85.98 | 0.148 | 3.320 | 5.564 | 7.761 |
+| Both ends 8 m, 256 | 92.06 | 88.38 | 0.177 | 3.409 | 5.763 | 7.966 |
+| Separate trim start 16 m, 256 | 84.65 | 83.32 | 0.141 | 3.373 | 5.568 | 7.892 |
+| Separate trim start 8 m, 256 | 91.97 | 89.34 | 0.140 | 3.392 | 5.728 | 7.926 |
+| Prefix 16 m, 32 | 87.84 | 84.39 | 0.141 | 3.365 | 5.386 | 7.729 |
+
+Box counts are means from the diagnostic binary. Timings are medians in GPU milliseconds from the separate uninstrumented screen. All variants averaged 3.15 instance checks, 21.59 mesh boxes and 14.96 triangle tests in gather. The largest reduction in gather world tests was 4.9%. Neither the second start nor the end paid for itself. Repeat the smaller prefix cutoff because its median lighting time fell but frame time rose. Then test extending the existing single start to 32, 64, 128 and 256 metres. This trades a wider, less selective octant for fewer full walks on longer rays. It does not change shadow reach.
+
+The 32-word cutoff at 16 m did not hold up on repeat. In two ABBA cycles per direction, the 240 original and 240 candidate samples gave 6.038 → 6.046 ms median lighting and 8.502 → 9.001 ms p95. Median GPU frame time went from 8.525 to 8.579 ms. Nine of 12 pairs matched pixel for pixel and the maximum normalized RMSE was 0.002358, within the 0.002423 original repeat. Reject that change.
+
+### Longer indexed rays
+
+Use the original table allocation, rebuild it once per frame as before and change the single shared reach constant for setup and lookup together. Compare the existing 16 m reach against 32, 64, 128 and 256 m with a 256-word cutoff. Also test the smaller 32-word cutoff at 64 and 32 m. Run one forward and reverse screen with original blocks at the start, middle and end. Recheck the most promising result against the original in isolation.
+
+| Reach / cutoff | Mean gather boxes | Mean fill boxes | Three passes median | Lighting median / p95 | Frame median |
+| --- | ---: | ---: | ---: | --- | ---: |
+| 16 m / 256 | 88.25 | 84.33 | 3.152 | 5.151 / 6.251 | 7.313 |
+| 32 m / 256 | 84.79 | 88.63 | 2.940 | 5.191 / 5.976 | 7.375 |
+| 64 m / 256 | 76.35 | 75.32 | 2.974 | 5.108 / 5.897 | 7.360 |
+| 128 m / 256 | 78.29 | 75.72 | 3.081 | 5.107 / 5.860 | 7.322 |
+| 256 m / 256 | 79.00 | 73.89 | 2.935 | 5.077 / 7.594 | 7.243 |
+| 64 m / 32 | 76.92 | 74.45 | 2.877 | 4.933 / 8.245 | 7.085 |
+| 32 m / 32 | 84.49 | 84.49 | 3.114 | 5.265 / 6.431 | 7.355 |
+
+The 64 m / 32-word candidate reduced gather world tests by 12.8% and sampled fill world tests by 11.7%. Across 56,424 corresponding gather rays, all query counts, hit states, instance visits, mesh box counts and triangle test counts matched. The fill queue is unordered. The first timing screen favoured this variant for median lighting and GPU frame time, but both p95 values increased. Repeat in two fresh launches. Measure at fixed camera poses after warm-up and examine each launch separately.
+
+### Matched comparisons
+
+Each candidate gets two fresh launches and two ABBA cycles per pose after 140 warm-up frames. Use the same 550-frame Long Rise launch, three poses and six discarded plus 20 retained timestamps per block. The table compares pooled GPU milliseconds over 480 samples per path for each candidate. Also compare the medians of adjacent original and candidate blocks. Those 24 pairs help identify changes driven by a small number of expensive blocks. These are fixed views on one RTX 4070 running Linux Vulkan at 1366×768. Other development work shared the host. An interrupted diagnostic startup which overlapped another game was restarted before recording counters.
+
+With 64 m / 32 words, lighting medians were 5.390 → 5.355 and 6.162 → 6.094 ms. Pooled lighting fell 5.818 → 5.699 ms, but p95 increased 7.190 → 7.206 ms and p99 increased 10.313 → 10.621 ms. Frame median fell 8.203 → 8.033 ms and p95 increased 9.458 → 9.720 ms. Only 13 of 24 paired blocks improved total lighting. The three combined passes improved in 18 pairs. Of 24 image pairs, 22 matched exactly. The worst normalized RMSE of 0.000555 was below 0.002494 between control repeats. Test the 64 m range alone with the original cutoff because it skipped slightly more gather boxes and had better p95 in the screen.
+
+### Keep the 64 m lookup with the original 256-word cutoff
+
+Only change the reach used to build and select the existing octant entry. The table is rebuilt from current world and lamp positions. A segment up to 64 m stays within its padded octant box. The lookup skips only leading subtrees disjoint from that box. Longer rays and unindexed lamps still walk from the root. This keeps storage, dispatches, triangle order, precision, lamp range, occlusion rules and the moving tree unchanged.
+
+Both final matched replays were at night. In the first, median lighting fell 5.276 → 5.183 ms and p95 fell 6.642 → 6.115 ms. In the second, median lighting fell 5.939 → 5.648 ms and p95 fell 7.823 → 7.136 ms. Lighting p99 improved in the first run and regressed in the second. The original and this candidate used the same game state within each launch. The pooled results cover 480 timestamps per path.
+
+| GPU ms | Median | p95 | p99 |
+| --- | --- | --- | --- |
+| Insertion including lookup preparation | 0.137 → 0.139 | 0.373 → 0.516 | 0.983 → 0.823 |
+| Gather | 1.454 → 1.352 | 2.158 → 2.036 | 2.718 → 2.302 |
+| Resolve | 1.162 → 1.104 | 1.915 → 1.731 | 2.371 → 2.011 |
+| Fill | 0.710 → 0.684 | 1.189 → 1.116 | 1.563 → 1.632 |
+| Gather + resolve + fill | 3.420 → 3.276 | 4.611 → 4.170 | 5.322 → 4.658 |
+| Lighting | 5.587 → 5.339 | 7.205 → 6.687 | 9.944 → 10.648 |
+| GPU frame | 7.986 → 7.726 | 9.711 → 9.146 | 12.440 → 13.052 |
+
+Median lighting improved in 20 of 24 adjacent block pairs and the three passes improved in 21. The median difference between paired lighting medians was −0.161 ms. Pooled median lighting fell 4.4% and GPU frame time fell 3.3%. All three orientations improved at median and p95. The p99 regression was concentrated in the first orientation. The direction and magnitude of very slow frames remain uncertain. Profile moving cameras and repeat on Windows before claiming a hitch improvement. The 25% total lighting target remains open.
+
+Mean gather world tests fell 13.5% and sampled fill world tests fell 10.7%. All 56,424 matched gather rays agreed on query count by lane, instance visits, mesh box and triangle counts and hit status. Twenty-one of 24 night image pairs matched pixel for pixel. Maximum normalized RMSE was 0.001009 versus 0.002796 between original repeats. The largest paired difference was around the shelter lights. The inspected crop showed intact lamps and shadows. All three forward daylight screen captures for this candidate matched their controls exactly. The daylight screen recorded a small GPU frame median increase, so the night result should not be generalized to all light conditions.
+
+### Reproduction and checks
+
+The trial builds used the isolated f7158cf6 engine and eca88ad4 game with temporary selectors. The final release uses the same reach in the common shader include for both producer and consumer. No selector, wider buffer or diagnostic readback ships. Rebuild the game and editor to pick up the shader. Existing cooked assets work without changes.
+
+Local evidence is under `genos-debug/world-traversal/`. The tree screen and counters are in `a/` and `p/`. The interval screen, cutoff repeat and counters are in `ia/`, `ib/` and `q/`. The reach screen and counters are in `da/` and `z/`. Matched launches `db/` and `dc/` use the smaller cutoff. The retained version is in `dd/` and `de/`. Each matched run includes the captures, contact sheet, image comparisons, GPU log and statistics. The diagnostic control is label 7 for the distance sweep. In the timed distance sweep label 0 is the control and label 2 is the retained candidate. Recompute from the evidence directory with these commands.
+
+```sh
+node tools/stats dd/trial.log de/trial.log
+node tools/paired dd/trial.log de/trial.log
+```
+
+The release smoke check in `prod/` completed 550 frames with 548 GPU timestamps. The release editor rendered the Humvee body fixture twice from the game checkout. These were launch and rendering checks only. The performance comparisons above use the cooked Long Rise replay. The crowded-lamp picture check keeps the same offscreen panel in place and moves the light to approximately 51 m and 76 m from the receiver. The first segment uses the indexed range and the second exercises the full traversal. The direction stays fixed and intensity compensates for inverse-square attenuation. In both cases the panel must darken the receiver and hiding it must restore the light.
+
+The isolated 089a5214 engine with the final lookup and test passed 335 renderer unit checks and 42 moving-shadow, stability, scope and landscape checks. The extended lamp check passed both distances. One optional sweep stayed ignored. During concurrent atlas work the shared checkout initially failed an atlas test and a build reported unused mip code. The subsequent shared workspace build and all 336 renderer unit tests passed. No atlas changes are part of this work.
+
+Next, separate the rare expensive frames by pass and camera motion. The reduction in box visits is reliable for this sample, but the pooled p99 result makes a moving-camera comparison more useful than another cutoff sweep.
