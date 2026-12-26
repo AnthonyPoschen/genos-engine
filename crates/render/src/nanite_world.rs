@@ -195,7 +195,16 @@ struct AllocatedSpans {
     index_span: PoolSpan,
 }
 
+// Keep one pose per resident mesh. Multiple instances can submit different
+// poses in one frame, so submissions own their sphere snapshot.
+struct PoseBounds {
+    palette: Vec<BoneDualQuat>,
+    corrective: Option<std::sync::Weak<crate::CorrectiveTable>>,
+    spheres: std::sync::Arc<[[f32; 4]]>,
+}
+
 struct CachedSkinnedMeta {
+    pose: Option<PoseBounds>,
     slice: PoolSlice,
     bind_spheres: Vec<[f32; 4]>,
     skin_bounds: Vec<SkinnedClusterBounds>,
@@ -245,8 +254,7 @@ struct SkinnedSubmission {
     viewmodel: bool,
     skin_base: u32,
     skin_count: u32,
-    expanded_spheres: Vec<[f32; 4]>,
-    pose_moved: bool,
+    expanded_spheres: std::sync::Arc<[[f32; 4]]>,
 }
 
 struct CookedSubmission {
@@ -1669,6 +1677,7 @@ impl NaniteWorldCompiler {
             self.skin_meta_cache.insert(
                 cache_key,
                 CachedSkinnedMeta {
+                    pose: None,
                     slice: alloc.slice,
                     bind_spheres,
                     skin_bounds: built.skin_bounds,
@@ -1677,17 +1686,17 @@ impl NaniteWorldCompiler {
         } else if let Some(entry) = self.pool_map.get_mut(&PoolKey::Skinned(cache_key)) {
             entry.last_used_frame = self.frame_seq;
         }
-        let Some(meta) = self.skin_meta_cache.get(&cache_key) else {
+        let Some(meta) = self.skin_meta_cache.get_mut(&cache_key) else {
             return;
         };
         if meta.slice.cluster_count == 0 {
             return;
         }
         let slice = meta.slice;
-        let (expanded_spheres, pose_moved) = compute_skinned_spheres(
+        let expanded_spheres = pose_spheres(
             meta,
             world.skins.get(input.skin_slot).map(Vec::as_slice),
-            world.correctives.get(&input.skin_slot).map(AsRef::as_ref),
+            world.correctives.get(&input.skin_slot),
         );
         let mat_idx = self.intern_frame_material(material);
         self.frame_skinned.push(SkinnedSubmission {
@@ -1701,7 +1710,6 @@ impl NaniteWorldCompiler {
             skin_base: input.skin_base,
             skin_count: input.skin_count,
             expanded_spheres,
-            pose_moved,
         });
     }
 
@@ -1890,7 +1898,7 @@ impl NaniteWorldCompiler {
             .with_skin(sub.skin_base, count_lo)
             .with_material(sub.mat_idx, 0);
             xform.col1[3] = f32::from_bits((flags << 16) | u32::from(count_lo));
-            if sub.pose_moved && !sub.expanded_spheres.is_empty() {
+            if !sub.expanded_spheres.is_empty() {
                 let sh = hash_spheres(&sub.expanded_spheres);
                 let sphere_base = if let Some(&base) = dyn_sphere_dedup.get(&sh) {
                     base
@@ -2441,14 +2449,37 @@ fn is_identity_dq(dq: BoneDualQuat) -> bool {
         && dq.dual.iter().all(|v| v.abs() <= 1.0e-6)
 }
 
+fn pose_spheres(
+    meta: &mut CachedSkinnedMeta,
+    palette: Option<&[BoneDualQuat]>,
+    corrective: Option<&std::sync::Arc<crate::CorrectiveTable>>,
+) -> std::sync::Arc<[[f32; 4]]> {
+    use std::sync::{Arc, Weak};
+    let palette = palette.unwrap_or_default();
+    if let Some(previous) = &meta.pose {
+        if previous.corrective.as_ref().map(Weak::as_ptr) == corrective.map(Arc::as_ptr)
+            && previous.palette == palette
+        {
+            return Arc::clone(&previous.spheres);
+        }
+    }
+    let spheres: Arc<[_]> = compute_skinned_spheres(meta, palette, corrective.map(AsRef::as_ref)).into();
+    meta.pose = Some(PoseBounds {
+        palette: palette.to_vec(),
+        corrective: corrective.map(Arc::downgrade),
+        spheres: Arc::clone(&spheres),
+    });
+    spheres
+}
+
 fn compute_skinned_spheres(
     meta: &CachedSkinnedMeta,
-    palette: Option<&[BoneDualQuat]>,
+    palette: &[BoneDualQuat],
     corrective: Option<&crate::CorrectiveTable>,
-) -> (Vec<[f32; 4]>, bool) {
-    let Some(palette) = palette.filter(|p| !p.is_empty()) else {
-        return (meta.bind_spheres.clone(), false);
-    };
+) -> Vec<[f32; 4]> {
+    if palette.is_empty() {
+        return Vec::new();
+    }
     let real_count = corrective.map_or(palette.len(), |t| {
         usize::try_from(t.bone_count()).unwrap_or(palette.len()).min(palette.len())
     });
@@ -2456,7 +2487,7 @@ fn compute_skinned_spheres(
     let corr_margin = corrective.map_or(0.0, |t| t.max_active_delta(palette));
     let all_identity = corr_margin <= 1.0e-6 && real_bones.iter().all(|&b| is_identity_dq(b));
     if all_identity {
-        return (meta.bind_spheres.clone(), false);
+        return Vec::new();
     }
     let mats: Vec<[f32; 16]> = real_bones.iter().copied().map(dual_quat_to_mat4).collect();
     let mut out = Vec::with_capacity(meta.bind_spheres.len());
@@ -2468,7 +2499,7 @@ fn compute_skinned_spheres(
             out.push(bind);
         }
     }
-    (out, true)
+    out
 }
 
 fn hash_spheres(spheres: &[[f32; 4]]) -> u64 {
@@ -2574,6 +2605,30 @@ mod tests {
     use crate::terrain::{TerrainPatch, TerrainSample, TerrainVertex};
     use crate::world::{identity_pose, Surface};
     use genos_scene::{Floor, Scene, Vec3};
+    #[test]
+    fn instances_sharing_a_mesh_keep_independent_pose_bounds() {
+        let bounds = SkinnedClusterBounds::from_cluster_vertices(
+            &[[-1., 0., 0.], [1., 0., 0.]],
+            &[[0; 4]; 2],
+            &[[1., 0., 0., 0.]; 2],
+        );
+        let mut meta = CachedSkinnedMeta {
+            pose: None,
+            slice: PoolSlice::default(),
+            bind_spheres: vec![[0., 0., 0., 1.]],
+            skin_bounds: vec![bounds],
+        };
+        let mut bone = BoneDualQuat::IDENTITY;
+        bone.dual[0] = 2.;
+        let first = pose_spheres(&mut meta, Some(&[bone]), None);
+        assert_eq!(first, pose_spheres(&mut meta, Some(&[bone]), None));
+        bone.dual[0] = -2.;
+        let second = pose_spheres(&mut meta, Some(&[bone]), None);
+        assert!(first[0][0] > 0. && second[0][0] < 0.);
+        assert!(pose_spheres(&mut meta, Some(&[BoneDualQuat::IDENTITY]), None).is_empty());
+        assert!(first[0][0] > 0.);
+    }
+
 
     #[test]
     fn warmup_follows_turns_and_travel_but_scans_behind_spawn() {
