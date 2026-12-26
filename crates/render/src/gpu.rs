@@ -7015,7 +7015,9 @@ impl Gpu {
     }
 
     fn materials_current(&self, world: &World) -> bool {
-        self.material_key == world.color_atlas.key
+        !self.sampled_color.image.is_null()
+            && !self.sampled_normal.image.is_null()
+            && self.material_key == world.color_atlas.key
             && self.normal_key == world.normal_atlas.key
             && self.stream_keys.len() == world.stream_textures.len()
             && self
@@ -7095,15 +7097,23 @@ impl Gpu {
         {
             return Ok(());
         }
-        let image = self.make_atlas_image(width, height, format, mips)?;
-        self.sampled_format[slot] = format;
-        self.sampled_mips[slot] = mips.max(1);
+        // sync_materials already waited for the device and moved any
+        // saved preview aside. Retire this atlas before allocating its
+        // replacement so a resize never needs both images in VRAM.
         let mut old = if color {
-            std::mem::replace(&mut self.sampled_color, image)
+            std::mem::replace(&mut self.sampled_color, Image::empty())
         } else {
-            std::mem::replace(&mut self.sampled_normal, image)
+            std::mem::replace(&mut self.sampled_normal, Image::empty())
         };
         self.destroy_image(&mut old);
+        let image = self.make_atlas_image(width, height, format, mips)?;
+        if color {
+            self.sampled_color = image;
+        } else {
+            self.sampled_normal = image;
+        }
+        self.sampled_format[slot] = format;
+        self.sampled_mips[slot] = mips.max(1);
         self.sampled_size[slot] = (width, height);
         self.sampled_layout[slot] = 0;
         self.sampled_cleared[slot] = false;

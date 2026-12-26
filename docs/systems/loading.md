@@ -15,6 +15,11 @@ Each step uses the same box filter and rounding as the full chain. Repeated
 uploads trade CPU time for less retained RAM. Cooked block textures keep
 their supplied mip data. The Vulkan texture buffer holds the complete transfer.
 
+When an atlas changes size, the renderer waits for the device, preserves
+any saved preview and releases the superseded image before allocating its
+replacement. This avoids holding two large images during the switch to Play.
+The `material_stream` tests check world changes and preview restoration.
+
 Each reusable command buffer keeps up to 16 MiB of mapped staging space for
 routine updates. Larger scene uploads use temporary buffers released on reuse
 after the fence signals. A single large import no longer sizes the standing
