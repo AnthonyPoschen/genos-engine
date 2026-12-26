@@ -1,0 +1,27 @@
+# Reduce lighting work in Genos
+
+## Decision and limits
+
+Spend less CPU and GPU time on the same presented frame. Test one change at a time against the last accepted build. The initial target is 25% less time between the G-buffer and the end of lighting. That interval includes volumetrics. Record actual results even if a change misses the target. Keep a faster path only when the complete workload supports it. Save a rejected experiment as a patch with the measurements so it can be repeated.
+
+At engine revision 28b64432 the three Windows fly-ins under Wine on an RTX 4070 averaged 6.08 ms in this interval and 8.94 ms for the GPU frame. These are samples 120 through 179 from each profile. They motivate this work. Use fresh native measurements for decisions. The 149,408 landscape casters included a median 126 changed placements. Cross-check CPU time across packing and field updates together.
+
+## Order and acceptance checks
+
+1. **Profile without waiting.** Read the cone timestamp range for the completed flight after its normal fence. Record startup separately, all 19 steady stages, frame collection index and flight. Avoid an idle call. Check coverage, valid deltas and overhead against the same sequence without the added reads. Retain the existing GPU total for comparisons.
+2. **Share change detection.** Reuse the geometry traversal or its exact pose data for the lighting instance trees. Preserve hidden objects, direct public edits, changes outside the view, scene replacement and alternate draws. Fall back to the complete scan when the input cannot be tracked. Measure CPU packing plus fields and check moving shadows.
+3. **Classify visible work.** Use final surface validity across the 8 by 8 tiles used by Nanite. Account for legacy draws and the scope projection. Skip a tile or a work item only when its output is known. Include the cost of producing and reading any metadata. Check sky, silhouettes, thin surfaces and transitions.
+4. **Deduplicate probe requests.** Combine identical requests within a tile before global insertion. Include level, cell, face and screen ownership. Preserve both levels in blends and keep individual requests on collisions or overflow. Compare insertion, downstream tracing and the complete frame. Check thin walls and turns.
+5. **Reject impossible shadow intersections.** Test conservative broad phase rejection before detailed landscape traversal. Include objects outside the camera, moved instances, contact offsets and origins in the scope. Retain exact ray tests on uncertainty. Check shared traversal cost as well as sun and resolve. Look for detached shadows and light leaks.
+6. **Reuse cooked acceleration data.** Identify data in the cooked hierarchy that bounds the actual lighting triangles. Prefer existing records. Use a fallback for missing, stale, transformed or incompatible data. Compare preparation time, resident memory and file size. Verify source and cooked lighting agree.
+7. **Adapt detail and reuse.** Use projected demand and existing temporal controls. Preserve fine detail near discontinuities and during aiming, camera turns and motion. Reject approximations that change lighting or introduce lag. Compare steady and moving views and check first-frame coverage.
+
+## Measurement and visual protocol
+
+Use the release renderer with the NVIDIA Vulkan driver. Keep the executable, profile log, rendered images and per-stage patch for each variant under the local evidence directory. Run the same resolution and settings within each pair. Separate startup and settled samples. Repeat matched trials and report spread. Consider the effect of GPU clocks, frame caps and streaming. Compare like camera poses for quality. Inspect actual saved images and compare to repeat noise. Exercise existing cone stability, moving shadow and scope checks. A fly-in alone cannot prove exact pixel equality because simulation time varies. Keep the full cost of extra preparation or dispatches in the total. Repeat mixed or marginal results before enabling a change.
+
+Only the rendering client uses these results. There is no replicated state, authority change, prediction or rollback. Ordering differences must preserve visible lighting. Headless servers do no lighting work.
+
+## Progress and evidence
+
+Update this section after each experiment. The next experiment starts from the last accepted change.
