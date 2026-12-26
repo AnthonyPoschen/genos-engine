@@ -967,8 +967,8 @@ impl World {
             let i_start = usize::try_from(header.triangle_offset.saturating_mul(3)).unwrap_or(0);
             let i_count = usize::from(header.triangle_count).saturating_mul(3);
 
-            let gpu_v_off = u32::try_from(vertices.len()).unwrap_or(0);
-            let gpu_i_off = u32::try_from(indices.len()).unwrap_or(0);
+            let gpu_vert_off = u32::try_from(vertices.len()).unwrap_or(0);
+            let gpu_idx_off = u32::try_from(indices.len()).unwrap_or(0);
 
             for local in 0..v_count {
                 let idx = v_start.saturating_add(local);
@@ -994,8 +994,8 @@ impl World {
                 0,
                 child_group_id,
             );
-            rec.vertex_offset = gpu_v_off;
-            rec.index_offset = gpu_i_off;
+            rec.vertex_offset = gpu_vert_off;
+            rec.index_offset = gpu_idx_off;
             clusters.push(rec);
         }
 

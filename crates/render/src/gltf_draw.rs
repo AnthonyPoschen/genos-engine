@@ -35,10 +35,6 @@
     reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
 )]
 #![expect(
-    clippy::map_unwrap_or,
-    reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
-)]
-#![expect(
     clippy::missing_errors_doc,
     reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
 )]
@@ -511,7 +507,10 @@ impl World {
                 // Landscape callers only keep object IDs. A textured draw reads
                 // its colour from the atlas and needs no diffuse average.
                 let (mean, glow) = material.map_or((base, [0.0; 3]), |m| {
-                    if max_extent.is_none() && textured && m.emissive == [0.0; 3] {
+                    if max_extent.is_none()
+                        && textured
+                        && m.emissive.iter().all(|&c| c == 0.0)
+                    {
                         (base, [0.0; 3])
                     } else {
                         surface_mean(m, &scene.images, primitive)

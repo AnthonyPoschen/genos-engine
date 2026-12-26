@@ -22,12 +22,12 @@ impl Hasher for FastFxHasher {
     #[inline]
     fn write(&mut self, bytes: &[u8]) {
         let mut h = self.0;
-        let mut chunks = bytes.chunks_exact(8);
-        for c in &mut chunks {
-            let word = u64::from_ne_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]);
+        let (chunks, rem) = bytes.as_chunks::<8>();
+        for c in chunks {
+            let word = u64::from_ne_bytes(*c);
             h = (h.rotate_left(5) ^ word).wrapping_mul(0x517c_c1b7_2722_0a95);
         }
-        for &b in chunks.remainder() {
+        for &b in rem {
             h = (h.rotate_left(5) ^ u64::from(b)).wrapping_mul(0x517c_c1b7_2722_0a95);
         }
         self.0 = h;
@@ -130,7 +130,7 @@ pub(crate) fn distant_rigid(object: &Object, eye: [f32; 3], flags: u32) -> bool 
 }
 
 /// Hybrid HW+SW raster threshold (triangle projected area in square pixels) for rigid world shapes:
-/// large walls/floors/rooms route to HW VisBuffer (`vis_hw`), micro-triangles to SW compute.
+/// large walls/floors/rooms route to HW `VisBuffer` (`vis_hw`), micro-triangles to SW compute.
 const WORLD_SW_RASTER_TRI_PX: f32 = 32.0;
 const DEFAULT_RUNTIME_POOL_BUDGET_BYTES: u64 = 2048 << 20;
 const MIN_RUNTIME_POOL_BUDGET_BYTES: u64 = 512 << 20;
@@ -343,6 +343,7 @@ pub(crate) struct NaniteSkinnedInput<'a> {
 
 /// Per-frame merged Nanite payload consumed by `Gpu::record_nanite_vis_and_depth`.
 #[derive(Default)]
+#[expect(clippy::struct_excessive_bools, reason = "frame upload carries independent pass feature flags")]
 pub(crate) struct NaniteFrameUpload {
     pub pool_epoch: u64,
     pub pool_delta: Option<NanitePoolDelta>,
@@ -826,6 +827,7 @@ impl NaniteWorldCompiler {
     /// enqueues new jobs off-thread within a 1 ms render-thread budget and VRAM headroom.
     #[expect(
         clippy::too_many_arguments,
+        clippy::too_many_lines,
         reason = "background warmup requires world, camera/matrix, radius, memory, shape keys, and VRAM budget"
     )]
     pub(crate) fn warm_scenery(
@@ -998,7 +1000,10 @@ impl NaniteWorldCompiler {
                         has_occlusion,
                     }
                 }
-                _ => continue,
+                DrawKind::Fixed(_)
+                | DrawKind::SkinnedMesh { .. }
+                | DrawKind::Particles { .. }
+                | DrawKind::Shader { .. } => continue,
             };
             let _ = self.warmup.send(BgJob {
                 world_id,
@@ -1123,6 +1128,7 @@ impl NaniteWorldCompiler {
 
     #[expect(
         clippy::too_many_arguments,
+        clippy::too_many_lines,
         reason = "internal helper caches one foliage species slice and splits near clusters vs distant voxels"
     )]
     fn push_plant_slice(
@@ -1136,7 +1142,14 @@ impl NaniteWorldCompiler {
         placements: &[BoneDualQuat],
         eye: [f32; 3],
     ) -> usize {
-        if !self.foliage_meta_cache.contains_key(&cache_key) {
+        if self.foliage_meta_cache.contains_key(&cache_key) {
+            if let Some(entry) = self.pool_map.get_mut(&PoolKey::FoliageTri(cache_key)) {
+                entry.last_used_frame = self.frame_seq;
+            }
+            if let Some(entry) = self.pool_map.get_mut(&PoolKey::FoliageVoxel(cache_key)) {
+                entry.last_used_frame = self.frame_seq;
+            }
+        } else {
             let built = self
                 .precomputed
                 .plants
@@ -1192,13 +1205,6 @@ impl NaniteWorldCompiler {
                     avg_color: built.avg_color,
                 },
             );
-        } else {
-            if let Some(entry) = self.pool_map.get_mut(&PoolKey::FoliageTri(cache_key)) {
-                entry.last_used_frame = self.frame_seq;
-            }
-            if let Some(entry) = self.pool_map.get_mut(&PoolKey::FoliageVoxel(cache_key)) {
-                entry.last_used_frame = self.frame_seq;
-            }
         }
         let Some(meta) = self.foliage_meta_cache.get(&cache_key) else {
             return 0;
@@ -1339,6 +1345,7 @@ impl NaniteWorldCompiler {
     }
 
     /// Push one eligible rigid opaque or alpha-masked `PackedDraw::Shape` for the current frame.
+    #[expect(clippy::too_many_lines, reason = "rigid submission handles cooked streaming, terrain morph, and time-sliced un-cooked paths")]
     pub(crate) fn push_rigid_shape(&mut self, world: &World, input: &NaniteRigidInput<'_>) {
         let has_occlusion = (input.material_flags & (1 << 26)) != 0;
         let occlusion_rect = if has_occlusion {
@@ -1570,6 +1577,7 @@ impl NaniteWorldCompiler {
 
     /// Assemble the lightweight per-frame upload payload and drain any incremental
     /// pool append delta for newly-seen geometry.
+    #[expect(clippy::too_many_lines, reason = "frame assembly merges rigid, skinned, cooked, foliage, and explicit batches")]
     pub(crate) fn finish_frame(
         &mut self,
         world: &World,
@@ -1931,7 +1939,7 @@ impl NaniteWorldCompiler {
                 }
                 has_color_override = exp.color_atlas_rgba.is_some();
                 if exp.atlas_pending {
-                    color_atlas_override = exp.color_atlas_rgba.clone();
+                    color_atlas_override.clone_from(&exp.color_atlas_rgba);
                     exp.atlas_pending = false;
                 }
                 if has_rigid {
@@ -2025,6 +2033,7 @@ pub(crate) fn cluster_payload_bytes(clusters: usize, vertices: usize, indices: u
     c.saturating_add(v).saturating_add(i)
 }
 
+#[expect(clippy::too_many_lines, reason = "direct-slice shape builder handles terrain, rigid mesh, and fallback sources")]
 fn build_cached_shape(
     world: &World,
     source: &ShapeSource,

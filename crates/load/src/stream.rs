@@ -1368,14 +1368,14 @@ mod tests {
             budget.heap_usage = budget.ceiling() - bytes;
             stream.set_transfer_ready(false);
             stream.step_with_staging(&budget, &view, 1., 16., local_staging);
-            assert!(stream.pending_copies().is_empty());
+            assert_eq!(stream.pending_copies(), &[]);
             stream.set_transfer_ready(true);
             stream.step_with_staging(&budget, &view, 1., 16., local_staging);
             assert_eq!(stream.committed(), 68);
             budget.heap_usage = budget.ceiling();
             for _ in 0..=STARVE_FRAMES {
                 stream.step_with_staging(&budget, &view, 40., 16., local_staging);
-                assert!(stream.pending_copies().is_empty());
+                assert_eq!(stream.pending_copies(), &[]);
                 assert_eq!(stream.finest_resident(0), Some(1));
             }
             budget.heap_usage = 0;

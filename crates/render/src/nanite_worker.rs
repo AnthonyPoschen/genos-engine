@@ -354,6 +354,7 @@ pub(crate) struct PreparedVisibleClusters {
 /// (largest-first work stealing) directly from borrowed `&World` geometry slices.
 #[expect(
     clippy::too_many_arguments,
+    clippy::too_many_lines,
     reason = "parallel visible-miss clustering inspects packed draws, ranges, memory, and residency predicates"
 )]
 pub(crate) fn prepare_visible_clusters(
@@ -414,20 +415,7 @@ pub(crate) fn prepare_visible_clusters(
                 }
                 let br = ranges.get(draw_i).copied().unwrap_or_default();
                 let is_branched = br.head > 0 || br.tail > 0;
-                if !is_branched {
-                    if !has_plant(*key) && seen_plants.insert(*key) {
-                        total_verts = total_verts.saturating_add(vertices.len());
-                        jobs.push(VisibleJob {
-                            key: *key,
-                            work_verts: vertices.len(),
-                            kind: VisibleJobKind::PlantSlice {
-                                vertices,
-                                normals,
-                                colors,
-                            },
-                        });
-                    }
-                } else {
+                if is_branched {
                     let head = usize::try_from(br.head).unwrap_or(0).min(vertices.len());
                     let tail = usize::try_from(br.tail).unwrap_or(0).min(vertices.len());
                     let orig_end = vertices.len().saturating_sub(tail);
@@ -457,6 +445,17 @@ pub(crate) fn prepare_visible_clusters(
                             },
                         });
                     }
+                } else if !has_plant(*key) && seen_plants.insert(*key) {
+                    total_verts = total_verts.saturating_add(vertices.len());
+                    jobs.push(VisibleJob {
+                        key: *key,
+                        work_verts: vertices.len(),
+                        kind: VisibleJobKind::PlantSlice {
+                            vertices,
+                            normals,
+                            colors,
+                        },
+                    });
                 }
                 continue;
             }
@@ -618,6 +617,7 @@ pub(crate) fn prepare_visible_clusters(
     out
 }
 
+#[expect(clippy::large_enum_variant, reason = "bounded 16-slot background queue holds DrawKind directly")]
 pub(crate) enum BgJobKind {
     Mesh {
         kind: DrawKind,
@@ -774,10 +774,7 @@ impl NaniteWarmupWorker {
         mut accept: impl FnMut(BgReady) -> bool,
     ) -> u64 {
         let mut ingested = 0_u64;
-        loop {
-            let Some((_, rx)) = &self.queues else {
-                break;
-            };
+        while let Some((_, rx)) = &self.queues {
             match rx.try_recv() {
                 Ok(ready) => {
                     self.in_flight.remove(&ready.key);

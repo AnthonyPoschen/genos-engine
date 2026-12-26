@@ -388,6 +388,10 @@ impl ClusterStreamPool {
     /// Order pending requests by priority per byte, evict non-root pages when
     /// needed to respect `max_resident_bytes`, and schedule uploads within
     /// `per_frame_upload_bytes`.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "upload scheduling keeps retirement, relevancy eviction, priority ordering, and budget checks together"
+    )]
     pub fn schedule_uploads(&mut self, frame: u64) -> Vec<UploadTask> {
         self.frame = self.frame.max(frame);
         self.uploads_this_frame = 0;

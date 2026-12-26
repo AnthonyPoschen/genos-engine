@@ -79,6 +79,7 @@ pub fn primitive_dag_key(primitive: &Primitive) -> PrimitiveKey {
 /// If a valid, up-to-date sidecar `<file>.gcook` v3 exists next to `gltf_path`,
 /// decode and register its per-primitive [`ClusterDag`]s. Returns the number
 /// of registered primitives (0 if absent, stale, or invalid).
+#[must_use]
 pub fn load_sidecar_gcook(gltf_path: &Path, source_bytes: &[u8], scene: &GltfScene) -> usize {
     let sidecar = sidecar_path_for(gltf_path);
     if !sidecar.is_file() {

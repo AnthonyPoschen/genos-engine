@@ -91,6 +91,8 @@ struct LiveDispatch {
     views: Vec<ViewPass>,
 }
 
+type CompiledUploadPlan = (PoolCopyPlan, Option<(u64, u32, u32)>, Option<u64>);
+
 impl Gpu {
     /// Force a full Nanite pool reset and Hi-Z clear on the next frame (e.g. world switch).
     pub(in crate::gpu) fn invalidate_nanite_cache(&mut self) {
@@ -522,9 +524,12 @@ impl Gpu {
             }
         }
         let needs_oversized_stage = frame.pool_delta.as_ref().is_some_and(|d| {
-            (d.vertices.len() as u64).saturating_mul(48) > MAX_RETAINED_STAGE_BYTES
-                || (d.indices.len() as u64).saturating_mul(4) > MAX_RETAINED_STAGE_BYTES
-                || (d.clusters.len() as u64).saturating_mul(112) > MAX_RETAINED_STAGE_BYTES
+            u64::try_from(d.vertices.len()).unwrap_or(u64::MAX).saturating_mul(48)
+                > MAX_RETAINED_STAGE_BYTES
+                || u64::try_from(d.indices.len()).unwrap_or(u64::MAX).saturating_mul(4)
+                    > MAX_RETAINED_STAGE_BYTES
+                || u64::try_from(d.clusters.len()).unwrap_or(u64::MAX).saturating_mul(112)
+                    > MAX_RETAINED_STAGE_BYTES
         });
         if !needs_oversized_stage {
             pass.bufs.stage_idle_frames[slot] = pass.bufs.stage_idle_frames[slot].saturating_add(1);
@@ -1131,7 +1136,7 @@ impl Gpu {
         pass: &mut NanitePass,
         frame: &NaniteFrameUpload,
         slot: usize,
-    ) -> Result<(PoolCopyPlan, Option<(u64, u32, u32)>, Option<u64>), String> {
+    ) -> Result<CompiledUploadPlan, String> {
         let mut plan = PoolCopyPlan::new();
 
         let epoch_reset = pass.bufs.pool_epoch != frame.pool_epoch;

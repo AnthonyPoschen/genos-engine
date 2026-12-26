@@ -132,6 +132,7 @@ impl NaniteStreamManager {
     /// stream pages demand-load via GPU [`GpuPageRequest`] feedback.
     #[expect(
         clippy::too_many_arguments,
+        clippy::too_many_lines,
         reason = "DAG admission updates free-list allocators, pending writes, and global page/group tables"
     )]
     pub(crate) fn get_or_admit_dag(
@@ -267,12 +268,12 @@ impl NaniteStreamManager {
             .map_or(&[][..], Vec::as_slice);
         let (root_verts, root_indices, root_offsets) =
             decode_page_clusters(dag, &dag.root_page, root_clusters);
-        let root_v_span =
+        let root_vert_span =
             vertex_alloc.allocate(u32::try_from(root_verts.len()).unwrap_or(0));
-        let root_i_span =
+        let root_idx_span =
             index_alloc.allocate(u32::try_from(root_indices.len()).unwrap_or(0));
-        pending_writes.push_vertices(root_v_span.offset, &root_verts);
-        pending_writes.push_indices(root_i_span.offset, &root_indices);
+        pending_writes.push_vertices(root_vert_span.offset, &root_verts);
+        pending_writes.push_indices(root_idx_span.offset, &root_indices);
 
         let mut root_offset_map: HashMap<usize, (u32, u32)> =
             HashMap::with_capacity(root_offsets.len());
@@ -280,8 +281,8 @@ impl NaniteStreamManager {
             root_offset_map.insert(
                 local_ci,
                 (
-                    root_v_span.offset.saturating_add(v_off),
-                    root_i_span.offset.saturating_add(i_off),
+                    root_vert_span.offset.saturating_add(v_off),
+                    root_idx_span.offset.saturating_add(i_off),
                 ),
             );
         }
@@ -320,8 +321,8 @@ impl NaniteStreamManager {
         resident_pages.insert(
             root_id,
             StreamedPageSlot {
-                vertex_span: root_v_span,
-                index_span: root_i_span,
+                vertex_span: root_vert_span,
+                index_span: root_idx_span,
             },
         );
         if has_stream_pages {
@@ -357,6 +358,7 @@ impl NaniteStreamManager {
     /// Ingest post-fence GPU [`GpuPageRequest`] feedback, schedule & upload pages
     /// within the per-frame upload budget, patch cluster headers, and defer-free
     /// any evicted stream pages back into the free-list allocators.
+    #[expect(clippy::too_many_lines, reason = "feedback ingest, eviction reconcile, and page upload run as one atomic step")]
     pub(crate) fn process_feedback(
         &mut self,
         feedback: &[GpuPageRequest],
@@ -642,11 +644,13 @@ fn estimate_page_gpu_bytes(page: &ClusterPage) -> u64 {
     cluster_payload_bytes(0, page.positions_q.len(), page.indices.len()).max(256)
 }
 
+type DecodedPageClusters = (Vec<NaniteClusterVertex>, Vec<u32>, Vec<(usize, u32, u32)>);
+
 fn decode_page_clusters(
     dag: &ClusterDag,
     page: &ClusterPage,
     cluster_indices: &[usize],
-) -> (Vec<NaniteClusterVertex>, Vec<u32>, Vec<(usize, u32, u32)>) {
+) -> DecodedPageClusters {
     let mut vertices = Vec::with_capacity(page.positions_q.len());
     let mut indices = Vec::with_capacity(page.indices.len());
     let mut offsets = Vec::with_capacity(cluster_indices.len());
@@ -713,13 +717,13 @@ pub(crate) fn reconstruct_child_groups(dag: &ClusterDag) -> Vec<u32> {
             out.push(INVALID_GPU_ID);
             continue;
         }
-        let own_children: Option<&[u32]> = if c.group_id != INVALID_GPU_ID {
+        let own_children: Option<&[u32]> = if c.group_id == INVALID_GPU_ID {
+            None
+        } else {
             group_by_id
                 .get(&c.group_id)
                 .and_then(|&gi| dag.groups.get(gi))
                 .map(|g| g.child_group_ids.as_slice())
-        } else {
-            None
         };
 
         let mut matched = INVALID_GPU_ID;

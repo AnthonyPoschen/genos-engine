@@ -17,11 +17,12 @@ impl Hasher for FastVertexHasher {
     #[inline]
     fn write(&mut self, bytes: &[u8]) {
         let mut h = self.0;
-        for chunk in bytes.chunks_exact(4) {
-            let w = u32::from_ne_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        let (chunks, rem) = bytes.as_chunks::<4>();
+        for chunk in chunks {
+            let w = u32::from_ne_bytes(*chunk);
             h = (h.rotate_left(5) ^ u64::from(w)).wrapping_mul(0x517C_C1B7_2722_0A95);
         }
-        for &b in bytes.chunks_exact(4).remainder() {
+        for &b in rem {
             h = (h.rotate_left(5) ^ u64::from(b)).wrapping_mul(0x517C_C1B7_2722_0A95);
         }
         self.0 = h;
@@ -53,7 +54,7 @@ const MAX_CLUSTER_VERTS: usize = 128;
 const MAX_CLUSTER_TRIS: usize = 128;
 const DEFAULT_STREAM_PAGE_BYTES: u64 = 64 * 1024;
 
-/// 48-byte std430 VoxelBrick record matching `VoxelBrick` in `cluster_voxel_raster.comp`.
+/// 48-byte std430 `VoxelBrick` record matching `VoxelBrick` in `cluster_voxel_raster.comp`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct GpuVoxelBrick {
@@ -132,6 +133,7 @@ impl NaniteScenePack {
     /// Merge all non-empty [`NaniteBatch`] entries into one unified GPU scene pack,
     /// rebasing vertex, index, material, page, group, cluster, and bone offsets.
     #[must_use]
+    #[expect(clippy::too_many_lines, reason = "merges heterogeneous batch buffers into one GPU scene pack")]
     pub fn from_batches(batches: &[NaniteBatch]) -> Self {
         let mut out = Self::default();
         let mut any_batch = false;
@@ -424,8 +426,9 @@ pub fn build_runtime_clusters_skinned(
     )
 }
 
-#[allow(
+#[expect(
     clippy::too_many_arguments,
+    clippy::too_many_lines,
     reason = "shared runtime cluster builder takes mesh attributes plus optional skinning, terrain morph, or occlusion data"
 )]
 fn build_runtime_clusters_inner(
@@ -460,17 +463,17 @@ fn build_runtime_clusters_inner(
             let mut out = Vec::with_capacity(count);
             for t in 0..count {
                 let mut tri = [0_u32; 3];
-                for corner in 0..3 {
-                    let i = t * 3 + corner;
-                    let p = positions[i];
-                    let n = normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0]);
-                    let uv = uvs.get(i).copied().unwrap_or([0.0, 0.0]);
-                    let rgba = colors.get(i).map_or(0xFFFF_FFFF, |&rgb| pack_rgb_u8(rgb));
+                for (corner, slot) in tri.iter_mut().enumerate() {
+                    let idx = t * 3 + corner;
+                    let pos = positions[idx];
+                    let nrm = normals.get(idx).copied().unwrap_or([0.0, 1.0, 0.0]);
+                    let uv = uvs.get(idx).copied().unwrap_or([0.0, 0.0]);
+                    let rgba = colors.get(idx).map_or(0xFFFF_FFFF, |&rgb| pack_rgb_u8(rgb));
                     let (e0, e1, e2) = match extra {
                         ExtraVertexAttr::Skinned { joints, weights_u16 }
                         | ExtraVertexAttr::TerrainMorph { joints, weights_u16 } => {
-                            let j = joints.get(i).copied().unwrap_or([0; 4]);
-                            let w = weights_u16.get(i).copied().unwrap_or([65_535, 0, 0, 0]);
+                            let j = joints.get(idx).copied().unwrap_or([0; 4]);
+                            let w = weights_u16.get(idx).copied().unwrap_or([65_535, 0, 0, 0]);
                             (
                                 u32::from(j[0]) | (u32::from(j[1]) << 16),
                                 u32::from(j[2]) | (u32::from(j[3]) << 16),
@@ -478,18 +481,18 @@ fn build_runtime_clusters_inner(
                             )
                         }
                         ExtraVertexAttr::Occlusion(occ_uv_bits) => {
-                            let o = occ_uv_bits.get(i).copied().unwrap_or([0, 0]);
-                            (o[0], o[1], 0)
+                            let bits = occ_uv_bits.get(idx).copied().unwrap_or([0, 0]);
+                            (bits[0], bits[1], 0)
                         }
                         ExtraVertexAttr::None => (0, 0, 0),
                     };
                     let key = [
-                        f32_weld_bits(p[0]),
-                        f32_weld_bits(p[1]),
-                        f32_weld_bits(p[2]),
-                        f32_weld_bits(n[0]),
-                        f32_weld_bits(n[1]),
-                        f32_weld_bits(n[2]),
+                        f32_weld_bits(pos[0]),
+                        f32_weld_bits(pos[1]),
+                        f32_weld_bits(pos[2]),
+                        f32_weld_bits(nrm[0]),
+                        f32_weld_bits(nrm[1]),
+                        f32_weld_bits(nrm[2]),
                         f32_weld_bits(uv[0]),
                         f32_weld_bits(uv[1]),
                         rgba,
@@ -499,8 +502,8 @@ fn build_runtime_clusters_inner(
                     ];
                     let gi = *weld_map
                         .entry(key)
-                        .or_insert_with(|| u32::try_from(i).unwrap_or(0));
-                    tri[corner] = gi;
+                        .or_insert_with(|| u32::try_from(idx).unwrap_or(0));
+                    *slot = gi;
                 }
                 out.push(tri);
             }
@@ -699,8 +702,9 @@ fn quantize_unorm16_to_unorm4x8(w: [u16; 4]) -> u32 {
     q(w[0]) | (q(w[1]) << 8) | (q(w[2]) << 16) | (q(w[3]) << 24)
 }
 
-#[allow(
+#[expect(
     clippy::too_many_arguments,
+    clippy::too_many_lines,
     reason = "internal cluster flush takes mesh attribute slices and output accumulators"
 )]
 fn flush_runtime_cluster(
