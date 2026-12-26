@@ -169,6 +169,9 @@ impl NaniteStreamManager {
             return PoolSlice::default();
         }
 
+        let Ok(root) = dag.root_page.decoded() else {
+            return PoolSlice::default();
+        };
         let has_stream_pages = !dag.stream_pages.is_empty();
         let gpu_asset_id = if has_stream_pages {
             let id = self.next_gpu_asset_id;
@@ -254,9 +257,16 @@ impl NaniteStreamManager {
             }
 
             // Estimate decoded GPU payload bytes per page for ClusterStreamPool accounting.
-            page_gpu_bytes.insert(root_id, estimate_page_gpu_bytes(&dag.root_page));
+            page_gpu_bytes.insert(root_id, estimate_page_gpu_bytes(&root));
             for page in &dag.stream_pages {
-                page_gpu_bytes.insert(page.page_id, estimate_page_gpu_bytes(page));
+                let mut bytes = 0u64;
+                for &index in page_cluster_indices.get(&page.page_id).into_iter().flatten() {
+                    let header = &dag.clusters[index];
+                    bytes += cluster_payload_bytes(
+                        0, usize::from(header.vertex_count), 3 * usize::from(header.triangle_count),
+                    );
+                }
+                page_gpu_bytes.insert(page.page_id, bytes.max(256));
             }
             let root_bytes = page_gpu_bytes.get(&root_id).copied().unwrap_or(1024);
             let _gen = self
@@ -281,7 +291,7 @@ impl NaniteStreamManager {
             .get(&root_id)
             .map_or(&[][..], Vec::as_slice);
         let (root_verts, root_indices, root_offsets) =
-            decode_page_clusters(dag, &dag.root_page, root_clusters);
+            decode_page_clusters(dag, &root, root_clusters);
         let root_vert_span =
             vertex_alloc.allocate(u32::try_from(root_verts.len()).unwrap_or(0));
         let root_idx_span =
@@ -519,7 +529,13 @@ impl NaniteStreamManager {
             let Some(page) = dag_entry.dag.page(task.key.page_id) else {
                 continue;
             };
-            let actual_sha = page.content_hash();
+            // Compact pages verify their hash during expansion. A rejected page must
+            // still finish its in-flight request so the pool releases the budget.
+            let decoded = page.decoded();
+            let actual_sha = match &decoded {
+                Ok(std::borrow::Cow::Owned(_)) => page.sha256,
+                _ => page.content_hash(),
+            };
             let outcome = self.pool.complete_upload(
                 frame_seq,
                 task.key,
@@ -535,12 +551,13 @@ impl NaniteStreamManager {
                 continue;
             }
 
+            let Ok(page) = decoded else { continue };
             let clusters_on_page = dag_entry
                 .page_cluster_indices
                 .get(&task.key.page_id)
                 .map_or(&[][..], Vec::as_slice);
             let (verts, idxs, offsets) =
-                decode_page_clusters(&dag_entry.dag, page, clusters_on_page);
+                decode_page_clusters(&dag_entry.dag, &page, clusters_on_page);
             let v_span = vertex_alloc.allocate(u32::try_from(verts.len()).unwrap_or(0));
             let i_span = index_alloc.allocate(u32::try_from(idxs.len()).unwrap_or(0));
             pending_writes.push_vertices(v_span.offset, &verts);
@@ -887,7 +904,14 @@ mod tests {
 
     #[test]
     fn root_only_admission_streams_on_group_feedback_and_evicts_on_budget_shrink() {
-        let dag = make_two_level_dag();
+        let mut dag = make_two_level_dag();
+        let source = Arc::make_mut(&mut dag);
+        for page in [&mut source.root_page, &mut source.stream_pages[0]] {
+            page.positions_q = Vec::new();
+            page.normals = Vec::new();
+            page.uvs = Vec::new();
+            page.indices = Vec::new();
+        }
         let mut mgr = NaniteStreamManager::default();
         let mut c_alloc = FreeListSpanAllocator::default();
         let mut v_alloc = FreeListSpanAllocator::default();
@@ -944,6 +968,9 @@ mod tests {
         let delta1 = pending
             .take_delta(c_alloc.high_water(), v_alloc.high_water(), i_alloc.high_water())
             .expect("stream page upload + cluster patch delta");
+        assert_eq!(delta0.vertices[1].pos_u, [1.0, 0.0, 0.0, 1.0]);
+        assert_eq!(delta1.vertices, delta0.vertices);
+        assert_eq!(delta1.indices, [0, 1, 2]);
         assert_eq!(delta1.cluster_writes.len(), 1);
         assert_eq!(delta1.cluster_writes[0].dst_offset, 0, "patched leaf cluster slot 0");
         assert_eq!(delta1.clusters[0].vertex_offset, 3);

@@ -132,6 +132,25 @@ const IDX_MODE_U8: u8 = 0;
 const IDX_MODE_U16: u8 = 1;
 
 impl ClusterPage {
+    /// After validation, keep only the wire representation of a sidecar page.
+    fn release_decoded(&mut self) {
+        self.positions_q = Vec::new();
+        self.normals = Vec::new();
+        self.uvs = Vec::new();
+        self.indices = Vec::new();
+    }
+
+    /// Borrow a resident page or expand its compact sidecar data for one upload.
+    pub fn decoded(&self) -> Result<std::borrow::Cow<'_, Self>, CookedError> {
+        if !self.positions_q.is_empty() || self.encoded.is_empty() {
+            return Ok(std::borrow::Cow::Borrowed(self));
+        }
+        Self::decode_from_encoded(
+            self.page_id, self.is_root, self.sha256, self.quant_origin,
+            self.quant_step, self.encoded.clone(),
+        ).map(std::borrow::Cow::Owned)
+    }
+
     /// Dequantize a grid coordinate back into object-space metres.
     #[must_use]
     pub fn dequantize(&self, q: [i32; 3]) -> [f32; 3] {
@@ -387,7 +406,9 @@ pub struct ClusterDag {
     pub clusters: Vec<ClusterHeader>,
     pub groups: Vec<ClusterGroup>,
     pub bvh_nodes: Vec<ClusterBvhNode>,
+    /// Sidecar pages retain compact bytes only. Call [`ClusterPage::decoded`] for vertex data.
     pub root_page: ClusterPage,
+    /// Detail pages use the same storage policy as the root.
     pub stream_pages: Vec<ClusterPage>,
     pub assemblies: Vec<AssemblyPartRef>,
     pub wind_bones: Vec<CookedWindBone>,
@@ -500,7 +521,7 @@ impl ClusterDag {
         }
         flat
     }
-    /// Look up a page by `page_id` (root page or a streamable page).
+    /// Look up a stored page. Use [`ClusterPage::decoded`] before reading geometry arrays.
     #[must_use]
     pub fn page(&self, page_id: u32) -> Option<&ClusterPage> {
         if self.root_page.page_id == page_id {
@@ -859,7 +880,7 @@ fn morton3d_10bit(p: [f32; 3], min_p: [f32; 3], max_p: [f32; 3]) -> u32 {
     expand_bits_10(x) | (expand_bits_10(y) << 1) | (expand_bits_10(z) << 2)
 }
 
-pub(crate) fn decode_cluster_dag(r: &mut R<'_>) -> Result<ClusterDag, CookedError> {
+pub(crate) fn decode_cluster_dag(r: &mut R<'_>, compact: bool) -> Result<ClusterDag, CookedError> {
     let limits = ClusterLimits {
         max_vertices: r.u32()?,
         max_triangles: r.u32()?,
@@ -880,11 +901,11 @@ pub(crate) fn decode_cluster_dag(r: &mut R<'_>) -> Result<ClusterDag, CookedErro
     for _ in 0..bvh_count {
         bvh_nodes.push(decode_bvh_node(r)?);
     }
-    let root_page = decode_cluster_page(r)?;
+    let root_page = decode_cluster_page(r, compact)?;
     let stream_count = r.len()?;
     let mut stream_pages = Vec::with_capacity(stream_count);
     for _ in 0..stream_count {
-        stream_pages.push(decode_cluster_page(r)?);
+        stream_pages.push(decode_cluster_page(r, compact)?);
     }
     let assembly_count = r.len()?;
     let mut assemblies = Vec::with_capacity(assembly_count);
@@ -1007,7 +1028,7 @@ fn decode_bvh_node(r: &mut R<'_>) -> Result<ClusterBvhNode, CookedError> {
     })
 }
 
-fn decode_cluster_page(r: &mut R<'_>) -> Result<ClusterPage, CookedError> {
+fn decode_cluster_page(r: &mut R<'_>, compact: bool) -> Result<ClusterPage, CookedError> {
     let page_id = r.u32()?;
     let is_root = r.u8()? != 0;
     let sha256 = r.array::<32>()?;
@@ -1015,7 +1036,13 @@ fn decode_cluster_page(r: &mut R<'_>) -> Result<ClusterPage, CookedError> {
     let quant_step = r.f32()?;
     let encoded_len = r.len()?;
     let encoded = r.take(encoded_len)?.to_vec();
-    ClusterPage::decode_from_encoded(page_id, is_root, sha256, quant_origin, quant_step, encoded)
+    let mut page = ClusterPage::decode_from_encoded(
+        page_id, is_root, sha256, quant_origin, quant_step, encoded,
+    )?;
+    if compact {
+        page.release_decoded();
+    }
+    Ok(page)
 }
 
 fn decode_assembly_part(r: &mut R<'_>) -> Result<AssemblyPartRef, CookedError> {

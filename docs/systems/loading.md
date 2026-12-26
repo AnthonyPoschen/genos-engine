@@ -161,6 +161,13 @@ checks the record and binds its cluster data in primitive order. You can
 also pass a GCR4 file directly. No external buffer or image is needed.
 Use `model_path` before canonicalising a model path for a cache key.
 
+The sidecar loader validates each cluster page and retains its compact bytes in RAM.
+The renderer expands the root at admission and detail pages on demand.
+After each upload it releases the temporary arrays. The upload budget counts expanded
+vertices and indices. Eviction and reload require no file reads. A caller that needs
+the vertex arrays of a stored page uses `ClusterPage::decoded`. The standalone
+`decode_geometry` API still returns fully expanded pages for tools.
+
 For one model, run `genos-cook --sidecar FILE`. Test background updates with
 `cargo test --locked -p genos-editor --lib autocook`. Test release selection,
 cache reuse and repair with `cargo test --locked -p genos-package`.

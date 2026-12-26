@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, RwLock};
 
 use crate::cluster_dag::ClusterDag;
-use crate::cooked::decode_geometry;
+use crate::cooked::read_geometry;
 use crate::gltf::{GltfScene, Primitive};
 use crate::sha256;
 
@@ -38,7 +38,7 @@ pub(crate) fn load_runtime(path: &Path) -> Result<GltfScene, crate::LoadError> {
     if !geometry.starts_with(b"GCK1") {
         return Err(LoadError::Unrecognized);
     }
-    let decoded = decode_geometry(&geometry).map_err(|_| LoadError::Unrecognized)?;
+    let decoded = read_geometry(&geometry, true).map_err(|_| LoadError::Unrecognized)?;
     drop(geometry);
     let scene = model.scene().map_err(|_| LoadError::Unrecognized)?;
     if register(&scene, decoded.cluster_dags) == 0 {
@@ -119,7 +119,7 @@ pub fn load_sidecar_gcook(gltf_path: &Path, source_bytes: &[u8], scene: &GltfSce
     let Ok(bytes) = std::fs::read(&sidecar) else {
         return 0;
     };
-    let Ok(decoded) = decode_geometry(&bytes) else {
+    let Ok(decoded) = read_geometry(&bytes, true) else {
         return 0;
     };
     if decoded.cluster_dags.is_empty() {

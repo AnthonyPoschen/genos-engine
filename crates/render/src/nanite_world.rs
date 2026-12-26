@@ -1041,8 +1041,11 @@ impl NaniteWorldCompiler {
                 break;
             };
             if let Some(dag) = world.cooked_dag(index) {
-                let root = &dag.root_page;
-                let bytes = cluster_payload_bytes(dag.clusters.len(), root.positions_q.len(), root.indices.len());
+                // Prefetch must price a compact root without expanding it on every frame.
+                let mut bytes = cluster_payload_bytes(dag.clusters.len(), 0, 0);
+                for h in dag.clusters.iter().filter(|h| h.page_id == dag.root_page.page_id) {
+                    bytes += cluster_payload_bytes(0, usize::from(h.vertex_count), 3 * usize::from(h.triangle_count));
+                }
                 if !self.stream.contains(dag)
                     && self.pool_live_bytes().saturating_add(bytes) <= limit
                     && self.prefetched_root_bytes.saturating_add(bytes) <= root_cap

@@ -955,9 +955,13 @@ pub fn render_vis_cpu_reference(
         visible_clusters.push(cluster_idx);
     }
 
+    let mut pages = HashMap::new();
     for &cluster_idx in &visible_clusters {
         if let Some(cluster) = dag.clusters.get(cluster_idx) {
-            if let Some(page) = dag.page(cluster.page_id) {
+            let slot = pages.entry(cluster.page_id).or_insert_with(|| {
+                dag.page(cluster.page_id)?.decoded().ok()
+            });
+            if let Some(page) = slot.as_deref() {
                 rasterize_cluster(cluster, cluster_idx, page, cam, &mut vis_buffer);
             }
         }
@@ -983,7 +987,7 @@ pub fn render_vis_cpu_reference(
     let mut shaded_pixels = Vec::with_capacity(vis_buffer.visible_pixel_count());
     for (&material_id, coords) in &material_bins {
         for &(x, y) in coords {
-            if let Some(shaded) = shade_vis_pixel(dag, cam, &vis_buffer, x, y, material_id) {
+            if let Some(shaded) = shade_vis_pixel(dag, &pages, cam, &vis_buffer, x, y, material_id) {
                 shaded_pixels.push(shaded);
             }
         }
@@ -1212,6 +1216,7 @@ fn rasterize_cluster(
 
 fn shade_vis_pixel(
     dag: &ClusterDag,
+    pages: &HashMap<u32, Option<std::borrow::Cow<'_, ClusterPage>>>,
     cam: &VisCamera,
     vis_buffer: &VisBuffer,
     x: u32,
@@ -1220,7 +1225,7 @@ fn shade_vis_pixel(
 ) -> Option<ShadedPixel> {
     let (_, cluster_slot, tri_id) = vis_buffer.decode(x, y)?;
     let cluster = dag.clusters.get(usize::try_from(cluster_slot).unwrap_or(0))?;
-    let page = dag.page(cluster.page_id)?;
+    let page = pages.get(&cluster.page_id)?.as_deref()?;
     let scale = cam.instance_scale.abs().max(1.0e-4);
 
     let vert_base = usize::try_from(cluster.vertex_offset).unwrap_or(0);
@@ -1305,14 +1310,15 @@ impl ClusterSizeMetrics {
     /// Measure cluster count, vertex reuse ratio (`indices / vertices`), and bytes/triangle.
     #[must_use]
     pub fn from_dag(dag: &ClusterDag) -> Self {
-        let mut total_vertices = dag.root_page.positions_q.len();
-        let mut total_indices = dag.root_page.indices.len();
-        let mut total_bytes = page_geometry_bytes(&dag.root_page);
-        let mut total_compact_bytes = dag.root_page.encoded_byte_size();
-        for page in &dag.stream_pages {
+        let mut total_vertices = 0usize;
+        let mut total_indices = 0usize;
+        let mut total_bytes = 0usize;
+        let mut total_compact_bytes = 0usize;
+        for page in std::iter::once(&dag.root_page).chain(&dag.stream_pages) {
+            let Ok(page) = page.decoded() else { continue };
             total_vertices = total_vertices.saturating_add(page.positions_q.len());
             total_indices = total_indices.saturating_add(page.indices.len());
-            total_bytes = total_bytes.saturating_add(page_geometry_bytes(page));
+            total_bytes = total_bytes.saturating_add(page_geometry_bytes(&page));
             total_compact_bytes = total_compact_bytes.saturating_add(page.encoded_byte_size());
         }
         let total_triangles = total_indices / 3;

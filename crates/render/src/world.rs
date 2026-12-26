@@ -958,8 +958,12 @@ impl World {
         let mut vertices = Vec::new();
         let mut indices = Vec::new();
 
+        let mut pages = std::collections::HashMap::new();
         for header in &dag.clusters {
-            let Some(page) = dag.page(header.page_id) else {
+            let slot = pages.entry(header.page_id).or_insert_with(|| {
+                dag.page(header.page_id)?.decoded().ok()
+            });
+            let Some(page) = slot.as_deref() else {
                 continue;
             };
             let v_start = usize::try_from(header.vertex_offset).unwrap_or(0);
