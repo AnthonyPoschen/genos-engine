@@ -149,6 +149,10 @@ fn panel_shadow(point: bool) {
         let center = sample(&world, &camera, None, None)[1];
         assert!((center < lit * 0.25) == blocked, "moving shadow at center: {center}");
     }
+    // Keep the blocker in place while disabling and restoring shadows.
+    let disabled = sample(&world, &camera, None, Some(0))[1];
+    let restored = sample(&world, &camera, None, None)[1];
+    assert!((disabled - lit).abs() < 3. && restored < lit * 0.25, "shadow toggle: {disabled}, {restored}");
     world.objects[caster].hidden = true;
     let [remaining, clear, reference] = sample(&world, &camera, None, None);
     eprintln!(

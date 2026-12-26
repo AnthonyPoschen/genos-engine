@@ -252,3 +252,97 @@ Of 24 adjacent pairs, 17 matched pixel for pixel. The maximum normalized image R
 Local evidence under genos-debug/local-lamps includes the initial lists (la), single starts (lb), directional starts (lc), combinations (ld), final daylight (le) and dusk (ler) runs. The tools directory holds comparison patches, shader sources, timing and screenshot scripts. From the evidence directory run `node tools/p99 le/trial.log ler/trial.log` for the table. The all-0 and all-3 rows show median, p95 and p99. The game and engine release executables contain no comparison pipelines.
 
 The release game completed 550 frames with 548 GPU samples and a clean quit. Its work buffer matched the comparison build. Checked the night capture and the release editor's vehicle views from the game directory. The workspace built with the existing audio-check manifest warning. All 333 renderer library tests, 31 moving-shadow, scope and stability checks and 11 landscape tests passed. One optional measurement sweep stayed ignored. The crowded lamp test now moves the shadow caster 24 m out and back before hiding it, checking that the old shadow clears and the new one returns.
+
+## Execution coherence and resolve
+
+Start from c4da6555. Keep the pixel grid, lamp order, ray coverage, tolerance, filter weights and precision. Test the following in order on the cooked Assault Element Long Rise replay.
+
+1. Change which adjacent gather cells execute together. Compare 32 and 64 lane groups and remaps within each tile. Count the same cells including partial screen tiles.
+2. Test larger resolve tiles to share more filtered samples, then reduce redundant shared memory and per-pixel work. Retain a complete one-cell border around all four interpolation neighbours. Check the shared memory budget and scales 1 through 4.
+3. Test grouping fill requests from the same tile to reduce scattering. Time queue construction as well as consumption. Preserve both ends of the queue, all unmatched surfaces, sun edges, specular pixels and debug views.
+4. Compare the best combination with the original in alternating ABBA blocks at the same three cameras. Inspect GPU stage, lighting and frame medians and tails, including the cost in other stages. Check matched images against original repeats, the release editor, the production game and renderer tests. Record rejected candidates. Avoid claims about frame hitches from fixed views alone.
+
+### Gather group screen
+
+At Long Rise, run each variant forward and backward between original blocks, after 550 game frames and 140 warm-up frames per direction. Keep 20 of each 26 samples. The original 8×8 gather measured 1.362 ms and the three passes combined measured 3.293 ms. For 8×4, 4×8, 4×16, 16×4 and 16×8 the gather medians were 1.313, 1.297, 1.462, 1.327 and 1.451 ms. Transposing an 8×8 tile, splitting it into two vertical halves and using Morton order gave 1.392, 1.441 and 1.316 ms. None reduced the three-pass median. Keep the existing mapping. Check shared resolve data and queue order next.
+
+### Resolve tile screen
+
+A larger tile can share more of the filter border. The original implementation reads an unfiltered flux matrix and overwrites it after all neighbours have read it. A second shared array makes that intermediate barrier unnecessary. Compare each shape with an unchanged gather and fill shader. Times below are medians in GPU milliseconds, 180 original and 120 samples per candidate. Each combined sample sums gather, resolve and fill before taking the median.
+
+| Tile and filter | Resolve | Combined | Lighting | Frame |
+| --- | ---: | ---: | ---: | ---: |
+| 8×8 original | 1.252 | 3.798 | 5.858 | 8.153 |
+| 16×8 | 1.298 | 3.858 | 5.953 | 8.206 |
+| 8×16 | 1.332 | 3.880 | 5.815 | 8.220 |
+| 16×16 | 1.349 | 3.895 | 6.093 | 8.470 |
+| 12×8 | 1.290 | 3.860 | 6.096 | 8.472 |
+| 8×12 | 1.353 | 3.808 | 5.995 | 8.300 |
+| 8×8 separate output | 1.326 | 3.829 | 6.003 | 8.220 |
+| 8×8 unrolled filter | 1.234 | 3.737 | 5.892 | 8.153 |
+| 16×8 separate output | 1.264 | 3.677 | 5.723 | 8.002 |
+| 8×16 separate output | 1.238 | 3.631 | 5.545 | 7.845 |
+
+Carry 8×16 with separate output into confirmation. Resolve alone changed little. Check queue order, solar shadow traversal and the cost of the ground filter before deciding.
+
+### Fill queue screen
+
+The original 64-thread fill took 0.750 ms with 3.424 ms for the three passes. Adjusting both the indirect group count and local size to 32, 128 or 256 threads yielded 0.795, 0.884 or 0.870 ms respectively. Reject these changes. They did not reduce fill or the combined cost.
+
+Next, reserve one contiguous range per nonempty queue per resolve tile, keeping the ordinary and reuse queues separate. Shared atomic counters in 8×8, 16×8 and 8×16 tiles gave 3.434, 3.451 and 3.449 ms combined. An 8×8 tile with one lane per queue counting and emitting requests in pixel order gave 3.311 ms. Its fill median was 0.727 ms and frame median was 7.774 ms versus 8.047 ms. Repeat that candidate against the separate filter output. Also test replacing the dynamically indexed final lamp reads with ordered shifts, preserving the first eight distinct IDs and their per-lamp accumulation order.
+
+### Find the expensive part of resolve
+
+In the next screen, fusing world and mesh traversal for sunlight produced a 1.493 ms resolve against 1.527 ms, with the three stages essentially flat at 3.955 vs 3.953 ms. Combining with a larger tile, unrolling its filter or remapping lanes vertically did not improve both metrics. Four diagnostic runs deliberately changed the output. Disabling the landscape sun check reduced resolve to 0.512 ms. Removing ground filtering yielded 1.438 ms, disabling direct lamps yielded 1.221 ms and removing spotlights yielded 1.438 ms. Only use these measurements to select the next experiment.
+
+With different sunlight in a fresh launch, the original measured 1.796 ms resolve and 3.954 ms combined. Shifting the ordered lamp table gave 1.791 and 3.984 ms. Two four-wide vectors yielded 2.213 and 4.445 ms. Unrolling neighbour reads gave 1.797 and 4.040 ms. The 8×16 separate-output tile and ordered 8×8 queue failed to repeat their combined gains, at 4.024 and 3.991 ms. Their five combinations with table changes or each other ranged from 4.042 to 4.443 ms. Reject them.
+
+Next isolate the exact landscape visibility ray from material and lamp evaluation. Compare adjacent workgroup shapes, one visibility word per pixel versus a bit per pixel, and a version that also checks the voxel field before traversing. Run preparation beside gather, including its time in the three-stage total. Shadow edges continue through the existing sun pass. Require a full lighting gain because resolve alone will no longer include the traversal cost.
+
+### Separate sun rays
+
+The original in this run took 1.140 ms in resolve, 3.445 ms across gather, resolve and fill, and 5.525 ms for lighting. A word per pixel with 8×8, 16×8, 8×4 and 4×8 groups yielded 3.542, 3.330, 3.461 and 3.376 ms combined. Repeating the voxel light check in the separate pass cost 3.554 ms combined. The fused traversal with a word per pixel took 3.316 ms.
+
+The two-word bit mask per 8×8 tile took 3.329 ms combined and 5.249 ms lighting. Pairing it with the 8×16 separate filter output gave 3.306 and 5.176 ms. The ordered fill queue took 3.495 and 5.595 ms. Drop the queue. Repeat both traversals and tile shapes with packed visibility in forward, reverse and shuffled order. The screen reserved one word per pixel in all variants for a common comparison layout. Size the actual allocation for the packed bits only.
+
+### Production candidate and validation protocol
+
+The shuffled tile run stopped before all directions completed. Discard its partial timings. Prefer the simpler 8×8 mask with the original box and triangle traversal and the original 8×8 resolve. Extra storage is two 32-bit words for every 8×8 tile, including partially filled right and bottom tiles. At 1366×768 this is 131,328 bytes. No extra image or persistent history is needed. Preparation and gather write disjoint regions before the existing compute barrier. The profile includes both in shade. For an end-to-end comparison sum shade, resolve and fill on each frame before taking percentiles.
+
+A pixel only contributes a blocker bit if it has a surface within the configured shadow range and faces a contributing sun. The shader uses the same eye-relative ray, material normal, lift, moving geometry and any-hit query as before. Resolve still computes the exact voxel and moving-object contributions. A bit can only remove light that the original query would have blocked. Edge pixels retain their own sun pass. When shadows are disabled, the tree is empty or there is no sun, the reader bypasses the mask. Test disabling and restoring shadows while a known blocker is still present.
+
+Compare the original and candidate with one shared scratch layout, two fresh launches and two ABBA cycles at each of three orientations. Each block has six discarded samples and 20 retained GPU timestamps. Compare adjacent screenshots and repeats of the original, and inspect both sheets. Keep the production game build free of the temporary benchmark code.
+
+The workspace and release editor built. All 333 renderer unit tests passed. The moving-shadow, stability, scope and landscape suites passed 42 checks, including the new shadow toggle check. One optional measurement sweep stayed ignored. The first attempt at the repeat was terminated by the system's out-of-memory service during concurrent application tests. Exclude that run and restart after the competing test releases memory.
+
+### Replay results in Assault Element
+
+The first two complete launches reduced median lighting time from 5.803 to 5.673 ms and from 5.244 to 5.154 ms. The second launch barely changed the combined median for shade, resolve and fill (3.338 to 3.332 ms). Pooled lighting p95 increased from 7.793 to 8.866 ms. Add a third launch under the same protocol and keep all three complete runs. Compare each launch separately because their frame times differ.
+
+The release game without the comparison harness completed 550 frames and recorded 548 GPU samples. Its lighting buffer occupied 440,575,232 bytes, up 131,328 bytes as expected. The rebuilt release editor rendered the Humvee body fixture twice from the game checkout. Both captures showed the same lighting on the cabin and body. This checks editor rendering only. The game comparisons below use the actual Long Rise world.
+
+The third launch loaded night lighting. Compare it separately from the two daylight launches. Each comparison alternates the old and new shaders within the same launched world. The fixed camera uses yaw 0, 1.6 and 3.2 radians, pitch −0.14 and 140 warm-up frames per direction. The RTX 4070 ran Linux Vulkan at 1366×768. All entries are GPU milliseconds, original → mask. Daylight has 480 samples per path and night has 240.
+
+| Measurement | Daylight | Night |
+| --- | --- | --- |
+| Shade median including preparation | 1.439 → 1.982 | 1.377 → 1.984 |
+| Resolve median | 1.041 → 0.462 | 0.997 → 0.329 |
+| Fill median | 0.825 → 0.771 | 0.842 → 0.832 |
+| Shade + resolve + fill median | 3.416 → 3.387 | 3.345 → 3.380 |
+| Shade + resolve + fill p95 | 4.749 → 4.472 | 4.201 → 4.299 |
+| Lighting median | 5.540 → 5.498 | 5.222 → 5.241 |
+| Lighting p95 | 7.793 → 8.866 | 8.324 → 8.440 |
+| Lighting p99 | 11.079 → 10.792 | 11.106 → 10.591 |
+| GPU frame median | 7.888 → 7.884 | 7.627 → 7.692 |
+| GPU frame p95 | 10.501 → 11.787 | 10.968 → 10.908 |
+| GPU frame p99 | 13.424 → 13.117 | 13.244 → 12.995 |
+
+The daylight p95 is a pooled percentile. It is sensitive to the mix of slower frames across runs. The individual daylight lighting p95 pairs were 7.758 → 7.875 and 9.374 → 9.387 ms. All three launches saw higher lighting p95 and lower p99. These fixed views cannot establish a change in turning hitches or predict Windows performance.
+
+Of 36 original versus mask screenshot pairs, 29 matched pixel for pixel. Maximum normalized RGB RMSE was 0.000589, compared with 0.000553 between repeats of the original. Inspection of the three sheets showed no visible shadow loss, seams or missing geometry. This establishes visual agreement in these views only.
+
+**Decision** — Reject the mask for production. The 56% reduction in daylight resolve time mostly moved work to shade. Total daylight lighting improved just 0.76% and night lighting cost 0.36% more. Keep the original shaders and the new regression test for disabling and restoring shadows with a blocker present. Credit no additional savings toward the 25% target. Resolve already skips zero-light landscape queries. Next, measure the distribution of node and triangle visits per ray for the remaining pixels. Check whether a few expensive rays dominate each workgroup before changing traversal order.
+
+Local evidence in `genos-debug/coherence/` includes the candidate in `mask.patch`, the comparison harness under `tools/h-src/`, daylight runs `h/` and `hr/`, and night run `hrr/`. Each launch has a trial log, statistics, captures, a contact sheet and image errors. Label 0 is original and label 3 is the mask. The candidate smoke run is under `production/`.
+
+After restoring the original shaders, all 42 graphics checks passed again with one optional sweep ignored. The rebuilt release game completed 550 frames, recorded 548 GPU samples and used the original 440,443,904-byte lighting buffer. The rebuilt editor completed both fixture renders. The final game and editor captures and logs are under `genos-debug/coherence/final/`.
