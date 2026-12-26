@@ -2565,6 +2565,7 @@ struct Gpu {
     /// waiting for the frame still on the GPU.
     instance_bufs: [Buffer; 2],
     bone_bufs: [Buffer; 2],
+    palettes: [skinning::Palette; 2],
     table_keys: [Vec<u64>; 2],
     skin_cache: skin_cache::Cache,
     draws: Vec<DrawSpan>,
@@ -3632,6 +3633,7 @@ impl Gpu {
                 shape_copy: None,
                 instance_bufs: [Buffer::empty(), Buffer::empty()],
                 bone_bufs: [Buffer::empty(), Buffer::empty()],
+                palettes: Default::default(),
                 table_keys: Default::default(),
                 skin_cache: skin_cache::Cache::default(),
                 draws: Vec::new(),

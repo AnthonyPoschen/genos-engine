@@ -51,6 +51,31 @@ fn palette_key(draw_key: u64, bytes: &[u8]) -> u64 {
     key.finish()
 }
 
+/// Exact copy of the dynamic prefix in one retired flight. The corrective
+/// tables at the other end of the buffer have independent keys.
+#[derive(Default)]
+pub(super) struct Palette {
+    bytes: Vec<u8>,
+    key: u64,
+}
+
+impl Palette {
+    fn changed(&self, bytes: &[u8]) -> std::ops::Range<usize> {
+        const BLOCK: usize = 4096;
+        if self.bytes.len() != bytes.len() {
+            let common = self.bytes.chunks_exact(BLOCK).zip(bytes.chunks_exact(BLOCK))
+                .take_while(|(a, b)| a == b).count();
+            return common * BLOCK..bytes.len();
+        }
+        let mut blocks = self.bytes.chunks(BLOCK).zip(bytes.chunks(BLOCK)).enumerate();
+        let Some((first, _)) = blocks.find(|(_, (a, b))| a != b) else {
+            return 0..0;
+        };
+        let last = blocks.rfind(|(_, (a, b))| a != b).map_or(first, |(i, _)| i);
+        first * BLOCK..((last + 1) * BLOCK).min(bytes.len())
+    }
+}
+
 impl Gpu {
     // Rebinding waits for both flights. Leave room for more visible draws
     // without asking for a descriptor larger than maxStorageBufferRange.
@@ -69,6 +94,7 @@ impl Gpu {
     }
 
     pub(super) fn make_bone_buffers(&mut self, share: &[u32]) -> Result<(), String> {
+        self.palettes = Default::default();
         self.table_keys = Default::default();
         self.bone_bufs = [
             self.make_buffer_queues(INITIAL_BONE_BYTES, 0x20, Memory::Upload, share)?,
@@ -141,7 +167,6 @@ impl Gpu {
         // BoneDualQuat is repr(C), two adjacent [f32; 4] arrays with no
         // padding. The binding takes these native-endian bytes directly.
         let bytes = super::pod_slice(bones);
-        self.lighting.draw_key = palette_key(0, bytes);
         let slot = self.flight;
         // Compute writes directly after the dynamic palettes, before the tables.
         let need = u64::try_from(bytes.len() + (reserved + tables.len) * BONE_REC_BYTES)
@@ -153,6 +178,7 @@ impl Gpu {
         if self.bone_bufs[slot].size < need {
             self.wait_all_inflight()?;
             let next = self.grow_upload(need.max(INITIAL_BONE_BYTES))?;
+            self.palettes[slot].bytes.clear();
             self.table_keys[slot].clear();
             let mut old = std::mem::replace(&mut self.bone_bufs[slot], next);
             self.destroy_buffer(&mut old);
@@ -162,20 +188,49 @@ impl Gpu {
         // immutable suffix. Each flight keeps its own copy until layout changes.
         let keys = tables.entries.iter().map(|(table, _)| table.key);
         if self.table_keys[slot].iter().copied().ne(keys.clone()) {
-            self.table_keys[slot].clear();
+            // Each table grows backwards from the same buffer end. The
+            // common prefix retains both its contents and its offset.
+            let common = self.table_keys[slot].iter().copied().zip(keys.clone())
+                .take_while(|(old, new)| old == new).count();
+            self.table_keys[slot].truncate(common);
             let buffer = &self.bone_bufs[slot];
-            for (table, end) in &tables.entries {
+            for (table, end) in &tables.entries[common..] {
                 let back = u64::try_from(end * BONE_REC_BYTES).map_err(|_| "corrective table overflow")?;
                 let offset = buffer.size / 32 * 32 - back;
-                self.write_buffer_at(buffer, offset, super::pod_slice(&table.records))?;
+                if let Err(error) = self.write_buffer_at(buffer, offset, super::pod_slice(&table.records)) {
+                    // Earlier writes may overlap the previous, longer palette.
+                    self.palettes[slot].bytes.clear();
+                    return Err(error);
+                }
             }
-            self.table_keys[slot].extend(keys);
+            self.table_keys[slot].extend(keys.skip(common));
         }
+        let range = self.palettes[slot].changed(bytes);
+        self.lighting.draw_key = if range.is_empty() && !bytes.is_empty() && self.palettes[slot].bytes.len() == bytes.len() {
+            self.palettes[slot].key
+        } else {
+            let key = palette_key(0, bytes);
+            if !range.is_empty() {
+                let offset = u64::try_from(range.start).map_err(|_| "palette offset overflow")?;
+                if let Err(error) = self.write_buffer_at(&self.bone_bufs[slot], offset, &bytes[range.clone()]) {
+                    self.palettes[slot].bytes.clear();
+                    return Err(error);
+                }
+            }
+            let cache = &mut self.palettes[slot];
+            cache.key = key;
+            // Bound CPU storage for unusually large crowds.
+            if bytes.len() <= 2 << 20 {
+                cache.bytes.reserve_exact(bytes.len().saturating_sub(cache.bytes.len()));
+                cache.bytes.resize(bytes.len(), 0);
+                cache.bytes[range.clone()].copy_from_slice(&bytes[range]);
+            } else {
+                cache.bytes.clear();
+            }
+            key
+        };
         if !tables.entries.is_empty() {
             self.lighting.draw_key = palette_key(self.lighting.draw_key, super::pod_slice(&self.table_keys[slot]));
-        }
-        if !bytes.is_empty() {
-            self.write_buffer(&self.bone_bufs[slot], bytes)?;
         }
         Ok(())
     }
@@ -466,4 +521,26 @@ fn every_palette_block_including_the_tail_affects_the_draw_key() {
         assert_ne!(palette_key(10, &bytes), initial);
         bytes[index] = 0;
     }
+}
+
+#[test]
+fn palette_upload_covers_edits_in_both_flights_and_the_partial_tail() {
+    let mut first = Palette::default();
+    let second = Palette::default();
+    let mut bytes = vec![0; 3 * 4096 + BONE_REC_BYTES];
+    assert_eq!(first.changed(&bytes), 0..bytes.len());
+    first.bytes.clone_from(&bytes);
+    assert!(first.changed(&bytes).is_empty());
+    assert_eq!(second.changed(&bytes), 0..bytes.len());
+    bytes[4096] = 1;
+    assert_eq!(first.changed(&bytes), 4096..8192);
+    bytes[3 * 4096] = 2;
+    let dirty = first.changed(&bytes);
+    assert_eq!(dirty, 4096..bytes.len());
+    first.bytes[dirty.clone()].copy_from_slice(&bytes[dirty]);
+    assert_eq!(first.bytes, bytes);
+    bytes.truncate(2 * 4096 + BONE_REC_BYTES);
+    assert_eq!(first.changed(&bytes), 8192..bytes.len());
+    bytes.truncate(2 * BONE_REC_BYTES);
+    assert_eq!(first.changed(&bytes), 0..bytes.len());
 }
