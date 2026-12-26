@@ -14,7 +14,7 @@
 //!    [`ClusterPage`]s with SHA-256 content hashes.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use genos_load::{
     BackfaceCone, BoundingSphere, ClusterDag, ClusterGroup, ClusterHeader, ClusterLimits,
@@ -24,7 +24,7 @@ use genos_load::{
 /// Target byte budget per streamable cluster page (64 KiB).
 pub const STREAM_PAGE_TARGET_BYTES: usize = 64 * 1024;
 
-const CLUSTER_DAG_ALGO_VERSION: u32 = 3;
+const CLUSTER_DAG_ALGO_VERSION: u32 = 4;
 const GROUP_MIN: usize = 4;
 const GROUP_MAX: usize = 8;
 const MAX_MIP_LEVELS: u16 = 32;
@@ -184,14 +184,19 @@ fn build_leaf_clusters(
         return Vec::new();
     }
 
-    let mut indices = meshopt::optimize_vertex_cache(&raw_indices, vert_count);
-    meshopt::optimize_overdraw_in_place_decoder(&mut indices, &prim.positions, OVERDRAW_THRESHOLD);
+    let normals_raw = padded_normals(prim, &raw_indices, vert_count);
+    let uvs_raw = padded_uvs(prim, vert_count);
 
-    let normals = padded_normals(prim, &raw_indices, vert_count);
-    let uvs = padded_uvs(prim, vert_count);
+    // Weld identical `(position, normal, uv)` vertices before meshlet packing so
+    // un-indexed triangle-soup glTFs reach full 128-triangle cluster density (~3x fewer clusters).
+    let (positions, normals, uvs, welded_indices) =
+        weld_primitive(&prim.positions, &normals_raw, &uvs_raw, &raw_indices);
+
+    let mut indices = meshopt::optimize_vertex_cache(&welded_indices, positions.len());
+    meshopt::optimize_overdraw_in_place_decoder(&mut indices, &positions, OVERDRAW_THRESHOLD);
 
     partition_into_clusters(
-        &prim.positions,
+        &positions,
         &normals,
         &uvs,
         &indices,
@@ -203,6 +208,51 @@ fn build_leaf_clusters(
         max_verts,
         max_tris,
     )
+}
+
+#[inline]
+fn f32_weld_bits(v: f32) -> u32 {
+    if v == 0.0 { 0 } else { v.to_bits() }
+}
+
+type WeldedPrim = (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[f32; 2]>, Vec<u32>);
+
+fn weld_primitive(
+    positions: &[[f32; 3]],
+    normals: &[[f32; 3]],
+    uvs: &[[f32; 2]],
+    indices: &[u32],
+) -> WeldedPrim {
+    let mut map: HashMap<[u32; 8], u32> = HashMap::with_capacity(positions.len().min(indices.len()) / 2 + 16);
+    let mut out_pos = Vec::with_capacity(positions.len().min(indices.len()));
+    let mut out_nrm = Vec::with_capacity(positions.len().min(indices.len()));
+    let mut out_uv = Vec::with_capacity(positions.len().min(indices.len()));
+    let mut out_idx = Vec::with_capacity(indices.len());
+    for &raw_i in indices {
+        let i = usize::try_from(raw_i).unwrap_or(0);
+        let p = positions[i];
+        let n = normals[i];
+        let uv = uvs[i];
+        let key = [
+            f32_weld_bits(p[0]),
+            f32_weld_bits(p[1]),
+            f32_weld_bits(p[2]),
+            f32_weld_bits(n[0]),
+            f32_weld_bits(n[1]),
+            f32_weld_bits(n[2]),
+            f32_weld_bits(uv[0]),
+            f32_weld_bits(uv[1]),
+        ];
+        let mapped = *map.entry(key).or_insert_with(|| {
+            let next = u32::try_from(out_pos.len()).unwrap_or(u32::MAX);
+            out_pos.push(p);
+            out_nrm.push(n);
+            out_uv.push(uv);
+            next
+        });
+        out_idx.push(mapped);
+    }
+    (out_pos, out_nrm, out_uv, out_idx)
 }
 
 fn padded_normals(prim: &Primitive, indices: &[u32], vert_count: usize) -> Vec<[f32; 3]> {
@@ -254,8 +304,113 @@ fn padded_uvs(prim: &Primitive, vert_count: usize) -> Vec<[f32; 2]> {
     out
 }
 
+const MESHLET_CHUNK_TRIS: usize = 32_768;
+
 #[allow(clippy::too_many_arguments)]
 fn partition_into_clusters(
+    positions: &[[f32; 3]],
+    normals: &[[f32; 3]],
+    uvs: &[[f32; 2]],
+    indices: &[u32],
+    material_index: u32,
+    mip_level: u16,
+    self_error: f32,
+    is_leaf: bool,
+    child_group_id: Option<u32>,
+    max_verts: usize,
+    max_tris: usize,
+) -> Vec<BuildCluster> {
+    let tri_count = indices.len() / 3;
+    if positions.is_empty() || tri_count == 0 {
+        return Vec::new();
+    }
+    if tri_count <= MESHLET_CHUNK_TRIS * 2 {
+        return partition_chunk(
+            positions,
+            normals,
+            uvs,
+            indices,
+            material_index,
+            mip_level,
+            self_error,
+            is_leaf,
+            child_group_id,
+            max_verts,
+            max_tris,
+        );
+    }
+
+    // Spatially sort giant primitives (>65K triangles, e.g. multi-km forest canopies)
+    // into 32K-triangle Morton chunks so `meshopt::build_meshlets` stays O(N) with
+    // small working buffers while preserving spatial cluster locality.
+    let mut min_p = [f32::INFINITY; 3];
+    let mut max_p = [f32::NEG_INFINITY; 3];
+    for p in positions {
+        for axis in 0..3 {
+            min_p[axis] = min_p[axis].min(p[axis]);
+            max_p[axis] = max_p[axis].max(p[axis]);
+        }
+    }
+    let mut sorted_tris: Vec<(u32, u32, [u32; 3])> = Vec::with_capacity(tri_count);
+    for (ti, tri) in indices.as_chunks::<3>().0.iter().enumerate() {
+        let a = positions[usize::try_from(tri[0]).unwrap_or(0)];
+        let b = positions[usize::try_from(tri[1]).unwrap_or(0)];
+        let c = positions[usize::try_from(tri[2]).unwrap_or(0)];
+        let centroid = [
+            (a[0] + b[0] + c[0]) * (1.0 / 3.0),
+            (a[1] + b[1] + c[1]) * (1.0 / 3.0),
+            (a[2] + b[2] + c[2]) * (1.0 / 3.0),
+        ];
+        let code = morton3d_10bit(centroid, min_p, max_p);
+        sorted_tris.push((code, u32::try_from(ti).unwrap_or(0), *tri));
+    }
+    sorted_tris.sort_unstable_by_key(|&(code, ti, _)| (code, ti));
+
+    let mut out = Vec::with_capacity(tri_count / max_tris.max(1) + 16);
+    let mut remap: HashMap<u32, u32> = HashMap::with_capacity(MESHLET_CHUNK_TRIS * 2);
+    let mut c_pos: Vec<[f32; 3]> = Vec::with_capacity(MESHLET_CHUNK_TRIS * 2);
+    let mut c_nrm: Vec<[f32; 3]> = Vec::with_capacity(MESHLET_CHUNK_TRIS * 2);
+    let mut c_uv: Vec<[f32; 2]> = Vec::with_capacity(MESHLET_CHUNK_TRIS * 2);
+    let mut c_idx: Vec<u32> = Vec::with_capacity(MESHLET_CHUNK_TRIS * 3);
+
+    for chunk in sorted_tris.chunks(MESHLET_CHUNK_TRIS) {
+        remap.clear();
+        c_pos.clear();
+        c_nrm.clear();
+        c_uv.clear();
+        c_idx.clear();
+        for &(_, _, tri) in chunk {
+            for vi in tri {
+                let local = *remap.entry(vi).or_insert_with(|| {
+                    let next = u32::try_from(c_pos.len()).unwrap_or(u32::MAX);
+                    let src = usize::try_from(vi).unwrap_or(0);
+                    c_pos.push(positions[src]);
+                    c_nrm.push(normals.get(src).copied().unwrap_or([0.0, 1.0, 0.0]));
+                    c_uv.push(uvs.get(src).copied().unwrap_or([-1.0, -1.0]));
+                    next
+                });
+                c_idx.push(local);
+            }
+        }
+        out.extend(partition_chunk(
+            &c_pos,
+            &c_nrm,
+            &c_uv,
+            &c_idx,
+            material_index,
+            mip_level,
+            self_error,
+            is_leaf,
+            child_group_id,
+            max_verts,
+            max_tris,
+        ));
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn partition_chunk(
     positions: &[[f32; 3]],
     normals: &[[f32; 3]],
     uvs: &[[f32; 2]],
@@ -371,7 +526,7 @@ fn build_dag_levels(
         }
 
         if next_active.len() >= active.len() {
-            if !force_single_group && active.len() > 1 {
+            if !force_single_group && active.len() > 1 && active.len() <= GROUP_MAX * 2 {
                 force_single_group = true;
                 active = next_active;
                 continue;
@@ -383,19 +538,25 @@ fn build_dag_levels(
     }
 }
 
+const MAX_POS_OWNERS: usize = 65;
+
 fn build_position_map(
     active: &[usize],
     all_clusters: &[BuildCluster],
     quant_origin: [f32; 3],
     quant_step: f32,
-) -> BTreeMap<[i32; 3], Vec<usize>> {
-    let mut pos_map: BTreeMap<[i32; 3], Vec<usize>> = BTreeMap::new();
+) -> HashMap<[i32; 3], Vec<usize>> {
+    let mut pos_map: HashMap<[i32; 3], Vec<usize>> = HashMap::with_capacity(active.len().saturating_mul(16));
+    let mut seen: HashSet<[i32; 3]> = HashSet::with_capacity(128);
     for &ci in active {
-        let mut seen = BTreeSet::new();
+        seen.clear();
         for &p in &all_clusters[ci].positions {
             let q = quantize_pos(p, quant_origin, quant_step);
             if seen.insert(q) {
-                pos_map.entry(q).or_default().push(ci);
+                let owners = pos_map.entry(q).or_default();
+                if owners.len() < MAX_POS_OWNERS {
+                    owners.push(ci);
+                }
             }
         }
     }
@@ -404,7 +565,7 @@ fn build_position_map(
 
 fn partition_adjacent_groups(
     active: &[usize],
-    pos_map: &BTreeMap<[i32; 3], Vec<usize>>,
+    pos_map: &HashMap<[i32; 3], Vec<usize>>,
     all_clusters: &[BuildCluster],
 ) -> Vec<Vec<usize>> {
     let mut adj: BTreeMap<usize, BTreeMap<usize, usize>> = BTreeMap::new();
@@ -412,7 +573,7 @@ fn partition_adjacent_groups(
         adj.entry(ci).or_default();
     }
     for shared in pos_map.values() {
-        if shared.len() < 2 {
+        if shared.len() < 2 || shared.len() >= MAX_POS_OWNERS {
             continue;
         }
         for i in 0..shared.len() {
@@ -604,7 +765,7 @@ fn merge_small_groups(groups: &mut Vec<Vec<usize>>, all_clusters: &[BuildCluster
 #[allow(clippy::too_many_arguments)]
 fn simplify_group(
     g_clusters: &[usize],
-    pos_map: &BTreeMap<[i32; 3], Vec<usize>>,
+    pos_map: &HashMap<[i32; 3], Vec<usize>>,
     material_index: u32,
     mip_level: u16,
     quant_origin: [f32; 3],
@@ -725,18 +886,19 @@ fn simplify_group(
 
 fn collect_external_positions(
     g_clusters: &[usize],
-    pos_map: &BTreeMap<[i32; 3], Vec<usize>>,
+    pos_map: &HashMap<[i32; 3], Vec<usize>>,
     all_clusters: &[BuildCluster],
     quant_origin: [f32; 3],
     quant_step: f32,
-) -> BTreeSet<[i32; 3]> {
-    let group_set: BTreeSet<usize> = g_clusters.iter().copied().collect();
-    let mut external_q: BTreeSet<[i32; 3]> = BTreeSet::new();
+) -> HashSet<[i32; 3]> {
+    let mut external_q: HashSet<[i32; 3]> = HashSet::new();
     for &ci in g_clusters {
         for &p in &all_clusters[ci].positions {
             let q = quantize_pos(p, quant_origin, quant_step);
             if let Some(owners) = pos_map.get(&q) {
-                if owners.iter().any(|owner| !group_set.contains(owner)) {
+                if owners.len() >= MAX_POS_OWNERS
+                    || owners.iter().any(|owner| !g_clusters.contains(owner))
+                {
                     external_q.insert(q);
                 }
             }
@@ -758,12 +920,12 @@ type VertexKey = ([i32; 3], [u32; 3], [u32; 2]);
 
 fn merge_group_geometry(
     g_clusters: &[usize],
-    external_q: &BTreeSet<[i32; 3]>,
+    external_q: &HashSet<[i32; 3]>,
     all_clusters: &[BuildCluster],
     quant_origin: [f32; 3],
     quant_step: f32,
 ) -> MergedGroup {
-    let mut vert_map: BTreeMap<VertexKey, u32> = BTreeMap::new();
+    let mut vert_map: HashMap<VertexKey, u32> = HashMap::new();
     let mut positions = Vec::new();
     let mut normals = Vec::new();
     let mut uvs = Vec::new();
