@@ -380,11 +380,17 @@ impl Gpu {
     }
 
     fn trace_links(&self, mut pass: [u32; 12], surfaces: u32, start: u32, batch: u32) -> u32 {
-        pass[3] = start;
-        pass[11] = (start + batch).min(LANDSCAPE_PAIRS);
-        let rays = u64::from(surfaces) * u64::from(pass[11] - start);
-        self.cone_dispatch(21, pass, cone_line(rays));
-        pass[11]
+        // Distant surfaces store half as many pairs. Both ends are even,
+        // so dispatch each stored pair once instead of masking alternate
+        // lanes after loading the surface. The cursor stays in local units.
+        let end = (start + batch).min(LANDSCAPE_PAIRS);
+        let stride = if pass[5] == 0 { 1 } else { 2 };
+        debug_assert!(start.is_multiple_of(stride) && end.is_multiple_of(stride));
+        pass[3] = start / stride;
+        pass[11] = end / stride;
+        let pairs = u64::from(surfaces) * u64::from(pass[11] - pass[3]);
+        self.cone_dispatch(21, pass, cone_line(pairs));
+        end
     }
 
     fn direct_landscape(&self, mut pass: [u32; 12], samples: u32) {

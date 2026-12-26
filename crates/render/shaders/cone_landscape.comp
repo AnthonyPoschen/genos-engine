@@ -188,12 +188,6 @@ void main() {
         uvec3 cell = uvec3(ivec3(floor(pos/land_step())));
         float phase = float(cone_hash_of(cell.x ^ (cell.y*1013u) ^ (cell.z*7013u))) / PHASE_RANGE;
         uint k = pc.dims.w + index % batch;
-        // Alternate blocks of distant surfaces. Each sees one pair every
-        // two steps, with the same hemisphere and phase on every visit.
-        if (land_level != 0u) {
-            if ((k & 1u) != (((id-1u) / 64u) & 1u)) return;
-            k /= 2u;
-        }
         uint a = first_surface(pos,n,direction(n,tangent,phase,k*2u));
         uint b = first_surface(pos,n,direction(n,tangent,phase,k*2u+1u));
         land_store(land_links(id)+k, a | (b<<16u));

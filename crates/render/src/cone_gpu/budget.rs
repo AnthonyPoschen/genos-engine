@@ -33,7 +33,7 @@ impl LandscapeCursor {
         }
     }
 
-    // One step covers both parities of the distant grid. Never change
+    // One step covers two local pairs and one distant pair. Preserve
     // the directions, count or order in which a surface receives light.
     fn take(&mut self, total: u32, limit: u32) -> SurfaceBatch {
         let end = total.min(self.group + limit);
@@ -72,11 +72,16 @@ impl Default for LandscapeBudget {
 
 impl LandscapeBudget {
     fn allowance(&self, kind: Sweep) -> u32 {
-        // Leave some of the 20 ms for camera motion since the last fence.
+        // On fast frames, spending all the slack up to 18.5 ms can nearly
+        // double frame time. Limit the target to 35% of observed base cost.
         // Even an overloaded device must eventually finish the replacement.
-        let spare = (18.5 - self.base_ms).clamp(0.6, 5.);
+        let spare = (18.5 - self.base_ms).min(self.base_ms * 0.35).clamp(0.6, 3.);
         let groups = spare / self.ms_per_group[kind as usize];
-        let maximum = if kind == Sweep::Direct { 256. } else { 2048. };
+        let maximum = match kind {
+            Sweep::Direct => 128.,
+            Sweep::Links => 1152.,
+            Sweep::Edges => 2048.,
+        };
         u32::try_from(genos_math::floor_i32(groups.clamp(32., maximum))).unwrap_or(32)
     }
 
@@ -144,6 +149,16 @@ mod budget_tests {
             .chain([(Sweep::Direct, LANDSCAPE_PAIRS)]);
         assert!(actual.into_iter().eq(steps.flat_map(|(kind, p)| (0..37).map(move |g| (kind, p, g)))));
         assert!(cursor.kind().is_none());
+    }
+
+    #[test]
+    fn fast_frames_spend_less_than_half_of_their_time_on_known_link_work() {
+        let mut budget = LandscapeBudget::default();
+        for _ in 0..40 {
+            budget.observe(8., Some((Sweep::Links, 200, 2.)));
+        }
+        // A 6 ms frame with 0.01 ms per group should spend less than 3 ms.
+        assert!((1..300).contains(&budget.allowance(Sweep::Links)));
     }
 
     #[test]
