@@ -20,6 +20,14 @@ routine updates. Larger scene uploads use temporary buffers released on reuse
 after the fence signals. A single large import no longer sizes the standing
 allocation for subsequent frames.
 
+When a geometry pool grows, the GPU needs both buffers until the copy
+finishes. If Vulkan still reports insufficient device memory after cache
+eviction, the renderer tries a compatible host-visible, coherent memory
+type outside the local heap. The log records `gpu_pool_fallback` with the
+allocation size and both memory types. That pool can stay in system RAM
+until replacement or teardown. Access across PCIe can slow frames. Check
+available system RAM as well as the GPU budget when running games together.
+
 For output, `genos_load::encode_rgb` writes tightly packed RGB8 rows
 to a PNG in memory. The debug tools and project server use this encoder
 for the same top-left image orientation.

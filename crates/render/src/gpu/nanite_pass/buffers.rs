@@ -390,7 +390,9 @@ pub(super) fn ensure_device_pool_buffer(
     }
     let max_ssbo = u64::from(gpu.max_storage_range).min(MAX_POOL_SSBO_BYTES) & !63_u64;
     let cap = grow_pool_capacity(needed, min_cap).min(max_ssbo).max(needed);
-    let new_buf = gpu.make_buffer(cap, usage | USAGE_TRANSFER_SRC | USAGE_TRANSFER_DST, Memory::Device)?;
+    let new_buf = gpu.make_buffer(
+        cap, usage | USAGE_TRANSFER_SRC | USAGE_TRANSFER_DST, Memory::GeometryPool,
+    )?;
     let old_buf = std::mem::replace(slot, new_buf);
     *generation = generation.wrapping_add(1);
     if !old_buf.buffer.is_null() && used_bytes > 0 {

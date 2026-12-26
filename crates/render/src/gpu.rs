@@ -8248,7 +8248,7 @@ impl Gpu {
     }
 
     fn poison_new_buffer(&self, buffer: &Buffer, memory_kind: Memory) {
-        if memory_kind == Memory::Device {
+        if matches!(memory_kind, Memory::Device | Memory::GeometryPool) {
             return;
         }
         if genos_scene::lighting_env_os("GENOS_BUFFER_POISON").is_none() {
@@ -8292,7 +8292,8 @@ impl Gpu {
 
     #[track_caller]
     fn alloc(&self, size: u64, type_bits: u32, memory: Memory, resource: &'static str) -> Result<Handle, String> {
-        if memory == Memory::Device {
+        let host = !matches!(memory, Memory::Device | Memory::GeometryPool);
+        if !host {
             let pending = self.fail_device_allocs.get();
             if pending > 0 {
                 self.fail_device_allocs.set(pending - 1);
@@ -8304,7 +8305,7 @@ impl Gpu {
         // device has it (resizable BAR, or the 256 MB BAR window): from plain host memory
         // every probe, scene and tier read crossed PCIe. Readbacks want cached host memory.
         let first = match memory {
-            Memory::Device | Memory::Staging => None,
+            Memory::Device | Memory::GeometryPool | Memory::Staging => None,
             Memory::Upload => Some(1 | 2 | 4),
             Memory::Readback => Some(2 | 4 | 8),
         };
@@ -8314,7 +8315,7 @@ impl Gpu {
         }
         if let Some(want) = first {
             if let Some(index) = self.memory_index(type_bits, want) {
-                if let Ok(handle) = self.alloc_index(size, index, memory, resource) {
+                if let Ok((handle, _)) = self.alloc_index(size, index, memory, resource, None) {
                     self.note_memory_type(index);
                     if memory == Memory::Upload {
                         let [local, all] = self.upload_local.get();
@@ -8324,15 +8325,14 @@ impl Gpu {
                 }
             }
         }
-        let host = memory != Memory::Device;
         let want = if host { 2 | 4 } else { 1 };
-        let mut index = if memory == Memory::Staging {
+        let non_local = || {
             (0..self.memory_props.count).find(|&i| {
                 type_bits & (1 << i) != 0 && self.memory_props.types[i as usize] & 7 == 6
             })
-        } else {
-            None
-        }.or_else(|| self.memory_index(type_bits, want));
+        };
+        let mut index = if memory == Memory::Staging { non_local() } else { None }
+            .or_else(|| self.memory_index(type_bits, want));
         if index.is_none() && !host {
             for i in 0..self.memory_props.count {
                 if type_bits & (1 << i) != 0 {
@@ -8344,9 +8344,16 @@ impl Gpu {
         let Some(index) = index else {
             return Err("no memory type".into());
         };
-        let handle = self.alloc_index(size, index, memory, resource)?;
+        // Geometry pool growth temporarily needs the old and new buffers.
+        // Only a compatible, non-local heap can relieve device pressure.
+        let fallback = if memory == Memory::GeometryPool {
+            non_local().filter(|&i| i != index)
+        } else {
+            None
+        };
+        let (handle, index) = self.alloc_index(size, index, memory, resource, fallback)?;
         self.note_memory_type(index);
-        if memory == Memory::Device {
+        if !host && self.last_memory_flags.get() & 1 != 0 {
             self.device_bytes
                 .set(self.device_bytes.get().saturating_add(size));
         }
@@ -8369,7 +8376,14 @@ impl Gpu {
     }
 
     #[track_caller]
-    fn alloc_index(&self, size: u64, index: u32, kind: Memory, resource: &'static str) -> Result<Handle, String> {
+    fn alloc_index(
+        &self,
+        size: u64,
+        index: u32,
+        kind: Memory,
+        resource: &'static str,
+        fallback: Option<u32>,
+    ) -> Result<(Handle, u32), String> {
         #[repr(C)]
         struct Info {
             s_type: i32,
@@ -8400,6 +8414,13 @@ impl Gpu {
                     &mut memory,
                 );
             }
+            if result == VK_ERROR_OUT_OF_DEVICE_MEMORY {
+                if let Some(host) = fallback {
+                    let allocation = self.alloc_index(size, host, kind, resource, None)?;
+                    eprintln!("gpu_pool_fallback bytes={size} device_type={index} host_type={host}");
+                    return Ok(allocation);
+                }
+            }
             if result != VK_SUCCESS {
                 self.log_failure(size, kind, resource, Some(index), &result.to_string());
             }
@@ -8411,7 +8432,7 @@ impl Gpu {
                 traffic::label_memory(memory, kind, resource);
             }
         }
-        Ok(memory)
+        Ok((memory, index))
     }
 
     fn apply_material_settings(&mut self, settings: genos_load::MaterialSettings) {
@@ -10697,6 +10718,8 @@ include!("vk_platform.rs");
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Memory {
     Device,
+    /// Prefer device memory. A growing pool may spill to GPU-accessible host RAM.
+    GeometryPool,
     Upload,
     Staging,
     Readback,
