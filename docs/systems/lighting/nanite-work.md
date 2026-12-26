@@ -597,3 +597,58 @@ The extra cooked-package suite passed its geometry and corruption check. Its two
 These results apply to a local Linux renderer replay. They do not measure Windows driver behavior, full gameplay frame time or performance on an 8 GB GPU.
 
 The default Assault Element test run passed 200 library tests with two ignored. It stopped later at the loopback burst_udp integration test. That test also failed alone at tests/burst_udp.rs line 235, reporting a masked health value of 2 where 3 was expected. The default game test dependency tree excludes genos-render. No gameplay or test expectations changed.
+
+## First-turn root preparation
+
+Reproduce the cold turn on cf576fb4 and Assault Element b35db7c3 using the same pinned midnight replay. At draw 89 (133.5°) the renderer took 55.68 ms, including 16.07 ms preparing geometry, 17.09 ms in the draw loop and 8.66 ms in submission. The worst GPU frame of this turn took 10.28 ms. Focus on the CPU and the burst of root uploads. Keep the synchronous path when the camera cuts to an unprepared asset.
+
+Record the root sizes, locality and remaining speculative budget before selecting the approach. Compare draw 89, the worst draw anywhere on the first turn, repeated turns, the preceding warmup and GPU time. Check the twelve headings and capture the hitch itself separately from timings. Keep the same geometry, page validation, lighting and residency limits.
+
+### Identify the missed roots
+
+The diagnostic build found 15 unseen compact roots over 128 KiB after spawn. The two largest were approximately 38 km from the camera, within the 64 km scan radius. They had 2,363 and 1,616 clusters and 4,561,984 and 3,118,802 encoded bytes. Both exceeded the 1,024-cluster synchronous warmup cutoff. Smaller objects had already consumed all but 216 bytes of the 64 MiB speculative GPU root allowance at frame 500.
+
+The first experiment expanded large compact roots off the draw thread and kept up to 48 MiB of prepared vertex and index data in system memory. Draw 89 fell from 55.68 to 38.92 ms. Preparation dropped from 16.07 to 0.15 ms, but draws and submission still took 13.24 and 7.95 ms. First-turn p99 went from 31.27 to 32.75 ms. Test allowing a completed root through the existing speculative admission checks on a later scan. Preserve the lifetime GPU cap, per-frame byte limit and heap headroom.
+
+### Choose which roots go first
+
+Putting prepared roots back into the distance queue left the hitch at 36.90 ms. Temporarily reserving half the allowance while still sorting by distance gave 36.70 ms. Giving completed work priority alone produced 44.54 ms. In that trial 55.15 MB of 67.11 MB was already committed by the time the first large root became ready. Its 15.83 MB upload no longer fit.
+
+Let the worker take compact roots of at least 2 MiB on the first two scenery sweeps, then accept roots from 256 KiB. Keep small synchronous prefetch within the old cluster cutoff. Ready work goes ahead of distance-sorted candidates. The existing heap checks, per-frame transfer allowance and world lifetime GPU root cap still decide whether admission can proceed. This prioritizes expensive first use over the number of assets prefetched.
+
+One worker per manager can decode and pack a root. The renderer polls for completion and never waits for unfinished work. A camera cut uses the normal admission path if needed. The background cache checks a conservative expansion estimate and then the actual vector capacities against 48 MiB. That limit covers retained speculative payloads. Temporary decoder allocations and visible work are additional. A weak reference protects each key from address reuse. Release unused results after a full scan outside the warmup region or a world reset.
+
+The instrumented priority trial admitted 15,832,688 bytes on startup frame 75 and 10,809,248 on frame 113. Prefetch took 3.61 and 1.03 ms on those draws. The old hitch draw took 24.97 ms and the slowest first-turn draw shifted to index 148 at 34.43 ms. Check fresh launches without these diagnostic prints before accepting the change.
+
+### Cold turn results
+
+Use the same Linux Vulkan system, cooked Long Rise package, 550 startup frames, fixed midnight lighting, 140 settling frames and three rotations as the earlier trial. Two fresh launches per build, ordered control, candidate, control, candidate. The first control reused the previous release replay binary. The other three binaries included an optional screenshot branch, disabled for timings. Use renderer wall time, nearest-rank percentiles and two-frame GPU timestamp alignment. Exclude diagnostic builds and screenshot runs.
+
+| Renderer time in ms | Control 1 | Control 2 | Candidate 1 | Candidate 2 |
+| --- | ---: | ---: | ---: | ---: |
+| Draw 89 | 55.68 | 57.15 | 26.25 | 25.94 |
+| Preparation on draw 89 | 16.07 | 15.74 | 0.95 | 1.03 |
+| Draw loop on draw 89 | 17.09 | 19.73 | 8.26 | 8.12 |
+| Submission on draw 89 | 8.66 | 8.25 | 2.56 | 2.42 |
+| Slowest first-turn draw | 55.68 | 57.15 | 34.70 | 35.00 |
+
+Mean time at the original hitch fell 54%. The slowest first-turn draw improved 39% across the two launches. Both new peaks were at draw 151, with about 13 ms in geometry preparation. Investigate that burst and the smaller uploads displaced by the large roots before extending speculative work further.
+
+| Pooled samples | Median before → after | p95 before → after | p99 before → after | Worst before → after |
+| --- | ---: | ---: | ---: | ---: |
+| First turn, renderer (480) | 13.17 → 13.46 | 23.54 → 23.77 | 31.27 → 30.39 | 57.15 → 35.00 |
+| Repeat and reverse, renderer (960) | 10.63 → 10.45 | 16.33 → 15.45 | 21.81 → 23.10 | 30.47 → 28.59 |
+| All turns, renderer (1,440) | 11.22 → 11.11 | 19.59 → 20.21 | 25.10 → 26.24 | 57.15 → 35.00 |
+| All turns, GPU (1,440) | 8.80 → 8.40 | 12.16 → 12.23 | 14.33 → 13.79 | 15.95 → 15.00 |
+
+Keep this change for the severe first-use stall. Smaller hitches remain. Renderer calls over 40 ms fell from two to zero, but calls over 25 ms increased from 15 to 22. The 280 settling draws reached 26.81 ms against 22.51 ms before. Prefetch p99 over startup frames 11–550 fell from 5.30 and 3.78 ms to 1.42 and 1.21 ms. Gameplay startup still has unrelated long frames. The replay measures rendering at a fixed eye with a moving camera and excludes simulation and networking. Check constrained GPUs separately because a lower upload allowance can keep these roots on the CPU until first use.
+
+### Cold turn quality checks
+
+Launch the isolated fixture twice more with `COLD_SHOT=1` to read back only first-turn draw 89 and stop. Readback changes frame pacing, so these runs contribute images only. The normalized RGB RMSE for that view was 0.00079. Across the twelve later headings the maximum was 0.00326 for the first comparison and 0.00263 for the repeat. Two controls differed by up to 0.00135 and two candidates by up to 0.00121. The pictures differ slightly. Inspection shows the same tower silhouettes, fences, lit hangars, ground detail and shadow edges. The change does not alter shader code, culling, texture resolution or geometry detail.
+
+See local evidence in `genos-debug/first-turn`. The two controls are `turnLcoldA` and `coldBase`. The candidates are `coldFinal` and `coldFinal2`. Files `before` and `after` contain the pooled results. Use the preceding replay instructions with `coldloop` in place of `loop`. The two shot directories contain the original PNGs. The profiling, clock override and screenshot code are exclusive to the isolated fixture.
+
+The locked workspace and release editor builds passed. All 339 renderer unit tests passed, including a new cold versus prepared upload comparison for 5,000 clusters. All 26 selected Nanite integration tests passed, including first-frame disocclusion and streamed parent fallback. Strict Clippy still reports existing diagnostics in the renderer. No diagnostic pointed at a changed line.
+
+All 12 landscape and day/night checks passed. The standard release game built with Genos a11cb5fe presented 550 frames in the cooked Assault Element package and exited normally.
