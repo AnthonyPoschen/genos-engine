@@ -547,12 +547,12 @@ impl Preview {
         yaw: f32,
         live: &mut LiveScene,
     ) -> Result<Self, String> {
-        let load = |field| {
+        let load = |field, live: &mut LiveScene| {
             let path = command
                 .get(field)
                 .and_then(Value::as_str)
                 .ok_or_else(|| format!("missing vehicle {field} path"))?;
-            genos_load::load_gltf_file(dir.join(path))
+            live.selected_models().take(&dir.join(path))
                 .map_err(|e| format!("vehicle {field} {path}: {e}"))
         };
         let driver = match command.get("driver").and_then(Value::as_array) {
@@ -593,14 +593,14 @@ impl Preview {
             car.set_drive(config)?;
         }
         let (exposure, tuning) = Self::inspection(command)?;
-        let mut body = load("body")?;
+        let mut body = load("body", live)?;
         if let Some(mut impact) = command.get("impact").cloned() {
             if let Some((center, half)) = fit_guard(&mut body, &mut impact) {
                 car.set_guard(center, half);
             }
             car.enable_impacts(&impact)?;
         }
-        let wheel = load("wheel")?;
+        let wheel = load("wheel", live)?;
         let obstacles = live.terrain_obstacles().cloned();
         let world = live.terrain_world_mut().ok_or("vehicle requires terrain")?;
         let controls = Control::load(command, &mut body, world)?;

@@ -68,9 +68,49 @@ pub struct LiveScene {
     tracked_tab: Option<String>,
     load_world: World,
     pending_edits: Option<(usize, Overrides)>,
+    selected_models: ModelLayer,
+}
+
+/// Decoded models shared between a preview and its accepted spawn.
+#[derive(Default)]
+pub struct ModelLayer {
+    models: std::collections::BTreeMap<PathBuf, genos_load::GltfScene>,
+}
+
+impl ModelLayer {
+    /// Borrow a decoded source for one or more independent preview instances.
+    ///
+    /// # Errors
+    /// Returns an error if the path cannot be resolved or the model cannot be loaded.
+    pub fn load(&mut self, path: impl AsRef<Path>) -> Result<&genos_load::GltfScene, String> {
+        let key = path.as_ref().canonicalize().map_err(|e| format!("{}: {e}", path.as_ref().display()))?;
+        Ok(match self.models.entry(key) {
+            std::collections::btree_map::Entry::Occupied(slot) => slot.into_mut(),
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                let model = genos_load::load_gltf_file(slot.key()).map_err(|e| e.to_string())?;
+                slot.insert(model)
+            }
+        })
+    }
+
+    /// Consume the matching source for a mutable instance, or load a cache miss.
+    ///
+    /// # Errors
+    /// Returns an error if an uncached model cannot be loaded.
+    pub fn take(&mut self, path: &Path) -> Result<genos_load::GltfScene, String> {
+        if let Some(model) = path.canonicalize().ok().and_then(|key| self.models.remove(&key)) {
+            return Ok(model);
+        }
+        genos_load::load_gltf_file(path).map_err(|e| e.to_string())
+    }
 }
 
 impl LiveScene {
+    /// The most recently accepted preview, bounded to one pending selection.
+    pub fn selected_models(&mut self) -> &mut ModelLayer {
+        &mut self.selected_models
+    }
+
     /// Record a runtime diagnostic in the current scene session log.
     pub fn log_session(&mut self, line: &str) {
         use std::io::Write as _;
@@ -139,6 +179,7 @@ impl LiveScene {
             tracked_tab: None,
             load_world: loading_world(),
             pending_edits: None,
+            selected_models: ModelLayer::default(),
         }
     }
 
