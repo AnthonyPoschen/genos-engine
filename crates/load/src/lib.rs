@@ -28,6 +28,8 @@ mod mesh;
 mod mips;
 mod pages;
 mod png;
+pub mod runtime_model;
+pub mod runtime_scene;
 mod sha256;
 mod shade;
 mod shade_mean;
@@ -68,7 +70,7 @@ pub use emitters::{
 };
 pub use error::LoadError;
 pub use gltf::{
-    gltf_external_uris,
+    gltf_buffer_uris, gltf_external_uris,
     image_spaces, transform_point, AlphaMode, GltfMesh, GltfScene, LoadPhases, MeshInstance,
     PbrMaterial, Primitive, Sampler, TextureSlot,
 };
@@ -91,7 +93,7 @@ pub use sha256::{hex, sha256, AssetId, Sha256};
 pub use shade::{shade_sets, shade_uv, ShadeSample};
 pub use shade_mean::primitive_shades;
 pub use sidecar::{
-    load_sidecar_gcook, lookup_sidecar_dag, primitive_dag_key, register_sidecar_dag,
+    load_sidecar_gcook, lookup_sidecar_dag, model_path, primitive_dag_key, register_sidecar_dag,
     sidecar_path_for,
 };
 pub use skin::{
@@ -142,10 +144,15 @@ fn notify_model_loaded(path: &std::path::Path) {
 }
 
 /// Decode a glTF 2.0 file; relative URIs are read from the file's directory.
-/// When a verified `<file>.gcook` v3 sidecar sits beside `path`, registers its
-/// per-primitive Nanite [`ClusterDag`]s for automatic streaming.
+/// When a verified `<file>.gcook` sits beside `path`, registers its
+/// per-primitive Nanite [`ClusterDag`]s for automatic streaming. A GCR4 file
+/// can supply the entire scene if the source file is absent.
 pub fn load_gltf_file(path: impl AsRef<std::path::Path>) -> Result<GltfScene, LoadError> {
     let path = path.as_ref();
+    let resolved = model_path(path);
+    if resolved.extension().is_some_and(|e| e.eq_ignore_ascii_case("gcook")) {
+        return sidecar::load_runtime(&resolved);
+    }
     let dir = path
         .parent()
         .unwrap_or(std::path::Path::new("."))
@@ -170,6 +177,13 @@ pub fn load_gltf_file_phased(
     phases: &mut LoadPhases,
 ) -> Result<GltfScene, LoadError> {
     let path = path.as_ref();
+    let resolved = model_path(path);
+    if resolved.extension().is_some_and(|e| e.eq_ignore_ascii_case("gcook")) {
+        let start = std::time::Instant::now();
+        let scene = sidecar::load_runtime(&resolved);
+        phases.import += start.elapsed();
+        return scene;
+    }
     let dir = path
         .parent()
         .unwrap_or(std::path::Path::new("."))

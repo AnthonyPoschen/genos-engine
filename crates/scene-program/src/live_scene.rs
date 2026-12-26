@@ -83,7 +83,7 @@ impl ModelLayer {
     /// # Errors
     /// Returns an error if the path cannot be resolved or the model cannot be loaded.
     pub fn load(&mut self, path: impl AsRef<Path>) -> Result<&genos_load::GltfScene, String> {
-        let key = path.as_ref().canonicalize().map_err(|e| format!("{}: {e}", path.as_ref().display()))?;
+        let key = genos_load::model_path(path.as_ref()).canonicalize().map_err(|e| format!("{}: {e}", path.as_ref().display()))?;
         Ok(match self.models.entry(key) {
             std::collections::btree_map::Entry::Occupied(slot) => slot.into_mut(),
             std::collections::btree_map::Entry::Vacant(slot) => {
@@ -98,7 +98,7 @@ impl ModelLayer {
     /// # Errors
     /// Returns an error if an uncached model cannot be loaded.
     pub fn take(&mut self, path: &Path) -> Result<genos_load::GltfScene, String> {
-        if let Some(model) = path.canonicalize().ok().and_then(|key| self.models.remove(&key)) {
+        if let Some(model) = genos_load::model_path(path).canonicalize().ok().and_then(|key| self.models.remove(&key)) {
             return Ok(model);
         }
         genos_load::load_gltf_file(path).map_err(|e| e.to_string())

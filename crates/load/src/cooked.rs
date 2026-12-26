@@ -280,6 +280,11 @@ pub fn textures_path(dir: &Path, asset_id: &[u8; 32]) -> PathBuf {
 ///
 /// A bad magic, version, length, or trailer.
 pub fn decode_geometry(bytes: &[u8]) -> Result<CookedGeometry, CookedError> {
+    if bytes.starts_with(crate::runtime_model::MAGIC) {
+        let inner = crate::runtime_model::Model::open(bytes)?.geometry()?;
+        if !inner.starts_with(GCOOK_MAGIC) { return Err(CookedError::Corrupt("inner record")); }
+        return decode_geometry(&inner);
+    }
     let body = checked_body(bytes)?;
     let mut r = R { b: body, at: 0 };
     if r.take(4)? != GCOOK_MAGIC {

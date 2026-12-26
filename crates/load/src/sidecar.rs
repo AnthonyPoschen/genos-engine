@@ -1,4 +1,4 @@
-//! Automatic sidecar `.gcook` v3 Nanite [`ClusterDag`] lookup for `.glb`/`.gltf` files.
+//! Automatic sidecar `.gcook` Nanite [`ClusterDag`] lookup for `.glb`/`.gltf` files.
 //!
 //! When `<asset>.gcook` sits next to `<asset>.glb` (or `.gltf`) and its SHA-256
 //! trailer and `asset_id` match the source file's SHA-256, [`load_sidecar_gcook`]
@@ -15,6 +15,37 @@ use crate::cluster_dag::ClusterDag;
 use crate::cooked::decode_geometry;
 use crate::gltf::{GltfScene, Primitive};
 use crate::sha256;
+
+/// Resolve a logical model name without replacing a present editable source.
+#[must_use]
+pub fn model_path(path: &Path) -> PathBuf {
+    if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("glb") || ext.eq_ignore_ascii_case("gltf"))
+        && matches!(path.try_exists(), Ok(false))
+    {
+        let cooked = sidecar_path_for(path);
+        if cooked.is_file() {
+            return cooked;
+        }
+    }
+    path.to_owned()
+}
+
+pub(crate) fn load_runtime(path: &Path) -> Result<GltfScene, crate::LoadError> {
+    use crate::{ByteSource, FileSource, LoadError};
+    let bytes = FileSource::new(path).read_bytes()?;
+    let model = crate::runtime_model::Model::open(&bytes).map_err(|_| LoadError::Unrecognized)?;
+    let geometry = model.geometry().map_err(|_| LoadError::Unrecognized)?;
+    if !geometry.starts_with(b"GCK1") {
+        return Err(LoadError::Unrecognized);
+    }
+    let decoded = decode_geometry(&geometry).map_err(|_| LoadError::Unrecognized)?;
+    drop(geometry);
+    let scene = model.scene().map_err(|_| LoadError::Unrecognized)?;
+    if register(&scene, decoded.cluster_dags) == 0 {
+        return Err(LoadError::Unrecognized);
+    }
+    Ok(scene)
+}
 
 type PrimitiveKey = (u64, u64);
 
@@ -76,7 +107,7 @@ pub fn primitive_dag_key(primitive: &Primitive) -> PrimitiveKey {
     (h0, h1)
 }
 
-/// If a valid, up-to-date sidecar `<file>.gcook` v3 exists next to `gltf_path`,
+/// If a valid, up-to-date sidecar `<file>.gcook` exists next to `gltf_path`,
 /// decode and register its per-primitive [`ClusterDag`]s. Returns the number
 /// of registered primitives (0 if absent, stale, or invalid).
 #[must_use]
@@ -106,19 +137,23 @@ pub fn load_sidecar_gcook(gltf_path: &Path, source_bytes: &[u8], scene: &GltfSce
     {
         return 0;
     }
+    register(scene, decoded.cluster_dags)
+}
+
+fn register(scene: &GltfScene, dags: Vec<ClusterDag>) -> usize {
     let non_empty: Vec<&Primitive> = scene
         .meshes
         .iter()
         .flat_map(|m| m.primitives.iter())
         .filter(|p| !p.positions.is_empty() && p.indices.len() >= 3)
         .collect();
-    if non_empty.len() != decoded.cluster_dags.len() {
+    if non_empty.len() != dags.len() {
         return 0;
     }
 
     let entries: Vec<(PrimitiveKey, Arc<ClusterDag>)> = non_empty
         .into_iter()
-        .zip(decoded.cluster_dags)
+        .zip(dags)
         .filter(|(_, dag)| !dag.clusters.is_empty())
         .map(|(prim, dag)| (primitive_dag_key(prim), Arc::new(dag)))
         .collect();

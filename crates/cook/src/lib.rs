@@ -523,7 +523,11 @@ pub(crate) fn inputs_match(inputs: &[Input], source: &[u8], dir: &Path) -> bool 
 ///
 /// A read failure or a record that does not check.
 pub fn load_cooked(path: &Path) -> Result<Cooked, CookError> {
-    decode(&std::fs::read(path)?)
+    let bytes = std::fs::read(path)?;
+    if bytes.starts_with(genos_load::runtime_model::MAGIC) {
+        return decode(&geometry(&bytes)?);
+    }
+    decode(&bytes)
 }
 
 /// Settings hash for per-primitive sidecar `.gcook` v3 Nanite Cluster DAG records.
@@ -541,6 +545,18 @@ pub fn sidecar_settings_hash() -> [u8; 32] {
 /// # Errors
 /// Returns an error if the source cannot be read or its URI list cannot be parsed.
 pub fn sidecar_dependencies(source: &Path) -> Result<Vec<PathBuf>, CookError> {
+    dependencies(source, genos_load::gltf_external_uris)
+}
+
+/// Return external buffers that can be omitted from a cooked release.
+///
+/// # Errors
+/// Returns an error for an unreadable or malformed model.
+pub fn sidecar_buffers(source: &Path) -> Result<Vec<PathBuf>, CookError> {
+    dependencies(source, genos_load::gltf_buffer_uris)
+}
+
+fn dependencies(source: &Path, list: fn(&[u8]) -> Result<Vec<String>, LoadError>) -> Result<Vec<PathBuf>, CookError> {
     use std::io::Read;
     // A GLB starts with a 12-byte header and the JSON chunk. The binary
     // payload can be hundreds of MiB and contains no dependency names.
@@ -554,7 +570,7 @@ pub fn sidecar_dependencies(source: &Path) -> Result<Vec<PathBuf>, CookError> {
         file.read_to_end(&mut bytes)?;
     }
     let dir = source.parent().unwrap_or_else(|| Path::new("."));
-    Ok(genos_load::gltf_external_uris(&bytes)?
+    Ok(list(&bytes)?
         .into_iter()
         .map(|uri| dir.join(uri))
         .collect())
@@ -575,20 +591,66 @@ fn current(record: &Cooked, inputs: &[Input]) -> bool {
         && record.cluster_dags.iter().any(|dag| !dag.clusters.is_empty())
 }
 
-/// Check the record, including its trailer, settings and external inputs.
+fn geometry(bytes: &[u8]) -> Result<Vec<u8>, CookError> {
+    genos_load::runtime_model::Model::open(bytes)
+        .and_then(|model| model.geometry())
+        .map_err(|_| CookError::Corrupt("runtime geometry"))
+}
+
+/// Verify the runtime model selected by a release against its original inputs.
 ///
 /// # Errors
-/// Returns an error if a file is missing, corrupt or stale.
-pub fn verify_sidecar(source: &Path) -> Result<(), CookError> {
-    let record = load_cooked(&genos_load::sidecar_path_for(source))?;
+/// Returns an error for missing, invalid or stale data.
+pub fn verify_runtime_sidecar(source: &Path, staged: &Path) -> Result<(), CookError> {
+    let bytes = std::fs::read(staged)?;
+    let model = genos_load::runtime_model::Model::open(&bytes)
+        .map_err(|_| CookError::Corrupt("runtime model"))?;
+    let record = decode(&model.geometry().map_err(|_| CookError::Corrupt("geometry"))?)?;
     let dir = source.parent().unwrap_or_else(|| Path::new("."));
     if !current(&record, &sidecar_inputs(&std::fs::read(source)?, dir)?) {
         return Err(CookError::Corrupt("stale or empty sidecar"));
     }
+    let scene = model.scene().map_err(|_| CookError::Corrupt("runtime scene"))?;
+    if primitives(&scene).len() != record.cluster_dags.len() {
+        return Err(CookError::Corrupt("cluster count"));
+    }
     Ok(())
 }
 
-/// Cook one Nanite DAG per drawable primitive. Leave a current file untouched.
+/// Verify the current runtime sidecar.
+///
+/// # Errors
+/// Returns an error if a file is missing, corrupt or stale.
+pub fn verify_sidecar(source: &Path) -> Result<(), CookError> {
+    verify_runtime_sidecar(source, &genos_load::sidecar_path_for(source))
+}
+
+fn primitives(scene: &genos_load::GltfScene) -> Vec<&genos_load::Primitive> {
+    scene.meshes.iter().flat_map(|m| &m.primitives)
+        .filter(|p| !p.positions.is_empty() && p.indices.len() >= 3)
+        .collect()
+}
+
+fn pack(data: &[u8], out: &mut Vec<u8>, threads: Threads) -> Result<(), CookError> {
+    use flate2::{write::ZlibEncoder, Compression};
+    use std::io::Write;
+    let size = |n: usize| u32::try_from(n).map_err(|_| CookError::Source("runtime section exceeds 4 GiB".into()));
+    out.extend(size(data.len())?.to_le_bytes());
+    let blocks: Vec<_> = data.chunks(genos_load::runtime_model::BLOCK).collect();
+    let encoded = map_by_cost(&blocks, threads, |b| b.len(), |block| {
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::new(6));
+        encoder.write_all(block)?;
+        encoder.finish()
+    });
+    for block in encoded {
+        let block = block?;
+        out.extend(size(block.len())?.to_le_bytes());
+        out.extend(block);
+    }
+    Ok(())
+}
+
+/// Bake the complete scene and its Nanite geometry. Reuse matching v3 DAGs on upgrade.
 ///
 /// # Errors
 /// Returns an error for invalid geometry, missing inputs or a failed write.
@@ -597,35 +659,54 @@ pub fn cook_sidecar(source: &Path, threads: Threads) -> Result<(Outcome, PathBuf
     let dir = source.parent().unwrap_or_else(|| Path::new("."));
     let source_bytes = std::fs::read(source)?;
     let inputs = sidecar_inputs(&source_bytes, dir)?;
-    if load_cooked(&out_path).is_ok_and(|record| current(&record, &inputs)) {
-        return Ok((Outcome::UpToDate, out_path));
+    let mut legacy = None;
+    if let Ok(bytes) = std::fs::read(&out_path) {
+        if bytes.starts_with(genos_load::runtime_model::MAGIC) {
+            if geometry(&bytes).and_then(|inner| decode(&inner)).is_ok_and(|record| current(&record, &inputs)) {
+                return Ok((Outcome::UpToDate, out_path));
+            }
+        } else if decode(&bytes).is_ok_and(|record| current(&record, &inputs)) {
+            legacy = Some(bytes);
+        }
     }
     let scene = genos_load::load_gltf(&genos_load::MemorySource::new(&source_bytes), &|uri| {
         genos_load::FileSource::new(dir.join(uri)).read_bytes()
     })?;
-    let prims: Vec<_> = scene.meshes.iter()
-        .flat_map(|m| &m.primitives)
-        .filter(|p| !p.positions.is_empty() && p.indices.len() >= 3)
-        .collect();
-    let limits = ClusterLimits::default();
-    let cluster_dags = map_by_cost(&prims, threads, |p| p.indices.len(), |p| {
-        build_primitive_cluster_dag(p, limits)
-    });
-    if cluster_dags.iter().all(|dag| dag.clusters.is_empty()) {
-        return Err(CookError::NoScene);
-    }
+    drop(source_bytes);
+    let geometry = if let Some(previous) = legacy {
+        previous
+    } else {
+        let limits = ClusterLimits::default();
+        let cluster_dags = map_by_cost(&primitives(&scene), threads, |p| p.indices.len(), |p| {
+            build_primitive_cluster_dag(p, limits)
+        });
+        if cluster_dags.iter().all(|dag| dag.clusters.is_empty()) {
+            return Err(CookError::NoScene);
+        }
+        encode(&Cooked {
+            asset_id: inputs[0].hash,
+            settings: sidecar_settings_hash(),
+            inputs: inputs.clone(),
+            meshes: Vec::new(),
+            instances: Vec::new(),
+            unsupported: Vec::new(),
+            cluster_dags,
+        })
+    };
+    let mut out = genos_load::runtime_model::MAGIC.to_vec();
+    out.extend([0; 4]);
+    pack(&geometry, &mut out, threads)?;
+    drop(geometry);
+    let len = u32::try_from(out.len() - 8).map_err(|_| CookError::Corrupt("geometry length"))?;
+    out[4..8].copy_from_slice(&len.to_le_bytes());
+    let snapshot = genos_load::runtime_scene::encode(&scene);
+    drop(scene);
+    pack(&snapshot, &mut out, threads)?;
+    drop(snapshot);
+    out.extend(genos_load::runtime_model::checksum(&out));
     if !inputs_match(&inputs, &std::fs::read(source)?, dir) {
         return Err(CookError::Source("model changed during cooking".into()));
     }
-    let cooked = Cooked {
-        asset_id: inputs[0].hash,
-        settings: sidecar_settings_hash(),
-        inputs,
-        meshes: Vec::new(),
-        instances: Vec::new(),
-        unsupported: Vec::new(),
-        cluster_dags,
-    };
-    genos_load::write_atomic(&out_path, &encode(&cooked))?;
+    genos_load::write_atomic(&out_path, &out)?;
     Ok((Outcome::Cooked, out_path))
 }

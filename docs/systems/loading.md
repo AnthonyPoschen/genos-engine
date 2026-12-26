@@ -134,8 +134,27 @@ The [editor](editor/README.md#background-model-cooking) and the
 source hash, the external buffer and image hashes, and the cook settings.
 A changed input, invalid record or changed settings triggers a rebuild.
 A matching record stays untouched. Each rebuild writes a temporary file
-before replacing the old one. The runtime checks the model and external
-inputs before using the cluster data.
+before replacing the old one. When a source is present, the loader checks
+its inputs before using the cluster data.
+
+### Load models without glTF source files
+
+`genos-cook --sidecar` writes a GCR4 file beside the source. It can reuse
+the cluster data in a matching v3 file on the first upgrade. The older
+manifest cook still writes its own geometry records.
+
+The GCR4 header gives the length of the compressed v3 geometry section.
+A binary scene follows. Both sections use independent 2 MiB zlib blocks.
+The trailer covers the whole record. The scene stores the original vertex
+attributes, materials, image pixels, node instances, skins and animation
+channels. The loader reconstructs the mip levels with the same filter and
+colour spaces as the glTF importer.
+
+Call `load_gltf_file` or `load_gltf_file_phased` with the logical model
+path. If the glTF source is absent, Genos reads the sibling `.gcook`,
+checks the record and binds its cluster data in primitive order. You can
+also pass a GCR4 file directly. No external buffer or image is needed.
+Use `model_path` before canonicalising a model path for a cache key.
 
 For one model, run `genos-cook --sidecar FILE`. Test background updates with
 `cargo test --locked -p genos-editor --lib autocook`. Test release selection,

@@ -334,6 +334,7 @@ name = "genos-cook"
 version = "0.1.0"
 dependencies = [
  "bcdec_rs",
+ "flate2",
  "genos-bake",
  "genos-load",
  "genos-mesh",
@@ -604,6 +605,7 @@ dependencies = [
 name = "genos-load"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "genos-json",
  "genos-math",
 ]

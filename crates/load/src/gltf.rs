@@ -560,7 +560,7 @@ fn level_colour(mip: &Mip) -> [f32; 4] {
     ]
 }
 
-fn cook_mips(images: &[Image], materials: &[PbrMaterial]) -> Vec<Vec<Mip>> {
+pub(crate) fn cook_mips(images: &[Image], materials: &[PbrMaterial]) -> Vec<Vec<Mip>> {
     let jobs: Vec<(&Image, MipSpace)> = images
         .iter()
         .zip(image_spaces(images.len(), materials))
@@ -668,15 +668,27 @@ fn u32_le(b: &[u8], at: usize) -> Result<u32, LoadError> {
 /// # Errors
 /// Returns a load error for a malformed container or JSON document.
 pub fn gltf_external_uris(bytes: &[u8]) -> Result<Vec<String>, LoadError> {
+    external_uris(bytes, false)
+}
+
+/// External geometry buffers that are not also referenced by images.
+pub fn gltf_buffer_uris(bytes: &[u8]) -> Result<Vec<String>, LoadError> {
+    external_uris(bytes, true)
+}
+
+fn external_uris(bytes: &[u8], buffers_only: bool) -> Result<Vec<String>, LoadError> {
     let (json, _) = split_glb(bytes)?;
     let text = std::str::from_utf8(json).map_err(|_| LoadError::Unrecognized)?;
     let doc = genos_json::parse(text).map_err(|_| LoadError::Unrecognized)?;
     let mut files = Vec::new();
-    for item in list(&doc, "buffers").iter().chain(list(&doc, "images")) {
+    let buffers = list(&doc, "buffers");
+    for (i, item) in buffers.iter().chain(list(&doc, "images")).enumerate() {
         if let Some(uri) = item.get("uri").and_then(Value::as_str) {
             if !uri.starts_with("data:") {
                 let name = percent_decode_str(uri);
-                if !files.contains(&name) {
+                if buffers_only && i >= buffers.len() {
+                    files.retain(|path| path != &name);
+                } else if !files.contains(&name) {
                     files.push(name);
                 }
             }

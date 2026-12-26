@@ -14,6 +14,7 @@ genos-source = { path = "../source" }
 genos-mesh = { path = "../mesh" }
 intel_tex_2 = "0.5"
 meshopt = "0.6"
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 
 [dev-dependencies]
 bcdec_rs = "0.2"
