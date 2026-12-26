@@ -1,5 +1,6 @@
 use super::{finder::Target, tools::ToolChoice, view_rect, Editor, OrbitCamera, Rect};
 use genos_json::{array, bool as flag, float, int, object, string, Value};
+use std::collections::BTreeSet;
 
 mod agents;
 mod audio;
@@ -34,6 +35,7 @@ pub(super) enum Surface {
     Move,
     Ask,
     Settings,
+    Cells,
 }
 
 impl Surface {
@@ -45,6 +47,7 @@ impl Surface {
             Self::Move => "move",
             Self::Ask => "ask",
             Self::Settings => "settings",
+            Self::Cells => "cells",
         }
     }
 }
@@ -86,6 +89,8 @@ pub(super) struct Workspace {
     ask_return: Option<(Surface, usize)>,
     notice: String,
     until: u64,
+    pub(super) cell_m: Option<f32>,
+    pub(super) marked: BTreeSet<[i32; 2]>,
 }
 
 struct Request {
@@ -103,6 +108,7 @@ struct Subject {
     camera: Value,
     recorded_pins: Value,
     timeline: Option<timeline::Timeline>,
+    marked_cells: Value,
 }
 
 impl Request {
@@ -114,6 +120,7 @@ impl Request {
             ("selection", self.subject.selection.clone()),
             ("asset", self.subject.asset.clone()),
             ("camera", self.subject.camera.clone()),
+            ("marked_cells", self.subject.marked_cells.clone()),
             ("claimed_by", claimed_by.map_or(Value::Null, string)),
         ]);
         if let (Some(clip), Value::Object(fields)) = (&self.audio, &mut request) {
@@ -163,6 +170,7 @@ impl Workspace {
             *host = HostRequests::default();
         }
         self.clear_draft();
+        self.marked.clear();
         self.reset_navigation();
     }
 
@@ -232,6 +240,7 @@ impl Editor {
             "find" => Surface::Find,
             "settings" => Surface::Settings,
             "ask" => Surface::Ask,
+            "cells" => Surface::Cells,
             "move" if self.selection.is_some() => Surface::Move,
             "inspect"
                 if self.selection.is_some()
@@ -354,6 +363,7 @@ impl Editor {
             camera: self.camera_json(),
             recorded_pins: Value::Null,
             timeline: None,
+            marked_cells: self.marked_cells_json(),
         }
     }
 
@@ -389,7 +399,7 @@ impl Editor {
         Ok(())
     }
 
-    fn notify(&mut self, text: &str) {
+    pub(super) fn notify(&mut self, text: &str) {
         text.clone_into(&mut self.workspace.notice);
         self.workspace.until = self.live.now_ms.saturating_add(4000);
     }
@@ -479,6 +489,7 @@ impl Editor {
             ),
             ("selection", self.selection_targets()),
             ("asset", self.assets.selected_path().map_or(Value::Null, string)),
+            ("marked_cells", self.marked_cells_json()),
             ("find", self.search_json()),
             ("recording", self.workspace.recording_status()),
             ("toolbar_ask", flag(self.workspace.scene_ask)),
@@ -518,6 +529,7 @@ impl Editor {
         match action {
             "workspace" => self.show_surface(text("panel")?),
             "ask" => self.ask(text("text")?),
+            "cells" => self.drive_cells(args),
             "tool" => {
                 let mut tool = args.clone();
                 if let Value::Object(pairs) = &mut tool {

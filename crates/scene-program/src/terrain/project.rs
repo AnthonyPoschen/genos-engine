@@ -74,4 +74,16 @@ impl ProjectTerrain {
         self.stream.update([p.x, p.y, p.z], &mut self.world)?;
         Ok(&mut self.world)
     }
+
+    /// Height of the resident terrain at this position.
+    #[must_use]
+    pub fn height(&self, eye: genos_scene::Vec3) -> Option<f32> {
+        self.stream.ground.height([eye.x, eye.y, eye.z])
+    }
+
+    /// World width of one loaded terrain cell.
+    #[must_use]
+    pub fn cell_m(&self) -> f32 {
+        self.stream.cell_m()
+    }
 }

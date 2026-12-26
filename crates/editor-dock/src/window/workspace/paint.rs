@@ -13,7 +13,7 @@ fn capacity(height: f32, step: f32, max: usize) -> usize {
 }
 
 impl Editor {
-    pub(in crate::window) fn paint_workspace(&mut self) -> EditorPaint {
+    pub(in crate::window) fn paint_workspace(&mut self, height: &dyn Fn(Vec3) -> Option<f32>) -> EditorPaint {
         let viewport = view_rect(self.viewport);
         let mut frame = self.workspace_frame();
         frame.show_overflow(self.viewport);
@@ -33,6 +33,7 @@ impl Editor {
             .into_iter()
             .filter_map(|(r, act)| matches!(act, Act::Block).then_some(r))
             .collect();
+        strokes.extend(self.cell_strokes(height));
         strokes.extend(self.indicator_strokes(viewport, &covers));
         // The renderer draws lines last. Keep world annotations under floating panels.
         for r in covers {
@@ -108,6 +109,7 @@ impl Editor {
                 Surface::Ask => self.draw_ask(&mut ui, at),
                 Surface::Move => self.draw_move(&mut ui),
                 Surface::Settings => self.draw_settings(&mut ui),
+                Surface::Cells => self.draw_cells(&mut ui),
                 Surface::Scene => (),
             }
         }
@@ -123,7 +125,7 @@ impl Editor {
         let width = self.panel_width("toolbar");
         let play = self.play_command();
         let play_w = if play.is_some() { 64. } else { 0. };
-        let compact = width - play_w < 365.;
+        let compact = width - play_w < 425.;
         let pending = self.workspace.requests.len();
         let ask = if pending == 0 {
             "Ask".to_owned()
@@ -133,7 +135,8 @@ impl Editor {
         let name = self.scene_label();
         let find_w = if compact { 75. } else { 124. };
         let ask_w = if pending == 0 { 54. } else { 77. };
-        let controls = find_w + ask_w + 54.0 + play_w;
+        let cells_w = 58.0;
+        let controls = find_w + ask_w + cells_w + 54.0 + play_w;
         let room = (width - controls).max(38.0);
         let name_w = if play.is_some() { room } else { (ui.font.width(name) + 51.0).min(room) };
         let bar = self.place_panel("toolbar", rect(GAP, GAP, name_w + controls, 44.0));
@@ -169,6 +172,19 @@ impl Editor {
             if pending > 0 || self.workspace.scene_ask { MINT } else { BG },
         );
         let x = x + ask_w + 5.0;
+        let cells = rect(x, y, cells_w - 4.0, 34.0);
+        let cells_bg = if ui.hot(cells)
+            || self.workspace.surface == Surface::Cells
+            || !self.workspace.marked.is_empty()
+        {
+            SOFT
+        } else {
+            BG
+        };
+        ui.round(cells, 7.0, cells_bg);
+        ui.text(rect(x + 8.0, y, cells_w - 16.0, 34.0), "Cells", TEXT, cells_bg);
+        ui.hits.push((cells, Act::Show("cells")));
+        let x = x + cells_w;
         let settings = rect(x, y, 40.0, 34.0);
         if ui.hot(settings) || self.workspace.surface == Surface::Settings {
             ui.round(settings, 7.0, SOFT);
@@ -481,8 +497,35 @@ impl Editor {
                 .len()
                 .saturating_sub(self.request_capacity()),
             Surface::Settings => self.settings_limit(),
-            Surface::Move | Surface::Find => 0,
+            Surface::Move | Surface::Find | Surface::Cells => 0,
         }
+    }
+
+    fn draw_cells(&self, ui: &mut Frame) {
+        let count = self.workspace.marked.len();
+        let status = if self.workspace.cell_m.is_none() {
+            "No terrain".to_owned()
+        } else {
+            format!("{count} marked")
+        };
+        let clear = count > 0;
+        let status_w = ui.font.width(&status);
+        let clear_w = if clear { 80.0 } else { 0.0 };
+        let width = (16.0 + status_w + 12.0 + clear_w + 39.0).min(self.panel_width("cells"));
+        let area = self.beside_ask(self.place_panel("cells", rect(GAP, TOP, width, 44.0)));
+        ui.panel(area);
+        let close = rect(area.x + area.w - 39.0, area.y + 7.0, 30.0, 30.0);
+        ui.close(close);
+        if clear {
+            ui.button(
+                rect(close.x - 80.0, area.y + 5.0, 72.0, 34.0),
+                "Clear",
+                Act::ClearMarks,
+                BG,
+            );
+        }
+        let text_w = (close.x - area.x - 16.0 - clear_w).max(1.0);
+        ui.text(rect(area.x + 16.0, area.y + 5.0, text_w, 34.0), &status, TEXT, BG);
     }
 
     fn ask_size(&self) -> (usize, f32, f32) {

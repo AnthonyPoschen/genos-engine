@@ -309,6 +309,12 @@ impl LiveScene {
         self.app.terrain.as_ref()?.ground.height([eye.x, eye.y, eye.z])
     }
 
+    /// World width of one loaded terrain cell, or `None` without terrain.
+    #[must_use]
+    pub fn terrain_cell_m(&self) -> Option<f32> {
+        Some(self.app.terrain.as_ref()?.cell_m())
+    }
+
     /// Resident patches and full brush history. Use `Grass::to_json` to save the paint.
     #[must_use]
     pub fn terrain_grass(&self) -> Option<&Grass> {

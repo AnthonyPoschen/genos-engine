@@ -159,6 +159,16 @@ fn check_workspace(editor: &mut Editor) -> Result<(), String> {
     if queued.and_then(|r| r.get("selection")) != context.get("selection") {
         return Err("Ask lost the selected object".into());
     }
+    editor.set_terrain_cells(Some(256.));
+    editor.drive(r#"{"do":"cells","mark":[1,2]}"#)?;
+    let marked = editor.agent_context(&genos_json::object([]))?;
+    let cells = marked
+        .get("marked_cells")
+        .and_then(|marked| marked.get("cells"))
+        .and_then(Value::as_array);
+    if cells.map(<[Value]>::len) != Some(1) {
+        return Err("marked cells missing from editor.context".into());
+    }
     check_listener(editor)?;
     check_ui(editor)?;
     editor.drive(r#"{"do":"tool","name":"Height","targets":[{"name":"Solid 1"}],

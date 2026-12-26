@@ -5,6 +5,7 @@ use genos_ui::{Rect, WorkspaceFont};
 pub(super) enum Action {
     Play,
     Ask,
+    Cells,
     Settings,
     Find,
     Panel,
@@ -12,6 +13,13 @@ pub(super) enum Action {
 
 pub(super) const GAP: f32 = 14.;
 pub(super) type Color = [f32; 3];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Cells {
+    Idle,
+    Open,
+    Marked,
+}
 // Like the dock theme, overlay RGB is already display encoded. The overlay
 // shader writes it directly, without the scene's tone mapping.
 const fn rgb(r: f32, g: f32, b: f32) -> Color {
@@ -26,7 +34,7 @@ pub(super) const MUTED: Color = rgb(182., 199., 209.);
 pub(super) const MINT: Color = rgb(122., 228., 206.);
 
 fn right(width: f32) -> f32 {
-    (width - GAP).min(GAP + 360.)
+    (width - GAP).min(GAP + 430.)
 }
 
 pub(super) fn hit(width: f32, x: f32, y: f32) -> Option<Action> {
@@ -38,7 +46,9 @@ pub(super) fn hit(width: f32, x: f32, y: f32) -> Option<Action> {
         Action::Play
     } else if x >= end - 120. {
         Action::Settings
-    } else if x >= end - 190. {
+    } else if x >= end - 178. {
+        Action::Cells
+    } else if x >= end - 248. {
         Action::Ask
     } else if x < 55. {
         Action::Find
@@ -125,6 +135,7 @@ pub(super) struct Toolbar<'a> {
     pub label: &'a str,
     pub notice: Option<&'a str>,
     pub ask_open: bool,
+    pub cells: Cells,
     pub theme: [Color; 8],
     pub queued: usize,
     pub settings: bool,
@@ -155,7 +166,7 @@ impl Toolbar<'_> {
             ui.text(
                 54.,
                 36.,
-                end - 250.,
+                end - 308.,
                 if self.hover == Some(Action::Find) {
                     "Find  Ctrl+F"
                 } else {
@@ -176,15 +187,16 @@ impl Toolbar<'_> {
         } else {
             background
         };
-        ui.round(end - 190., 19., 69., 34., ask_bg);
+        ui.round(end - 248., 19., 69., 34., ask_bg);
         ui.text(
-            end - 155. - ui.font.width(&ask) * 0.5,
+            end - 213. - ui.font.width(&ask) * 0.5,
             36.,
             66.,
             &ask,
             if queued > 0 { accent } else { text },
             ask_bg,
         );
+        self.paint_cells(ui, end, surface, background, text);
         let x = end - 118.;
         let active = self.settings || self.hover == Some(Action::Settings);
         if active {
@@ -226,5 +238,22 @@ impl Toolbar<'_> {
             };
             ui.message(y, card, msg);
         }
+    }
+
+    fn paint_cells(&self, ui: &mut Paint<'_>, end: f32, surface: Color, background: Color, text: Color) {
+        let cells_bg = if self.hover == Some(Action::Cells) || self.cells != Cells::Idle {
+            surface
+        } else {
+            background
+        };
+        ui.round(end - 176., 19., 54., 34., cells_bg);
+        ui.text(
+            end - 149. - ui.font.width("Cells") * 0.5,
+            36.,
+            50.,
+            "Cells",
+            text,
+            cells_bg,
+        );
     }
 }

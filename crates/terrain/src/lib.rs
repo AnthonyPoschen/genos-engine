@@ -20,6 +20,41 @@ pub const VERSION: u32 = 1;
 pub const PAYLOAD_OFFSET: u32 = 64;
 const EDGE: u16 = CELL_M / SPACING_M + 1;
 
+/// World width of one terrain cell at this sample spacing.
+#[must_use]
+pub fn cell_m(spacing_m: f32) -> f32 {
+    f32::from(CELL_M) * spacing_m
+}
+
+/// Cell that contains this world XZ. A point just west of 0 belongs to cell -1.
+#[must_use]
+pub fn cell_at(x: f32, z: f32, spacing_m: f32) -> [i32; 2] {
+    let width = cell_m(spacing_m);
+    [x, z].map(|m| genos_math::floor_i32(f64::from(m / width)))
+}
+
+/// World XZ of the west-south corner of this cell.
+#[must_use]
+pub fn cell_origin_m(cell: [i32; 2], spacing_m: f32) -> [f32; 2] {
+    let width = f64::from(cell_m(spacing_m));
+    cell.map(|index| genos_math::f32_from_f64(f64::from(index) * width))
+}
+
+#[cfg(test)]
+mod cell_tests {
+    use super::{cell_at, cell_m, cell_origin_m, CELL_M};
+
+    #[test]
+    fn cells_start_on_the_boundary_and_extend_east_and_south() {
+        let width = f32::from(CELL_M) * 0.5;
+        assert_eq!(cell_m(0.5), width);
+        assert_eq!(cell_at(-0.01, 0.0, 0.5), [-1, 0]);
+        assert_eq!(cell_at(-width, width, 0.5), [-1, 1]);
+        assert_eq!(cell_at(-width - 0.01, width - 0.01, 0.5), [-2, 0]);
+        assert_eq!(cell_origin_m([-1, 1], 0.5), [-width, width]);
+    }
+}
+
 #[derive(Debug)]
 pub struct Terrain {
     file: Mutex<File>,

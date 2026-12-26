@@ -799,12 +799,15 @@ impl Editor {
         }
         if pressed && in_view {
             self.live.note.clear();
-            return self.press(viewport, x, y, input.shift || input.ctrl);
+            return self.press(viewport, x, y, input.shift || input.ctrl, height);
         }
         Ok(())
     }
 
-    fn press(&mut self, viewport: Rect, x: f32, y: f32, toggle: bool) -> Result<(), String> {
+    fn press(&mut self, viewport: Rect, x: f32, y: f32, toggle: bool, height: &dyn Fn(Vec3) -> Option<f32>) -> Result<(), String> {
+        if self.workspace.surface == super::workspace::Surface::Cells {
+            return self.mark_cell_click(x, y, height);
+        }
         // A double click focuses the object even over a gizmo handle.
         if !toggle && self.live.cam.is_double(self.live.now_ms, [x, y]) {
             if let Some(handle) = self.thing_at(viewport, x, y) {
@@ -1085,6 +1088,12 @@ impl Editor {
     /// Paint the workspace and the gizmo strokes, or the full-screen mesh view.
     #[must_use]
     pub fn paint(&mut self) -> EditorPaint {
+        self.paint_on_terrain(&|_| None)
+    }
+
+    /// Paint the workspace with marked terrain cells draped on the ground.
+    #[must_use]
+    pub fn paint_on_terrain(&mut self, height: &dyn Fn(Vec3) -> Option<f32>) -> EditorPaint {
         self.sync_gizmos();
         self.refresh_viewer();
         if self.viewer.is_some() {
@@ -1093,7 +1102,7 @@ impl Editor {
             return EditorPaint { rects: reorder(rects), strokes, viewport: window };
         }
         self.update_matches();
-        self.paint_workspace()
+        self.paint_workspace(height)
     }
 
     /// A ring round each object an agent just changed, growing as it fades out.

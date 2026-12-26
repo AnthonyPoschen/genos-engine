@@ -63,6 +63,7 @@ pub(super) enum Act {
     Before(bool),
     Pin(bool),
     Finish(bool),
+    ClearMarks,
 }
 
 impl Editor {
@@ -72,7 +73,7 @@ impl Editor {
         }
         match self.workspace.surface {
             Surface::Scene => self.clear_selection(),
-            Surface::Ask | Surface::Inspect | Surface::Find | Surface::Move | Surface::Settings => {
+            Surface::Ask | Surface::Inspect | Surface::Find | Surface::Move | Surface::Settings | Surface::Cells => {
                 self.show_surface("viewport")?;
             }
         }
@@ -97,7 +98,8 @@ impl Editor {
                 | Surface::Find
                 | Surface::Inspect
                 | Surface::Move
-                | Surface::Settings => (),
+                | Surface::Settings
+                | Surface::Cells => (),
             }
         }
         self.dismiss_workspace()
@@ -170,6 +172,7 @@ impl Editor {
                 self.finder.query.clear();
                 self.search_again();
             }
+            Act::ClearMarks => self.workspace.marked.clear(),
             Act::Page(forward) => self.page_results(forward),
             Act::Choose(index) => self.choose_result(index)?,
             Act::PlayChoice(index) => self.choose_play_item(index),
@@ -348,7 +351,7 @@ impl Editor {
             }
             if pressed
                 && !self.tools.active()
-                && !matches!(self.workspace.surface, Surface::Scene | Surface::Move)
+                && !matches!(self.workspace.surface, Surface::Scene | Surface::Move | Surface::Cells)
             {
                 self.remember_card(card);
                 self.dismiss_workspace()?;

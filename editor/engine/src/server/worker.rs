@@ -273,7 +273,11 @@ impl Engine {
             if let Ok(Value::Object(fields)) = &mut result {
                 // Audio chunks and walkthrough pages are independent of the live inspector.
                 if fields.iter().any(|(key, _)| key == "requests") {
-                    fields.push(("author".into(), self.views.inspector_context()));
+                    let author = self.views.inspector_context();
+                    if let Some(marked) = author.get("marked_cells") {
+                        fields.push(("marked_cells".into(), marked.clone()));
+                    }
+                    fields.push(("author".into(), author));
                 }
             }
             Ok(match result {

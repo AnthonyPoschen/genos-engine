@@ -249,9 +249,11 @@ conflict rules as an agent edit.
 
 For agent controls, verify the worktree and read `editor.context`. The
 `author` object describes the native editor. Its selection is independent
-of the agent's `editor.select`. Open the same scene in the bridge before
-changing the author's controls. Include the current `selection_id` on each
-change. The inspector is available while the window is closed.
+of the agent's `editor.select`. `marked_cells` lists the terrain cells the
+author marked in **Cells**. The same object is on `author.marked_cells`.
+Open the same scene in the bridge before changing the author's controls.
+Include the current `selection_id` on each change. The inspector is
+available while the window is closed.
 
 For a temporary [tool](editor/agent-inspection.md#contextual-tools), call
 `editor.tool` with the actual scene and target. This example adds a button
@@ -353,8 +355,8 @@ message field or click the microphone to [record a walkthrough or an
 object message](editor/ask-audio.md). Stop the recording, then press
 Enter or click the send arrow. Escape drops the draft. The × on a
 queued row cancels that request. The panel shows listeners and claims.
-The request records the author's scene path, revision, selection and
-camera at submission. A listener polls the same project's
+The request records the author's scene path, revision, selection,
+camera and marked cells at submission. A listener polls the same project's
 `editor.context` over stdio. Submitting a request does not start a
 Codex turn. Check the listener count before expecting a response.
 

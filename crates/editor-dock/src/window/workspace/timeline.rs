@@ -308,6 +308,7 @@ impl Editor {
             Act::Refresh => Some("refresh".to_owned()),
             Act::Clear => Some("clear".to_owned()),
             Act::Sort => Some("sort".to_owned()),
+            Act::ClearMarks => Some("clear cells".to_owned()),
             Act::Range => Some("distance filter".to_owned()),
             Act::Meshes => Some("meshes".to_owned()),
             Act::Setting(_) => Some("settings".to_owned()),

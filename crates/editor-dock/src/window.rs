@@ -42,6 +42,7 @@ struct Shot {
 mod assets_pane;
 mod assets_tree;
 mod camera;
+mod cells;
 mod custom;
 mod finder;
 mod target;
@@ -406,6 +407,7 @@ impl Editor {
             "find" | "ask" | "tool" | "preview" | "workspace" => {
                 self.drive_workspace(action, value)?;
             }
+            "cells" => self.drive_cells(value)?,
             "scene_view" => {
                 let name = value.get("name").and_then(Value::as_str).ok_or("scene_view needs name")?;
                 self.view_scene(name)?;
@@ -632,7 +634,7 @@ impl Editor {
             }
         }
         match id {
-            "find" | "ask" | "inspect" | "settings" | "viewport" => self.show_surface(id)?,
+            "find" | "ask" | "cells" | "inspect" | "settings" | "viewport" => self.show_surface(id)?,
             "open_demo" => self.open_demo(),
             "frame_selection" => self.frame_selection()?,
             "focus_selection" => self.focus_selection()?,
