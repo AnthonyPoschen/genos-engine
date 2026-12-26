@@ -38,11 +38,16 @@ void main() {
         uvec2 cell = p / scale;
         uvec2 cells = cone_gather_cells(scale);
         uint slot = cone_gather_at() + (cell.y * cells.x + cell.x) * CONE_GATHER_WORDS;
+        uint count = cells.x * cells.y;
         uint cache = cone_reuse_at(cell, cells);
-        raw = cone_word3(cache);
+        for (uint c = 0u; c < 3u; ++c) {
+            raw[c] = uintBitsToFloat(cwork.w[cache + c * count]);
+        }
         for (uint k = 0u; k < CONE_PIXEL_LAMPS; ++k) {
-            gather_lamp[k] = cone_lamp_word_id(cwork.w[slot + 1u + k]);
-            gather_seen[k] = uintBitsToFloat(cwork.w[cache + 3u + k]);
+            uint word = cwork.w[slot + 1u + k];
+            gather_lamp[k] = cone_lamp_word_id(word);
+            if (gather_lamp[k] == 0u) break;
+            gather_seen[k] = (word & CONE_UNIT_SHARE) != 0u ? 1.0 : uintBitsToFloat(cwork.w[cache + (3u + k) * count]);
         }
     } else {
         raw = cone_pixel_gather(pixel, pos, n, false);

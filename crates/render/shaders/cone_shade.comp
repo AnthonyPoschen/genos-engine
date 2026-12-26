@@ -31,10 +31,16 @@ void main() {
     }
     vec3 raw = cone_pixel_gather(p.y * pc.dims.x + p.x, pos, n, true);
     if (scale > 1u && landscape_rank_lamps()) {
+        uint count = cells.x * cells.y;
         uint cache = cone_reuse_at(cell, cells);
-        cone_put3(cache, raw);
+        // Store one plane per component so adjacent cells write adjacent words.
+        for (uint c = 0u; c < 3u; ++c) {
+            cwork.w[cache + c * count] = floatBitsToUint(raw[c]);
+        }
         for (uint k = 0u; k < CONE_PIXEL_LAMPS; ++k) {
-            cwork.w[cache + 3u + k] = floatBitsToUint(gather_seen[k]);
+            if (gather_lamp[k] != 0u && gather_seen[k] != 1.0) {
+                cwork.w[cache + (3u + k) * count] = floatBitsToUint(gather_seen[k]);
+            }
         }
     }
     uint word = lighting_pack_rgb9e5(raw);

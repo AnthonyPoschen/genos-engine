@@ -1,5 +1,8 @@
 use super::{build_grid, push_f32, push_u32, Pack, MAX_LAMPS, MAX_OCCLUDERS, SCENE_CAPACITY, SCENE_TAIL};
 
+// Bit 15 of a gathered lamp ID marks exact unit visibility in cone_lamp_word.glsl.
+const _: () = assert!(MAX_LAMPS < (1 << 15));
+
 /// Bytes matching the std430 scene block the shaders read (scene_data.glsl): the fixed
 /// fields, then a tail of 16-byte words with the lamps (two words each), the occluders
 /// (four each) and the grid words (four per tail word). Past [`SCENE_CAPACITY`] the

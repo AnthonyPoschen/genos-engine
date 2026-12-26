@@ -621,20 +621,7 @@ uint cone_fill_at() {
 uint cone_starts_at() {
     return cone_gather_at() - CONE_INDEXED_LAMPS * 8u;
 }
-// Resolve uses the packed grid. Only an exact same-frame fill may consume
-// these floats. No cache is allocated at scale one.
-uint cone_reuse_at(uvec2 cell, uvec2 cells) {
-    uint index = cell.y * cells.x + cell.x;
-    return cone_fill_at() - (cells.x * cells.y - index) * CONE_REUSE_WORDS;
-}
-// The gather grid: one gathered pixel for each square of `scale` pixels.
-uvec2 cone_gather_cells(uint scale) {
-    return (pc.dims.xy + scale - 1u) / scale;
-}
-// The pixel a grid cell gathers at: the middle of its square.
-uvec2 cone_gather_pixel(uvec2 cell, uint scale) {
-    return min(cell * scale + scale / 2u, pc.dims.xy - 1u);
-}
+#include "cone_gather_layout.glsl"
 // The sun list (cone_resolve.comp fills it, cone_sun.comp reads it).
 uint cone_sun_at() {
     return cwork.w[CONE_SUN_LAYOUT];
@@ -699,24 +686,7 @@ bool cone_lamp_about(int level, ivec3 base) {
 uint cone_seen_of(uint probe) {
     return cwork.w[CONE_SEEN_LAYOUT] + probe * CONE_TARGETS;
 }
-// The share of a lamp a pixel is lit by, from the blended share its probes
-// see: the edge where the blend crosses a half, CONE_LAMP_EDGE either side.
-float cone_lamp_share(float blended) {
-    return smoothstep(CONE_HALF - CONE_LAMP_EDGE, CONE_HALF + CONE_LAMP_EDGE, blended);
-}
-// A gathered pixel's lamp word, and its parts.
-const uint CONE_LAMP_WORD_ID = 0xffffu;
-const uint CONE_LAMP_WORD_SHIFT = 16u;
-const float CONE_LAMP_WORD_STEPS = 65535.0;
-uint cone_lamp_word(uint id, float seen) {
-    return (id & CONE_LAMP_WORD_ID) | (uint(clamp(seen, 0.0, 1.0) * CONE_LAMP_WORD_STEPS + CONE_HALF) << CONE_LAMP_WORD_SHIFT);
-}
-uint cone_lamp_word_id(uint word) {
-    return word & CONE_LAMP_WORD_ID;
-}
-float cone_lamp_word_seen(uint word) {
-    return float(word >> CONE_LAMP_WORD_SHIFT) / CONE_LAMP_WORD_STEPS;
-}
+#include "cone_lamp_word.glsl"
 // Last frame's probe of cascade c at `lod`, `cell` and `face` (its index in
 // last frame's tables), or CONE_NO_BRICK: keyed from last frame's eye.
 uint cone_prev_find(int c, int lod, ivec3 cell, int face) {
