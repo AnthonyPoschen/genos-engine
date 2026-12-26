@@ -618,9 +618,10 @@ pub(crate) fn pack_frame_with_lens(
         };
         relief::refine(world, object, eye, memory, &mut draw);
         if let PackedDraw::Shape { key, source, .. } = &draw {
-            let bytes = memory
-                .shape_bytes(*key)
-                .unwrap_or_else(|| shape_vertex_bytes(world, source));
+            let bytes = world.cooked_dag(index).map_or_else(
+                || memory.shape_bytes(*key).unwrap_or_else(|| shape_vertex_bytes(world, source)),
+                |d| u64::try_from(d.root_page.encoded_byte_size()).unwrap_or(256).max(256),
+            );
             shape_bytes.push((*key, bytes));
         }
         staged.push(StagedDraw::Ready {

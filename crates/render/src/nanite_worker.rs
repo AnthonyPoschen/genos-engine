@@ -367,6 +367,7 @@ pub(crate) fn prepare_visible_clusters(
     has_skinned: impl Fn(u64) -> bool,
     has_plant: impl Fn(u64) -> bool,
     threads: usize,
+    deadline: Option<std::time::Instant>,
 ) -> PreparedVisibleClusters {
     let worker_threads = threads.clamp(1, MAX_PARALLEL_THREADS);
     if worker_threads < 2 {
@@ -535,11 +536,16 @@ pub(crate) fn prepare_visible_clusters(
     let jobs_ref = jobs.as_slice();
     let run_worker = || {
         let mut local: Vec<VisibleJobOut> = Vec::new();
+        let mut done = 0_usize;
         loop {
+            if done > 0 && deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+                break;
+            }
             let idx = next.fetch_add(1, Ordering::Relaxed);
             let Some(job) = jobs_ref.get(idx) else {
                 break;
             };
+            done += 1;
             match &job.kind {
                 VisibleJobKind::Mesh {
                     kind,
@@ -903,5 +909,74 @@ mod tests {
         assert_eq!(got, Some((999, 3, 1)));
         assert!(!worker.is_in_flight(999));
         assert_eq!(worker.ready_total, 1);
+    }
+
+    #[test]
+    fn prepare_visible_clusters_stops_after_expired_deadline_with_forward_progress() {
+        use crate::budget::FrameMemory;
+        use crate::pack::{pack_frame, CopyRanges};
+        use crate::world::{Bounds, Object};
+        use genos_scene::{Floor, Scene, Vec3};
+
+        let mut world = World::from_scene(Scene::empty(Floor {
+            position: Vec3::ZERO,
+            half_x: 20.0,
+            half_z: 20.0,
+            color: [0.5; 3],
+        }));
+        world.objects.clear();
+        for i in 0..12_u32 {
+            let x = (i as f32 - 5.5) * 0.4;
+            let mut verts = Vec::with_capacity(600);
+            for t in 0..200_u32 {
+                let off = t as f32 * 0.001;
+                verts.push([x + off, 0.0, 0.5]);
+                verts.push([x + 0.1 + off, 0.0, 0.5]);
+                verts.push([x + off, 0.1, 0.5]);
+            }
+            world.objects.push(Object {
+                hidden: false,
+                affects_light: false,
+                bounds: Bounds {
+                    center: [x, 0.05, 0.5],
+                    half: [0.2, 0.2, 0.2],
+                },
+                kind: DrawKind::Mesh {
+                    vertices: verts,
+                    normals: Vec::new(),
+                    texcoords: Vec::new(),
+                    colors: Vec::new(),
+                    color: [0.8; 3],
+                    emission: [0.0; 3],
+                    pose: identity_pose(),
+                    surface: None,
+                },
+            });
+        }
+
+        let mut memory = FrameMemory::default();
+        memory.begin_frame();
+        let pack = pack_frame(&world, &identity_pose(), [0.0; 3], &mut memory);
+        memory.finish_frame();
+        let ranges = vec![CopyRanges::default(); pack.draws.len()];
+        let expired = std::time::Instant::now().checked_sub(std::time::Duration::from_millis(1));
+        let prepared = prepare_visible_clusters(
+            &world,
+            &pack.draws,
+            &pack.draw_object,
+            &pack.draw_skin,
+            &ranges,
+            &memory,
+            |_| false,
+            |_| false,
+            |_| false,
+            2,
+            expired,
+        );
+        assert!(
+            !prepared.shapes.is_empty() && prepared.shapes.len() <= 2,
+            "expired deadline must bound work to at most 1 job per worker (got {})",
+            prepared.shapes.len()
+        );
     }
 }

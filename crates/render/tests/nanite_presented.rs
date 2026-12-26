@@ -1315,3 +1315,166 @@ fn nanite_cooked_dag_live_gpu_streaming_and_parent_fallback() {
         "forced eviction must immediately fall back to resident parent with zero holes (got {green_evict})"
     );
 }
+
+fn write_sphere_glb(path: &std::path::Path, mesh: &GltfMesh) {
+    let prim = &mesh.primitives[0];
+    let mut bin = Vec::new();
+    let pos_off = bin.len();
+    let (mut min_p, mut max_p) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+    for p in &prim.positions {
+        for a in 0..3 {
+            min_p[a] = min_p[a].min(p[a]);
+            max_p[a] = max_p[a].max(p[a]);
+            bin.extend_from_slice(&p[a].to_le_bytes());
+        }
+    }
+    let pos_len = bin.len() - pos_off;
+    let nrm_off = bin.len();
+    for n in &prim.normals {
+        for c in n {
+            bin.extend_from_slice(&c.to_le_bytes());
+        }
+    }
+    let nrm_len = bin.len() - nrm_off;
+    let uv_off = bin.len();
+    for uv in &prim.texcoords {
+        for c in uv {
+            bin.extend_from_slice(&c.to_le_bytes());
+        }
+    }
+    let uv_len = bin.len() - uv_off;
+    let idx_off = bin.len();
+    for &i in &prim.indices {
+        bin.extend_from_slice(&i.to_le_bytes());
+    }
+    let idx_len = bin.len() - idx_off;
+    while !bin.len().is_multiple_of(4) {
+        bin.push(0);
+    }
+
+    let mut json = format!(
+        r#"{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[0]}}],"nodes":[{{"mesh":0}}],"materials":[{{"pbrMetallicRoughness":{{"baseColorFactor":[0.06,0.72,0.14,1.0],"metallicFactor":0.0,"roughnessFactor":0.85}}}}],"meshes":[{{"primitives":[{{"attributes":{{"POSITION":0,"NORMAL":1,"TEXCOORD_0":2}},"indices":3,"material":0}}]}}],"buffers":[{{"byteLength":{}}}],"bufferViews":[{{"buffer":0,"byteOffset":{},"byteLength":{}}},{{"buffer":0,"byteOffset":{},"byteLength":{}}},{{"buffer":0,"byteOffset":{},"byteLength":{}}},{{"buffer":0,"byteOffset":{},"byteLength":{}}}],"accessors":[{{"bufferView":0,"componentType":5126,"count":{},"type":"VEC3","min":[{},{},{}],"max":[{},{},{}]}},{{"bufferView":1,"componentType":5126,"count":{},"type":"VEC3"}},{{"bufferView":2,"componentType":5126,"count":{},"type":"VEC2"}},{{"bufferView":3,"componentType":5125,"count":{},"type":"SCALAR"}}]}}"#,
+        bin.len(),
+        pos_off,
+        pos_len,
+        nrm_off,
+        nrm_len,
+        uv_off,
+        uv_len,
+        idx_off,
+        idx_len,
+        prim.positions.len(),
+        min_p[0],
+        min_p[1],
+        min_p[2],
+        max_p[0],
+        max_p[1],
+        max_p[2],
+        prim.normals.len(),
+        prim.texcoords.len(),
+        prim.indices.len(),
+    )
+    .into_bytes();
+    while !json.len().is_multiple_of(4) {
+        json.push(b' ');
+    }
+
+    let total_len = 12 + 8 + json.len() + 8 + bin.len();
+    let mut glb = Vec::with_capacity(total_len);
+    glb.extend_from_slice(b"glTF");
+    glb.extend_from_slice(&2_u32.to_le_bytes());
+    glb.extend_from_slice(&u32::try_from(total_len).unwrap_or(0).to_le_bytes());
+    glb.extend_from_slice(&u32::try_from(json.len()).unwrap_or(0).to_le_bytes());
+    glb.extend_from_slice(&0x4E4F_534A_u32.to_le_bytes());
+    glb.extend_from_slice(&json);
+    glb.extend_from_slice(&u32::try_from(bin.len()).unwrap_or(0).to_le_bytes());
+    glb.extend_from_slice(&0x004E_4942_u32.to_le_bytes());
+    glb.extend_from_slice(&bin);
+    std::fs::write(path, glb).expect("write sphere glb");
+}
+
+/// Proves that `genos-cook --sidecar` generates `<file>.gcook` v3, `load_gltf_file`
+/// auto-registers its per-primitive ClusterDag, `World::add_gltf` attaches it without
+/// caller changes, and the live GPU loop renders root fallback + streams child pages.
+#[test]
+fn sidecar_gcook_auto_loads_streams_and_renders_via_add_gltf() {
+    let dir = std::env::temp_dir().join(format!("genos-sidecar-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create sidecar temp dir");
+    let glb_path = dir.join("sphere.glb");
+    let mesh = make_uv_sphere_mesh(48, 96);
+    write_sphere_glb(&glb_path, &mesh);
+
+    let (first, sidecar_path) =
+        genos_cook::cook_sidecar(&glb_path, genos_cook::Threads::ONE).expect("cook_sidecar");
+    assert_eq!(first, genos_cook::Outcome::Cooked);
+    assert!(sidecar_path.is_file());
+    let (second, _) =
+        genos_cook::cook_sidecar(&glb_path, genos_cook::Threads::ONE).expect("cook_sidecar repeat");
+    assert_eq!(second, genos_cook::Outcome::UpToDate);
+
+    let scene = genos_load::load_gltf_file(&glb_path).expect("load_gltf_file with sidecar");
+    let mut world_scene = build_lit_scene();
+    world_scene.sky = None;
+    let mut world = World::from_scene(world_scene);
+    let place = [
+        1.0, 0.0, 0.0, 0.0,
+        0.0, 1.0, 0.0, 0.0,
+        0.0, 0.0, 1.0, 0.0,
+        0.0, 2.0, -3.5, 1.0,
+    ];
+    let objects = world.add_gltf(&scene, &place, false);
+    assert_eq!(objects.len(), 1);
+    let dag = world
+        .cooked_dag(objects[0])
+        .expect("sidecar .gcook v3 must auto-attach via add_gltf");
+    assert!(
+        !dag.stream_pages.is_empty(),
+        "48x96 sphere sidecar must emit stream pages"
+    );
+
+    let (width, height) = (640_u32, 360_u32);
+    let mut renderer = Renderer::open_offscreen(width, height).expect("renderer creation failed");
+    let mut camera = Camera::new(0.0, 2.0, 0.0);
+    camera.position = Vec3::new(0.0, 2.0, 0.8);
+    camera.view_tan = 0.65;
+
+    let count_green = |bgra_bytes: &[u8]| -> usize {
+        bgra_bytes
+            .chunks_exact(4)
+            .filter(|px| px[1] > 50 && px[1] > px[2].saturating_add(20) && px[1] > px[0].saturating_add(20))
+            .count()
+    };
+
+    let frame1 = renderer
+        .draw(&world, &camera, true)
+        .expect("sidecar frame 1 failed")
+        .expect("sidecar frame 1 readback missing");
+    let green1 = count_green(&frame1);
+    let stats1 = renderer.nanite_stream_stats();
+    assert!(
+        green1 >= 2_000,
+        "sidecar root page must render cleanly (got green1={green1})"
+    );
+    assert_eq!(renderer.shape_upload_bytes(), 0);
+    assert!(stats1.root_bytes > 0, "sidecar root page must be resident on frame 1");
+
+    let mut stats = stats1;
+    for _ in 0..3 {
+        let frame = renderer
+            .draw(&world, &camera, true)
+            .expect("sidecar stream frame failed")
+            .expect("sidecar stream readback missing");
+        let green_fine = count_green(&frame);
+        stats = renderer.nanite_stream_stats();
+        assert!(green_fine >= 2_000, "sidecar stream frame must stay green (got {green_fine})");
+        if stats.stream_bytes > 0 {
+            break;
+        }
+    }
+    assert!(
+        stats.stream_bytes > 0,
+        "sidecar DAG must stream child pages via GPU feedback (stats={stats:?})"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

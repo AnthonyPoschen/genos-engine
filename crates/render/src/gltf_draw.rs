@@ -518,7 +518,29 @@ impl World {
                     }
                 });
                 let draw_color = if textured { base } else { mean };
-                for indices in draw_indices(primitive, &pose, spatial) {
+                let opaque_for_dag = instance.skin.is_none()
+                    && surface.is_none_or(|id| {
+                        !self.occlusion.contains_key(&id)
+                            && !self.surfaces[id].mirror
+                            && self.surfaces[id].glass.is_none()
+                    });
+                let uniform_color = primitive_uniform_color(primitive);
+                let sidecar_dag = if opaque_for_dag && uniform_color.is_ok() {
+                    genos_load::lookup_sidecar_dag(primitive)
+                } else {
+                    None
+                };
+                let (effective_color, fold_uniform) = match (sidecar_dag.is_some(), uniform_color) {
+                    (true, Ok(Some(rgb))) => (
+                        std::array::from_fn(|c| draw_color[c] * rgb[c]),
+                        true,
+                    ),
+                    _ => (draw_color, false),
+                };
+                let split_spatial = spatial && sidecar_dag.is_none();
+                let chunks = draw_indices(primitive, &pose, split_spatial);
+                let attach_dag = sidecar_dag.filter(|_| chunks.len() == 1);
+                for indices in chunks {
                     let (vertices, normals, texcoords) = expand(primitive, &indices);
                     if vertices.is_empty() { continue; }
                     let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
@@ -531,9 +553,10 @@ impl World {
                             scene_hi[a] = scene_hi[a].max(p[a]);
                         }
                     }
+                    let obj_index = self.objects.len();
                     added.push(GltfPart {
                         instance: instance_index,
-                        object: self.objects.len(),
+                        object: obj_index,
                         pose,
                         color: mean,
                         emission: glow,
@@ -550,13 +573,20 @@ impl World {
                             vertices,
                             normals,
                             texcoords: if has_uv { texcoords } else { Vec::new() },
-                            color: draw_color,
-                            colors: vertex_colors(primitive, &indices, draw_color),
+                            color: effective_color,
+                            colors: if fold_uniform {
+                                Vec::new()
+                            } else {
+                                vertex_colors(primitive, &indices, draw_color)
+                            },
                             pose,
                             emission: glow,
                             surface,
                         },
                     });
+                    if let Some(dag) = &attach_dag {
+                        self.attach_cooked_dag(obj_index, std::sync::Arc::clone(dag));
+                    }
                 }
             }
         }
@@ -658,6 +688,22 @@ fn draw_indices<'a>(
         }
     }
     draws
+}
+
+fn primitive_uniform_color(primitive: &Primitive) -> Result<Option<[f32; 3]>, ()> {
+    if primitive.colors.is_empty() || primitive.colors.len() != primitive.positions.len() {
+        return Ok(None);
+    }
+    let first = primitive.colors[0];
+    if primitive.colors.iter().all(|&c| {
+        (c[0] - first[0]).abs() <= 1.0e-4
+            && (c[1] - first[1]).abs() <= 1.0e-4
+            && (c[2] - first[2]).abs() <= 1.0e-4
+    }) {
+        Ok(Some(first))
+    } else {
+        Err(())
+    }
 }
 
 fn vertex_colors(primitive: &Primitive, indices: &[u32], factor: [f32; 3]) -> Vec<[f32; 3]> {

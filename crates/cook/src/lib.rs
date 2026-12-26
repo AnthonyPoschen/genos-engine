@@ -31,7 +31,9 @@ use genos_load::{
     ImportDoc, LoadError, MeshInstance, Sha256, SkinCook, SkinPrimitive,
 };
 
-pub use cluster_dag::{build_cluster_dag, STREAM_PAGE_TARGET_BYTES};
+pub use cluster_dag::{
+    build_cluster_dag, build_primitive_cluster_dag, STREAM_PAGE_TARGET_BYTES,
+};
 pub use format::{decode, encode, Input, FORMAT_VERSION, MAGIC};
 pub use lod::{
     lod_chain, lod_cover_budget_hits, LOD_COUNT, LOD_COVER_QUERY_BUDGET, LOD_COVER_STOP_M,
@@ -523,4 +525,68 @@ pub(crate) fn inputs_match(inputs: &[Input], source: &[u8], dir: &Path) -> bool 
 /// A read failure or a record that does not check.
 pub fn load_cooked(path: &Path) -> Result<Cooked, CookError> {
     decode(&std::fs::read(path)?)
+}
+
+/// Settings hash for per-primitive sidecar `.gcook` v3 Nanite Cluster DAG records.
+#[must_use]
+pub fn sidecar_settings_hash() -> [u8; 32] {
+    let mut h = Sha256::new();
+    h.update(&FORMAT_VERSION.to_le_bytes());
+    cluster_dag::stamp_settings(&mut h);
+    h.update(b"sidecar-prim-dag-v1");
+    h.finish()
+}
+
+/// Cook a sidecar `<source>.gcook` v3 containing one Nanite [`ClusterDag`] per
+/// non-empty primitive in `source` (skipping voxel SDF baking and discrete v2
+/// LOD chains). Skips work when the sidecar is already up to date.
+///
+/// # Errors
+///
+/// A source read/decode failure or an output write failure.
+pub fn cook_sidecar(source: &Path, threads: Threads) -> Result<(Outcome, PathBuf), CookError> {
+    let source_bytes = std::fs::read(source)?;
+    let asset_id = sha256(&source_bytes);
+    let settings = sidecar_settings_hash();
+    let out_path = genos_load::sidecar_path_for(source);
+    let dir = source.parent().unwrap_or_else(|| Path::new("."));
+    if let Ok(existing) = std::fs::read(&out_path) {
+        if let Ok(header) = format::decode_header(&existing) {
+            if header.settings == settings && inputs_match(&header.inputs, &source_bytes, dir) {
+                return Ok((Outcome::UpToDate, out_path));
+            }
+        }
+    }
+
+    let scene = genos_load::load_gltf(&genos_load::MemorySource::new(&source_bytes), &|uri| {
+        genos_load::FileSource::new(dir.join(uri)).read_bytes()
+    })?;
+    let prims: Vec<&genos_load::Primitive> = scene
+        .meshes
+        .iter()
+        .flat_map(|m| m.primitives.iter())
+        .filter(|p| !p.positions.is_empty() && p.indices.len() >= 3)
+        .collect();
+    let limits = ClusterLimits::default();
+    let cluster_dags = map_by_cost(
+        &prims,
+        threads,
+        |p| p.indices.len(),
+        |p| build_primitive_cluster_dag(p, limits),
+    );
+    let cooked = Cooked {
+        asset_id,
+        settings,
+        inputs: vec![Input {
+            uri: String::new(),
+            hash: asset_id,
+        }],
+        meshes: Vec::new(),
+        instances: Vec::new(),
+        unsupported: Vec::new(),
+        cluster_dags,
+    };
+    let encoded = encode(&cooked);
+    genos_load::write_atomic(&out_path, &encoded)?;
+    Ok((Outcome::Cooked, out_path))
 }

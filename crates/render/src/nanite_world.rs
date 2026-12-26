@@ -442,6 +442,8 @@ pub(crate) struct NaniteWorldCompiler {
     frame_material_map: FastMap<[u32; 24], u32>,
     last_material: Option<([u32; 24], u32)>,
     frame_tracked_keys: FastSet<u64>,
+    frame_build_deadline: Option<std::time::Instant>,
+    frame_built_uncooked: usize,
 }
 
 impl Default for NaniteWorldCompiler {
@@ -477,6 +479,8 @@ impl Default for NaniteWorldCompiler {
             frame_material_map: FastMap::default(),
             last_material: None,
             frame_tracked_keys: FastSet::default(),
+            frame_build_deadline: None,
+            frame_built_uncooked: 0,
         }
     }
 }
@@ -754,7 +758,14 @@ impl NaniteWorldCompiler {
 
     /// Reset per-frame staging lists, reclaim cooled free-list spans, and proactively
     /// evict coldest unused runtime entries if live bytes approach the VRAM budget.
+    #[cfg(test)]
     pub(crate) fn begin_frame(&mut self) {
+        self.begin_frame_with_budget(None);
+    }
+
+    pub(crate) fn begin_frame_with_budget(&mut self, budget: Option<std::time::Duration>) {
+        self.frame_build_deadline = budget.and_then(|d| std::time::Instant::now().checked_add(d));
+        self.frame_built_uncooked = 0;
         self.frame_seq = self.frame_seq.saturating_add(1);
         self.cluster_alloc.tick(self.frame_seq);
         self.vertex_alloc.tick(self.frame_seq);
@@ -805,7 +816,9 @@ impl NaniteWorldCompiler {
             |skey| skin_cache.contains_key(&skey),
             |pkey| foliage_cache.contains_key(&pkey),
             threads,
+            self.frame_build_deadline,
         );
+        self.frame_built_uncooked += self.precomputed.shapes.len();
     }
 
     /// Background scenery warmup for approaching offscreen Nanite meshes and terrain patches.
@@ -1419,13 +1432,18 @@ impl NaniteWorldCompiler {
             existing.last_used_frame = self.frame_seq;
             existing.slice
         } else {
-            let built = self
-                .precomputed
-                .shapes
-                .remove(&cache_key)
-                .unwrap_or_else(|| {
-                    build_cached_shape(world, input.source, terrain_kind, has_occlusion)
-                });
+            let built = if let Some(ready) = self.precomputed.shapes.remove(&cache_key) {
+                ready
+            } else {
+                if terrain_kind == TerrainKind::None
+                    && self.frame_built_uncooked > 0
+                    && self.frame_build_deadline.is_some_and(|d| std::time::Instant::now() >= d)
+                {
+                    return;
+                }
+                self.frame_built_uncooked += 1;
+                build_cached_shape(world, input.source, terrain_kind, has_occlusion)
+            };
             let bytes = cluster_payload_bytes(
                 built.clusters.len(),
                 built.vertices.len(),

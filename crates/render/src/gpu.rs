@@ -1375,7 +1375,9 @@ impl Renderer {
         }
         self.nanite_world
             .configure_frame(world.scene.geometry, self.gpu.vram.ceiling());
-        self.nanite_world.begin_frame();
+        let slice_budget = (!readback && !self.keep_pictures && self.gpu.presented > 0)
+            .then_some(std::time::Duration::from_millis(5));
+        self.nanite_world.begin_frame_with_budget(slice_budget);
         if !self.gpu.nanite_feedback.is_empty() || self.nanite_world.has_streamed_dags() {
             let feedback = std::mem::take(&mut self.gpu.nanite_feedback);
             self.nanite_world.process_gpu_feedback(&feedback);

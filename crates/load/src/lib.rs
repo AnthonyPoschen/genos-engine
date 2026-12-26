@@ -31,6 +31,7 @@ mod png;
 mod sha256;
 mod shade;
 mod shade_mean;
+mod sidecar;
 mod skin;
 mod source;
 mod stream;
@@ -88,6 +89,10 @@ pub use png::{encode_rgb, Image};
 pub use sha256::{hex, sha256, AssetId, Sha256};
 pub use shade::{shade_sets, shade_uv, ShadeSample};
 pub use shade_mean::primitive_shades;
+pub use sidecar::{
+    load_sidecar_gcook, lookup_sidecar_dag, primitive_dag_key, register_sidecar_dag,
+    sidecar_path_for,
+};
 pub use skin::{
     joint_index, pack_influences, rest_model, sample_channel, sample_clip, Channel, ChannelPath,
     Clip, InfluenceFlags, Interpolation, Joint, PackedInfluences, Skin, IDENTITY_BIND,
@@ -120,15 +125,20 @@ pub fn load_gltf(
 }
 
 /// Decode a glTF 2.0 file; relative URIs are read from the file's directory.
+/// When a verified `<file>.gcook` v3 sidecar sits beside `path`, registers its
+/// per-primitive Nanite [`ClusterDag`]s for automatic streaming.
 pub fn load_gltf_file(path: impl AsRef<std::path::Path>) -> Result<GltfScene, LoadError> {
     let path = path.as_ref();
     let dir = path
         .parent()
         .unwrap_or(std::path::Path::new("."))
         .to_path_buf();
-    load_gltf(&FileSource::new(path), &|uri| {
+    let bytes = read(&FileSource::new(path))?;
+    let scene = gltf::decode_gltf(&bytes, &|uri| {
         FileSource::new(dir.join(uri)).read_bytes()
-    })
+    })?;
+    let _ = sidecar::load_sidecar_gcook(path, &bytes, &scene);
+    Ok(scene)
 }
 
 /// Decode a PNG or a JPEG into an RGBA8 image. The format comes from the bytes.
@@ -149,11 +159,13 @@ pub fn load_gltf_file_phased(
     let start = std::time::Instant::now();
     let bytes = read(&FileSource::new(path))?;
     phases.import += start.elapsed();
-    gltf::decode_gltf_phased(
+    let scene = gltf::decode_gltf_phased(
         &bytes,
         &|uri| FileSource::new(dir.join(uri)).read_bytes(),
         phases,
-    )
+    )?;
+    let _ = sidecar::load_sidecar_gcook(path, &bytes, &scene);
+    Ok(scene)
 }
 
 /// Decode PNG or JPEG bytes into an RGBA8 image.

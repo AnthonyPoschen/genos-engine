@@ -24,12 +24,12 @@ use genos_load::{
 /// Target byte budget per streamable cluster page (64 KiB).
 pub const STREAM_PAGE_TARGET_BYTES: usize = 64 * 1024;
 
-const CLUSTER_DAG_ALGO_VERSION: u32 = 2;
+const CLUSTER_DAG_ALGO_VERSION: u32 = 3;
 const GROUP_MIN: usize = 4;
 const GROUP_MAX: usize = 8;
 const MAX_MIP_LEVELS: u16 = 32;
 const CONE_WEIGHT: f32 = 0.25;
-const SIMPLIFY_TARGET_ERROR: f32 = 1.0e6;
+const SIMPLIFY_MAX_ERROR_RADIUS_RATIO: f32 = 0.25;
 const OVERDRAW_THRESHOLD: f32 = 1.05;
 const ATTR_WEIGHTS: [f32; 5] = [0.5, 0.5, 0.5, 1.0, 1.0];
 const NONE_INDEX: u32 = u32::MAX;
@@ -116,6 +116,20 @@ pub fn build_cluster_dag(mesh: &GltfMesh, limits: ClusterLimits) -> ClusterDag {
     )
 }
 
+/// Build an offline Nanite Cluster DAG for a single [`Primitive`] with
+/// local `material_index = 0` so per-primitive sidecar `.gcook` v3 DAGs bind
+/// 1:1 to `World::objects` draws.
+#[must_use]
+pub fn build_primitive_cluster_dag(prim: &Primitive, limits: ClusterLimits) -> ClusterDag {
+    let mut one = prim.clone();
+    one.material = Some(0);
+    let mesh = GltfMesh {
+        name: None,
+        primitives: vec![one],
+    };
+    build_cluster_dag(&mesh, limits)
+}
+
 fn compute_quant_grid(mesh: &GltfMesh) -> ([f32; 3], f32) {
     let mut min_p = [f32::INFINITY; 3];
     let mut max_p = [f32::NEG_INFINITY; 3];
@@ -138,7 +152,12 @@ fn compute_quant_grid(mesh: &GltfMesh) -> ([f32; 3], f32) {
         .max(max_p[1] - min_p[1])
         .max(max_p[2] - min_p[2])
         .max(1.0e-4);
-    let step = (extent / 65_536.0).max(1.0 / 65_536.0);
+    // Cap quantization step at <= 1 mm so multi-kilometre world primitives stay crisp,
+    // while keeping grid coordinates inside exact f32 integer range (< 2^24).
+    let step = (extent / 65_536.0)
+        .min(1.0 / 1024.0)
+        .max(extent / 16_777_216.0)
+        .max(1.0 / 65_536.0);
     (min_p, step)
 }
 
@@ -168,7 +187,7 @@ fn build_leaf_clusters(
     let mut indices = meshopt::optimize_vertex_cache(&raw_indices, vert_count);
     meshopt::optimize_overdraw_in_place_decoder(&mut indices, &prim.positions, OVERDRAW_THRESHOLD);
 
-    let normals = padded_normals(prim, vert_count);
+    let normals = padded_normals(prim, &raw_indices, vert_count);
     let uvs = padded_uvs(prim, vert_count);
 
     partition_into_clusters(
@@ -186,10 +205,43 @@ fn build_leaf_clusters(
     )
 }
 
-fn padded_normals(prim: &Primitive, vert_count: usize) -> Vec<[f32; 3]> {
+fn padded_normals(prim: &Primitive, indices: &[u32], vert_count: usize) -> Vec<[f32; 3]> {
+    if prim.normals.len() >= vert_count {
+        return prim.normals[..vert_count].to_vec();
+    }
+    let mut acc = vec![[0.0_f32; 3]; vert_count];
+    for tri in indices.as_chunks::<3>().0 {
+        let a = usize::try_from(tri[0]).unwrap_or(0);
+        let b = usize::try_from(tri[1]).unwrap_or(0);
+        let c = usize::try_from(tri[2]).unwrap_or(0);
+        let pa = prim.positions[a];
+        let pb = prim.positions[b];
+        let pc = prim.positions[c];
+        let ab = [pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]];
+        let ac = [pc[0] - pa[0], pc[1] - pa[1], pc[2] - pa[2]];
+        let n = [
+            ab[1] * ac[2] - ab[2] * ac[1],
+            ab[2] * ac[0] - ab[0] * ac[2],
+            ab[0] * ac[1] - ab[1] * ac[0],
+        ];
+        for idx in [a, b, c] {
+            acc[idx][0] += n[0];
+            acc[idx][1] += n[1];
+            acc[idx][2] += n[2];
+        }
+    }
     let mut out = Vec::with_capacity(vert_count);
-    for i in 0..vert_count {
-        out.push(prim.normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0]));
+    for (i, sum) in acc.into_iter().enumerate() {
+        if let Some(&n) = prim.normals.get(i) {
+            out.push(n);
+            continue;
+        }
+        let len = (sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2]).sqrt();
+        if len > 1.0e-8 {
+            out.push([sum[0] / len, sum[1] / len, sum[2] / len]);
+        } else {
+            out.push([0.0, 1.0, 0.0]);
+        }
     }
     out
 }
@@ -197,7 +249,7 @@ fn padded_normals(prim: &Primitive, vert_count: usize) -> Vec<[f32; 3]> {
 fn padded_uvs(prim: &Primitive, vert_count: usize) -> Vec<[f32; 2]> {
     let mut out = Vec::with_capacity(vert_count);
     for i in 0..vert_count {
-        out.push(prim.texcoords.get(i).copied().unwrap_or([0.0, 0.0]));
+        out.push(prim.texcoords.get(i).copied().unwrap_or([-1.0, -1.0]));
     }
     out
 }
@@ -577,6 +629,13 @@ fn simplify_group(
     };
     let target_indices = target_tris * 3;
 
+    let geom_bounds = compute_group_bounds(&merged.positions);
+    let max_target_error = (geom_bounds.radius * SIMPLIFY_MAX_ERROR_RADIUS_RATIO).max(quant_step);
+    let mut group_bounds = geom_bounds;
+    for &ci in g_clusters {
+        group_bounds = merge_spheres(group_bounds, all_clusters[ci].self_group_bounds);
+    }
+
     let mut raw_error = 0.0_f32;
     let simplified = meshopt::simplify_with_attributes_and_locks_decoder(
         &merged.indices,
@@ -586,31 +645,25 @@ fn simplify_group(
         5 * std::mem::size_of::<f32>(),
         &merged.locks,
         target_indices,
-        SIMPLIFY_TARGET_ERROR,
-        meshopt::SimplifyOptions::ErrorAbsolute | meshopt::SimplifyOptions::LockBorder,
+        max_target_error,
+        meshopt::SimplifyOptions::ErrorAbsolute,
         Some(&mut raw_error),
     );
 
     if simplified.len() < 3
         || !simplified.len().is_multiple_of(3)
         || simplified.len() >= merged.indices.len()
+        || !raw_error.is_finite()
+        || raw_error > max_target_error
     {
         return Vec::new();
     }
 
-    let mut group_bounds = compute_group_bounds(&merged.positions);
-    for &ci in g_clusters {
-        group_bounds = merge_spheres(group_bounds, all_clusters[ci].self_group_bounds);
-    }
     let max_child_error = g_clusters
         .iter()
         .map(|&ci| all_clusters[ci].self_error)
         .fold(0.0_f32, f32::max);
-    let group_error = if raw_error.is_finite() {
-        raw_error.max(quant_step)
-    } else {
-        group_bounds.radius.max(quant_step)
-    };
+    let group_error = raw_error.max(quant_step);
     let parent_error = max_child_error + group_error;
 
     let group_id = u32::try_from(groups.len()).unwrap_or(u32::MAX);

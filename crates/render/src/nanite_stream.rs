@@ -38,7 +38,6 @@ struct StreamedDag {
     page_count: u32,
     group_base: u32,
     group_count: u32,
-    has_stream_pages: bool,
     resident_pages: HashMap<u32, StreamedPageSlot>,
     page_cluster_indices: HashMap<u32, Vec<usize>>,
     group_required_pages: HashMap<u32, Vec<u32>>,
@@ -53,6 +52,7 @@ pub(crate) struct NaniteStreamManager {
     pool: ClusterStreamPool,
     next_gpu_asset_id: u16,
     dags: HashMap<usize, StreamedDag>,
+    stream_dag_addrs: Vec<usize>,
     asset_to_dag: HashMap<u16, usize>,
     hash_to_dag: HashMap<[u8; 32], usize>,
     residency_dirty: bool,
@@ -68,6 +68,7 @@ impl Default for NaniteStreamManager {
             pool: ClusterStreamPool::new(ClusterStreamBudget::high()),
             next_gpu_asset_id: 1,
             dags: HashMap::new(),
+            stream_dag_addrs: Vec::new(),
             asset_to_dag: HashMap::new(),
             hash_to_dag: HashMap::new(),
             residency_dirty: false,
@@ -85,6 +86,7 @@ impl NaniteStreamManager {
         self.pool = ClusterStreamPool::new(budget);
         self.next_gpu_asset_id = 1;
         self.dags.clear();
+        self.stream_dag_addrs.clear();
         self.asset_to_dag.clear();
         self.hash_to_dag.clear();
         self.residency_dirty = false;
@@ -152,8 +154,14 @@ impl NaniteStreamManager {
             return PoolSlice::default();
         }
 
-        let gpu_asset_id = self.next_gpu_asset_id;
-        self.next_gpu_asset_id = self.next_gpu_asset_id.wrapping_add(1).max(1);
+        let has_stream_pages = !dag.stream_pages.is_empty();
+        let gpu_asset_id = if has_stream_pages {
+            let id = self.next_gpu_asset_id;
+            self.next_gpu_asset_id = self.next_gpu_asset_id.wrapping_add(1).max(1);
+            id
+        } else {
+            0
+        };
 
         let asset_hash = compute_dag_asset_hash(dag, dag_addr);
         let child_groups = reconstruct_child_groups(dag);
@@ -184,57 +192,62 @@ impl NaniteStreamManager {
             }
         }
 
-        // Build per-group dependency closure and page -> owning-groups index.
-        let mut parent_of_group: HashMap<u32, u32> = HashMap::new();
-        for g in &dag.groups {
-            for &cg in &g.child_group_ids {
-                parent_of_group.insert(cg, g.id);
-            }
-        }
-        let mut group_deps = Vec::with_capacity(dag.groups.len());
+        // Build per-group dependency closure and page -> owning-groups index (multi-page DAGs only).
         let mut group_required_pages: HashMap<u32, Vec<u32>> = HashMap::new();
         let mut page_primary_group: HashMap<u32, u32> = HashMap::new();
         let mut page_owning_groups: HashMap<u32, Vec<u32>> = HashMap::new();
-
-        for g in &dag.groups {
-            let mut req_pages: Vec<u32> = g
-                .cluster_indices
-                .iter()
-                .filter_map(|&cid| dag.clusters.get(usize::try_from(cid).ok()?).map(|c| c.page_id))
-                .collect();
-            if req_pages.is_empty() {
-                for off in 0..u32::from(g.page_count.max(1)) {
-                    req_pages.push(g.page_id.saturating_add(off));
-                }
-            }
-            req_pages.sort_unstable();
-            req_pages.dedup();
-            for &pid in &req_pages {
-                page_primary_group.entry(pid).or_insert(g.id);
-                let owners = page_owning_groups.entry(pid).or_default();
-                if !owners.contains(&g.id) {
-                    owners.push(g.id);
-                }
-            }
-            group_required_pages.insert(g.id, req_pages.clone());
-            group_deps.push(GroupDeps {
-                group_id: g.id,
-                parent_group_id: parent_of_group.get(&g.id).copied(),
-                required_pages: req_pages,
-            });
-        }
-
-        // Estimate decoded GPU payload bytes per page for ClusterStreamPool accounting.
         let mut page_gpu_bytes: HashMap<u32, u64> = HashMap::new();
         let root_id = dag.root_page.page_id;
-        page_gpu_bytes.insert(root_id, estimate_page_gpu_bytes(&dag.root_page));
-        for page in &dag.stream_pages {
-            page_gpu_bytes.insert(page.page_id, estimate_page_gpu_bytes(page));
+        if has_stream_pages {
+            let mut parent_of_group: HashMap<u32, u32> = HashMap::new();
+            for g in &dag.groups {
+                for &cg in &g.child_group_ids {
+                    parent_of_group.insert(cg, g.id);
+                }
+            }
+            let mut group_deps = Vec::with_capacity(dag.groups.len());
+            for g in &dag.groups {
+                let mut req_pages: Vec<u32> = g
+                    .cluster_indices
+                    .iter()
+                    .filter_map(|&cid| {
+                        dag.clusters
+                            .get(usize::try_from(cid).ok()?)
+                            .map(|c| c.page_id)
+                    })
+                    .collect();
+                if req_pages.is_empty() {
+                    for off in 0..u32::from(g.page_count.max(1)) {
+                        req_pages.push(g.page_id.saturating_add(off));
+                    }
+                }
+                req_pages.sort_unstable();
+                req_pages.dedup();
+                for &pid in &req_pages {
+                    page_primary_group.entry(pid).or_insert(g.id);
+                    let owners = page_owning_groups.entry(pid).or_default();
+                    if !owners.contains(&g.id) {
+                        owners.push(g.id);
+                    }
+                }
+                group_required_pages.insert(g.id, req_pages.clone());
+                group_deps.push(GroupDeps {
+                    group_id: g.id,
+                    parent_group_id: parent_of_group.get(&g.id).copied(),
+                    required_pages: req_pages,
+                });
+            }
+
+            // Estimate decoded GPU payload bytes per page for ClusterStreamPool accounting.
+            page_gpu_bytes.insert(root_id, estimate_page_gpu_bytes(&dag.root_page));
+            for page in &dag.stream_pages {
+                page_gpu_bytes.insert(page.page_id, estimate_page_gpu_bytes(page));
+            }
+            let root_bytes = page_gpu_bytes.get(&root_id).copied().unwrap_or(1024);
+            let _gen = self
+                .pool
+                .admit_asset(asset_hash, root_id, root_bytes, group_deps);
         }
-        let root_bytes = page_gpu_bytes.get(&root_id).copied().unwrap_or(1024);
-        let _gen = self
-            .pool
-            .admit_asset(asset_hash, root_id, root_bytes, group_deps);
 
         let page_base = *pool_pages_len;
         let page_count = max_page.saturating_add(1);
@@ -282,6 +295,8 @@ impl NaniteStreamManager {
                 group_base.saturating_add(local_cg)
             };
             let mut rec = GpuClusterRecord::from_header(header, gpu_asset_id, global_cg);
+            // Match legacy `VK_CULL_MODE_NONE` parity on rigid glTF meshes (CW-wound faces).
+            rec.cone_axis_cutoff[3] = 1.0;
             rec.page_id = page_base.saturating_add(header.page_id);
             if let Some(&(v_off, i_off)) = root_offset_map.get(&ci) {
                 rec.vertex_offset = v_off;
@@ -309,14 +324,13 @@ impl NaniteStreamManager {
                 index_span: root_i_span,
             },
         );
-        let has_stream_pages = !dag.stream_pages.is_empty();
         if has_stream_pages {
             self.any_stream_pages = true;
+            self.stream_dag_addrs.push(dag_addr);
             self.residency_dirty = true;
+            self.asset_to_dag.insert(gpu_asset_id, dag_addr);
+            self.hash_to_dag.insert(asset_hash, dag_addr);
         }
-
-        self.asset_to_dag.insert(gpu_asset_id, dag_addr);
-        self.hash_to_dag.insert(asset_hash, dag_addr);
         self.dags.insert(
             dag_addr,
             StreamedDag {
@@ -328,7 +342,6 @@ impl NaniteStreamManager {
                 page_count,
                 group_base,
                 group_count,
-                has_stream_pages,
                 resident_pages,
                 page_cluster_indices,
                 group_required_pages,
@@ -352,16 +365,17 @@ impl NaniteStreamManager {
         index_alloc: &mut FreeListSpanAllocator,
         pending_writes: &mut PendingPoolWrites,
     ) {
-        if self.dags.is_empty() {
+        if self.stream_dag_addrs.is_empty() {
             self.last_frame_requests = 0;
             return;
         }
         self.last_frame_requests = u32::try_from(feedback.len()).unwrap_or(u32::MAX);
 
-        // Update asset relevancy based on recent usage.
+        // Update asset relevancy based on recent usage (multi-page streamed DAGs only).
         let relevant: Vec<[u8; 32]> = self
-            .dags
-            .values()
+            .stream_dag_addrs
+            .iter()
+            .filter_map(|addr| self.dags.get(addr))
             .filter(|d| {
                 frame_seq.saturating_sub(d.last_used_frame) <= STREAM_RELEVANCY_GRACE_FRAMES
             })
@@ -446,31 +460,34 @@ impl NaniteStreamManager {
             self.pool.submit_feedback(frame_seq, &converted);
         }
 
+        let evictions_before = self.pool.stats().evictions_total;
         let tasks = self.pool.schedule_uploads(frame_seq);
 
-        // Reconcile any stream pages evicted by `schedule_uploads` (budget or relevancy expiry).
-        for dag_entry in self.dags.values_mut() {
-            if !dag_entry.has_stream_pages {
-                continue;
-            }
-            let root_id = dag_entry.dag.root_page.page_id;
-            let evicted: Vec<u32> = dag_entry
-                .resident_pages
-                .keys()
-                .copied()
-                .filter(|&pid| {
-                    pid != root_id
-                        && !self.pool.is_page_resident(PageKey {
-                            asset_id: dag_entry.asset_hash,
-                            page_id: pid,
-                        })
-                })
-                .collect();
-            for pid in evicted {
-                if let Some(slot) = dag_entry.resident_pages.remove(&pid) {
-                    vertex_alloc.free_deferred(slot.vertex_span, frame_seq);
-                    index_alloc.free_deferred(slot.index_span, frame_seq);
-                    self.residency_dirty = true;
+        // Reconcile stream pages only when `schedule_uploads` actually evicted pages.
+        if self.pool.stats().evictions_total > evictions_before {
+            for &dag_addr in &self.stream_dag_addrs {
+                let Some(dag_entry) = self.dags.get_mut(&dag_addr) else {
+                    continue;
+                };
+                let root_id = dag_entry.dag.root_page.page_id;
+                let evicted: Vec<u32> = dag_entry
+                    .resident_pages
+                    .keys()
+                    .copied()
+                    .filter(|&pid| {
+                        pid != root_id
+                            && !self.pool.is_page_resident(PageKey {
+                                asset_id: dag_entry.asset_hash,
+                                page_id: pid,
+                            })
+                    })
+                    .collect();
+                for pid in evicted {
+                    if let Some(slot) = dag_entry.resident_pages.remove(&pid) {
+                        vertex_alloc.free_deferred(slot.vertex_span, frame_seq);
+                        index_alloc.free_deferred(slot.index_span, frame_seq);
+                        self.residency_dirty = true;
+                    }
                 }
             }
         }
@@ -557,10 +574,10 @@ impl NaniteStreamManager {
         let total = group_offset.saturating_add(pool_groups_len).max(1);
         let mut words = vec![1_u32; usize::try_from(total).unwrap_or(1)];
 
-        for dag_entry in self.dags.values() {
-            if !dag_entry.has_stream_pages {
+        for &dag_addr in &self.stream_dag_addrs {
+            let Some(dag_entry) = self.dags.get(&dag_addr) else {
                 continue;
-            }
+            };
             let root_id = dag_entry.dag.root_page.page_id;
             for local_p in 0..dag_entry.page_count {
                 let gp = usize::try_from(dag_entry.page_base.saturating_add(local_p))

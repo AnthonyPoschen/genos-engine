@@ -32,8 +32,9 @@ use std::time::Instant;
 
 use genos_bake::{BakeMode, BakeSettings};
 use genos_cook::{
-    cook, cook_asset, cook_source, cooked_path, decode, encode, load_cooked, load_textures,
-    map_by_cost, package_files, textures_path, AssetCook, Manifest, Outcome, PackageFile, Threads,
+    cook, cook_asset, cook_sidecar, cook_source, cooked_path, decode, encode, load_cooked,
+    load_textures, map_by_cost, package_files, textures_path, AssetCook, Manifest, Outcome,
+    PackageFile, Threads,
 };
 
 fn main() -> std::process::ExitCode {
@@ -48,6 +49,7 @@ fn main() -> std::process::ExitCode {
 
 enum Mode {
     Cook,
+    Sidecar,
     Verify(PathBuf),
     Compare,
 }
@@ -72,6 +74,7 @@ fn run() -> Result<(), String> {
             "--voxels-per-side" => settings.voxels_per_side = parse(&value("--voxels-per-side")?)?,
             "--verify" => mode = Mode::Verify(value("--verify")?.into()),
             "--compare" => mode = Mode::Compare,
+            "--sidecar" => mode = Mode::Sidecar,
             "--textures" => textures = true,
             "--source" => source = Some(PathBuf::from(value("--source")?)),
             "--threads" => {
@@ -81,7 +84,7 @@ fn run() -> Result<(), String> {
                 );
             }
             "-h" | "--help" => {
-                println!("genos-cook [--out DIR] [--texel METRES] [--voxels-per-side N] [--textures] [--threads N] FILE ...\n  writes DIR/cooked/<asset>.gcook, DIR/cooked/<asset>.gmat, and mat= on the manifest\nA skinned source also writes DIR/cooked/<asset>.gskin and a skin= manifest token.\ngenos-cook --source DIR [--out DIR] [--texel METRES] [--voxels-per-side N] [--threads N]\n--source cooks a gsrc directory and always writes .gcook, .gmat, .gtex, and .gskin when the asset has a rig.\ngenos-cook --verify DIR\ngenos-cook --compare FILE ...");
+                println!("genos-cook [--out DIR] [--texel METRES] [--voxels-per-side N] [--textures] [--threads N] FILE ...\n  writes DIR/cooked/<asset>.gcook, DIR/cooked/<asset>.gmat, and mat= on the manifest\nA skinned source also writes DIR/cooked/<asset>.gskin and a skin= manifest token.\ngenos-cook --sidecar [--threads N] FILE ...\n  writes per-primitive Nanite Cluster DAG sidecar <file>.gcook next to each .glb/.gltf.\ngenos-cook --source DIR [--out DIR] [--texel METRES] [--voxels-per-side N] [--threads N]\n--source cooks a gsrc directory and always writes .gcook, .gmat, .gtex, and .gskin when the asset has a rig.\ngenos-cook --verify DIR\ngenos-cook --compare FILE ...");
                 return Ok(());
             }
             other if other.starts_with("--") => return Err(format!("unknown option {other}")),
@@ -91,6 +94,7 @@ fn run() -> Result<(), String> {
     match mode {
         Mode::Verify(dir) => verify(&dir),
         Mode::Compare => compare(&files, &settings),
+        Mode::Sidecar => cook_sidecars(&files, threads),
         Mode::Cook => match source {
             Some(dir) if files.is_empty() => cook_one_source(&dir, &out, &settings, threads),
             Some(_) => Err("--source does not take a glTF file".into()),
@@ -156,6 +160,36 @@ fn cook_one_source(
         "package: 1 assets, {} threads, {:.2} ms",
         threads.get(),
         ms(total)
+    );
+    Ok(())
+}
+
+fn cook_sidecars(files: &[PathBuf], threads: Threads) -> Result<(), String> {
+    if files.is_empty() {
+        return Err("no input files (try --help)".into());
+    }
+    let mut files = files.to_vec();
+    files.sort();
+    files.dedup();
+    let total = Instant::now();
+    for file in &files {
+        let start = Instant::now();
+        let (outcome, path) =
+            cook_sidecar(file, threads).map_err(|e| format!("{}: {e}", file.display()))?;
+        let size = std::fs::metadata(&path).map_or(0, |m| m.len());
+        println!(
+            "{}: {} {} ({size} bytes) {:.2} ms",
+            file.display(),
+            what(outcome),
+            path.display(),
+            ms(start),
+        );
+    }
+    println!(
+        "sidecars: {} files, {} threads, {:.2} ms",
+        files.len(),
+        threads.get(),
+        ms(total),
     );
     Ok(())
 }
