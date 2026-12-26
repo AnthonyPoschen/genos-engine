@@ -105,3 +105,12 @@ Fifteen of eighteen matched captures were identical. The other three were daytim
 Raw local evidence lives under `genos-debug/lighting-work/` in the engine checkout. Use `resultsend`, `pair6fend6{a,b,c}.jpg` and the matching `diff` files for the final comparison. The workspace build succeeded with the existing audio-check manifest warning. The cooker, loader, packager and mesh suites passed 188 tests. The renderer passed 333 library tests.
 
 The separate Assault Element suite was interrupted before completion in both debug and release runs. The debug log records 192 passing library tests and no failure before interruption. These partial logs are game_final and game_done.
+
+## Assault Element follow-up: gather and fill
+
+Measure the actual packaged Long Rise world on the RTX 4070. Use the same game process, world, camera, lighting settings and resident assets across variants. Alternate pipelines in blocks after settling and allow for the timestamp delay. Compare shade, fill, combined cost, total lighting and GPU frame time. Inspect matched captures and same-build repeats. Preserve all rays, lamp selection, material rules and coverage. Reject changes that trade quality for time or shift cost into another pass.
+
+1. Test exiting before direction integration when no probe can contribute. Keep lamp collection, blend weights, diagnostics and occlusion rules.
+2. Test removing hidden probes from the inner loop. Keep surviving samples in order.
+3. Test avoiding near landscape reads where a fully resident distant sample has all the blend weight. Keep partial coverage and edge fallbacks.
+4. Compare the strongest candidates in the game, check frame tails and image differences, run graphics tests and record the decision here.
