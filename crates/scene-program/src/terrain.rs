@@ -115,8 +115,7 @@ pub(super) struct Stream {
 }
 
 fn cell_at(eye: [f32; 2], spacing_m: f32) -> Cell {
-    // A point just west of 0 belongs to cell -1.
-    eye.map(|m| genos_math::floor_i32(f64::from(m / (f32::from(CELL_M) * spacing_m))))
+    genos_terrain::cell_at(eye[0], eye[1], spacing_m)
 }
 
 #[test]
@@ -255,6 +254,10 @@ fn load_model(dir: &Path, path: &str) -> Result<genos_load::GltfScene, String> {
 impl Stream {
     pub(super) fn view_m(&self) -> f32 {
         VIEW_SAMPLES * self.ground.spacing_m
+    }
+
+    pub(super) fn cell_m(&self) -> f32 {
+        genos_terrain::cell_m(self.ground.spacing_m)
     }
 
     pub(super) fn open(

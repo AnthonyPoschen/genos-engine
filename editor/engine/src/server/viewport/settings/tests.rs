@@ -31,7 +31,8 @@ fn native_search_and_reopen_keep_the_agents_picture_and_source_intact(
     let picture = author.picture(None)?;
     let config = dir.0.join("preferences.conf");
     let mut menu = Menu::new(Some(config.clone()));
-    assert!(hit(640., 276., 36.) == Some(Action::Settings));
+    assert!(hit(640., 346., 36.) == Some(Action::Settings));
+    assert!(hit(640., 290., 36.) == Some(Action::Cells));
     menu.open();
     let mut keys = InputSystem::new();
     let click = Input {

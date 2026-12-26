@@ -2589,7 +2589,7 @@ fn create_pipe_layouts(
     Ok(layout)
 }
 
-fn create_compute_pipe(gpu: &Gpu, module: Handle, layout: Handle) -> Result<Handle, String> {
+pub(super) fn create_compute_pipe(gpu: &Gpu, module: Handle, layout: Handle) -> Result<Handle, String> {
     #[repr(C)]
     struct Stage {
         s_type: i32,

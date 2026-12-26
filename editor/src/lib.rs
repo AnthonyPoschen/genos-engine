@@ -304,6 +304,7 @@ impl Rig {
             self.documents.loaded(&self.editor);
             follow(&mut self.editor, &self.camera);
         }
+        self.editor.set_terrain_cells(self.live.terrain_cell_m());
     }
 }
 
@@ -352,6 +353,7 @@ fn drive_opening(
     tools: &mut genos_debug::Tools,
     renderer: &mut Renderer,
 ) -> Result<Option<vehicle::Preview>, String> {
+    editor.set_terrain_cells(live.terrain_cell_m());
     let mut vehicle = None;
     for text in &opts.drive {
         let command = genos_json::parse(text)?;
@@ -649,7 +651,7 @@ fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
         }
     } else {
         preview::draw_quads(renderer, session.rig.preview.as_deref(), viewport)?;
-        paint_frame(&mut session.rig.editor, &session.rig.tools, &session.rig.brush, renderer, plate)
+        paint_frame(&mut session.rig.editor, &session.rig.live, &session.rig.tools, &session.rig.brush, renderer, plate)
     };
     finish_frame(opts, session, &overlay, read)
 }
@@ -994,12 +996,14 @@ struct FpsPlate<'a> {
 /// the gizmo strokes handed to the renderer.
 fn paint_frame(
     editor: &mut Editor,
+    live: &LiveScene,
     tools: &genos_debug::Tools,
     brush: &grass_brush::Brush,
     renderer: &mut Renderer,
     plate: FpsPlate<'_>,
 ) -> Vec<ScreenRect> {
-    let paint = editor.paint();
+    editor.set_terrain_cells(live.terrain_cell_m());
+    let paint = editor.paint_on_terrain(&|eye| live.terrain_height(eye));
     let mut overlay: Vec<ScreenRect> = paint
         .rects
         .iter()

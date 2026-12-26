@@ -14,6 +14,71 @@ pub struct StaticMesh {
     positions: Vec<[f32; 3]>,
 }
 
+/// Geometry and texture tiles independent of the destination world.
+pub struct PreparedStaticMesh {
+    objects: Vec<genos_render::Object>,
+    surfaces: genos_render::PreparedSurfaces,
+    palette: Option<Vec<genos_render::BoneDualQuat>>,
+}
+
+impl PreparedStaticMesh {
+    /// Reserve the maps before the first draw. Instances never repack them.
+    pub fn reserve(mut self, world: &mut World) -> Result<ResidentStaticMesh, String> {
+        let base = world.surfaces.len();
+        self.surfaces.append(world)?;
+        let palette = world.skins.len();
+        for object in &mut self.objects {
+            let surface = match &mut object.kind {
+                DrawKind::Mesh { surface, .. } => surface,
+                DrawKind::SkinnedMesh { surface, skin, .. } => {
+                    *skin = palette;
+                    surface
+                }
+                _ => continue,
+            };
+            if let Some(index) = surface {
+                *index += base;
+            }
+        }
+        let skin = self.palette.map(|bones| {
+            world.skins.push(bones);
+            palette
+        });
+        Ok(ResidentStaticMesh {
+            objects: self.objects,
+            surface_end: world.surfaces.len(),
+            skin,
+        })
+    }
+}
+
+/// World-local template. Its textures and bind palette outlive individual draws.
+/// Keep the template only as long as its world and the reserved surfaces.
+pub struct ResidentStaticMesh {
+    objects: Vec<genos_render::Object>,
+    surface_end: usize,
+    skin: Option<usize>,
+}
+
+impl ResidentStaticMesh {
+    /// Instantiate in the world passed to [`PreparedStaticMesh::reserve`]. Instances
+    /// share materials but own their vertices, transform and visibility.
+    pub fn attach(&self, world: &mut World) -> Result<StaticInstance, String> {
+        if world.surfaces.len() < self.surface_end || self.skin.is_some_and(|i| i >= world.skins.len()) {
+            return Err("resident mesh resources have been removed".into());
+        }
+        let start = world.objects.len();
+        world.objects.extend_from_slice(&self.objects);
+        Ok(StaticInstance {
+            objects: start..world.objects.len(),
+            bounds: self.objects.iter().map(|o| o.bounds).collect(),
+            surfaces: world.mark_surfaces(),
+            surface_end: world.surfaces.len(),
+            skin: None,
+        })
+    }
+}
+
 /// A rigid `.gmesh` instance attached to a [`World`].
 pub struct StaticInstance {
     objects: Range<usize>,
@@ -53,6 +118,22 @@ impl StaticMesh {
     #[must_use]
     pub fn rest_positions(&self) -> &[[f32; 3]] {
         &self.positions
+    }
+
+    /// Resolve maps and triangulate on the asset loader thread.
+    pub fn prepare(&self) -> Result<PreparedStaticMesh, String> {
+        let mut stage = World::from_scene(genos_scene::Scene::empty(genos_scene::Floor {
+            position: genos_math::Vec3::ZERO,
+            half_x: 1.,
+            half_z: 1.,
+            color: [0.; 3],
+        }));
+        self.attach(&mut stage)?;
+        Ok(PreparedStaticMesh {
+            surfaces: genos_render::PreparedSurfaces::from_world(&stage),
+            objects: stage.objects,
+            palette: stage.skins.pop(),
+        })
     }
 
     /// Append this rigid mesh into `world` as initially hidden draw objects.

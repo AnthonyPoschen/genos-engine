@@ -19,6 +19,7 @@ mod fog;
 mod fps_counter;
 mod geometry;
 mod hdr;
+mod heat;
 mod hierarchy;
 mod lighting;
 mod live_script;
@@ -66,6 +67,7 @@ pub use hdr::{
     hdr_flag_needs_value, DisplayTransform, ExposureMode, HdrCli, HdrEnv, HdrSettings, OutputMode,
     HDR_ENV_MIRRORS, HDR_LOOK_KEYS,
 };
+pub use heat::HeatSettings;
 pub use hierarchy::{set_parent, world_point, world_yaw, HierarchyError, Parent};
 pub use lighting::{
     check_lighting_arg, lighting_arg_time_of_day,

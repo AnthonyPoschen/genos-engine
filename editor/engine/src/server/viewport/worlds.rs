@@ -1,7 +1,7 @@
 //! One landscape per viewport, independent of the current edit or preview.
 use super::{preferences::Preferences, studio, ProjectPicture};
 use genos_render::World;
-use genos_scene::{Camera, Scene};
+use genos_scene::{Camera, Scene, Vec3};
 use genos_scene_lib::Entry;
 use genos_scene_program::ProjectTerrain;
 use std::{sync::Arc, thread::JoinHandle};
@@ -21,6 +21,20 @@ impl Worlds {
         self.last = None;
         if matches!(self.terrain, Some((_, Err(_)))) {
             self.terrain = None;
+        }
+    }
+
+    pub fn cell_m(&self) -> Option<f32> {
+        match &self.terrain {
+            Some((_, Ok(terrain))) => Some(terrain.cell_m()),
+            _ => None,
+        }
+    }
+
+    pub fn height(&self, eye: Vec3) -> Option<f32> {
+        match &self.terrain {
+            Some((_, Ok(terrain))) => terrain.height(eye),
+            _ => None,
         }
     }
 

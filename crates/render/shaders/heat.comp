@@ -1,0 +1,134 @@
+#version 450
+// Warp scene-referred radiance through world-space heat cones.
+// Binding 0 is the live scene. Binding 1 is the copy sampled by the offset.
+// scene_lin.a is eye distance in metres and stays with the sampled texel.
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(std430, set = 0, binding = 0) buffer SceneReferred {
+    uint words[];
+} scene_lin;
+
+layout(std430, set = 0, binding = 1) readonly buffer SceneCopy {
+    uint words[];
+} scene_copy;
+
+layout(std430, set = 0, binding = 2) readonly buffer HeatSources {
+    vec4 items[];
+} sources;
+
+layout(push_constant) uniform Push {
+    uvec4 size;
+    vec4 eye;
+    vec4 right;
+    vec4 up;
+    vec4 forward;
+} pc;
+
+vec4 load_copy(uint index) {
+    vec2 rg = unpackHalf2x16(scene_copy.words[index * 2u]);
+    vec2 ba = unpackHalf2x16(scene_copy.words[index * 2u + 1u]);
+    return vec4(rg, ba);
+}
+
+void store_scene(uint index, vec4 v) {
+    scene_lin.words[index * 2u] = packHalf2x16(clamp(v.rg, vec2(-65504.), vec2(65504.)));
+    scene_lin.words[index * 2u + 1u] = packHalf2x16(clamp(v.ba, vec2(-65504.), vec2(65504.)));
+}
+
+float coverage(vec4 origin_radius, vec4 dir_length, float strength, vec3 point) {
+    vec3 delta = point - origin_radius.xyz;
+    float along = dot(delta, dir_length.xyz);
+    if (along < 0.0 || along > dir_length.w) {
+        return 0.0;
+    }
+    float radius = origin_radius.w * (1.0 + 0.6 * along / max(dir_length.w, 1.0e-4));
+    float dist = length(delta - dir_length.xyz * along);
+    if (dist >= radius) {
+        return 0.0;
+    }
+    return strength * (1.0 - dist / radius) * (1.0 - along / dir_length.w);
+}
+
+float cone_heat(uint source, vec3 eye, vec3 dir, float limit) {
+    vec4 origin_radius = sources.items[source * 3u];
+    vec4 dir_length = sources.items[source * 3u + 1u];
+    float strength = sources.items[source * 3u + 2u].x;
+    vec3 mid = origin_radius.xyz + dir_length.xyz * dir_length.w * 0.5;
+    float bound = dir_length.w * 0.5 + origin_radius.w * 1.6;
+    vec3 to_mid = mid - eye;
+    float proj = dot(to_mid, dir);
+    float gap = length(eye + dir * proj - mid);
+    if (gap >= bound) {
+        return 0.0;
+    }
+    float half_span = sqrt(max(bound * bound - gap * gap, 0.0));
+    float start = max(proj - half_span, 0.0);
+    float end = min(proj + half_span, max(limit, 0.0));
+    if (end <= start) {
+        return 0.0;
+    }
+    float heat = 0.0;
+    for (int step = 0; step < 6; ++step) {
+        float t = start + (end - start) * (float(step) + 0.5) / 6.0;
+        heat += coverage(origin_radius, dir_length, strength, eye + dir * t);
+    }
+    return heat / 6.0;
+}
+
+float cone_far(uint source, vec3 eye, vec3 dir) {
+    vec4 origin_radius = sources.items[source * 3u];
+    vec4 dir_length = sources.items[source * 3u + 1u];
+    float origin_t = dot(origin_radius.xyz - eye, dir);
+    float along = max(dot(dir_length.xyz, dir), 0.0);
+    return origin_t + along * dir_length.w;
+}
+
+void main() {
+    uvec2 coord = gl_GlobalInvocationID.xy;
+    if (coord.x >= pc.size.x || coord.y >= pc.size.y) {
+        return;
+    }
+    uint index = coord.y * pc.size.x + coord.x;
+    vec4 original = load_copy(index);
+    uint count = pc.size.z;
+    if (count == 0u || pc.forward.w <= 0.0) {
+        store_scene(index, original);
+        return;
+    }
+    vec2 uv = (vec2(coord) + 0.5) / vec2(pc.size.xy);
+    float ndc_x = uv.x * 2.0 - 1.0;
+    float ndc_y = 1.0 - uv.y * 2.0;
+    vec3 dir = normalize(
+        pc.forward.xyz
+            + pc.right.xyz * ndc_x * pc.right.w * pc.up.w
+            + pc.up.xyz * ndc_y * pc.right.w
+    );
+    float limit = abs(original.a);
+    if (limit < 1.0e-4) {
+        limit = 1000.0;
+    }
+    float heat = 0.0;
+    for (uint source = 0u; source < count; ++source) {
+        if (limit > cone_far(source, pc.eye.xyz, dir) + 0.35) {
+            heat += cone_heat(source, pc.eye.xyz, dir, limit);
+        }
+    }
+    heat *= pc.forward.w;
+    if (heat <= 1.0e-4) {
+        store_scene(index, original);
+        return;
+    }
+    float time = pc.eye.w;
+    vec2 offset = heat * 0.018 * vec2(
+        sin(time * 17.0 + uv.y * 42.0) + 0.45 * sin(time * 29.0 + uv.x * 31.0),
+        cos(time * 13.0 + uv.x * 37.0) + 0.45 * cos(time * 23.0 + uv.y * 27.0)
+    );
+    ivec2 tap = ivec2(coord) + ivec2(round(offset * vec2(pc.size.xy)));
+    tap = clamp(tap, ivec2(0), ivec2(pc.size.xy) - ivec2(1));
+    vec4 warped = load_copy(uint(tap.y) * pc.size.x + uint(tap.x));
+    warped.a = original.a;
+    if (pc.size.w != 0u) {
+        warped.rgb = mix(warped.rgb, vec3(1.0, 0.35, 0.05), clamp(heat, 0.0, 1.0) * 0.45);
+    }
+    store_scene(index, warped);
+}

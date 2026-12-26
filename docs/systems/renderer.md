@@ -292,6 +292,17 @@ pages can use up to one eighth of the usable budget, capped at 768 MiB. A previe
 without mesh fields or terrain overwrites only the header of the existing field
 buffer. The next scene draw restores the header or repacks a changed layout.
 
+## Texture upload pressure
+
+Each transfer shares the free device budget after the configured reserve.
+The streamer checks the sum of the new mip bytes against that space, even
+when a slow frame triggers the starvation rule. Devices without a separate
+host staging memory type also reserve room for the staging copy. A refusal
+keeps the current mip visible and retries when the budget permits. The
+renderer refreshes the heap reading after a transfer. The limit covers mip
+payloads. Vulkan allocation padding, minimum fallback pages and the sampled
+atlas itself still require space.
+
 ## GPU memory diagnostics
 
 Standalone games write a snapshot to `game.log` at startup and every ten
@@ -1087,3 +1098,18 @@ the rendered picture to the window. This includes overlays. Screenshots
 use the internal size. HDR-capable surfaces and devices without linear
 blit support stay native. Compare `size` and `surface` in `CPU_US` to see
 the actual picture and window dimensions.
+
+## Capture a failure at a material or scope transition
+
+The game writes `GPU_BEGIN` before submitting a changed material set or
+switching the scope on or off. It includes the requested colour and normal
+atlas keys and sizes, preview state and current heap use. A successful
+draw flushes the frame timings and another memory sample to the performance
+profile. A successful submit does not establish GPU completion.
+
+Look for `GPU_DIAGNOSTIC` in the game log or performance profile for a
+draw error or the most recent failed allocation, including a recovered
+retry. The record includes the requested bytes, memory type and allocation
+site when available. A process or driver crash may leave only the preceding
+transition. Run the Vulkan allocation and pressure checks with
+`cargo test --locked -p genos-render --test material_stream -- --test-threads=1`.

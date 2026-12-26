@@ -66,6 +66,7 @@ impl Scene {
             hdr: HdrSettings::default(),
             fog: FogSettings::default(),
             particles: ParticleSettings::default(),
+            heat: crate::HeatSettings::default(),
             geometry: GeometrySettings::default(),
         }
     }

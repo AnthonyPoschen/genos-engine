@@ -45,7 +45,7 @@ pub fn section_of(name: &str) -> &'static str {
     let has = |words: &[&str]| words.iter().any(|word| name.contains(word));
     if name.starts_with("mesh_") {
         "mesh"
-    } else if has(&["reflection", "hdr", "fog", "particle", "material", "geometry"])
+    } else if has(&["reflection", "hdr", "fog", "particle", "material", "geometry", "heat"])
         || name.starts_with("fx")
         || name.starts_with("geom_")
     {
@@ -296,6 +296,7 @@ fn plain_specs() -> Vec<CommandSpec> {
     .chain(hdr_specs())
     .chain(fog_specs())
     .chain(particle_specs())
+    .chain(heat_specs())
     .chain(animation_specs())
     .chain(host_specs())
     .chain(material_specs())
@@ -310,7 +311,7 @@ fn editor_specs() -> Vec<CommandSpec> {
         ),
         spec(
             "editor_context",
-            "Read scene, camera, selection, tools, agents and pending Ask requests in genos-editor. The objects array gives each game object's id, kind and live details that the game chose to expose. The camera reports collision on the last move, solid_triangles, suspension travel, wheel loads, roll and pitch. Register a name, poll with agent, claim an id before work. Fetch audio and any timeline via separate audio and events reads before ack. Use editor.ui for custom controls.",
+            "Read scene, camera, selection, marked_cells, tools, agents and pending Ask requests in genos-editor. The objects array gives each game object's id, kind and live details that the game chose to expose. The camera reports collision on the last move, solid_triangles, suspension travel, wheel loads, roll and pitch. Register a name, poll with agent, claim an id before work. Fetch audio and any timeline via separate audio and events reads before ack. Use editor.ui for custom controls.",
         ),
         spec(
             "editor_ui",
@@ -436,6 +437,31 @@ fn fog_specs() -> Vec<CommandSpec> {
         spec(
             "get_fog_stats",
             "Fog counters: dispatches, samples_used, samples_capped, grid_width, grid_height, grid_slices, dispatched_width, dispatched_height, dispatched_slices, history_accepts, history_rejects, vram_bytes, pass_ms, and the open view line. samples_used is the samples setting (0 keeps every cell). The dispatched_* fields are the grid the frame runs. Accepts and rejects stay 0 because history is off. pass_ms is the last frame's lavapipe froxel timestamp, or 0 before that frame. It is not graded against an RTX 4070 ceiling.",
+        ),
+    ]
+}
+
+fn heat_specs() -> Vec<CommandSpec> {
+    vec![
+        spec(
+            "get_heat_settings",
+            "Heat-haze settings in text form: enabled, strength, debug. Empty source lists skip the pass.",
+        ),
+        spec(
+            "set_heat_settings",
+            "Partial heat update. Keys match the settings text. A text field overlays key=value lines. Writes the scene.",
+        ),
+        spec(
+            "get_heat_stats",
+            "Last heat dispatch: sources, dispatches, settings text, and the packed live sources.",
+        ),
+        spec(
+            "get_heat_sources",
+            "World-space heat cones on the host: origin, direction, radius, length, strength.",
+        ),
+        spec(
+            "set_heat_sources",
+            "Replace the host heat cones. sources is a list of origin, direction, radius, length, and strength.",
         ),
     ]
 }

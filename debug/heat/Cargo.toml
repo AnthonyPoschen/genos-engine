@@ -1,0 +1,18 @@
+[package]
+name = "genos-heat"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "genos-heat"
+path = "src/main.rs"
+
+[dependencies]
+genos-debug = { path = "../../crates/debug" }
+genos-render = { path = "../../crates/render" }
+genos-scene = { path = "../../crates/scene" }
+genos-window = { path = "../../crates/window" }

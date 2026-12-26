@@ -133,6 +133,16 @@ pub trait Host {
         None
     }
 
+    /// World-space heat cones. Empty when the host has none.
+    fn heat_sources(&mut self) -> Vec<genos_render::HeatSource> {
+        Vec::new()
+    }
+
+    /// Replace the host heat cones. Hosts without a world refuse the write.
+    fn set_heat_sources(&mut self, _sources: Vec<genos_render::HeatSource>) -> Result<(), String> {
+        Err("this host has no heat sources".into())
+    }
+
     /// The glTF triangles the scene draws, for the CPU reference tracer. None
     /// when the scene is analytic shapes alone.
     fn gltf_surface(&self) -> Option<std::sync::Arc<genos_render::GltfSurface>> {

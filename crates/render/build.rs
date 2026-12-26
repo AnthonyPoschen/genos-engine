@@ -347,6 +347,9 @@ fn append_particles(glue_text: &mut String, out: &std::path::Path) {
     append_shader(glue_text, "PARTICLES_VERT_SPV", &vert);
     append_shader(glue_text, "PARTICLES_FRAG_SPV", &frag);
     append_shader(glue_text, "PARTICLES_HDR_SPV", &hdr);
+    let heat = compile("shaders/heat.comp", &out.join("heat.comp.spv"));
+    append_shader(glue_text, "HEAT_SPV", &heat);
+    println!("cargo:rerun-if-changed=shaders/heat.comp");
 }
 
 fn reflection_shaders(out: &std::path::Path) -> Vec<(&'static str, PathBuf)> {

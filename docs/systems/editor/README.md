@@ -1,6 +1,6 @@
 # Editor
 
-The Linux editor opens on the live scene. Find, Ask and scene settings stay in the top left. A selection brings up the actions and agent tools for that object.
+The Linux editor opens on the live scene. Find, Cells, Ask and scene settings stay in the top left. A selection brings up the actions and agent tools for that object.
 
 ## Goal
 
@@ -49,6 +49,7 @@ for the supported picture formats.
 - Click **Color** to replace the light controls with a picker in the same card. The header stays put. You can pin or move the card while picking. Back or Escape returns to the light controls. See [submenu placement](workspace-ui.md#place-a-submenu) to configure a different layout.
 - Drag in the color field or hue strip, or click a preset. Reset restores the color you opened with. Click outside, press Escape or use × to close only the picker. Escape during a drag cancels that drag.
 - A drag previews the light live and saves one undoable scene edit on release. Reopening the scene restores the resulting linear RGB. Lights that the Warmth slider can reproduce, including neutral white, open in White. A dark light starts in White at zero brightness. Other lights open in RGB.
+- Click **Cells** to mark terrain cells for the next Ask request. Click the ground to toggle a cell. The panel shows the count. **Clear** removes every mark. Escape closes the panel and keeps the marks. Marks last for this session and clear when the scene changes. `editor.context` reports `marked_cells` with `cell_m` and the marked `[x, z]` indices. A queued request saves the same marks at submission.
 - Ask queues text, a [voice recording](ask-audio.md) or both. Toolbar Ask stays under the toolbar from composition through review. Its microphone records a walkthrough with timed selections, pins and camera views. Ask on a selection keeps the recording tied to that subject. Text alone uses the selection at submission.
 - [Registered agents](agent-presence.md) report whether they are listening. The author sees who claims each request. Pending requests, recordings, timelines and pinned tools last for this session. The editor does not start an agent.
 - The sliders icon opens Settings below the toolbar. Toggle **FPS counter** in the first row. Scene, Rendering and Performance open live controls. Joint limits appears when a skeleton provides per-bone controls. Meshes opens the viewer. Changes holds undo, redo and agent edit controls. Back or Escape returns one level. See [the menu and navigation proposal](settings-plan.md) and [how to add a Settings row](workspace-ui.md#add-a-settings-row).
@@ -822,7 +823,7 @@ failed launches, terminal output, retention and a blocked log directory.
 
 ## Probes
 
-Run `cargo run -p genos-editor-debug -- --check` to pin a light, open Inspect, check that the picker replaces the controls in place, choose a color and dismiss the picker before going back at the same position, exercise Find, check registration and exclusive claims, verify recording status, add and remove a bound control, discard a height preview, replay a lamp move and undo on the original scene, and verify that Settings overlays the full viewport. The resulting `metrics.json` includes the final `workspace`. Inspect the live panel, visible results, distances, request snapshots and preview fields through `editor.context`.
+Run `cargo run -p genos-editor-debug -- --check` to pin a light, open Inspect, check that the picker replaces the controls in place, choose a color and dismiss the picker before going back at the same position, exercise Find, check registration and exclusive claims, verify recording status, add and remove a bound control, discard a height preview, replay a lamp move and undo on the original scene, mark a terrain cell and read it from `editor.context`, and verify that Settings overlays the full viewport. The resulting `metrics.json` includes the final `workspace`. Inspect the live panel, visible results, distances, request snapshots and preview fields through `editor.context`.
 
 Closing a lamp tool used to undo the adjustment. `cargo test -p genos-editor-dock --test workspace` checks actual slider releases, X, Escape, Before, Discard and save failures. `cargo test -p genos-scene-program scene_edits_survive` reloads a scratch file through the catalogue and checks the lamp color and solid position, a failed save and a return to the defaults.
 
@@ -845,7 +846,8 @@ Use these repeatable `--drive` commands for screen checks.
 | `{"do":"camera","mode":"walk","speed_mps":20}` | Follow terrain at 20 m/s. Omit `speed_mps` to keep the last Walk speed. |
 | `{"do":"camera","mode":"free"}` | Resume flight at the last Free speed. |
 | `{"do":"focus"}` and `{"do":"unfocus"}` | Orbit the selection or resume free movement. |
-| `{"do":"workspace","panel":"find"}` | Open a panel. Other values are `viewport`, `inspect`, `move`, `ask` and `settings`. |
+| `{"do":"workspace","panel":"find"}` | Open a panel. Other values are `viewport`, `inspect`, `move`, `ask`, `cells` and `settings`. |
+| `{"do":"cells"}` | Open **Cells**. `mark` takes `[x, z]` cell indices, `at` takes world metres, and `clear` removes every mark. |
 | `{"do":"find","query":"light","nearest":true,"radius":10}` | Filter the open scene by metres. Omit `radius` for all distances. |
 | `{"do":"find","scope":"assets","query":"wood","choose":0}` | Inspect the first project match. Omit the zero-based `choose` to leave the list open. |
 | `{"do":"ask","text":"Adjust the height"}` | Queue a request for the current subject. |

@@ -111,3 +111,18 @@ Gameplay networking still waits. These lines are the contract for the shade.
 [ADR 0007](../adr/0007-native-calls-go-to-the-system-and-vulkan.md) keeps third-party crates off the audio device and the network. This crate does not link those devices. Inflate lives in this crate.
 
 [ADR 0014](../adr/0014-pbr-materials.md) is the shade. `shade_uv` is the one metallic-roughness sample. Diffuse albedo is base colour times (1 − metallic).
+
+## Keep frequently equipped meshes ready
+
+Call `StaticMesh::prepare` on a loader thread to triangulate a rigid mesh
+and resolve its texture tiles. Call `PreparedStaticMesh::reserve` once on
+the destination world before adding transient actors. Keep the returned
+`ResidentStaticMesh` with that world. Its draw instances share the reserved
+materials and bind palette. Removing an instance leaves those resources in
+place. Discard the handle when replacing the world or rolling back a surface
+mark from before the reservation.
+
+Assault Element reserves the two first-person receivers. A change to a
+sight only changes the attached geometry and procedural surfaces. Each
+reservation costs CPU memory for a draw template and space for unique tiles
+in the shared GPU atlases. Reserve a bounded set of interchangeable items.

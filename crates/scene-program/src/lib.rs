@@ -1746,8 +1746,6 @@ impl App {
         })
     }
 
-    /// Arguments win. An omitted argument keeps the scene value, or the mirror
-    /// when that variable was set.
     fn overlay_fog(&mut self) {
         let cli = self.fog_cli.clone();
         let env = self.fog_env;
@@ -1755,8 +1753,6 @@ impl App {
         scene.fog = scene.fog.resolve(&cli, &env);
     }
 
-    /// Arguments win. An omitted argument keeps the scene value, or the mirror
-    /// when that variable was set.
     fn overlay_particles(&mut self) {
         let cli = self.particle_cli.clone();
         let env = self.particle_env;
@@ -2215,6 +2211,9 @@ impl Host for App {
         Some(&mut world_mut(&mut self.show).projectors)
     }
 
+    fn heat_sources(&mut self) -> Vec<genos_render::HeatSource> { world_mut(&mut self.show).heat.clone() }
+    fn set_heat_sources(&mut self, sources: Vec<genos_render::HeatSource>) -> Result<(), String> { world_mut(&mut self.show).heat = sources; Ok(()) }
+
     fn scene(&mut self) -> &mut Scene {
         &mut world_mut(&mut self.show).scene
     }
@@ -2228,7 +2227,7 @@ impl Host for App {
             Show::Stress(stage) => Host::knobs(stage),
             Show::Still(world) => {
                 let mut knobs = lighting_knobs(&world.scene.lighting);
-                knobs.extend(setting_knobs::knobs(&world.scene.scope));
+                knobs.extend(setting_knobs::scene(&world.scene));
                 knobs.extend(fog_knobs(&world.scene.fog));
                 knobs.extend(particle_knobs(&world.scene.particles));
                 #[cfg(feature = "mesh")]
@@ -2517,9 +2516,7 @@ impl Host for App {
     }
 
     fn set_knob(&mut self, name: &str, value: f64) -> Result<(), String> {
-        if let Some(key) = name.strip_prefix("scope_") {
-            return Host::scene(self).scope.set_key(key, &setting_knobs::value_text(key, value));
-        }
+        if let Some(done) = setting_knobs::set_scene_knob(Host::scene(self), name, value) { return done; }
         #[cfg(feature = "mesh")]
         if name == "limit_clamp" {
             self.scene().animation.set_key("limits", if value >= 0.5 { "on" } else { "off" })?;

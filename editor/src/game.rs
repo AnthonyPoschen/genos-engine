@@ -142,6 +142,20 @@ fn prepare_frame(
     Ok(true)
 }
 
+fn gpu_event(
+    live: &mut LiveScene,
+    log: &mut Option<std::io::BufWriter<std::fs::File>>,
+    bytes: &mut usize,
+    event: &str,
+) {
+    use std::io::Write;
+    live.log_session(event);
+    if let Some(writer) = log {
+        *bytes += event.len() + 1;
+        let _ = writeln!(writer, "{event}").and_then(|()| writer.flush());
+    }
+}
+
 fn play(
     owner: &mut Lifecycle<Renderer>,
     live: &mut LiveScene,
@@ -167,6 +181,7 @@ fn play(
     let mut bytes = 0usize;
     let mut previous = None;
     let mut next_memory = Duration::ZERO;
+    let mut was_scoped = false;
     let mut focus = FocusGate::default();
     let mut input = InputSystem::new();
     let mut pointer = PointerLock::default();
@@ -248,24 +263,47 @@ fn play(
         pointer.follow(window, looking, at);
         let last = frames == Some(1);
         renderer.set_frame_dt(dt);
+        let scoped = project.scope().is_some();
+        let world = project.world().unwrap_or_else(|| live.world());
+        let transition = project.screen().is_none() && (renderer.materials_changed(world) || scoped != was_scoped);
+        if transition {
+            let color = &world.color_atlas;
+            let normal = &world.normal_atlas;
+            let event = format!(
+                "GPU_BEGIN scoped={scoped} preview={} color={:x}/{}x{} normal={:x}/{}x{} {}",
+                project.world().is_some(), color.key, color.width, color.height,
+                normal.key, normal.width, normal.height, renderer.memory_report(),
+            );
+            gpu_event(live, &mut log, &mut bytes, &event);
+        }
+        was_scoped = scoped;
         let render = log.as_ref().map(|_| Instant::now());
-        let pixels = if let Some(screen) = project.screen() {
-            renderer.set_overlay_lines(&[]);
-            renderer.set_overlay_quads(&[]);
-            renderer.present_pixels(size[0], size[1], screen)?;
-            last.then(|| screen.to_vec())
-        } else if project.has_overlay() {
-            super::preview::draw_quads(renderer, Some(project), viewport)?;
-            let (rects, lines) = project.overlay(viewport).unwrap_or_default();
-            renderer.set_overlay_lines(&lines);
-            let world = project.world().unwrap_or_else(|| live.world());
-            renderer.draw_with_overlay(world, camera, &rects, last, false)?
-        } else {
-            renderer.set_overlay_lines(&[]);
-            super::preview::draw_quads(renderer, Some(project), viewport)?;
-            let overlay = menu_overlay(menu.as_ref(), &view.hint, viewport, position);
-            renderer.draw_with_overlay(live.world(), camera, &overlay, last, false)?
-        };
+        let pixels = (|| -> Result<_, String> {
+            Ok(if let Some(screen) = project.screen() {
+                renderer.set_overlay_lines(&[]);
+                renderer.set_overlay_quads(&[]);
+                renderer.present_pixels(size[0], size[1], screen)?;
+                last.then(|| screen.to_vec())
+            } else if project.has_overlay() {
+                super::preview::draw_quads(renderer, Some(project), viewport)?;
+                let (rects, lines) = project.overlay(viewport).unwrap_or_default();
+                renderer.set_overlay_lines(&lines);
+                let world = project.world().unwrap_or_else(|| live.world());
+                renderer.draw_with_overlay(world, camera, &rects, last, false)?
+            } else {
+                renderer.set_overlay_lines(&[]);
+                super::preview::draw_quads(renderer, Some(project), viewport)?;
+                let overlay = menu_overlay(menu.as_ref(), &view.hint, viewport, position);
+                renderer.draw_with_overlay(live.world(), camera, &overlay, last, false)?
+            })
+        })();
+        let allocation = renderer.take_allocation_failure();
+        if pixels.is_err() || allocation.is_some() {
+            let event = format!("GPU_DIAGNOSTIC scoped={scoped} error={:?} {} {}",
+                pixels.as_ref().err(), allocation.as_deref().unwrap_or(""), renderer.memory_report());
+            gpu_event(live, &mut log, &mut bytes, &event);
+        }
+        let pixels = pixels?;
         if let (Some(writer), Some(update), Some(scene), Some(render)) =
             (&mut log, update, scene, render)
         {
@@ -278,7 +316,7 @@ fn play(
                 (scene - update).as_micros(), (render - scene).as_micros(), (end - render).as_micros(),
                 size[0], size[1], project.world().is_some(), project.scope().is_some(), surface[0], surface[1], samples
             );
-            let flush = elapsed >= next_memory;
+            let flush = transition || elapsed >= next_memory;
             if flush {
                 row.push_str(&format!("SETTINGS vsync={:?} fps_limit={:?} distance={:?} shadows={:?} aa={:?} anisotropy={:?}\n",
                     project.vsync(), project.fps_limit(), project.draw_distance(), project.shadow_quality(),

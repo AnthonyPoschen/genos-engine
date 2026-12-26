@@ -640,6 +640,8 @@ pub struct World {
     pub(crate) plants: std::collections::HashMap<usize, crate::foliage::spatial::Batch>,
     pub(crate) plant_branches: std::collections::HashMap<usize, crate::foliage::plants::BranchRange>,
     pub effects: Vec<crate::effects::Particle>,
+    /// World-space heat cones. Empty skips the distortion pass.
+    pub heat: Vec<crate::heat::HeatSource>,
     pub(crate) effect_stream: Option<crate::effects::Stream>,
     pub plant_culling: crate::foliage::PlantCulling,
     pub plant_occluder: Option<crate::foliage::TerrainOccluder>,
@@ -876,6 +878,7 @@ impl World {
             plant_culling: crate::foliage::PlantCulling::default(),
             plant_occluder: None,
             effects: Vec::new(),
+            heat: Vec::new(),
             effect_stream: None,
             plant_wind: crate::foliage::plants::PlantWind::default(),
             scene,

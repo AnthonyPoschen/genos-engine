@@ -80,6 +80,7 @@ mod present;
 mod settings;
 mod projectors;
 mod water;
+mod heat;
 use present::{capture_at, diff_value, frames_reply, read_this_draw, settle_on_present, shots_on_present};
 use settings::{
     apply_animation_update, apply_debug_update, apply_fog_update, apply_fps_update,
@@ -1180,6 +1181,9 @@ impl Tools {
     fn run(&mut self, name: &str, args: &Args, ctx: &mut Ctx) -> Result<Step, String> {
         let ui_default = ctx.host.scene().debug.ui;
         let reply = |v: Value| Ok(Step::Reply(v));
+        if let Some(step) = heat::dispatch(name, args, ctx)? {
+            return Ok(step);
+        }
         match name {
             "status" => {
                 let stats = ctx.renderer.settle_stats();
