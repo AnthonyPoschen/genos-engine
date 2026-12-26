@@ -536,7 +536,7 @@ pub fn sidecar_settings_hash() -> [u8; 32] {
     let mut h = Sha256::new();
     h.update(&FORMAT_VERSION.to_le_bytes());
     cluster_dag::stamp_settings(&mut h);
-    h.update(b"sidecar-prim-dag-v1");
+    h.update(b"sidecar-prim-dag-v1-bvh1");
     h.finish()
 }
 
@@ -650,6 +650,54 @@ fn pack(data: &[u8], out: &mut Vec<u8>, threads: Threads) -> Result<(), CookErro
     Ok(())
 }
 
+fn append_topologies(
+    scene: &genos_load::GltfScene,
+    snapshot: &mut Vec<u8>,
+) -> Result<(), CookError> {
+    snapshot.extend(genos_load::runtime_scene::TREE_TAG);
+    for p in primitives(scene) {
+        if p.indices.len() / 3 < genos_load::runtime_scene::MIN_TREE_FACES {
+            continue;
+        }
+        let key = genos_load::runtime_scene::triangle_key(
+            p.indices.iter().map(|&i| p.positions[usize::try_from(i).unwrap_or(usize::MAX)]),
+        );
+        let bounds: Vec<_> = p
+            .indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|tri| {
+                let mut b = genos_mesh::Aabb::EMPTY;
+                for &i in tri {
+                    b.grow(p.positions[usize::try_from(i).unwrap_or(usize::MAX)]);
+                }
+                b
+            })
+            .collect();
+        let tree = genos_mesh::Bvh::from_bounds(&bounds);
+        snapshot.extend(key.to_le_bytes());
+        snapshot.extend(
+            u32::try_from(bounds.len() + tree.node_count())
+                .map_err(|_| CookError::Corrupt("tree length"))?
+                .to_le_bytes(),
+        );
+        for (_, _, items) in tree.preorder() {
+            for &i in items {
+                snapshot.extend(i.to_le_bytes());
+            }
+        }
+        for (_, _, items) in tree.preorder() {
+            snapshot.extend(
+                u32::try_from(items.len())
+                    .map_err(|_| CookError::Corrupt("leaf length"))?
+                    .to_le_bytes(),
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Bake the complete scene and its Nanite geometry. Reuse matching v3 DAGs on upgrade.
 ///
 /// # Errors
@@ -699,7 +747,8 @@ pub fn cook_sidecar(source: &Path, threads: Threads) -> Result<(Outcome, PathBuf
     drop(geometry);
     let len = u32::try_from(out.len() - 8).map_err(|_| CookError::Corrupt("geometry length"))?;
     out[4..8].copy_from_slice(&len.to_le_bytes());
-    let snapshot = genos_load::runtime_scene::encode(&scene);
+    let mut snapshot = genos_load::runtime_scene::encode(&scene);
+    append_topologies(&scene, &mut snapshot)?;
     drop(scene);
     pack(&snapshot, &mut out, threads)?;
     drop(snapshot);

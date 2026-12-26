@@ -7,6 +7,69 @@ use crate::{
     TextureSlot,
 };
 
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, RwLock};
+pub const MIN_TREE_FACES: usize = 128;
+pub const TREE_TAG: &[u8; 4] = b"BVH1";
+// A miss only causes a local rebuild. Limit retained words independently of scene count.
+const CACHE_WORDS: usize = (64 << 20) / size_of::<u32>();
+#[derive(Default)]
+struct Topologies {
+    trees: HashMap<u64, Arc<[u32]>>,
+    words: usize,
+}
+static TREES: LazyLock<RwLock<Topologies>> = LazyLock::new(Default::default);
+
+/// Index by ordered local vertices so split or edited meshes take the fallback.
+/// A hit still needs a permutation check and a full refit to the actual faces.
+pub fn triangle_key(points: impl Iterator<Item = [f32; 3]>) -> u64 {
+    points.flatten().fold(0xcbf2_9ce4_8422_2325u64, |h, v| {
+        (h ^ u64::from(v.to_bits())).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+#[must_use]
+pub fn topology(points: &[[[f32; 3]; 3]]) -> Option<Arc<[u32]>> {
+    if points.len() < MIN_TREE_FACES {
+        return None;
+    }
+    let key = triangle_key(points.iter().flatten().copied());
+    TREES.read().ok()?.trees.get(&key).cloned()
+}
+
+fn read_topologies(r: &mut R<'_>) -> Result<(), CookedError> {
+    if r.take(4)? != TREE_TAG {
+        return Err(Corrupt("runtime scene trailing bytes"));
+    }
+    let mut entries = Vec::new();
+    while r.at < r.b.len() {
+        let key = u64::read(r)?;
+        let n = usize::try_from(u32::read(r)?).map_err(|_| Corrupt("tree"))?;
+        let bytes = r.take(n.checked_mul(4).ok_or(Corrupt("tree"))?)?;
+        if (MIN_TREE_FACES..=CACHE_WORDS).contains(&n) {
+            entries.push((key, bytes));
+        }
+    }
+    for (key, bytes) in entries {
+        let words = bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|w| u32::from_le_bytes(*w))
+            .collect::<Arc<[u32]>>();
+        if let Ok(mut cache) = TREES.write() {
+            if cache.trees.contains_key(&key) {
+                continue;
+            }
+            if cache.words + words.len() > CACHE_WORDS {
+                *cache = Topologies::default();
+            }
+            cache.words += words.len();
+            cache.trees.insert(key, words);
+        }
+    }
+    Ok(())
+}
+
 const MAGIC: &[u8; 4] = b"GRS1";
 
 #[must_use]
@@ -53,10 +116,10 @@ pub fn decode(bytes: &[u8]) -> Result<GltfScene, CookedError> {
         clips: Vec::read(&mut r)?,
         skin_notes: Vec::read(&mut r)?,
     };
-    if r.at != bytes.len() {
-        return Err(Corrupt("runtime scene trailing bytes"));
-    }
     validate(&scene)?;
+    if r.at != bytes.len() {
+        read_topologies(&mut r)?;
+    }
     Ok(scene)
 }
 

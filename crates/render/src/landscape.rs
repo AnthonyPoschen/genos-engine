@@ -33,10 +33,11 @@ fn word(value: usize) -> u32 {
 // follows it. The skip size is in words from this node.
 fn encode(
     bounds: &[Aabb],
+    tree: Option<Bvh>,
     mut roots: Option<&mut Vec<(usize, Aabb)>>,
     mut emit: impl FnMut(&mut Vec<u32>, usize),
 ) -> Vec<u32> {
-    let tree = Bvh::from_bounds(bounds);
+    let tree = tree.unwrap_or_else(|| Bvh::from_bounds(bounds));
     let mut words = Vec::new();
     let mut ends = Vec::with_capacity(tree.node_count());
     let mut offsets = Vec::with_capacity(tree.node_count() + 1);
@@ -159,7 +160,8 @@ impl World {
             })
             .collect();
         let mut roots = Vec::new();
-        let triangles = encode(&boxes, Some(&mut roots), |words, face| {
+        let tree = genos_load::runtime_scene::topology(faces).and_then(|words| Bvh::refit_topology(&boxes, &words));
+        let triangles = encode(&boxes, tree, Some(&mut roots), |words, face| {
             let [a, b, c] = faces[face];
             words.extend(a.map(f32::to_bits));
             for p in [b, c] {
@@ -303,7 +305,7 @@ impl<'a> Landscape<'a> {
             } else {
                 let entries = &mut owners.as_mut().expect("static tree owners")[layer];
                 entries.clear();
-                encode(&boxes[layer], None, |data, i| {
+                encode(&boxes[layer], None, None, |data, i| {
                     entries.push((word(data.len()), instances[layer][i].2));
                     emit(data, i);
                 })
