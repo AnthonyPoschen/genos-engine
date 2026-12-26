@@ -135,6 +135,28 @@ mod tests {
     }
 
     #[test]
+    fn a_large_camera_turn_keeps_scene_order_across_cache_lanes() {
+        let mut world = World::from_scene(Scene::empty(Floor {
+            position: Vec3::ZERO,
+            half_x: 1.,
+            half_z: 1.,
+            color: [1.; 3],
+        }));
+        world.objects = (0..1600).map(|i| prop(if i % 2 == 0 { 0.2 } else { 0.8 })).collect();
+        let mut memory = FrameMemory::default();
+        for stride in [2, 7, 3] {
+            for (i, object) in world.objects.iter_mut().enumerate() {
+                object.hidden = i % stride == 0;
+            }
+            memory.begin_frame();
+            let pack = pack_frame(&world, &identity_pose(), [0.; 3], &mut memory);
+            let expected: Vec<_> = (0..1600).filter(|i| i % stride != 0).collect();
+            assert_eq!(pack.draw_object, expected);
+            memory.finish_frame();
+        }
+    }
+
+    #[test]
     fn nearer_props_replace_residents_and_share_geometry_but_use_separate_slots() {
         let mut world = World::from_scene(Scene::empty(Floor {
             position: Vec3::ZERO,

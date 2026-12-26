@@ -84,6 +84,41 @@ impl MeshFingerprint {
     }
 }
 
+pub(crate) const PACK_LANES: usize = 4;
+
+#[derive(Default)]
+pub(crate) struct MeshKeys {
+    mesh_keys: HashMap<usize, (MeshFingerprint, u64)>,
+}
+
+impl MeshKeys {
+    pub(crate) fn cached_mesh_key(
+        &mut self,
+        input: &MeshKeyInput<'_>,
+        compute: impl FnOnce() -> u64,
+    ) -> u64 {
+        if input.positions.len() < MESH_KEY_CACHE_MIN_VERTS {
+            return compute();
+        }
+        let fp = MeshFingerprint::of(
+            input.world_id,
+            input.positions,
+            input.uvs,
+            input.colors,
+            input.shade,
+            input.morph,
+        );
+        if let Some(&(cached_fp, key)) = self.mesh_keys.get(&input.object_index) {
+            if cached_fp == fp {
+                return key;
+            }
+        }
+        let key = compute();
+        self.mesh_keys.insert(input.object_index, (fp, key));
+        key
+    }
+}
+
 struct ShapeSlot {
     key: u64,
     bytes: u64,
@@ -120,7 +155,7 @@ pub struct FrameMemory {
     last_uploaded: bool,
     frames: Vec<ParticleFrame>,
     pub(crate) relief_clearance: HashMap<usize, (u64, [f32; 3], f32)>,
-    mesh_keys: HashMap<usize, (MeshFingerprint, u64)>,
+    pub(crate) mesh_keys: [MeshKeys; PACK_LANES],
     // Returned after the upload. Only the allocation survives a frame.
     pub(crate) bone_scratch: Vec<crate::world::BoneDualQuat>,
 }
@@ -151,35 +186,9 @@ impl FrameMemory {
             last_uploaded: false,
             frames: Vec::new(),
             relief_clearance: HashMap::new(),
-            mesh_keys: HashMap::new(),
+            mesh_keys: Default::default(),
             bone_scratch: Vec::new(),
         }
-    }
-
-    pub(crate) fn cached_mesh_key(
-        &mut self,
-        input: &MeshKeyInput<'_>,
-        compute: impl FnOnce() -> u64,
-    ) -> u64 {
-        if input.positions.len() < MESH_KEY_CACHE_MIN_VERTS {
-            return compute();
-        }
-        let fp = MeshFingerprint::of(
-            input.world_id,
-            input.positions,
-            input.uvs,
-            input.colors,
-            input.shade,
-            input.morph,
-        );
-        if let Some(&(cached_fp, key)) = self.mesh_keys.get(&input.object_index) {
-            if cached_fp == fp {
-                return key;
-            }
-        }
-        let key = compute();
-        self.mesh_keys.insert(input.object_index, (fp, key));
-        key
     }
 
     pub fn set_limit(&mut self, limit: u64) {

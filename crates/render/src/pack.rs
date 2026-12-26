@@ -563,7 +563,7 @@ pub(crate) fn pack_frame_with_lens(
     let mut ranges = Vec::new();
     let split = lens.is_some() || !world.plant_branches.is_empty();
     memory.clear_frames();
-    let mut staged: Vec<StagedDraw> = Vec::new();
+    let mut visible = Vec::new();
     let mut shape_bytes = Vec::new();
     let mut occs = Vec::new();
     let mut object_occluder: Vec<Option<u32>> = vec![None; world.objects.len()];
@@ -610,27 +610,20 @@ pub(crate) fn pack_frame_with_lens(
                 continue;
             }
         }
-        let color = object_color(world, object);
-        if particle_cards(object) {
-            staged.push(StagedDraw::Particle { index, color });
-            continue;
-        }
-        let Some(mut draw) = pack_draw(world, index, object, eye, None, color, memory) else {
-            continue;
-        };
-        relief::refine(world, object, eye, memory, &mut draw);
-        if let PackedDraw::Shape { key, source, .. } = &draw {
+        visible.push(index);
+    }
+    let mut staged = stage_visible(world, eye, &visible, memory);
+    for item in &mut staged {
+        let StagedDraw::Ready { draw, object_index, .. } = item else { continue };
+        let index = *object_index;
+        relief::refine(world, &world.objects[index], eye, memory, draw);
+        if let PackedDraw::Shape { key, source, .. } = draw {
             let bytes = world.cooked_dag(index).map_or_else(
                 || memory.shape_bytes(*key).unwrap_or_else(|| shape_vertex_bytes(world, source)),
                 |d| u64::try_from(d.root_page.encoded_byte_size()).unwrap_or(256).max(256),
             );
             shape_bytes.push((*key, bytes));
         }
-        staged.push(StagedDraw::Ready {
-            draw,
-            color,
-            object_index: index,
-        });
     }
     admission::select(world, eye, memory, &mut staged, &shape_bytes);
     let places = if staged.iter().any(|d| matches!(d, StagedDraw::Particle { .. })) {
@@ -876,6 +869,45 @@ fn packed_material_flags(flags: u32) -> u32 {
     }
 }
 
+// A stable lane owns each object's geometry key even when visibility changes.
+// Restore scene order before relief, admission, particle and palette processing.
+fn stage_visible(world: &World, eye: [f32; 3], visible: &[usize], memory: &mut FrameMemory) -> Vec<StagedDraw> {
+    use crate::budget::{MeshKeys, PACK_LANES};
+    let stage = |index: usize, keys: &mut MeshKeys| {
+        let object = &world.objects[index];
+        let color = object_color(world, object);
+        if particle_cards(object) {
+            return Some(StagedDraw::Particle { index, color });
+        }
+        let draw = draw_with_keys(world, index, object, eye, None, color, keys)?;
+        Some(StagedDraw::Ready { draw, color, object_index: index })
+    };
+    if visible.len() < 1024 || std::thread::available_parallelism().is_ok_and(|n| n.get() < PACK_LANES) {
+        return visible.iter().filter_map(|&i| stage(i, &mut memory.mesh_keys[i % PACK_LANES])).collect();
+    }
+    let mut lanes: [Vec<Option<StagedDraw>>; PACK_LANES] = Default::default();
+    std::thread::scope(|scope| {
+        let mut work = lanes.iter_mut().zip(&mut memory.mesh_keys).enumerate();
+        let run = |(lane, (out, keys)): (usize, (&mut Vec<Option<StagedDraw>>, &mut MeshKeys))| {
+            out.reserve(visible.len().div_ceil(PACK_LANES));
+            for &index in visible {
+                if index % PACK_LANES == lane {
+                    out.push(stage(index, keys));
+                }
+            }
+        };
+        let first = work.next();
+        for batch in work {
+            scope.spawn(move || run(batch));
+        }
+        if let Some(batch) = first {
+            run(batch);
+        }
+    });
+    let mut ready = lanes.map(Vec::into_iter);
+    visible.iter().filter_map(|&i| ready[i % PACK_LANES].next().flatten()).collect()
+}
+
 pub(crate) fn pack_draw(
     world: &World,
     object_index: usize,
@@ -884,6 +916,19 @@ pub(crate) fn pack_draw(
     place: Option<AtlasPlace>,
     color: [f32; 3],
     memory: &mut FrameMemory,
+) -> Option<PackedDraw> {
+    let keys = &mut memory.mesh_keys[object_index % crate::budget::PACK_LANES];
+    draw_with_keys(world, object_index, object, eye, place, color, keys)
+}
+
+fn draw_with_keys(
+    world: &World,
+    object_index: usize,
+    object: &crate::world::Object,
+    eye: [f32; 3],
+    place: Option<AtlasPlace>,
+    color: [f32; 3],
+    memory: &mut crate::budget::MeshKeys,
 ) -> Option<PackedDraw> {
     match &object.kind {
         DrawKind::Fixed(FixedPart::Floor) => {
