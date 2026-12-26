@@ -129,10 +129,14 @@ in the shared GPU atlases. Reserve a bounded set of interchangeable items.
 
 ## Check cooked geometry before packaging
 
-Pass `--require-gcook` to `genos-package` to require a sibling
-`.gcook` for every selected `.glb` and `.gltf`. The packager checks
-the selected file set after exclusions, decodes the sidecar, checks the
-source file hash and requires cluster geometry before building the game.
-This check covers the main file only. Rebuild after changing any external
-buffer that a glTF file references. Regenerate each sidecar with
-`genos-cook --sidecar FILE`.
+The [editor](editor/README.md#background-model-cooking) and the
+[packager](packaging.md) use the same sidecar cook. Each file records the
+source hash, the external buffer and image hashes, and the cook settings.
+A changed input, invalid record or changed settings triggers a rebuild.
+A matching record stays untouched. Each rebuild writes a temporary file
+before replacing the old one. The runtime checks the model and external
+inputs before using the cluster data.
+
+For one model, run `genos-cook --sidecar FILE`. Test background updates with
+`cargo test --locked -p genos-editor --lib autocook`. Test release selection,
+cache reuse and repair with `cargo test --locked -p genos-package`.

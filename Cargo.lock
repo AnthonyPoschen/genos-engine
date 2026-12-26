@@ -708,6 +708,7 @@ dependencies = [
 name = "genos-package"
 version = "0.1.0"
 dependencies = [
+ "genos-cook",
  "genos-load",
  "serde_json",
  "tempfile",

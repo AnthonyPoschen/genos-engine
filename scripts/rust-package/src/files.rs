@@ -49,6 +49,9 @@ fn walk(
             }
         }
     } else if full.is_file() {
+        if name.rsplit_once(".gcook.tmp").is_some_and(|(_, pid)| pid.parse::<u32>().is_ok()) {
+            return Ok(());
+        }
         let mut header = [0; 64];
         let count = File::open(&full)?.read(&mut header)?;
         if header[..count].starts_with(b"version https://git-lfs.github.com/spec/") {
@@ -93,13 +96,18 @@ pub fn select(
             return Err(format!("no files under {}", path.display()).into());
         }
     }
+    unique_names(&files)?;
+    Ok(files)
+}
+
+fn unique_names(files: &BTreeSet<PathBuf>) -> Result<()> {
     let mut names = BTreeSet::new();
-    for path in &files {
+    for path in files {
         if !names.insert(path.to_string_lossy().to_lowercase()) {
             return Err(format!("case-insensitive name collision: {}", path.display()).into());
         }
     }
-    Ok(files)
+    Ok(())
 }
 
 fn append(
@@ -142,32 +150,69 @@ pub fn archive(content: &Path, prefix: &str, path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Validate only the files selected for distribution, including exclusions.
-pub fn check_sidecars(root: &Path, files: &BTreeSet<PathBuf>) -> Result<()> {
-    let mut checked = 0;
-    for source in files {
-        if !matches!(source.extension().and_then(|s| s.to_str()), Some("glb" | "gltf")) {
-            continue;
+fn model(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| {
+        ext.eq_ignore_ascii_case("glb") || ext.eq_ignore_ascii_case("gltf")
+    })
+}
+
+/// Select outputs from the source list so orphaned records cannot enter the archive.
+pub fn prepare_geometry(
+    root: &Path,
+    files: &mut BTreeSet<PathBuf>,
+    exclude: &[PathBuf],
+    cook: bool,
+) -> Result<()> {
+    use genos_cook::{cook_sidecar, sidecar_dependencies, Outcome, Threads};
+    let mut outputs = BTreeSet::new();
+    let mut rebuilt = 0;
+    for source in files.iter().filter(|path| model(path)) {
+        let output = genos_load::sidecar_path_for(source);
+        if !outputs.insert(output.clone()) {
+            return Err(format!("multiple models produce {}", output.display()).into());
         }
-        let sidecar = genos_load::sidecar_path_for(source);
-        let message = |reason: &str| format!(
-            "{} {reason}. Run genos-cook --sidecar for {} and include the result",
-            sidecar.display(), source.display()
-        );
-        if !files.contains(&sidecar) {
-            return Err(message("is missing from the package").into());
+        let full = root.join(source);
+        if !cook && !files.contains(&output) {
+            return Err(format!("{} is missing from the package", output.display()).into());
         }
-        let asset_id = genos_load::sha256(&fs::read(root.join(source))?);
-        let geometry = genos_load::decode_geometry(&fs::read(root.join(&sidecar))?)
-            .map_err(|error| message(&format!("is invalid ({error})")))?;
-        if geometry.asset_id != asset_id {
-            return Err(message("is stale").into());
+        for path in sidecar_dependencies(&full).map_err(|e| format!("{} is invalid ({e})", source.display()))? {
+            let path = path.canonicalize()?;
+            if !files.contains(path.strip_prefix(root)?) {
+                return Err(format!("{} needs {} in the package", source.display(), path.display()).into());
+            }
         }
-        if geometry.cluster_dags.is_empty() || geometry.cluster_dags.iter().all(|dag| dag.clusters.is_empty()) {
-            return Err(message("contains no cluster geometry").into());
+        if cook {
+            if exclude.iter().any(|p| output.starts_with(p)) || root.join(&output).is_symlink() {
+                return Err(format!("cannot cook excluded or linked {}", output.display()).into());
+            }
+            if cook_sidecar(&full, Threads::all())
+                .map_err(|e| format!("{}: {e}", source.display()))?.0 == Outcome::Cooked
+            {
+                eprintln!("Cooked {}", output.display());
+                rebuilt += 1;
+            }
+        } else {
+            verify(&full)?;
         }
-        checked += 1;
     }
-    eprintln!("Verified {checked} cooked geometry sidecars");
+    if cook {
+        files.retain(|path| !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("gcook")));
+        eprintln!("Geometry: {rebuilt} cooked, {} reused", outputs.len() - rebuilt);
+        files.extend(outputs);
+        unique_names(files)?;
+    }
+    Ok(())
+}
+
+fn verify(path: &Path) -> Result<()> {
+    genos_cook::verify_sidecar(path).map_err(|error| {
+        format!("{} is invalid ({error})", genos_load::sidecar_path_for(path).display()).into()
+    })
+}
+
+pub fn verify_staged(root: &Path, files: &BTreeSet<PathBuf>) -> Result<()> {
+    for source in files.iter().filter(|path| model(path)) {
+        verify(&root.join(source))?;
+    }
     Ok(())
 }

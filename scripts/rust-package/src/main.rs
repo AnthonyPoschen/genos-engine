@@ -18,6 +18,8 @@ const HELP: &str = "genos-package --bin NAME [options]
   --include PATH        Project file or tree (assets), repeatable
   --exclude PATH        Skip a subtree during traversal, repeatable
   --require-gcook       Require matching cooked geometry for packaged GLB and glTF files
+  --cook-geometry       Update selected model sidecars before building any targets
+  --cook-only           Prepare geometry and stop before compiling the game
   --runtime-dir DIR     Linux libraries, Windows DLLs or libMoltenVK.dylib
   --out DIR             Release directory (genos-debug/packages)
   --steam APP DEPOT     Write a SteamPipe build script for one target (numeric IDs)
@@ -34,6 +36,8 @@ struct Options {
     include: Vec<PathBuf>,
     exclude: Vec<PathBuf>,
     require_gcook: bool,
+    cook: bool,
+    cook_only: bool,
     runtime: Option<PathBuf>,
     out: PathBuf,
     steam: Option<(std::num::NonZeroU32, std::num::NonZeroU32)>,
@@ -74,6 +78,8 @@ impl Options {
                 "--include" => opts.include.push(value()?.into()),
                 "--exclude" => opts.exclude.push(value()?.into()),
                 "--require-gcook" => opts.require_gcook = true,
+                "--cook-geometry" => opts.cook = true,
+                "--cook-only" => opts.cook_only = true,
                 "--runtime-dir" => opts.runtime = Some(value()?.into()),
                 "--steam" => opts.steam = Some((value()?.parse()?, value()?.parse()?)),
                 _ => return Err(format!("unknown option {arg}\n{HELP}").into()),
@@ -176,7 +182,7 @@ impl Options {
         Err(format!("Cargo did not report the executable for {}", self.bin).into())
     }
 
-    fn package(&self, target: &str) -> Result<()> {
+    fn package(&self, target: &str, files: &std::collections::BTreeSet<PathBuf>) -> Result<()> {
         let root = self.manifest.parent().ok_or("missing project root")?;
         let label = format!("{}-{target}", self.name);
         let dest = self.out.join(&label);
@@ -189,10 +195,6 @@ impl Options {
         {
             return Err(format!("refusing to replace unmanaged {}", dest.display()).into());
         }
-        let files = files::select(root, &self.include, &self.exclude, &self.out)?;
-        if self.require_gcook {
-            files::check_sidecars(root, &files)?;
-        }
         let binary = self.build(root, target)?;
         let scratch = tempfile::tempdir_in(&self.out)?;
         let stage = scratch.path().join("new");
@@ -203,9 +205,12 @@ impl Options {
             content.clone()
         };
         for file in files {
-            let to = resources.join(&file);
+            let to = resources.join(file);
             fs::create_dir_all(to.parent().ok_or("missing parent")?)?;
             fs::copy(root.join(file), to)?;
+        }
+        if self.cook || self.require_gcook {
+            files::verify_staged(&resources, files)?;
         }
         fs::create_dir_all(&resources)?;
         fs::write(
@@ -288,8 +293,16 @@ fn run() -> Result<()> {
     let mut opts = Options::parse()?;
     fs::create_dir_all(&opts.out)?;
     opts.out = opts.out.canonicalize()?;
+    let root = opts.manifest.parent().ok_or("missing project root")?;
+    let mut files = files::select(root, &opts.include, &opts.exclude, &opts.out)?;
+    if opts.cook || opts.cook_only || opts.require_gcook {
+        files::prepare_geometry(root, &mut files, &opts.exclude, opts.cook || opts.cook_only)?;
+    }
+    if opts.cook_only {
+        return Ok(());
+    }
     for target in &opts.targets {
-        opts.package(target)?;
+        opts.package(target, &files)?;
     }
     Ok(())
 }

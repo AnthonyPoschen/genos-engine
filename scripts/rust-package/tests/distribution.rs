@@ -146,7 +146,7 @@ fn reject_incomplete_and_external_content() -> Result<()> {
 fn checked_release_requires_an_included_and_valid_geometry_sidecar() -> Result<()> {
     let dir = project()?;
     let root = dir.path();
-    fs::write(root.join("assets/truck.glb"), b"sample")?;
+    fs::write(root.join("assets/truck.glb"), b"{}")?;
     fs::write(root.join("assets/truck.gcook"), b"corrupt")?;
     let excluded = package(root, &["--require-gcook", "--exclude", "assets/truck.gcook"])?;
     assert!(!excluded.status.success());
@@ -154,5 +154,63 @@ fn checked_release_requires_an_included_and_valid_geometry_sidecar() -> Result<(
     let invalid = package(root, &["--require-gcook"])?;
     assert!(!invalid.status.success());
     assert!(String::from_utf8_lossy(&invalid.stderr).contains("truck.gcook is invalid"));
+    Ok(())
+}
+
+#[test]
+fn cook_selected_models_and_repair_stale_geometry_before_shipping() -> Result<()> {
+    let dir = project()?;
+    let root = dir.path();
+    let assets = root.join("assets");
+    for name in ["tri.gltf", "tri.bin", "quad.png"] {
+        fs::copy(Path::new("../../crates/load/fixtures").join(name), assets.join(name))?;
+    }
+    fs::write(assets.join("source/unused.glb"), b"draft")?;
+    fs::write(assets.join("unused.gcook"), b"orphan")?;
+    fs::write(assets.join("tri.gcook.tmp123"), b"unfinished")?;
+    let run = |mode| package(root, &[mode, "--exclude", "assets/source"]);
+    let first = run("--cook-only")?;
+    assert!(first.status.success(), "{}", String::from_utf8_lossy(&first.stderr));
+    let source = assets.join("tri.gltf");
+    let output = assets.join("tri.gcook");
+    let original = fs::read(&output)?;
+    let again = run("--cook-only")?;
+    assert!(String::from_utf8_lossy(&again.stderr).contains("0 cooked, 1 reused"));
+    assert_eq!(original, fs::read(&output)?);
+    assert!(!root.join("target").exists());
+
+    let mut record = genos_cook::decode(&original)?;
+    record.settings[0] ^= 1;
+    fs::write(&output, genos_cook::encode(&record))?;
+    assert!(!run("--require-gcook")?.status.success());
+    assert!(run("--cook-only")?.status.success());
+    assert_eq!(original, fs::read(&output)?);
+    fs::write(&output, b"broken")?;
+    assert!(run("--cook-only")?.status.success());
+    assert_eq!(original, fs::read(&output)?);
+
+    let buffer = assets.join("tri.bin");
+    let mut data = fs::read(&buffer)?;
+    data[..4].copy_from_slice(&0.25_f32.to_le_bytes());
+    fs::write(&buffer, data)?;
+    assert!(genos_cook::verify_sidecar(&source).is_err());
+    let scene = genos_load::load_gltf_file(&source)?;
+    assert_eq!(genos_load::load_sidecar_gcook(&source, &fs::read(&source)?, &scene), 0);
+    assert!(run("--cook-only")?.status.success());
+    genos_cook::verify_sidecar(&source)?;
+    assert_ne!(original, fs::read(&output)?);
+    fs::write(&source, format!("{} ", fs::read_to_string(&source)?))?;
+    assert!(genos_cook::verify_sidecar(&source).is_err());
+    let shipped = run("--cook-geometry")?;
+    assert!(shipped.status.success(), "{}", String::from_utf8_lossy(&shipped.stderr));
+    genos_cook::verify_sidecar(&source)?;
+    let release = fs::read_dir(root.join("dist"))?.next().ok_or("missing release")??.path();
+    let zip = ZipArchive::new(fs::File::open(
+        release.join(release.file_name().ok_or("missing name")?).with_extension("zip")
+    )?)?;
+    assert!(zip.file_names().any(|name| name.ends_with("/tri.gcook")));
+    assert!(!zip.file_names().any(|name| name.contains("unused") || name.contains(".gcook.tmp")));
+    let missing = package(root, &["--cook-only", "--exclude", "assets/source", "--exclude", "assets/tri.bin"])?;
+    assert!(!missing.status.success());
     Ok(())
 }

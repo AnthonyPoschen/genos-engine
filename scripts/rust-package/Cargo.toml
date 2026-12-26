@@ -9,6 +9,7 @@ workspace = true
 
 [dependencies]
 genos-load = { path = "../../crates/load" }
+genos-cook = { path = "../../crates/cook" }
 serde_json = "1"
 tempfile = "3"
 zip = { version = "4.6", default-features = false, features = ["deflate-flate2-zlib-rs"] }

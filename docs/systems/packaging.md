@@ -1,7 +1,7 @@
 # Package a game
 
 Run the [Rust packager](../../scripts/rust-package) from the game root.
-Use a locked game manifest and finish all asset builds first.
+Use a locked game manifest and finish generating source assets first.
 
 ```sh
 cargo run --locked --release --manifest-path ../genos-engine/Cargo.toml -p genos-package -- --bin client --name sample --features player --include assets --include missions --out dist
@@ -22,11 +22,19 @@ Keep personal files outside that directory.
 | `--features LIST` | Enable comma-separated Cargo features in addition to default features. |
 | `--include PATH` | Select a project file or tree relative to the manifest. Repeat for each path. Defaults to `assets`. |
 | `--exclude PATH` | Skip a subtree when walking a selection. Explicit includes still apply. Repeat for each path. |
+| `--cook-geometry` | Cook missing or stale geometry for selected models before building all targets. |
+| `--cook-only` | Prepare geometry and stop before compiling or packaging the game. |
+| `--require-gcook` | Check existing sidecars without repairing them when used alone. |
 | `--target TRIPLE` | Select a Rust target. Repeat for multiple targets. Defaults to the host. |
 | `--runtime-dir DIR` | Supply Linux libraries, Windows DLLs or the directory containing `libMoltenVK.dylib`. |
 | `--steam APP DEPOT` | Supply two positive numeric IDs for one target. |
 | `--out DIR` | Select the parent directory. Defaults to `./genos-debug/packages`. |
 | `--help` | Show the options. |
+
+With `--cook-geometry`, each selected GLB or glTF brings its matching
+`.gcook` into the package. Other `.gcook` files stay out. Include all
+external buffers and images. Each target verifies the staged copies before
+publishing the local release. See [geometry checks](loading.md#check-cooked-geometry-before-packaging).
 
 Distribute the ZIP directly or use the matching `content/` tree for Steam.
 The ZIP adds one game directory and preserves Unix permissions.
