@@ -55,6 +55,21 @@ impl Renderer {
         Self::open_window(display, surface, width, height, &[], false, Some(cache))
     }
 
+    /// Present a loading overlay before compiling lighting and use the game's pipeline cache.
+    ///
+    /// # Errors
+    /// Returns the renderer startup error.
+    pub fn open_with_loading(
+        display: *mut c_void,
+        surface: *mut c_void,
+        width: u32,
+        height: u32,
+        overlay: &[ScreenRect],
+        cache: &Path,
+    ) -> Result<(Self, genos_window::ShutdownPermit), String> {
+        Self::open_window(display, surface, width, height, overlay, false, Some(cache))
+    }
+
     fn open_window(
         display: *mut c_void,
         surface: *mut c_void,

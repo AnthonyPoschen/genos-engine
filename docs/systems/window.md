@@ -112,6 +112,22 @@ returned by `pump`, since a tiling compositor can constrain the window. Fullscre
 uses the desktop size. The standalone game waits for the windowed mode event
 before restoring the requested size.
 
+Installed games open one 1280×720 window before reading scene assets.
+The Vulkan renderer displays the title and a loading indicator before
+compiling lighting pipelines. The spinner starts moving when the renderer
+is ready. During scene construction a worker loads the world and sets the
+opening camera. The window thread pumps events and refreshes the overlay
+at up to 30 Hz. A close request exits without waiting for the loader.
+The game then applies its saved display settings to the same window.
+Project setup and the first world draw can still pause the animation.
+
+For a launch check, run the installed executable with `--frames 5 --out <dir>`.
+Confirm that the spinner moves during a long scene load and that `game.png`
+shows the game. Loading frames do not count toward `--frames`. In `game.log`,
+`renderer_ms`, `scene_ms` and `play_ms` measure elapsed time since the window
+open request. `loading_frames` counts overlay refreshes. On a second launch,
+resize the window during loading and close it before the scene finishes.
+
 Standalone projects can supply `Preview::window_size`, `fullscreen`, `vsync` and
 `fps_limit`. The default client size is 1280×720. VSync on requests FIFO. Off
 prefers immediate, then mailbox, then FIFO. The default prefers mailbox,

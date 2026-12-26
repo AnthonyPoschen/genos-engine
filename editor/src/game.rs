@@ -1,3 +1,4 @@
+mod loading;
 mod profile;
 mod display;
 use display::{Display, Output};
@@ -83,21 +84,21 @@ fn run(id: &str, title: &str, scene: &Path, open: OpenPreview, mut out: PathBuf)
     #[cfg(target_os = "macos")]
     let root = resources.as_deref().filter(|dir| root.ends_with("Contents/MacOS") && dir.is_dir()).unwrap_or(root);
     env::set_current_dir(root).map_err(|e| e.to_string())?;
-    let materials = super::materials::load(anisotropy.as_deref())?;
-    let mut live = LiveScene::open_game(root, scene, &out)?;
-    let mut camera = Camera::opening();
-    live.opening_view(&mut camera)?;
-    let mut project = open(&mut live)?;
-    let mut window = Display::read(project.as_ref()).open(id, title)?;
+    let started = Instant::now();
+    let mut window = Display::opening().open(id, title)?;
     window.install_seat_pump();
     Renderer::set_blocker(genos_window::seat_enter, genos_window::seat_leave);
     let first = window.pump();
     if first.closing {
         return Ok(());
     }
-    let (renderer, permit) =
-        Renderer::open_with_cache(window.display, window.surface, first.width, first.height, &out.join("pipeline-cache"))?;
-    let mut owner = Lifecycle::new(window, renderer, permit);
+    let mut owner = loading::open(window, title, first.width, first.height, &out)?;
+    let materials = super::materials::load(anisotropy.as_deref())?;
+    let Some((mut live, mut camera)) = loading::load(&mut owner, title, root, scene, &out, started)? else {
+        return Ok(());
+    };
+    let mut project = open(&mut live)?;
+    live.log_session(&format!("startup play_ms={}", started.elapsed().as_millis()));
     owner.device.set_render_scale(render_scale)?;
     owner.device.set_material_settings(materials);
     play(

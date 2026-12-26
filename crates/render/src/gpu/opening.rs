@@ -3,6 +3,22 @@ mod pixels;
 use super::{check, identity_instance, note_startup, screen_quads, Gpu, Handle, ScreenRect, OUT_OF_DATE, SUBOPTIMAL, VK_SUCCESS};
 use std::{ffi::c_void, time::Instant};
 
+impl super::Renderer {
+    /// Refresh a loading overlay before the first world draw. This leaves
+    /// scene history, profiling and the game frame counter untouched.
+    ///
+    /// # Errors
+    /// Returns the upload or presentation error.
+    pub fn present_loading(&mut self, overlay: &[ScreenRect]) -> Result<(), String> {
+        let result = self.gpu.present_flat_frame(overlay, None)?;
+        if matches!(result, OUT_OF_DATE | SUBOPTIMAL) {
+            self.gpu.recreate_surface()?;
+            (self.width, self.height) = self.picture_extent();
+        }
+        Ok(())
+    }
+}
+
 impl Gpu {
     pub(super) fn present_opening(&mut self, overlay: &[ScreenRect]) -> Result<(), String> {
         let start = Instant::now();
