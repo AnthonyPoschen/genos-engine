@@ -47,3 +47,7 @@ Use final Nanite and legacy G-buffer distances so a tile with one valid surface 
 ### 4. Deduplicate probe requests — rejected
 
 A 128-entry shared table per 8 by 8 workgroup used the exact nonzero neighbour key. Collisions followed the old lookup. Own requests kept the counted and uncounted paths. Three runs per build increased insertion from 0.1167–0.1178 to 0.1403–0.1406 ms. Median GPU frames spanned 5.650–5.885 and 5.665–5.870 ms. The extra shared atomics outweighed any lookup savings on this GPU. The first pair matched at all six checkpoints. See 4.patch, results4 and pair4x.jpg.
+
+### 5. Reject individual instance misses — rejected
+
+Split each static multi-instance leaf into one world box per instance. A ray can skip the inverse transform and local tree for each miss. All camera-independent casters remain, movers retain their existing tree and no triangle precision changes. Across six runs per build the median resolve range improved from 0.645–0.654 to 0.613–0.619 ms. Fill improved from 0.315–0.339 to 0.287–0.312 ms. The first three-run median frame went from 5.495 to 5.897 ms. The repeat went from 5.585 to 5.758 ms. Distributions overlap, but neither set demonstrates a full-frame win. Keep the smaller original hierarchy. The first six paired images were identical. See 5.patch, results5, results5a and pair5x.jpg.
