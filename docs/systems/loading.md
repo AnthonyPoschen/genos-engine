@@ -150,6 +150,11 @@ attributes, materials, image pixels, node instances, skins and animation
 channels. The loader reconstructs the mip levels with the same filter and
 colour spaces as the glTF importer.
 
+The optional BVH1 suffix stores the triangle permutation and preorder leaf
+counts for landscape lighting. The renderer refits the bounds on load.
+Older GCR4 files without this suffix fall back to a local build. Ship the
+updated runtime with newly cooked files. See [lighting measurements](lighting/nanite-work.md).
+
 Call `load_gltf_file` or `load_gltf_file_phased` with the logical model
 path. If the glTF source is absent, Genos reads the sibling `.gcook`,
 checks the record and binds its cluster data in primitive order. You can

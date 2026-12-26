@@ -63,3 +63,45 @@ Native release, Humvee body as landscape, three processes per variant in alterna
 ### 7. Adaptive coarse lighting updates — rejected
 
 Double the time between traces for cascades 2–4 only when the view planes and geometry are unchanged, the field and lights have settled, and no moving proxy or scope requires detail. Keep all fine samples. At the turn the renderer resumes its normal period. Three runs per build reduced trace2 from 0.075–0.076 to 0.065 ms and trace3 from 0.067–0.070 to 0.059–0.061 ms. The full lighting median went from 4.144 to 4.155 ms. GPU frame medians ranged from 5.694 to 6.095 before and 5.681 to 5.752 after. The first six images matched, including the return frame. The small change in coarse work did not demonstrate a net lighting win worth risking history lag. Keep the previous cadence. See 7.patch, results7, diff7x and pair7x.jpg.
+
+## Repeat the comparison
+
+The [experiment files](experiments/nanite/) belong to this record. Each numbered patch starts from the retained code. Apply one at a time in a disposable checkout. For the original comparison, copy the same fixtures into a checkout of 28b64432. The output path and input model are arguments to the local fixture. Create the output directory first. Use absolute paths.
+
+```sh
+mkdir -p crates/render/examples
+cp docs/systems/lighting/experiments/nanite/lighting_*.rs crates/render/examples/
+cargo build --locked --release -p genos-render --examples
+target/release/examples/lighting_work "$out" "$model" --performance-profile > "$out/log"
+target/release/examples/lighting_prepare "$model"
+```
+
+Use the Assault Element assets/vehicles/humvee/body.gcook fixture. To measure stage 6, copy its original GLB into a temporary directory and use the updated genos-cook --sidecar on that copy. Use a separate process for each input so the topology cache cannot cross over. For the CPU comparison append cpu.rs to crates/render/src/landscape.rs in a disposable checkout and run `cargo test --locked --release -p genos-render --lib measure_scan -- --nocapture`. Each pair compares the same state before committing the changes to the resident tree.
+
+Each GPU pair uses the order A B B A A B. Each run produces two views and 438 completed timestamp ranges. Group samples by the IMPORT_US line. Count RENDER_US records from one within each group. Compare GPU observations after counts 70–145 and 190–215 inclusive. Report the middle sample of the sorted observations for each launch, then the range and median of the three launch medians. Small differences at this scale can be run variation. Convert raw buffers with `magick -size 1280x720 -depth 8 bgra:input.bgra -alpha off output.png`. Compare matching captures using `magick compare -metric RMSE before.png after.png null:`. The two rows per build show sun plus lamp and lamp alone.
+
+## Verification
+
+- A fresh archive of 28b64432 and the stage 1 build produced GPU median ranges of 5.701–5.761 and 5.642–5.859 ms. Lighting medians spanned 4.143–4.262 and 4.146–4.237 ms. The first six images were identical. This check cannot resolve a small profiling overhead.
+- The retained engine passed all 31 active tests in cone_moving_shadow, cone_stability and scope_picture with one ignored measurement. These include the rolling wheel, a moving light, room walls, camera turns, lens magnification and ADS transitions.
+- From the Assault Element root the rebuilt release editor rendered the old and new standalone models at 1280 by 720 after 64 frames. The two images had normalized RMSE 0.0000271. The door edges, roof and body panels stayed aligned.
+- Clippy reports the same eleven renderer errors at baseline and after the changes. The errors include casts, similar names and a pre-existing expect. No lint policy changed.
+
+## Final decision
+
+Keep stages 1, 2 and 6. The runtime reports completed lighting work, shares pose comparisons with geometry packing and can load cooked triangle splits. Stages 3, 4, 5 and 7 remain isolated experiments. The 25% GPU lighting target was not reached. The next investigation should measure the gather and fallback fill at game scale. Shortening the trace period or counting fewer requests in isolation does not establish a frame saving.
+
+### Original and retained builds
+
+Compare 28b64432 with the old GCR4 against the retained renderer with the newly cooked asset. Both ran under native Linux on the RTX 4070. Each build completed three 440-frame runs with 438 GPU samples per run. Other build or test processes overlapped part of this comparison and the first original run was slower. These results do not establish a GPU improvement.
+
+| Time in ms | Original run medians | Retained run medians |
+| --- | --- | --- |
+| GPU frame | 7.149, 5.598, 5.488 | 5.641, 5.553, 5.710 |
+| Lighting including volumetrics | 5.273, 4.104, 4.031 | 4.089, 3.946, 4.134 |
+
+Fifteen of eighteen matched captures were identical. The other three were daytime frames with normalized RMSE between 0.000019 and 0.006880. The largest variation was at the wall, also seen on a repeat of the same build (0.006882). All six final settled frames matched. No visible loss was apparent in the inspected shadows or body detail. The fixture does not cover every game map or GPU.
+
+Raw local evidence lives under `genos-debug/lighting-work/` in the engine checkout. Use `resultsend`, `pair6fend6{a,b,c}.jpg` and the matching `diff` files for the final comparison. The workspace build succeeded with the existing audio-check manifest warning. The cooker, loader, packager and mesh suites passed 188 tests. The renderer passed 333 library tests.
+
+The separate Assault Element suite was interrupted before completion in both debug and release runs. The debug log records 192 passing library tests and no failure before interruption. These partial logs are game_final and game_done.

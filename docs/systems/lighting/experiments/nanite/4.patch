@@ -1,0 +1,36 @@
+diff --git i/crates/render/shaders/cone_insert.comp w/crates/render/shaders/cone_insert.comp
+index 832d60ef..3450dc10 100644
+--- i/crates/render/shaders/cone_insert.comp
++++ w/crates/render/shaders/cone_insert.comp
+@@ -14,6 +14,10 @@ layout(local_size_x = 8, local_size_y = 8) in;
+ #include "lighting_common.glsl"
+ #include "cone_common.glsl"
+
++// Only coalesce neighbour lookups. Own requests carry screen counts.
++// A collision takes the original path, including all visibility checks.
++shared uint neighbours[128];
++
+ void put_level(int lod, vec3 pos, vec3 n, bool counted) {
+     float s = cone_spacing(lod, 0);
+     ivec3 own = cone_cell(pos, n, s);
+@@ -45,6 +49,10 @@ void put_level(int lod, vec3 pos, vec3 n, bool counted) {
+             continue;
+         }
+         uint nkey = cone_key(lod, cell, 0, face);
++        if (nkey != CONE_EMPTY) {
++            uint bin = ((nkey ^ (nkey >> 16u)) * 2654435769u) >> 25u;
++            if (atomicCompSwap(neighbours[bin], CONE_EMPTY, nkey) == nkey) continue;
++        }
+         if (nkey != CONE_EMPTY && cone_slot(0, nkey, false) != CONE_NO_BRICK) {
+             continue;
+         }
+@@ -58,6 +66,9 @@ void put_level(int lod, vec3 pos, vec3 n, bool counted) {
+ }
+
+ void main() {
++    neighbours[gl_LocalInvocationIndex] = CONE_EMPTY;
++    neighbours[gl_LocalInvocationIndex + 64u] = CONE_EMPTY;
++    barrier();
+     uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+     cone_wall_bounds(group * gl_WorkGroupSize.x * gl_WorkGroupSize.y + gl_LocalInvocationIndex);
+     uvec2 p = gl_GlobalInvocationID.xy;
