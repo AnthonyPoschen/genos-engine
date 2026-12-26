@@ -315,6 +315,7 @@ impl<'a> Landscape<'a> {
 /// Each layer is a forest in the existing stackless format. A draw leaves
 /// the static tree once, on first motion, until the geometry changes.
 mod changes;
+pub(crate) use changes::{Prepared, Scan};
 
 #[derive(Default)]
 pub(crate) struct InstanceTrees {
@@ -507,7 +508,16 @@ fn cached_landscape_keys_follow_live_edits_and_visibility() {
     let mut trees = InstanceTrees::default();
     let mut sync = |world: &World, fields| {
         let scene = Landscape { world, parts: &world.landscape };
-        let (key, geometry) = trees.keys(scene, fields);
+        let prepared = trees.scan(scene).and_then(|mut scan| {
+            for object in 0..world.objects.len() {
+                scan.visit(object);
+            }
+            scan.finish()
+        });
+        let (key, geometry) = match prepared {
+            Some(scan) => scan.keys(&trees, fields),
+            None => trees.keys(scene, fields),
+        };
         assert_eq!((key, geometry), InstanceTrees::default().keys(scene, fields));
         let mut patch = |at: usize, data: &[u32]| {
             resident.resize(resident.len().max(at + data.len()), 0);

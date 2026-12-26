@@ -121,6 +121,7 @@ mod tests {
             memory.begin_frame();
             let (pack, ranges, _) = pack_frame_with_lens(
                 &world, &identity_pose(), [0.; 3], &mut memory, Some(&lens), None,
+                None,
                 PlantRaster { remote, ..Default::default() },
             );
             memory.finish_frame();

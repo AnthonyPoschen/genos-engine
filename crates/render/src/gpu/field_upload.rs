@@ -9,13 +9,17 @@ impl Gpu {
         key: u64,
         live: &[&crate::mesh_field::FieldInstance],
         landscape: crate::landscape::Landscape<'_>,
+        prepared: Option<crate::landscape::Prepared>,
     ) -> Result<(), String> {
         let timed = self.profile.is_some()
             || self.gpu_times.as_ref().is_some_and(|t| t.print && t.every == 1);
         let start = timed.then(std::time::Instant::now);
         let elapsed = || start.map_or(0, |t| t.elapsed().as_micros());
         self.cone.voxel_inputs = key;
-        let (key, geometry) = self.instance_trees.keys(landscape, key);
+        let (key, geometry) = match prepared {
+            Some(scan) => scan.keys(&self.instance_trees, key),
+            None => self.instance_trees.keys(landscape, key),
+        };
         let keys = elapsed();
         let report = |gpu: &mut Self, mode: &str, parts: u128| {
             if timed {

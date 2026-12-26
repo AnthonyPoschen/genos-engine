@@ -517,7 +517,7 @@ pub fn pack_frame(
     eye: [f32; 3],
     memory: &mut FrameMemory,
 ) -> Pack {
-    pack_frame_with_lens(world, view_proj, eye, memory, None, None, PlantRaster::default()).0
+    pack_frame_with_lens(world, view_proj, eye, memory, None, None, None, PlantRaster::default()).0
 }
 
 /// Counts after culling. Each lens range is a prefix of the corresponding
@@ -547,6 +547,7 @@ pub(crate) fn pack_frame_with_lens(
     memory: &mut FrameMemory,
     lens: Option<&[f32; 16]>,
     mask: Option<crate::scope::ScopeMask>,
+    mut scan: Option<&mut crate::landscape::Scan<'_>>,
     raster: PlantRaster<'_>,
 ) -> (Pack, Vec<CopyRanges>, crate::foliage::PlantCullStats) {
     use crate::foliage::{PlantCulling, PlantCullStats, spatial::View};
@@ -571,6 +572,7 @@ pub(crate) fn pack_frame_with_lens(
     let planes = crate::world::frustum_planes(view_proj);
     let lens_planes = lens.map(crate::world::frustum_planes);
     for (index, object) in world.objects.iter().enumerate() {
+        if let Some(scan) = &mut scan { scan.visit(index); }
         let remote = raster.remote && !particle_cards(object)
             && lens_planes.as_ref().is_some_and(|vp| world.object_in_frustum(object, vp));
         if let DrawKind::Mesh { surface: Some(slot), vertices, color, pose, .. } = &object.kind {

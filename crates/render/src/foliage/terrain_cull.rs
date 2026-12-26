@@ -440,6 +440,7 @@ mod tests {
                 &mut memory,
                 None,
                 None,
+                None,
                 crate::pack::PlantRaster {
                     mirrors: &[],
                     opaque,

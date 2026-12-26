@@ -87,3 +87,51 @@ impl Changes {
         })
     }
 }
+
+/// Only a complete walk over the current immutable world yields a key.
+pub(crate) struct Scan<'a> {
+    scene: Landscape<'a>,
+    changes: &'a mut Changes,
+    index: usize,
+}
+
+pub(crate) struct Prepared(u64);
+
+impl Prepared {
+    pub(crate) fn keys(self, trees: &super::InstanceTrees, fields: u64) -> (u64, u64) {
+        combined(fields, trees.geometry, self.0)
+    }
+}
+
+impl super::InstanceTrees {
+    pub(crate) fn scan<'a>(&'a mut self, scene: Landscape<'a>) -> Option<Scan<'a>> {
+        let changes = &mut self.changes;
+        if scene.parts.is_empty() || changes.layout.len() != scene.parts.len() {
+            return None;
+        }
+        changes.pending.clear();
+        changes.next = changes.placements;
+        Some(Scan { scene, changes, index: 0 })
+    }
+}
+
+impl Scan<'_> {
+    #[inline]
+    pub(crate) fn visit(&mut self, object: usize) {
+        let Some(part) = self.scene.parts.get(self.index) else { return };
+        if part.object != object || self.changes.layout[self.index] != (part.key, part.detail) {
+            return;
+        }
+        let pose = self.scene.pose(part).map(|p| p.map(f32::to_bits));
+        let old = &self.changes.poses[self.index];
+        if &pose != old {
+            self.changes.next ^= placement(self.index, old) ^ placement(self.index, &pose);
+            self.changes.pending.push((self.index, pose));
+        }
+        self.index += 1;
+    }
+
+    pub(crate) fn finish(self) -> Option<Prepared> {
+        (self.index == self.scene.parts.len()).then_some(Prepared(self.changes.next))
+    }
+}

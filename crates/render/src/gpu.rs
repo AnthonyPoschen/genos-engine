@@ -1334,7 +1334,9 @@ impl Renderer {
         let mask = native.filter(|_| opaque);
         let raster = pack::PlantRaster { opaque, remote: monitor.is_some(), mirrors: &mirrors };
         checkpoint("setup");
-        let (pack, ranges, stats) = pack::pack_frame_with_lens(world, &matrix, eye, &mut self.memory, zoom.as_ref(), mask, raster);
+        let mut scan = self.gpu.instance_trees.scan(crate::landscape::Landscape::new(world));
+        let (pack, ranges, stats) = pack::pack_frame_with_lens(world, &matrix, eye, &mut self.memory, zoom.as_ref(), mask, scan.as_mut(), raster);
+        let prepared_fields = scan.and_then(crate::landscape::Scan::finish);
         self.plant_stats = stats;
         for key in self.memory.take_dropped() {
             self.shapes.release(key);
@@ -1376,7 +1378,7 @@ impl Renderer {
         self.gpu.bind_flight();
         // Field movers must be noted before instance oid tagging so mesh KEEP
         // ids (10001+) match this frame's live set.
-        self.sync_fields(world, &mut checkpoint)?;
+        self.sync_fields(world, prepared_fields, &mut checkpoint)?;
         checkpoint("fields");
         let mut dynamic = Vec::new();
         let mut draws = Vec::new();
@@ -1848,12 +1850,12 @@ impl Renderer {
     }
 
     /// Hand the GPU tracer the world's mesh SDF instances when they changed.
-    fn sync_fields(&mut self, world: &World, checkpoint: &mut dyn FnMut(&str)) -> Result<(), String> {
+    fn sync_fields(&mut self, world: &World, prepared: Option<crate::landscape::Prepared>, checkpoint: &mut dyn FnMut(&str)) -> Result<(), String> {
         let live = crate::mesh_field::live_instances(world);
         self.gpu.note_field_movers(&live);
         checkpoint("movers");
         let key = crate::mesh_field::field_key(&live);
-        self.gpu.sync_fields(key, &live, crate::landscape::Landscape::new(world))
+        self.gpu.sync_fields(key, &live, crate::landscape::Landscape::new(world), prepared)
     }
 
     /// Write the world into the resident scene buffer. This does not present.
@@ -1866,7 +1868,7 @@ impl Renderer {
         let aspect = self.width as f32 / self.height.max(1) as f32;
         pack::apply_view(&mut pack, &camera, aspect);
         self.gpu.wait_all_inflight()?;
-        self.sync_fields(world, &mut |_| {})?;
+        self.sync_fields(world, None, &mut |_| {})?;
         self.gpu.upload_scene(&pack)?;
         Ok(())
     }
