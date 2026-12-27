@@ -48,6 +48,7 @@ pub use explosion::{Explosion, ExplosionTarget};
 mod island;
 mod mesh;
 pub mod point;
+pub mod projectile;
 mod solver;
 pub mod tyre;
 mod vehicle;
@@ -665,6 +666,7 @@ fn apply_world_forces(world: &mut World, dt: f32) {
         buoyancy::apply(world, dt);
     }
     let gravity = world.gravity;
+    let origin = world.origin;
     let dynamic_count = world.broadphase.dynamic_count();
     for slot in 0..dynamic_count {
         let id = world.broadphase.dynamic_at(slot);
@@ -673,7 +675,12 @@ fn apply_world_forces(world: &mut World, dt: f32) {
         };
         body.normal_impulse = 0.0;
         let acceleration = world.terrain_frame.map_or(gravity, |frame| {
-            frame.acceleration(body.position, body.velocity, gravity.y)
+            let absolute = Vec3::new(
+                genos_math::f32_from_f64(origin.x + f64::from(body.position.x)),
+                genos_math::f32_from_f64(origin.y + f64::from(body.position.y)),
+                genos_math::f32_from_f64(origin.z + f64::from(body.position.z)),
+            );
+            frame.acceleration(absolute, body.velocity, gravity.y)
                 + Vec3::new(gravity.x, 0., gravity.z)
         });
         apply_forces(body, acceleration, dt);

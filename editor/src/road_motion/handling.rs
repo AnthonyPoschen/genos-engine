@@ -145,9 +145,10 @@ impl RoadCar {
         body.friction = 0.23;
         self.payload.apply(&ride, &mut body, dt);
         let origin = body.position;
+        let field = genos_math::curvature::acceleration(origin, body.velocity, genos_physics::GRAVITY.y);
         if let Some((kg, point)) = self.handling.support {
             let arm = start.transform_vector(point - cg);
-            let impulse = -Vec3::Y * (kg * 9.81 * dt);
+            let impulse = field * (kg * dt);
             if let Some(wheel) = t.wheel {
                 ride.apply_chassis(&mut body, wheel, arm, impulse);
             } else {
@@ -155,7 +156,7 @@ impl RoadCar {
             }
         }
         if t.wheel.is_none() {
-            body.velocity.y -= 9.81 * dt;
+            body.velocity += field * dt;
         }
         ride.support(&self.axles, &mut self.pose, &mut body, ground, dt)?;
         let contacts = self.tread_contacts(&body, &ride);
@@ -163,8 +164,8 @@ impl RoadCar {
             self.traction(&mut body, &mut ride, dt);
         }
         if let Some(wheel) = t.wheel {
-            body.velocity.y -= 9.81 * dt;
-            ride.compliant_support(wheel, &mut body, self.axles.track, dt);
+            body.velocity += field * dt;
+            ride.compliant_support(wheel, &mut body, self.axles.track, dt, field.y);
         }
         if !contacts.is_empty() {
             self.crawl(&mut body, &mut ride, contacts, dt);

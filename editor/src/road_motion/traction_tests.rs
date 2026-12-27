@@ -482,3 +482,18 @@ fn reverse_ratio_scales_torque_before_distribution() -> Result<(), String> {
     assert!((torque + 800.).abs() < 0.1, "{torque}");
     Ok(())
 }
+
+#[test]
+fn airborne_road_speed_reduces_drop_relative_to_the_map() -> Result<(), String> {
+    let mut moving = runway("pavement", "pavement")?;
+    let mut still = runway("pavement", "pavement")?;
+    moving.speed = 31.;
+    for car in [&mut moving, &mut still] {
+        car.pose.body.cols[13] += 3.;
+        car.step(0.5, 0., 0., false, &FLAT);
+    }
+    // Over half a second the local radius recedes at v²/R.
+    let gain = moving.handling.vertical - still.handling.vertical;
+    assert!((0.00006..0.00009).contains(&gain), "{gain}");
+    Ok(())
+}

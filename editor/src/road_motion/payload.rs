@@ -154,6 +154,11 @@ impl RoadCar {
         // A network correction cannot transmit more torque through the
         // ground than the tyres can supply.
         let accel = accel / (accel.length() / (ride.tune.grip * 9.81)).max(1.);
+        // The presentation body moves in local coordinates. Sample at the
+        // replicated world pose and leave planar motion to the network.
+        let gravity_y = genos_math::curvature::acceleration(
+            pose.body.transform_point(ride.cg), velocity, genos_physics::GRAVITY.y,
+        ).y;
         let mut local = pose.clone();
         while frame.pending >= DT - 1e-6 {
             frame.pending -= DT;
@@ -162,7 +167,7 @@ impl RoadCar {
             body.velocity = Vec3::Y * frame.vertical;
             body.angular_velocity = frame.angular;
             self.payload.apply(&ride, &mut body, DT);
-            body.velocity.y -= 9.81 * DT;
+            body.velocity.y += gravity_y * DT;
             ride.support(&self.axles, &mut local, &mut body, &|_| Some(0.), DT)
                 .ok_or("missing local support")?;
             // The route supplies acceleration but no individual tyre forces.
@@ -175,7 +180,7 @@ impl RoadCar {
                 }
             }
             if let Some(wheel) = ride.tune.wheel {
-                ride.compliant_support(wheel, &mut body, self.axles.track, DT);
+                ride.compliant_support(wheel, &mut body, self.axles.track, DT, gravity_y);
                 ride.advance_wheels(wheel, &mut body, DT);
             }
             body.angular_velocity.y = 0.;

@@ -1,6 +1,6 @@
 //! Vertical wheel momentum is independent. Planar motion and rotation
 //! still carry the whole vehicle, including the wheels.
-use super::{Body, Suspension, Vec3, WheelTuning, G};
+use super::{Body, Suspension, Vec3, WheelTuning};
 
 impl Suspension {
     pub(in crate::road_motion) fn compliant_support(
@@ -9,6 +9,7 @@ impl Suspension {
         body: &mut Body,
         track: f32,
         dt: f32,
+        gravity_y: f32,
     ) {
         let t = self.tune;
         let mut damping = [0.; 4];
@@ -19,7 +20,7 @@ impl Suspension {
             let normal = p.normal * self.loads[i];
             let force = self.spring[i] + bar;
             let vertical = normal.dot(p.travel_axis) - force;
-            self.wheel_speed[i] += (vertical / wheel.unsprung_kg - G) * dt;
+            self.wheel_speed[i] += (vertical / wheel.unsprung_kg + gravity_y) * dt;
             self.apply_chassis(body, wheel, p.arm, (normal - Vec3::Y * vertical) * dt);
         }
 

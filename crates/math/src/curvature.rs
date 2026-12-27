@@ -52,17 +52,113 @@ impl CellFrame {
     /// Stationary objects thus fall straight down in the map at every latitude.
     #[must_use]
     pub fn acceleration(self, position: Vec3, velocity: Vec3, gravity_y: f32) -> Vec3 {
-        let d = self.down_at(position.x, position.z);
-        let radius = (RADIUS_M + position.y).max(1.);
-        let vertical = (d.x * velocity.x + d.z * velocity.z) / d.y.min(-0.001);
-        let angular_sq = (velocity.x * velocity.x + velocity.z * velocity.z + vertical * vertical)
-            / (RADIUS_M * RADIUS_M);
-        let rate = 2. * velocity.y / radius;
-        Vec3::new(
-            -position.x * angular_sq - rate * velocity.x,
-            gravity_y + radius * angular_sq,
-            -position.z * angular_sq - rate * velocity.z,
+        map_acceleration(
+            self.down_at(position.x, position.z),
+            position,
+            velocity,
+            gravity_y,
         )
+    }
+}
+
+/// Same radial dynamics for simulations without a resident terrain stream.
+#[must_use]
+pub fn acceleration(position: Vec3, velocity: Vec3, gravity_y: f32) -> Vec3 {
+    map_acceleration(down(position.x, position.z), position, velocity, gravity_y)
+}
+
+fn map_acceleration(d: Vec3, position: Vec3, velocity: Vec3, gravity_y: f32) -> Vec3 {
+    let radius = (RADIUS_M + position.y).max(1.);
+    let vertical = (d.x * velocity.x + d.z * velocity.z) / d.y.min(-0.001);
+    let angular_sq = (velocity.x * velocity.x + velocity.z * velocity.z + vertical * vertical)
+        / (RADIUS_M * RADIUS_M);
+    let rate = 2. * velocity.y / radius;
+    Vec3::new(
+        -position.x * angular_sq - rate * velocity.x,
+        gravity_y + radius * angular_sq,
+        -position.z * angular_sq - rate * velocity.z,
+    )
+}
+
+/// Straight optical ray in the observer's tangent frame. Its map height
+/// varies along the path because the reference sea surface curves away.
+#[derive(Clone, Copy, Debug)]
+pub struct Sightline {
+    from: Vec3,
+    to: Vec3,
+    drop: f32,
+}
+
+impl Sightline {
+    #[must_use]
+    pub fn new(from: Vec3, to: Vec3) -> Self {
+        Self {
+            from,
+            to,
+            drop: drop_m(to.x - from.x, to.z - from.z),
+        }
+    }
+
+    /// Convert a point on a visual ray back to a terrain coordinate.
+    #[must_use]
+    pub fn map_point(eye: Vec3, relative: Vec3) -> Vec3 {
+        eye + (relative + Vec3::Y * drop_m(relative.x, relative.z))
+    }
+
+    /// Direction in the same eye-relative space the renderer uses.
+    #[must_use]
+    pub fn direction(self) -> Vec3 {
+        (self.to - self.from - Vec3::Y * self.drop).normalize()
+    }
+
+    /// Heightmap position at a fraction of the distance along the ray.
+    #[must_use]
+    pub fn at(self, t: f32) -> Vec3 {
+        if t.to_bits() == 1_f32.to_bits() {
+            return self.to;
+        }
+        let d = (self.to - self.from) * t;
+        // Up to 2 km the quadratic differs by less than one f32 ulp.
+        let offset = if self.drop <= 0.3 && t.abs() <= 1. {
+            self.drop * t * (t - 1.)
+        } else {
+            drop_m(d.x, d.z) - self.drop * t
+        };
+        self.from + (d + Vec3::Y * offset)
+    }
+
+    /// Whether the sea-level sphere leaves the optical path clear.
+    /// Terrain and structures still need separate sampling.
+    #[must_use]
+    pub fn above_horizon(self) -> bool {
+        if self.from.y < 0. || self.to.y < 0. {
+            return false;
+        }
+        let d = self.to - self.from;
+        let distance_sq = d.x * d.x + d.z * d.z;
+        let fall = self.drop - d.y;
+        if fall <= 0. || distance_sq == 0. {
+            return true;
+        }
+        // The lowest clearance is at the tangent parallel to the ray, or
+        // an endpoint when that tangent lies past the target.
+        let t = RADIUS_M * fall / (distance_sq * (distance_sq + fall * fall)).sqrt();
+        t >= 1. || self.at(t).y >= 0.
+    }
+
+    /// Approximate the map curve for straight collision queries. At 128 m
+    /// the largest vertical deviation is about 0.32 mm.
+    pub fn segments(self) -> impl Iterator<Item = (Vec3, Vec3)> {
+        let d = self.to - self.from;
+        let n = u16::try_from(crate::floor_i32(f64::from((d.x.hypot(d.z) / 128.).ceil())))
+            .unwrap_or(u16::MAX)
+            .max(1);
+        (0..n).map(move |i| {
+            (
+                self.at(f32::from(i) / f32::from(n)),
+                self.at(f32::from(i + 1) / f32::from(n)),
+            )
+        })
     }
 }
 
@@ -84,5 +180,38 @@ mod tests {
             a.acceleration(surface, Vec3::ZERO, -9.81),
             Vec3::new(0., -9.81, 0.)
         );
+    }
+}
+
+#[cfg(test)]
+mod sight_tests {
+    use super::*;
+    #[test]
+    fn low_observers_lose_each_other_but_see_a_tower() {
+        let eye = Vec3::new(-10_000., 1.7, 90_000.);
+        let target = eye + Vec3::X * 10_000.;
+        let ray = Sightline::new(eye, target);
+        assert!(!ray.above_horizon());
+        assert!(ray.at(0.5).y < 0.);
+        assert!(Sightline::new(eye, target + Vec3::Y * 15.).above_horizon());
+        assert!(Sightline::new(eye, eye + Vec3::X * 9_000.).above_horizon());
+        let mut end = eye;
+        for (a, b) in ray.segments() {
+            assert_eq!(end, a);
+            assert!((b - a).length() < 129.);
+            end = b;
+        }
+        assert_eq!(end, target);
+    }
+    #[test]
+    fn optical_ray_matches_the_renderer_and_extends_beyond_its_target() {
+        let eye = Vec3::new(0., 900., 0.);
+        let ray = Sightline::new(eye, Vec3::new(0., 500., 50_000.));
+        for t in [0.25, 0.5, 1., 1.2] {
+            let point = ray.at(t);
+            let relative = point - eye - Vec3::Y * drop_m(point.x, point.z);
+            assert!((relative.normalize() - ray.direction()).length() < 1e-6);
+            assert!((Sightline::map_point(eye, relative) - point).length() < 0.001);
+        }
     }
 }

@@ -27,8 +27,25 @@ from the stream. In map coordinates radial gravity acts along negative Y.
 The integrator accounts for the changing tangent when moving horizontally.
 Applying the planet-space gravity vector directly to map X/Z would make
 stationary objects slide. The configured gravity strength stays constant.
-Flat worlds retain the default `None`. Custom movement, ballistics and
-AI sight tests outside that integrator need their own integration.
+Flat worlds retain the default `None`. When a physics world rebases,
+the integrator adds its origin before evaluating the terrain frame.
+
+For custom movement, pass absolute map position and velocity to
+`genos_math::curvature::acceleration`. For projectiles, use the same
+`genos_physics::projectile::Flight` for sight zeroing with `direction`
+and swept motion with `advance`. Supply a muzzle position and a relative
+target offset in map metres. An optical range along a camera ray converts
+to a map point with `Sightline::map_point`.
+
+For visibility, construct `genos_math::curvature::Sightline` from two map
+points. Use `direction` for the field of view, `at` to sample terrain and
+`segments` to trace obstacles. Values above 1 extend the ray past the
+target for skyline checks. Apply `above_horizon` where sea level blocks
+sight. Local scenes with floors below sea level can rely on geometry alone.
+
+Run `cargo test --locked -p genos-math --lib curvature` to check horizon
+and camera agreement. Run `cargo test --locked -p genos-physics --test terrain_frame`
+to catch origin-dependent acceleration and double-counted drop in flight.
 
 The perspective renderer approximates the local patch with a sphere
 tangent below the observer. It lowers each vertex by
