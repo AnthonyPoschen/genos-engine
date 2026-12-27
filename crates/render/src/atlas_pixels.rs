@@ -64,10 +64,14 @@ use genos_load::page_file as linux;
 
 use crate::{Bounds, DrawKind, World};
 use std::sync::mpsc;
-const PAGE: usize = 64 * 1024;
+pub(crate) const PAGE: usize = 64 * 1024;
 
 struct Plan {
     pixels: AtlasPixels,
+    pages: PagePlan,
+}
+
+pub(crate) struct PagePlan {
     spans: Vec<std::ops::Range<usize>>,
     active: Vec<bool>,
     wanted: Vec<bool>,
@@ -100,13 +104,48 @@ impl Plan {
             .collect();
         Some(Self {
             pixels: atlas.rgba.clone(),
-            spans,
-            active: vec![false; count],
-            wanted: vec![false; count],
+            pages: PagePlan::new(count, spans),
         })
     }
 
     fn update(&mut self, distances: &[f32], radius: f32, sweep: bool) -> (usize, usize, usize) {
+        self.pages.update(distances, radius, sweep, |a, b, warm| {
+            self.pixels.advise(a, b, warm)
+        })
+    }
+}
+
+pub(crate) fn nearest_uses(
+    distances: &mut [f32],
+    uses: &[(usize, Bounds)],
+    eye: [f32; 3],
+    radius: f32,
+) {
+    for &(slot, b) in uses {
+        let gap = |i: usize| ((eye[i] - b.center[i]).abs() - b.half[i]).max(0.);
+        let x = gap(0);
+        if x <= radius + 1024. {
+            distances[slot] = distances[slot].min(x.hypot(gap(2)));
+        }
+    }
+}
+
+impl PagePlan {
+    pub(crate) fn new(count: usize, spans: Vec<std::ops::Range<usize>>) -> Self {
+        Self {
+            spans,
+            active: vec![false; count],
+            wanted: vec![false; count],
+        }
+    }
+
+    pub(crate) fn update(
+        &mut self,
+        distances: &[f32],
+        radius: f32,
+        sweep: bool,
+        advise: impl Fn(usize, usize, bool) -> bool,
+    ) -> (usize, usize, usize) {
         self.wanted.fill(false);
         for (span, &distance) in self.spans.iter().zip(distances) {
             if distance <= radius + 512. {
@@ -135,8 +174,8 @@ impl Plan {
                 while i < self.active.len() && change(i) {
                     i += 1;
                 }
-                if !self.pixels.advise(start * PAGE, i * PAGE, warm) {
-                    eprintln!("texture page advice failed");
+                if !advise(start * PAGE, i * PAGE, warm) {
+                    eprintln!("terrain page advice failed");
                 }
                 let changed = self.active[start..i]
                     .iter()
@@ -256,13 +295,7 @@ impl TextureStream {
                         sweep = true;
                     }
                     distances.copy_from_slice(&fixed);
-                    for &(slot, b) in &uses {
-                        let gap = |i: usize| ((eye[i] - b.center[i]).abs() - b.half[i]).max(0.);
-                        let x = gap(0);
-                        if x <= radius + 1024. {
-                            distances[slot] = distances[slot].min(x.hypot(gap(2)));
-                        }
-                    }
+                    nearest_uses(&mut distances, &uses, eye, radius);
                     let mut target = 0;
                     let mut load = 0;
                     let mut drop_bytes = 0;

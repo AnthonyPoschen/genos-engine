@@ -76,7 +76,7 @@ impl Gpu {
         });
         words.resize(start + capacity, 0);
         let bytes = crate::mesh_field::words_bytes(&words);
-        let trees = self.instance_trees.triangles.iter().map(|t| std::mem::size_of_val(&**t));
+        let trees = self.instance_trees.triangles.iter().map(|t| std::mem::size_of_val(t.words()));
         let size = bytes.len() + trees.sum::<usize>();
         if size as u64 > self.mesh_field_cap {
             // The old buffer may be in use by frames in flight.

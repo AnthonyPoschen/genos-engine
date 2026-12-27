@@ -18,7 +18,7 @@ pub(crate) struct Caster {
     pub(crate) roof: std::sync::OnceLock<crate::cone_field::RoofArea>,
     pub(crate) detail: bool,
     tree_key: u64,
-    triangles: Arc<[u32]>,
+    triangles: Arc<Tree>,
     roots: Arc<[(usize, Aabb)]>,
 }
 
@@ -233,7 +233,7 @@ impl World {
             roof: std::sync::OnceLock::new(),
             detail: false,
             tree_key,
-            triangles: triangles.into(),
+            triangles: Arc::new(Tree::Owned(triangles.into())),
             roots: roots.into(),
         })
     }
@@ -418,6 +418,9 @@ impl<'a> Landscape<'a> {
 /// Each layer is a forest in the existing stackless format. A draw leaves
 /// the static tree once, on first motion, until the geometry changes.
 mod changes;
+mod paging;
+pub(crate) use paging::Tree;
+pub use paging::ShadowStream;
 
 #[derive(Default)]
 pub(crate) struct InstanceTrees {
@@ -427,7 +430,7 @@ pub(crate) struct InstanceTrees {
     movers: Vec<usize>,
     dynamic: [Vec<u32>; 2],
     roots_at: Vec<usize>,
-    pub(crate) triangles: Vec<Arc<[u32]>>,
+    pub(crate) triangles: Vec<Arc<Tree>>,
     moving: Vec<bool>,
     fixed: [Vec<u32>; 2],
     // Word offset and owner of each static subtree instance.
@@ -456,14 +459,14 @@ impl InstanceTrees {
         self.triangles.clear();
         for part in parts {
             if let Some(&(first, root)) = seen.get(&part.tree_key) {
-                if first == &part.triangles {
+                if Arc::ptr_eq(first, &part.triangles) || first.words() == part.triangles.words() {
                     self.roots_at.push(root);
                     continue;
                 }
             }
             seen.insert(part.tree_key, (&part.triangles, offset));
             self.roots_at.push(offset);
-            offset += part.triangles.len();
+            offset += part.triangles.words().len();
             self.triangles.push(part.triangles.clone());
         }
     }
@@ -564,18 +567,18 @@ fn repeated_casters_share_only_identical_triangle_words() {
         tree_key: 7,
         roof: std::sync::OnceLock::new(),
         detail: false,
-        triangles: triangles.into(),
+        triangles: Arc::new(Tree::Owned(triangles.into())),
         roots: Arc::default(),
     };
     let parts = [caster(0, &[1, 2]), caster(1, &[1, 2]), caster(2, &[1, 3])];
     let mut trees = InstanceTrees::default();
     for start in [64, 128] {
         trees.pack_triangles(&parts, start);
-        let uploaded: Vec<_> = trees.triangles.iter().flat_map(|t| t.iter().copied()).collect();
+        let uploaded: Vec<_> = trees.triangles.iter().flat_map(|t| t.words().iter().copied()).collect();
         assert_eq!(uploaded, [1, 2, 1, 3]);
         for (part, root) in parts.iter().zip(&trees.roots_at) {
             let offset = root - start;
-            assert_eq!(&uploaded[offset..offset + part.triangles.len()], &*part.triangles);
+            assert_eq!(&uploaded[offset..offset + part.triangles.words().len()], part.triangles.words());
         }
     }
 }

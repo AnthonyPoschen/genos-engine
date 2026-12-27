@@ -33,6 +33,7 @@ pub mod nanite_vis;
 mod nanite_worker;
 mod nanite_world;
 mod landscape;
+pub use landscape::ShadowStream;
 mod occ_grid;
 mod correctives;
 pub use correctives::CorrectiveTable;

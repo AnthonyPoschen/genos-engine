@@ -209,6 +209,34 @@ after upload and include mapped files. Heap totals alone omit mapped data.
 Run `cargo test -p genos-render shared_pages_follow_nearest_use` to check
 sharing, the retention band, eviction, byte recovery and edits.
 
+### Landscape shadow casters
+
+On 64-bit Linux, `terrain-stream-cells` also controls the CPU copies of
+landscape shadow triangles. The GPU retains the complete trees. A distant
+building can still cast a shadow into a nearby cell. Moving the camera
+does not change shadow geometry, rebuild the instance hierarchy or upload
+new triangle words.
+
+At load time, Genos writes each shared tree once to a temporary file.
+It groups trees by location and keeps their original word order within
+each tree. The worker uses the nearest placement of each tree and the
+same 64 KiB pages and margins as textures. With a ten-cell radius, it
+prefetches through twelve cells and releases beyond fourteen. The main
+thread submits camera positions without waiting for the worker.
+
+The cache needs temporary storage for the full set of unique trees.
+A full GPU reupload can read cold pages and wait for storage. The worker
+sweeps cold pages again every 240 updates. Trees below 16 MiB in total,
+unsupported platforms and failures to create the cache or worker keep
+the original arrays in memory.
+
+Inspect `shadow_stream` for file size, target bytes and prefetch and
+release requests. Measure actual residency in the process mappings.
+Run `cargo test -p genos-render distant_casters_reupload` to check the
+uploaded words and instance offsets after eviction. Run
+`cargo test -p genos-render shared_pages_follow_nearest_use` to check
+the shared page policy.
+
 ### Collision residency
 
 The same `terrain-stream-cells` radius controls solid triangles and tyre

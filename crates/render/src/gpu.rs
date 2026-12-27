@@ -2667,7 +2667,7 @@ struct Gpu {
     instance_trees: crate::landscape::InstanceTrees,
     mesh_field_key: u64,
     mesh_field_layout: u64,
-    landscape_pending: Vec<std::sync::Arc<[u32]>>,
+    landscape_pending: Vec<std::sync::Arc<crate::landscape::Tree>>,
     landscape_layout: (u64, usize, usize),
     mesh_field_shadow: Vec<u8>,
     mesh_field_dirty: Vec<(usize, usize)>,
@@ -6802,7 +6802,7 @@ impl Gpu {
         let mut trees = std::mem::take(&mut self.landscape_pending).into_iter().peekable();
         let mut batch = Vec::new();
         while let Some(tree) = trees.next() {
-            batch.extend(tree.iter().flat_map(|w| w.to_le_bytes()));
+            batch.extend(tree.words().iter().flat_map(|w| w.to_le_bytes()));
             if batch.len() >= 4 << 20 || trees.peek().is_none() {
                 self.write_device(self.cmd, self.mesh_field.buffer, offset as u64, &batch)?;
                 offset += batch.len();

@@ -106,6 +106,7 @@ pub(super) struct Stream {
     damage: Damage,
     scenery: Option<scenery::Residency>,
     textures: Option<genos_render::TextureStream>,
+    shadows: Option<genos_render::ShadowStream>,
     base: usize,
     models: usize,
     surface: TerrainSurface,
@@ -406,6 +407,7 @@ impl Stream {
             foliage: Foliage::default(),
             damage,
             scenery: scenery_cells.map(|cells| scenery::Residency::open(world, fixed, eye, cells)).transpose()?,
+            shadows: scenery_cells.and_then(|cells| genos_render::ShadowStream::open(world, fixed, cells)),
             textures: scenery_cells.and_then(|cells| genos_render::TextureStream::open(world, fixed, cells)),
             base: world.objects.len(),
             models: world.objects.len() - fixed,
@@ -609,6 +611,7 @@ impl Stream {
 
     pub(super) fn update(&mut self, eye: [f32; 3], world: &mut World) -> Result<(), String> {
         self.ground.obstacles.prefetch_collision(eye);
+        if let Some(shadows) = &mut self.shadows { shadows.update(eye); }
         if let Some(textures) = &mut self.textures { textures.update(world, eye); }
         if let Some(scenery) = &mut self.scenery {
             scenery.update(eye, &mut world.objects[self.base - self.models..self.base])?;
