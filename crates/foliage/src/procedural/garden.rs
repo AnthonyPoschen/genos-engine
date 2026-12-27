@@ -1,4 +1,6 @@
-use super::{Detail, Growth, Mesh, Seed, TAU, Vec3};
+mod almond;
+mod sword_fern;
+use super::{Detail, Growth, Mesh, Seed, Vec3, TAU};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Habit {
@@ -6,6 +8,7 @@ pub enum Habit {
     Ixora,
     Crinum,
     Zoysia,
+    SwordFern,
 }
 
 const Y: Vec3 = Vec3::Y;
@@ -38,11 +41,11 @@ impl Habit {
         };
         let mut rng = Seed(seed);
         match self {
-            Self::Almond | Self::Ixora => {
-                crown(mesh, &mut rng, self == Self::Almond, growth, level);
-            }
+            Self::Almond => almond::grow(mesh, &mut rng, growth, level),
+            Self::Ixora => ixora(mesh, &mut rng, growth, level),
             Self::Crinum => lily(mesh, &mut rng, growth, level),
             Self::Zoysia => turf(mesh, &mut rng, growth, level),
+            Self::SwordFern => sword_fern::grow(mesh, &mut rng, growth, level),
         }
         let top = mesh
             .vertices
@@ -60,9 +63,9 @@ impl Habit {
     }
 }
 
-fn crown(mesh: &mut Mesh, rng: &mut Seed, tree: bool, growth: Growth, level: u8) {
+fn ixora(mesh: &mut Mesh, rng: &mut Seed, growth: Growth, level: u8) {
     let bark = Vec3::new(0.17, 0.11, 0.066);
-    let thickness = if tree { 0.026 } else { 0.018 };
+    let thickness = 0.018;
     mesh.wood(
         Vec3::ZERO,
         Y * 0.89,
@@ -76,14 +79,10 @@ fn crown(mesh: &mut Mesh, rng: &mut Seed, tree: bool, growth: Growth, level: u8)
     for i in 0..count {
         let fraction = f32::from(i) / f32::from(count);
         let azimuth = phase + f32::from(i) * 2.4 + rng.next() * 0.33;
-        let height = if tree {
-            0.32 + f32::from(i / 5) * 0.16
-        } else {
-            0.04 + fraction * 0.55
-        };
+        let height = 0.04 + fraction * 0.55;
         let base = Y * height;
         let spread = (0.44 - 0.25 * fraction) * (0.9 + rng.next() * 0.27);
-        let rise = if tree { 0.09 } else { 0.12 + 0.19 * fraction };
+        let rise = 0.12 + 0.19 * fraction;
         let tip =
             base + radial(azimuth) * spread + Y * (rise + growth.lift * spread + rng.next() * 0.05);
         mesh.wood(
@@ -95,7 +94,7 @@ fn crown(mesh: &mut Mesh, rng: &mut Seed, tree: bool, growth: Growth, level: u8)
             bark,
         );
         let mut forks = Seed(rng.0.wrapping_add(78));
-        for j in 0u8..if tree { 5 } else { 3 } {
+        for j in 0u8..3 {
             let fork = tip.lerp(base, f32::from(j) * 0.14);
             let angle = azimuth + if j % 2 == 0 { 1.2 } else { -1.2 };
             let end = fork
@@ -110,7 +109,7 @@ fn crown(mesh: &mut Mesh, rng: &mut Seed, tree: bool, growth: Growth, level: u8)
                 let dir = radial(theta) * (0.7 + shoot.next() * 0.5) + Y * (shoot.next() - 0.38);
                 leaf(mesh, end, dir * size, size * 0.36, green(k % 4 == 0));
             }
-            if !tree && j % 2 == 0 {
+            if j % 2 == 0 {
                 flower(mesh, end, level, false);
             }
         }

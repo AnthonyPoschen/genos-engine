@@ -17,7 +17,7 @@ Neither establishes a species identity.
 
 ## Reuse a garden specimen
 
-The [garden generator](../../crates/foliage/src/procedural/garden.rs) adds twelve recipes to the 56 valley defaults. They are provisional. The Thailand records in WCVP v16 list all four species as native. The links below use the accepted names and identifiers from the local inventory checked on 28 December 2026. Placement heights are design examples. Measurements, seasonality and field comparison remain open.
+The [garden generator](../../crates/foliage/src/procedural/garden.rs) adds fifteen recipes to the 56 valley defaults. They are provisional. The Thailand records in WCVP v16 list all five species as native. The links below use the accepted names and identifiers from the local inventory checked on 28 December 2026. Placement heights are design examples. Measurements, seasonality and field comparison remain open.
 
 | Species | Recipe IDs | Example height | Silhouette to review |
 | --- | --- | --- | --- |
@@ -25,6 +25,7 @@ The [garden generator](../../crates/foliage/src/procedural/garden.rs) adds twelv
 | [Ixora coccinea](https://powo.science.kew.org/taxon/753844-1) | 66–68 | 1.2 m | [Red flowers](https://ask.ifas.ufl.edu/publication/fp291) in clusters on a rounded shrub |
 | [Crinum asiaticum](https://powo.science.kew.org/taxon/63796-1) | 76–78 | 1 m | [White lily](https://www.nparks.gov.sg/florafaunaweb/flora/1/8/1881) above arching leaves |
 | [Zoysia matrella](https://powo.science.kew.org/taxon/1214917-2) | 86–88 | 0.15 m | [Manila grass](https://www.nparks.gov.sg/florafaunaweb/flora/2/5/2576) with a low spread of blade fans |
+| [Nephrolepis biserrata](https://powo.science.kew.org/taxon/17160710-1) | 96–98 | 0.8 m | Sword fern with arching fronds and alternating folded leaflets |
 
 Build with `cargo build --release -p genos-foliage-view`. Try each recipe with its default seed, then vary the seed to explore more shapes.
 

@@ -30,7 +30,7 @@ pub static RECIPES: [PlantRecipe; GRASSES.end] = {
 };
 
 /// Bump when a generator changes the mesh for unchanged recipe inputs.
-pub const GENERATOR_REVISION: u32 = 2;
+pub const GENERATOR_REVISION: u32 = 3;
 
 #[derive(Debug)]
 pub struct Verification {
@@ -53,7 +53,7 @@ pub static SPECIES: &[SpeciesModel] = checked(&[
     SpeciesModel {
         wcvp_id: 2_431_102,
         name: "Terminalia catappa",
-        revision: 1,
+        revision: 2,
         bases: &bases(Habit::Almond, PlantKind::Broadleaf, 2_431_102),
         verification: None,
     },
@@ -76,6 +76,13 @@ pub static SPECIES: &[SpeciesModel] = checked(&[
         name: "Zoysia matrella",
         revision: 1,
         bases: &bases(Habit::Zoysia, PlantKind::Grass, 450_653),
+        verification: None,
+    },
+    SpeciesModel {
+        wcvp_id: 3_152_847,
+        name: "Nephrolepis biserrata",
+        revision: 1,
+        bases: &bases(Habit::SwordFern, PlantKind::Shrub, 3_152_847),
         verification: None,
     },
 ]);

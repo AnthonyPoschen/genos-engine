@@ -57,7 +57,13 @@ fn garden_seeds_replay_at_unit_height_and_keep_diagnostic_colours() -> Result<()
         catalogue::{coverage, recipe, Coverage},
         procedural::Detail,
     };
-    for (id, wcvp) in [(56, 2_431_102), (66, 103_356), (76, 303_325), (86, 450_653)] {
+    for (id, wcvp) in [
+        (56, 2_431_102),
+        (66, 103_356),
+        (76, 303_325),
+        (86, 450_653),
+        (96, 3_152_847),
+    ] {
         assert_eq!(coverage(wcvp), Coverage::Procedural);
         let mut previous = None;
         for variant in id..id + 3 {
