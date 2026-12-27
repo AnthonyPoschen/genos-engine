@@ -238,10 +238,10 @@ Probes: a name that is not a bone, a bone without a limit and a missing skeleton
 
 ## Record and inspect a viewer clip
 
-Build with `cargo build --release -p genos-editor`. From the repository root on Linux, with Weston, lavapipe, Pillow and FFmpeg with libx264 installed, run
+Build with `cargo build --release -p genos-editor`. From the repository root on Linux, with Weston, lavapipe, curl, ImageMagick, fc-match and FFmpeg with libx264 installed, run
 
 ```sh
-python3 tools/character/clip_video.py assets/source/soldier/dressed_cage.gmesh \
+cargo run -q -p genos-character --bin clip-video -- assets/source/soldier/dressed_cage.gmesh \
   --clip walk_f --fps 24 --frames 48 --debug --view '{"hide_slots":["weapon"]}'
 ```
 
@@ -259,7 +259,7 @@ The tool launches one private headless editor on a private Weston socket. It use
 | `--editor PATH` | Executable, default `target/release/genos-editor` |
 | `--out DIR` | Parent of the new run, default `./genos-debug/animation` |
 
-Read the first frame's texture probe in `frames.json`. The recorder waits for each atlas's shown mip to reach the wanted level before recording. If that takes over 120 seconds the error names the outstanding levels. A fixed number of warm-up shots gave black gloss on a dressed character. Inspect mid-clip changes separately if the camera sees new surfaces. A command rejected by the editor dispatch queue is retried up to three times. Check `editor.log` for launch failures and the JSON for time wrap, slot choices and per-frame animator state. Exercise the timing and overlay check with `python3 tools/character/test_clip_video.py`.
+Read the first frame's texture probe in `frames.json`. The recorder waits for each atlas's shown mip to reach the wanted level before recording. If that takes over 120 seconds the error names the outstanding levels. A fixed number of warm-up shots gave black gloss on a dressed character. Inspect mid-clip changes separately if the camera sees new surfaces. A command rejected by the editor dispatch queue is retried up to three times. Check `editor.log` for launch failures and the JSON for time wrap, slot choices and per-frame animator state. Exercise the timing and overlay check with `cargo test -p genos-character --bin clip-video`.
 
 ### Head motion in a free walk
 

@@ -16,3 +16,4 @@ tempfile = "3"
 clap = { version = "4", features = ["derive"] }
 genos-meshkernel = { path = "../../crates/meshkernel" }
 genos-json = { path = "../../crates/json" }
+genos-workbench = { path = "../../crates/workbench" }

@@ -444,6 +444,7 @@ dependencies = [
  "clap",
  "genos-json",
  "genos-meshkernel",
+ "genos-workbench",
  "glam",
  "num-traits",
  "serde",
