@@ -56,12 +56,12 @@ Check the surfaces inside those contours separately.
 }
 ```
 
-Run [portrait_depth.py](portrait_depth.py) on the saved mesh in metres,
+Run `portrait-depth` on the saved mesh in metres,
 facing +Z with its centre line at X = 0. Hide anything covering the points.
-The script batches Genos `probe` commands without changing the document.
+The Rust tool batches Genos `probe` commands without changing the document.
 
 ```sh
-python3 skills/humanoid/portrait_depth.py human.gmesh portrait.json \
+cargo run -q -p genos-tools --bin portrait-depth -- human.gmesh portrait.json \
   --mesh-do target/release/examples/mesh_do --limit 4
 ```
 
