@@ -5,6 +5,7 @@ members = [
     "scripts/rust-tools",
     "scripts/verdict",
     "tools/lighting",
+    "tools/character",
     "crates/input",
     "crates/math",
     "crates/fog-ref",

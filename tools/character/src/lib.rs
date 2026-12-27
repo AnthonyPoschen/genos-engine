@@ -1,0 +1,8 @@
+//! Shared, double-precision calculations for offline character authoring.
+pub use glam::{DMat3 as Mat3, DQuat as Quat, DVec3 as Vec3};
+pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+pub mod joint_limits;
+mod solve;
+pub use solve::least_squares;
+pub mod document;
+pub mod layer_gaps;

@@ -84,3 +84,13 @@ Tunables: `gap`, `reach`, `smooth`, `thickness`, `attach` (fit); `reach`, `excep
 - With rigid plates on `chest`, the aim's waist twist (17 degrees) goes into the 10 cm between the plates and the belt. Weights choose where it shows: the carrier's band on the chest share (rig round 5) lets the combat shirt come 19.6 mm through it (aim_grid@004); the band on the waist field makes the carrier tear (7 times the patches); the shirt on the carrier's weights lifts it off the hidden trousers. Rig round 6 keeps rig round 5's carrier weights. A fix needs a twist bone or a sliding band, not weights.
 - The armpit of the combat shirt joins the side and the sleeve root across one 4 cm edge. The carry, the run and the reloads stretch it up to 4.6 times (up to 173 mm change). Weights do not spread one edge; it needs more edge rings.
 - The cooked game skin (`genos_load` gskin) has no bone correctives; the soldier's correctives (neck, shoulder, waist shapes) show in the editor, the viewer and the kernel only.
+
+## Measure a pair in a saved JSON document
+
+Run `cargo run -q -p genos-character --bin layer-gaps -- DOC INNER OUTER`.
+The command measures in metres along the inner vertex normals and reports
+millimetres. Set `--reach` (0.05), `--min` (0) and `--worst` (5). Use
+`--fix FILE` to write proposed moves with `--margin` (0.001) and
+`--radius` (0.02). The source mesh stays unchanged. Use `--seat MAX` to
+check the mount-facing patch of a rigid outer part against one or more
+comma-separated inner parts. A missing patch or gap above MAX fails.

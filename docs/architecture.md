@@ -169,3 +169,9 @@ lighting gates and check Vulkan validation logs. See the [lighting debug
 standard](systems/lighting/debug-standard.md). The `genos-verdict` CLI in
 `scripts/verdict` compares runs and handles benchmark fixtures. See
 [verification](VERIFY.md).
+
+The offline `genos-character` package in `tools/character` shares document
+queries, clothing measurements and bounded pose fitting. It uses double
+precision for the authoring calculations. Runtime joints use
+`genos-math`. See [mesh checks](systems/mesh-kernel.md#check-a-saved-character)
+and [character fit](systems/character-fit.md).

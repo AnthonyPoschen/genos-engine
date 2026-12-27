@@ -160,13 +160,13 @@ Every other edit still keeps a whole copy of the document for its undo step (abo
 
 ## Check a saved character
 
-Build `cargo build --release -p genos-meshkernel --example mesh_do`.
+The check uses the linked mesh kernel. Pass `--mesh-do PATH` to use another build.
 Run the form check at the repository root.
 
 ```sh
-python3 tools/character/check_form.py assets/source/soldier/body_cage.gmesh \
+cargo run -q -p genos-character --bin check-form -- assets/source/soldier/body_cage.gmesh \
   --surface body --separate eyeball_l --separate eyeball_r --references
-python3 tools/character/test_check_form.py
+cargo test -p genos-character --test check_form
 ```
 
 The first command exposes 60 folds and 842 slivers on the December 2026

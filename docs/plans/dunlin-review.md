@@ -274,7 +274,7 @@ Run these commands from the repository root.
 
 ```sh
 doc=assets/characters/dunlin/dunlin.gmesh
-python3 tools/character/check_form.py "$doc" \
+cargo run -q -p genos-character --bin check-form -- "$doc" \
   --surface face \
   --surface glove_l --surface glove_r --surface trousers \
   --references --contact flag,shoulder:coat --contact tape,pack,pocket_l,pocket_r,straps,pack_strap:vest \
@@ -282,7 +282,7 @@ python3 tools/character/check_form.py "$doc" \
   --contact pack_lid:pack --max-gap-mm 2
 target/release/examples/mesh_do "$doc" '{"command":"layer_check","poses":"clips","summary":true}' \
   --no-save --full | jq '{ok,poses,checked,failing,new:[.pairs[]|select(.rest==0)]}'
-python3 tools/character/test_check_form.py
+cargo test -p genos-character --test check_form
 python3 -m unittest discover -s assets/source/dunlin -p 'test_*.py'
 ```
 
@@ -391,7 +391,7 @@ inspect the subject and check the profile direction before changing shape.
 ### Wasted calls
 
 Four surface evaluations, three contact queries and a reference check now
-take one `check_form.py` invocation and one native process. The clothing
+take one `check-form` invocation and one native process. The clothing
 wrapper still takes one invocation. It now propagates a failed combination.
 The GLB overlap probe moved from a separate command into the build.
 
