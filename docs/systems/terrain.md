@@ -209,6 +209,34 @@ after upload and include mapped files. Heap totals alone omit mapped data.
 Run `cargo test -p genos-render shared_pages_follow_nearest_use` to check
 sharing, the retention band, eviction, byte recovery and edits.
 
+### Collision residency
+
+The same `terrain-stream-cells` radius controls solid triangles and tyre
+surface patches on 64-bit Linux. After spatial sorting, each large index
+writes the original triangle IDs and all nine coordinates to an anonymous
+temporary file. Each 64 KiB page contains up to 1,638 triangles. Indices
+below 26,208 triangles, steps, decks, damage state and the bounding trees
+stay in memory. If the cache cannot be created, the index stays resident.
+Other platforms keep resident geometry.
+
+The worker prefetches pages whose horizontal bounds reach within two
+cells of the detail radius. It releases pages beyond four extra cells.
+A query keeps a page warm for three more worker ticks of about one second
+each. This includes distant actors and projectile paths. A cold query can
+wait for storage on first access. It reads the original coordinates and
+returns the same triangle ID. Damage stays attached to that ID.
+
+The terrain loader calls `Obstacles::stream_collision` after `build`.
+The frame loop submits the camera position through `prefetch_collision`.
+Adding a model or rebuilding restores the owned arrays and stops paging.
+Call `stream_collision` after the next build to resume.
+
+Inspect `collision_stream` in the editor log for initial page budgets and
+subsequent prefetch and release requests. These byte counts describe
+requests to the OS. Include file mappings when measuring process RSS.
+Run `cargo test -p genos-terrain cold_geometry` to check a distant gate,
+its road surface, destruction and an index rebuild.
+
 ### Static scenery
 
 The damage controller registers hidden fragments with

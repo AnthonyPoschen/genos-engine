@@ -60,7 +60,7 @@ impl AtlasPixels {
     }
 }
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-mod linux;
+use genos_load::page_file as linux;
 
 use crate::{Bounds, DrawKind, World};
 use std::sync::mpsc;

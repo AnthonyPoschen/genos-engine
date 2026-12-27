@@ -8,6 +8,12 @@ After a large import, a game can call `native_mesh::release_texture_cache()`
 to release the source and packed maps. Active snapshots keep their pixels.
 A later request for an evicted map can read the file again.
 
+On 64-bit Linux, the texture and collision workers share the
+`genos_load::page_file::Mapping` implementation. It accepts a byte slice
+or a writer that fills an anonymous temporary file. The resulting mapping
+is read-only. See [terrain residency](terrain.md#collision-residency) for
+the distance policy and fallback.
+
 The renderer shares RGBA atlas pixels with the world. When the image exceeds
 the device limit, it rearranges the rows into strips. It keeps filtered mips
 of 4 MiB or less and regenerates larger ones in batches when a page is due.

@@ -14,7 +14,7 @@ unsafe extern "C" {
 }
 
 #[derive(Debug)]
-pub(super) struct Mapping {
+pub struct Mapping {
     file: File,
     addr: NonNull<u8>,
     size: usize,
@@ -25,7 +25,12 @@ unsafe impl Send for Mapping {}
 // SAFETY: Shared readers only see immutable bytes. Advice changes residency, never data.
 unsafe impl Sync for Mapping {}
 impl Mapping {
-    pub(super) fn new(bytes: &[u8]) -> io::Result<Self> {
+    pub fn new(bytes: &[u8]) -> io::Result<Self> {
+        Self::write(|file| file.write_all(bytes))
+    }
+
+    /// Build an immutable temporary mapping without a second full-size buffer.
+    pub fn write(encode: impl FnOnce(&mut dyn Write) -> io::Result<()>) -> io::Result<Self> {
         const O_TMPFILE: i32 = 0o20_200_000;
         let mut file = OpenOptions::new()
             .read(true)
@@ -33,9 +38,13 @@ impl Mapping {
             .mode(0o600)
             .custom_flags(O_TMPFILE)
             .open(std::env::temp_dir())?;
-        file.write_all(bytes)?;
+        encode(&mut file)?;
         file.sync_data()?;
-        let size = bytes.len();
+        let size = usize::try_from(file.metadata()?.len())
+            .map_err(|_| io::Error::other("page file too large"))?;
+        if size == 0 || size > isize::MAX.unsigned_abs() {
+            return Err(io::Error::other("invalid page file length"));
+        }
         // SAFETY: The file holds size initialized bytes. A private read-only view cannot modify them.
         let raw = unsafe { mmap(std::ptr::null_mut(), size, 1, 2, file.as_raw_fd(), 0) };
         if raw.addr() == usize::MAX {
@@ -46,15 +55,17 @@ impl Mapping {
             unsafe {
                 munmap(raw, size);
             }
-            return Err(io::Error::other("null texture mapping"));
+            return Err(io::Error::other("null page mapping"));
         };
         Ok(Self { file, addr, size })
     }
-    pub(super) fn bytes(&self) -> &[u8] {
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
         // SAFETY: The mapped range stays readable until this owner drops.
         unsafe { std::slice::from_raw_parts(self.addr.as_ptr(), self.size) }
     }
-    pub(super) fn advise(&self, start: usize, end: usize, warm: bool) -> bool {
+    #[must_use]
+    pub fn advise(&self, start: usize, end: usize, warm: bool) -> bool {
         const POPULATE_READ: i32 = 22;
         const DONTNEED: i32 = 4;
         let len = end.min(self.size).saturating_sub(start);

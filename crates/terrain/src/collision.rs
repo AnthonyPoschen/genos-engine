@@ -10,6 +10,8 @@ pub mod debris;
 mod shards;
 pub use shards::prepare_model;
 mod patch;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod paging;
 pub use patch::{Surface, SurfaceContact};
 mod query;
 mod trace;
@@ -213,6 +215,8 @@ struct Triangle {
 #[derive(Default, Debug)]
 struct Index {
     faces: Vec<Triangle>,
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    pages: Option<std::sync::Arc<paging::Pages>>,
     tree: Vec<Node>,
 }
 
@@ -220,6 +224,8 @@ struct Index {
 #[derive(Default, Debug)]
 pub struct Obstacles {
     solid: Index,
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    stream: Option<paging::Stream>,
     ground: Index,
     deck: Index,
     patches: patch::Patches,
@@ -235,6 +241,8 @@ impl Obstacles {
     /// # Errors
     /// Reports invalid mesh or vertex references in collision geometry.
     pub fn add_model(&mut self, model: &genos_load::GltfScene) -> Result<(), String> {
+        #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+        self.stop_streaming();
         let split = fracture::source_names(model);
         for instance in &model.instances {
             let name = instance.node_name.as_deref().unwrap_or_default();
@@ -294,6 +302,8 @@ impl Obstacles {
 
     /// Construct the acceleration trees after adding the last model.
     pub fn build(&mut self) {
+        #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+        self.stop_streaming();
         self.solid.build();
         self.ground.build();
         self.deck.build();
@@ -303,6 +313,10 @@ impl Obstacles {
     /// Number of triangles that can block a sweep.
     #[must_use]
     pub fn triangles(&self) -> usize {
+        #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+        if let Some(pages) = &self.solid.pages {
+            return pages.len();
+        }
         self.solid.faces.len()
     }
 
@@ -421,6 +435,11 @@ impl Index {
             self.visit(left, bounds, test);
             self.visit(right, bounds, test);
         } else {
+            #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+            if let Some(pages) = &self.pages {
+                pages.visit(node.faces.clone(), test);
+                return;
+            }
             for face in &self.faces[node.faces.clone()] {
                 test(face);
             }
@@ -562,4 +581,10 @@ impl Sweep {
             }
         }
     }
+}
+
+#[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
+impl Obstacles {
+    pub fn stream_collision(&mut self, _eye: [f32; 3], _cells: u16) {}
+    pub fn prefetch_collision(&self, _eye: [f32; 3]) {}
 }

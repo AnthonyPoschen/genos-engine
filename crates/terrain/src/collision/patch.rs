@@ -75,7 +75,7 @@ impl SurfaceContact {
 
 #[derive(Default, Debug)]
 pub(super) struct Patches {
-    index: Index,
+    pub(super) index: Index,
     surfaces: Vec<SurfaceContact>,
 }
 

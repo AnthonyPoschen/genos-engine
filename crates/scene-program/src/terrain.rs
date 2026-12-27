@@ -372,6 +372,9 @@ impl Stream {
             Ok::<_, String>(())
         })?;
         obstacles.build();
+        if let Some(cells) = scenery_cells {
+            obstacles.stream_collision(eye, *cells);
+        }
         damage.cache_fragments(world, fixed);
         let id = if let Some(detail) = detail {
             let path = &detail.path;
@@ -605,6 +608,7 @@ impl Stream {
     }
 
     pub(super) fn update(&mut self, eye: [f32; 3], world: &mut World) -> Result<(), String> {
+        self.ground.obstacles.prefetch_collision(eye);
         if let Some(textures) = &mut self.textures { textures.update(world, eye); }
         if let Some(scenery) = &mut self.scenery {
             scenery.update(eye, &mut world.objects[self.base - self.models..self.base])?;

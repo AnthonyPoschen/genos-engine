@@ -8,6 +8,8 @@
 //! Decoders read bytes. They do not open a window, an audio device, or a socket.
 //! [`FileSource`] and [`MemorySource`] share one decode path.
 
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub mod page_file;
 mod adpcm;
 mod bin;
 mod cache;
