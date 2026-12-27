@@ -420,6 +420,15 @@ impl LiveScene {
         stream.foliage.paint(&stream.ground, world, stroke, mix, litter)
     }
 
+    /// Append a Flora zone or brush stamp with per-entry scale ranges.
+    ///
+    /// # Errors
+    /// Reject invalid geometry, unavailable models and unloaded brush centers.
+    pub fn paint_flora_json(&mut self, value: &genos_json::Value) -> Result<(), String> {
+        let (stream, world) = self.app.terrain_mut()?;
+        stream.foliage.paint_json(&stream.ground, world, value)
+    }
+
     /// Atomically replace the current scene's existing terrain-grass file.
     ///
     /// # Errors

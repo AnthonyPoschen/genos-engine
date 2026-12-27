@@ -146,10 +146,10 @@ impl Grass {
                         let count = (stroke.density.min(full) * cap).div_ceil(full);
                         for source in stroke.candidates(origin, size, count) {
                             let mut root = source.position;
-                            if !stroke.contains(root.x, root.z)
+                            if !self.contains_point(id, [root.x, root.z])
                                 || ids[slot + 1..]
                                     .iter()
-                                    .any(|&later| self.strokes[later].contains(root.x, root.z))
+                                    .any(|&later| self.contains_point(later, [root.x, root.z]))
                             {
                                 continue;
                             }
@@ -158,10 +158,13 @@ impl Grass {
                             };
                             root.y = y;
                             let hash = mix(root.x.to_bits() ^ mix(root.z.to_bits()) ^ stroke.seed);
+                            let (mesh, scale) = palette
+                                .and_then(|p| p.pick(mix(hash)))
+                                .map_or((None, 1.), |(mesh, scale)| (Some(mesh), scale));
                             tile.push(Clump {
                                 root,
-                                mesh: palette.and_then(|p| p.pick(mix(hash))),
-                                height: source.length,
+                                mesh,
+                                height: source.length * scale,
                                 yaw: f32::from(u16::try_from(hash >> 16).unwrap_or_default())
                                     * std::f32::consts::TAU
                                     / 65536.,

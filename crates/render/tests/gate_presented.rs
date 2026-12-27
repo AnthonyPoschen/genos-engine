@@ -2158,6 +2158,74 @@ fn grass_terrain() -> World {
 }
 
 #[test]
+fn grass_polygon_paints_the_arms_and_leaves_the_notch_bare() {
+    use genos_foliage::grass::Grass;
+    let (_gpu, mut owner) = open();
+    let mut world = grass_terrain();
+    let mut camera = Camera::new(0., 0., 0.);
+    camera.position.y = 640.;
+    camera.pitch = -genos_scene::PITCH_LIMIT;
+    camera.position.z = camera.position.y / (-camera.pitch).tan();
+    camera.far = 20000.;
+    owner.device.set_debug_view(DebugView {
+        mode: ViewMode::Albedo,
+        ..DebugView::default()
+    });
+    let mut field = Grass::terrain(camera.position);
+    let paint = grass_paint();
+    let zone = vec![
+        [-300., -300.],
+        [300., -300.],
+        [300., 0.],
+        [0., 0.],
+        [0., 300.],
+        [-300., 300.],
+    ];
+    field
+        .apply_zone(paint, vec![], false, vec![], zone.clone(), |_, _| None)
+        .expect("paint L");
+    let mut probe = |field: &Grass, phase: &str| {
+        world.set_painted_cover(field);
+        let shot = PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+        let width = usize::try_from(owner.device.width()).expect("frame width");
+        let height = usize::try_from(owner.device.height()).expect("frame height");
+        let mut green = [0_u32; 4];
+        for (i, p) in shot.pixels.as_chunks::<4>().0.iter().enumerate() {
+            let (x, y) = (i % width, i / width);
+            if p[1] > p[0] && p[1] > p[2] {
+                green[usize::from(x >= width / 2) + 2 * usize::from(y >= height / 2)] += 1;
+            }
+        }
+        eprintln!("paint quadrants {phase} {width}x{height}: {green:?}");
+        green
+    };
+    let painted = probe(&field, "paint");
+    assert!(painted[..3].iter().all(|n| *n > 500) && painted[3] < 100);
+    // A triangle with the same bounding circle cuts most of the upper bar
+    // and a smaller sliver from the lower arm. The notch must stay bare.
+    let eraser = vec![zone[1], zone[4], zone[0]];
+    field
+        .apply_zone(
+            genos_foliage::grass::Stroke {
+                density: 0,
+                ..paint
+            },
+            vec![],
+            false,
+            vec![],
+            eraser,
+            |_, _| None,
+        )
+        .expect("erase triangle");
+    let erased = probe(&field, "erase");
+    for i in [0, 1] {
+        assert!(erased[i] > painted[i] / 8 && erased[i] < painted[i] / 2);
+    }
+    assert!(erased[2] > painted[2] / 2 && erased[2] < painted[2]);
+    assert!(erased[3] < 100);
+}
+
+#[test]
 fn grass_cover_survives_above_the_last_blades_and_respects_erasure() {
     let (_gpu, mut owner) = open();
     let mut world = grass_terrain();

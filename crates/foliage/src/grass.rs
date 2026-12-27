@@ -6,6 +6,7 @@ mod index;
 mod landscape;
 pub mod meadow;
 mod replay;
+mod zone;
 pub use replay::parse_litter;
 mod palette;
 pub use palette::parse_mix;
@@ -34,6 +35,7 @@ pub struct Stroke {
 #[derive(Clone, Debug, Default)]
 pub struct Grass {
     strokes: Vec<Stroke>,
+    polygons: BTreeMap<usize, Vec<[f32; 2]>>,
     mixes: BTreeMap<usize, palette::Palette>,
     litter: std::collections::BTreeSet<usize>,
     paint: index::Paint,
@@ -89,12 +91,37 @@ impl Grass {
         litter: bool,
         height_at: impl Fn(f32, f32) -> Option<f32>,
     ) -> Result<(), String> {
+        self.apply_zone(stroke, mix, litter, vec![], vec![], height_at)
+    }
+
+    /// Apply a disc or a simple polygon with per-entry scale ranges.
+    /// Empty scales use the original brush heights. Empty points use a disc.
+    ///
+    /// # Errors
+    /// Invalid polygons, ranges and strokes leave the field unchanged.
+    pub fn apply_zone(
+        &mut self,
+        mut stroke: Stroke,
+        mix: Vec<(String, u32)>,
+        litter: bool,
+        scales: Vec<[f32; 2]>,
+        polygon: Vec<[f32; 2]>,
+        height_at: impl Fn(f32, f32) -> Option<f32>,
+    ) -> Result<(), String> {
         let index = self.strokes.len();
-        if !mix.is_empty() {
-            self.mixes.insert(index, palette::Palette::new(mix)?);
+        if !polygon.is_empty() {
+            (stroke.center, stroke.radius) = zone::bounds(&polygon)?;
+        }
+        if !mix.is_empty() || !scales.is_empty() {
+            self.mixes
+                .insert(index, palette::Palette::new(mix, scales, stroke.length[1])?);
+        }
+        if !polygon.is_empty() {
+            self.polygons.insert(index, polygon);
         }
         let result = self.paint_stroke(stroke, height_at);
         if result.is_err() {
+            self.polygons.remove(&index);
             self.mixes.remove(&index);
         } else if litter {
             self.litter.insert(index);
@@ -123,11 +150,12 @@ impl Grass {
             return Ok(());
         }
         stroke.validate_static()?;
+        let area = self.area(self.strokes.len(), stroke);
         let replaced = stroke
             .squares()
             .filter_map(|origin| self.planar.get(&origin.map(f32::to_bits)))
             .flat_map(|roots| roots.iter())
-            .filter(|root| stroke.contains(root.position.x, root.position.z))
+            .filter(|root| area.contains(root.position.x, root.position.z))
             .count();
         let painted: usize = self.planar.values().map(|roots| roots.len()).sum();
         let mut room = MAX_RESIDENT_ROOTS - painted + replaced;
@@ -141,11 +169,11 @@ impl Grass {
                     previous
                         .iter()
                         .copied()
-                        .filter(|root| !stroke.contains(root.position.x, root.position.z)),
+                        .filter(|root| !area.contains(root.position.x, root.position.z)),
                 );
             }
             let retained = roots.len();
-            stroke.scatter(&mut roots, origin, &mut room)?;
+            stroke.scatter(&mut roots, origin, &mut room, area)?;
             if retained == roots.len() && old.is_none_or(|previous| retained == previous.len()) {
                 continue;
             }
@@ -310,9 +338,10 @@ impl Stroke {
         roots: &mut Vec<Root>,
         [x, z]: [f32; 2],
         room: &mut usize,
+        area: zone::Area<'_>,
     ) -> Result<(), String> {
         for root in self.candidates([x, z], 1., self.density) {
-            if !self.contains(root.position.x, root.position.z) {
+            if !area.contains(root.position.x, root.position.z) {
                 continue;
             }
             *room = room.checked_sub(1).ok_or_else(|| {

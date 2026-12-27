@@ -5,6 +5,7 @@ mod child_collision;
 mod damage;
 mod foliage;
 mod imported_plants;
+pub use imported_plants::brush_mesh;
 mod inset;
 mod project;
 pub use project::ProjectTerrain;

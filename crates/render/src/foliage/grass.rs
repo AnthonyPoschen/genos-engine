@@ -7,6 +7,12 @@ const FORMS: usize = 8;
 const MOWN: usize = FORMS * 3;
 const VARIANTS: usize = MOWN + FORMS;
 
+/// Return the same near grass geometry used for the eight built-in forms.
+#[must_use]
+pub fn grass_preview(form: usize) -> PlantMesh {
+    tuft(form % FORMS)
+}
+
 /// One cluster per tuft. Six crowns of seven fanned blades use 126 vertices.
 /// The same geometry supplies both Nanite and conventional instanced draws.
 fn tuft(variant: usize) -> PlantMesh {

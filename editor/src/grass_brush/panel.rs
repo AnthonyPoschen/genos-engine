@@ -1,401 +1,885 @@
+//! The control rectangles used for drawing also drive hit testing.
 use super::*;
-use genos_json::{array, int, object};
-const PAGE: usize = 6;
+use genos_ui::{Rect, WorkspaceFont};
+fn toggle_rect() -> Rect {
+    rect(428., 14., 82., 46.)
+}
+type Colour = [f32; 3];
+const BG: Colour = [0.087, 0.165, 0.227];
+const ROW: Colour = [0.13, 0.23, 0.30];
+const KEY: Colour = [0.20, 0.33, 0.42];
+const TEXT: Colour = [0.94, 0.98, 1.];
+const DIM: Colour = [0.69, 0.80, 0.86];
+const MINT: Colour = [0.42, 0.97, 0.87];
+const GOLD: Colour = [1., 0.78, 0.42];
 const LEFT: f32 = 14.;
 const TOP: f32 = 68.;
-const W: f32 = 320.;
-const ROW: f32 = 28.;
+const WIDTH: f32 = 362.;
+const PAGE: usize = 9;
 
+#[derive(Clone, Copy)]
+enum Action {
+    Block,
+    ClearMix,
+    Toggle,
+    Mode(Mode),
+    Show,
+    Select(usize),
+    Back,
+    Ground,
+    Apply,
+    Undo,
+    Save,
+    Focus(usize),
+    Duplicate,
+    Remove,
+    Browse(bool),
+    Dismiss,
+    Page(bool),
+    Choose(usize),
+    Change(Field, bool),
+    Corner(bool),
+    Pop,
+}
+#[derive(Clone, Copy)]
+enum Field {
+    Density,
+    Height,
+    Radius,
+    Weight,
+    Min,
+    Max,
+}
 pub(super) struct Panel {
     pub enabled: bool,
-    pub inspect: bool,
-    pub selected: Option<usize>,
-    pub density: u32,
-    pub litter: bool,
-    pub ratio: f32,
-    pub width: f32,
-    pub seed: u32,
-    pub pressed: bool,
-    pub capture: bool,
+    pub show: bool,
+    pub browse: bool,
+    pub focus: usize,
+    replace: bool,
     page: usize,
-    weights: Vec<(String, u32)>,
+    labels: std::collections::HashMap<String, String>,
+    library: Vec<String>,
+    nearby: Vec<(usize, String)>,
+    hits: Vec<(Rect, Action)>,
+    capture: bool,
+    cursor: Point,
+    font: WorkspaceFont,
+    gallery: gallery::Gallery,
 }
-
 impl Panel {
     pub fn new(live: &LiveScene) -> Result<Self, String> {
-        let mut weights: Vec<_> = (0..8).map(|i| (format!("grass:{i}"), 10)).collect();
+        let mut labels = std::collections::HashMap::new();
+        let mut library: Vec<_> = (0..8).map(|i| format!("grass:{i}")).collect();
         if let Some(dir) = std::env::var_os("GENOS_SCENES") {
             let file = PathBuf::from(dir).join(format!("{}.flora.json", live.scene_name()));
             if file.is_file() {
                 let json =
                     genos_json::parse(&std::fs::read_to_string(&file).map_err(|e| e.to_string())?)?;
-                for id in json
+                for entry in json
                     .get("meshes")
                     .and_then(Value::as_array)
                     .ok_or("expected flora meshes")?
                 {
-                    let id = id
+                    let id = entry
                         .as_str()
                         .filter(|s| !s.trim().is_empty())
                         .ok_or("invalid flora mesh")?;
-                    if !weights.iter().any(|(name, _)| name == id) {
-                        weights.push((id.to_owned(), 0));
+                    if let Some(label) = json
+                        .get("labels")
+                        .and_then(|l| l.get(id))
+                        .and_then(Value::as_str)
+                    {
+                        labels.insert(id.to_owned(), label.to_owned());
+                    }
+                    if !library.iter().any(|name| name == id) {
+                        library.push(id.to_owned());
                     }
                 }
             }
         }
         Ok(Self {
             enabled: false,
-            inspect: false,
-            selected: None,
-            density: 225,
-            litter: false,
-            ratio: 0.6,
-            width: 0.025,
-            seed: 13,
-            pressed: false,
-            capture: false,
+            show: true,
+            browse: false,
+            focus: 0,
+            replace: false,
             page: 0,
-            weights,
+            labels,
+            library,
+            nearby: vec![],
+            hits: vec![],
+            capture: false,
+            cursor: [0.; 2],
+            font: WorkspaceFont::new(&genos_ui::desktop_face()),
+            gallery: gallery::Gallery::default(),
         })
     }
-    pub fn mix(&self) -> Result<Vec<(String, u32)>, String> {
-        let active: Vec<_> = self
-            .weights
-            .iter()
-            .filter(|(_, w)| *w > 0)
-            .cloned()
-            .collect();
-        if active.is_empty() {
-            return Err("Set at least one weight".into());
-        }
-        if active.len() == 8
-            && active
-                .iter()
-                .enumerate()
-                .all(|(i, (id, w))| id == &format!("grass:{i}") && *w == active[0].1)
-        {
-            return Ok(vec![]);
-        }
-        Ok(active)
+    fn label(&self, id: &str) -> String {
+        self.labels.get(id).cloned().unwrap_or_else(|| title(id))
     }
-    fn load(&mut self, mut mix: Vec<(String, u32)>) {
-        for (i, (_, w)) in self.weights.iter_mut().enumerate() {
-            *w = if mix.is_empty() && i < 8 { 10 } else { 0 };
-        }
-        for (id, weight) in mix.drain(..) {
-            if let Some((_, w)) = self.weights.iter_mut().find(|(name, _)| *name == id) {
-                *w = weight;
-            } else {
-                self.weights.push((id, weight));
+    pub fn remember(&mut self, plants: &[Plant]) {
+        for p in plants {
+            if !self.library.contains(&p.id) {
+                self.library.push(p.id.clone());
             }
         }
-        self.page = 0;
     }
-}
-
-fn row_y(i: usize) -> f32 {
-    TOP + ROW * f32::from(u16::try_from(i).unwrap_or_default())
-}
-fn rect(out: &mut Vec<ScreenRect>, x: f32, y: f32, w: f32, h: f32, color: [f32; 3]) {
-    out.push(ScreenRect { x, y, w, h, color });
-}
-fn label(out: &mut Vec<ScreenRect>, text: &str, x: f32, y: f32, color: [f32; 3]) {
-    let (glyphs, _) = genos_ui::small_text(text, 0., 0., color);
-    out.extend(glyphs.into_iter().map(|p| ScreenRect {
-        x: x + p.x * 2.,
-        y: y + p.y * 2.,
-        w: p.w * 2.,
-        h: p.h * 2.,
-        color: p.color,
-    }));
-}
-
-impl Brush {
-    pub fn select(&mut self, live: &LiveScene, p: Vec3) {
-        let Some(grass) = live.terrain_grass() else {
-            return;
-        };
-        self.panel.selected = None;
-        let Some((i, s)) = grass
+    fn scan(&mut self, grass: &Grass, pic: Picture) {
+        let mut entries: Vec<_> = grass
             .strokes()
             .iter()
             .enumerate()
-            .rev()
-            .find(|(_, s)| (p.x - s.center[0]).hypot(p.z - s.center[1]) <= s.radius)
-            .filter(|(_, s)| s.density > 0)
-        else {
-            self.note = "No paint here".into();
-            return;
-        };
-        self.panel.selected = Some(i);
-        self.panel.density = s.density;
-        self.panel.litter = grass.is_litter(i);
-        self.panel.width = s.width;
-        self.panel.seed = s.seed;
-        self.panel.ratio = s.length[0] / s.length[1];
-        self.length = s.length[1];
-        self.radius = s.radius;
-        self.panel.load(grass.mix(i));
-        self.note = format!("Area {} of {}", i + 1, grass.strokes().len());
+            .filter(|(_, s)| s.density != 0)
+            .map(|(i, s)| {
+                let d = (s.center[0] - pic.eye.x).hypot(s.center[1] - pic.eye.z);
+                (i, d)
+            })
+            .filter(|(_, d)| *d <= 350.)
+            .collect();
+        entries.sort_unstable_by(|a, b| a.1.total_cmp(&b.1));
+        self.nearby = entries
+            .into_iter()
+            .take(7)
+            .map(|(i, d)| {
+                let kind = if grass.polygon(i).is_some() {
+                    "Polygon"
+                } else {
+                    "Disc"
+                };
+                let floor = if grass.is_litter(i) {
+                    "Leaf litter"
+                } else {
+                    "Grass"
+                };
+                (
+                    i,
+                    format!("{}    /    {kind}    /    {floor}    /    {d:.0} m", i + 1),
+                )
+            })
+            .collect();
     }
-    fn apply_selected(&mut self, live: &mut LiveScene) -> Result<(), String> {
-        let id = self.panel.selected.ok_or("Pick an area first")?;
-        let grass = live.terrain_grass().ok_or("No terrain")?;
-        let source = *grass.strokes().get(id).ok_or("Pick area again")?;
-        let old = grass.to_json();
-        let mut history = old.clone();
-        let Value::Object(fields) = &mut history else {
-            return Err("Invalid history".into());
+}
+fn title(id: &str) -> String {
+    if let Some(n) = id.strip_prefix("grass:") {
+        return format!(
+            "Grass bundle {}",
+            n.parse::<usize>().unwrap_or_default() + 1
+        );
+    }
+    let stem = Path::new(id)
+        .file_stem()
+        .and_then(|v| v.to_str())
+        .unwrap_or(id);
+    let Some((name, seed)) = stem
+        .rsplit_once('-')
+        .filter(|(_, s)| s.parse::<u32>().is_ok())
+    else {
+        return stem.replace('-', " ");
+    };
+    format!(
+        "{}  {}",
+        name.replace('-', " "),
+        &seed[seed.len().saturating_sub(4)..]
+    )
+}
+fn inside(r: &Rect, [x, y]: Point) -> bool {
+    x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h
+}
+fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
+    Rect { x, y, w, h }
+}
+fn number(i: usize) -> f32 {
+    f32::from(u16::try_from(i).unwrap_or_default())
+}
+impl Brush {
+    fn change(&mut self, field: Field, increase: bool, large: bool) {
+        let step = if large { 10u16 } else { 1 };
+        let shift = if increase {
+            f32::from(step)
+        } else {
+            -f32::from(step)
         };
-        let Some((_, Value::Array(entries))) = fields.iter_mut().find(|(key, _)| key == "strokes")
-        else {
-            return Err("Missing strokes".into());
-        };
-        let mut replacement = self.stroke(source.center).to_json();
-        let mix = self.panel.mix()?;
-        if let Value::Object(fields) = &mut replacement {
-            if self.panel.litter {
-                fields.push(("ground".into(), Value::String("litter".into())));
+        let change = |v: u32| {
+            if increase {
+                v.saturating_add(step.into())
+            } else {
+                v.saturating_sub(step.into()).max(1)
             }
-            if !mix.is_empty() {
-                fields.push((
-                    "mix".into(),
-                    array(
-                        mix.into_iter()
-                            .map(|(mesh, w)| {
-                                object([
-                                    ("mesh", Value::String(mesh)),
-                                    ("weight", int(i64::from(w))),
-                                ])
-                            })
-                            .collect(),
-                    ),
-                ));
+        };
+        let s = &mut self.draft.stroke;
+        match field {
+            Field::Density => s.density = change(s.density).min(225),
+            Field::Radius => s.radius = (s.radius + shift * 0.1).clamp(0.1, 32768.),
+            Field::Height => {
+                let h = (s.length[1] + shift * 0.05).clamp(0.03, 30.);
+                s.length = [s.length[0] * h / s.length[1], h];
+            }
+            _ => {
+                let Some(plant) = self.draft.plants.get_mut(self.panel.focus) else {
+                    return;
+                };
+                match field {
+                    Field::Weight => plant.weight = change(plant.weight),
+                    Field::Min => {
+                        plant.scale[0] =
+                            (plant.scale[0] + shift * 0.1).clamp(0.05, plant.scale[1].max(0.05))
+                    }
+                    Field::Max => {
+                        plant.scale[1] = (plant.scale[1] + shift * 0.1)
+                            .clamp(plant.scale[0], plant.scale[0].max(40.))
+                    }
+                    _ => unreachable!(),
+                }
             }
         }
-        entries[id] = replacement;
-        live.restore_grass(&history)?;
-        self.undo = Some(old);
-        self.export(live);
+    }
+    fn action(&mut self, live: &mut LiveScene, a: Action, large: bool) -> Result<(), String> {
+        let focus = self.panel.focus;
+        match a {
+            Action::ClearMix => {
+                self.draft.plants.clear();
+                self.panel.focus = 0;
+            }
+            Action::Block => return Ok(()),
+            Action::Toggle => {
+                self.toggle();
+                return Ok(());
+            }
+            Action::Corner(add) => return self.edit_corner(add),
+            Action::Dismiss => {
+                self.panel.browse = false;
+                return Ok(());
+            }
+            Action::Mode(mode) => {
+                if self.dirty {
+                    return Err("Apply changes or cancel first".into());
+                }
+                if mode == Mode::Select {
+                    self.reset();
+                    return Ok(());
+                }
+                self.mode = mode;
+                self.draft.id = None;
+                self.draft.polygon.clear();
+                self.boundary = boundary::Boundary::default();
+                if mode == Mode::Paint {
+                    self.draft.stroke.radius = self.draft.stroke.radius.min(8.);
+                }
+                self.note.clear();
+                return Ok(());
+            }
+            Action::Show => {
+                self.panel.show = !self.panel.show;
+                return Ok(());
+            }
+            Action::Back => {
+                if self.dirty {
+                    self.cancel(live);
+                } else {
+                    self.reset();
+                }
+                return Ok(());
+            }
+            Action::Select(i) => {
+                if let Some(g) = live.terrain_grass() {
+                    if i < g.strokes().len() {
+                        self.select(g, i);
+                    }
+                }
+                return Ok(());
+            }
+            Action::Save => {
+                if self.dirty {
+                    self.apply(live)?;
+                }
+                live.save_grass()?;
+                self.note = "Saved to scene".into();
+                return Ok(());
+            }
+            Action::Apply => return self.apply(live),
+            Action::Undo => return self.undo_last(live),
+            Action::Ground => self.draft.litter = !self.draft.litter,
+            Action::Focus(i) => {
+                self.panel.focus = i;
+                return Ok(());
+            }
+            Action::Duplicate => {
+                if let Some(p) = self.draft.plants.get(focus).cloned() {
+                    self.draft.plants.insert(focus + 1, p);
+                    self.panel.focus += 1;
+                }
+            }
+            Action::Remove => {
+                if focus < self.draft.plants.len() {
+                    self.draft.plants.remove(focus);
+                    self.panel.focus = focus.min(self.draft.plants.len().saturating_sub(1));
+                }
+            }
+            Action::Browse(replace) => {
+                self.panel.replace = replace;
+                self.panel.browse = true;
+                self.panel.page = if replace {
+                    self.draft
+                        .plants
+                        .get(focus)
+                        .and_then(|p| self.panel.library.iter().position(|id| id == &p.id))
+                        .unwrap_or_default()
+                        / PAGE
+                } else {
+                    0
+                };
+                return Ok(());
+            }
+            Action::Page(next) => {
+                self.panel.page = if next {
+                    (self.panel.page + 1).min((self.panel.library.len() - 1) / PAGE)
+                } else {
+                    self.panel.page.saturating_sub(1)
+                };
+                return Ok(());
+            }
+            Action::Choose(i) => {
+                let id = self.panel.library[i].clone();
+                if self.panel.replace && focus < self.draft.plants.len() {
+                    self.draft.plants[focus].id = id;
+                } else {
+                    self.panel.focus = self.draft.plants.len();
+                    self.draft.plants.push(Plant {
+                        id,
+                        weight: 1,
+                        scale: [0.85, 1.2],
+                    });
+                }
+                self.panel.browse = false;
+            }
+            Action::Change(f, up) => self.change(f, up, large),
+            Action::Pop => {
+                self.draft.polygon.pop();
+                self.dirty = !self.draft.polygon.is_empty();
+                return Ok(());
+            }
+        }
+        self.dirty = self.mode != Mode::Paint;
+        self.note.clear();
         Ok(())
     }
-    pub fn stroke(&self, center: [f32; 2]) -> Stroke {
-        Stroke {
-            center,
-            radius: self.radius,
-            density: self.panel.density,
-            length: [self.length * self.panel.ratio, self.length],
-            width: self.panel.width,
-            seed: self.panel.seed,
+    pub(super) fn menu(
+        &mut self,
+        live: &mut LiveScene,
+        p: &mut EditorInput,
+        pic: Picture,
+        prev: [bool; 3],
+    ) -> bool {
+        self.panel.cursor = [p.x, p.y];
+        if self.active && self.mode == Mode::Select && self.draft.id.is_none() {
+            if let Some(grass) = live.terrain_grass() {
+                self.panel.scan(grass, pic);
+            }
         }
-    }
-    pub fn menu(&mut self, live: &mut LiveScene, p: &mut EditorInput, enabled: bool) -> bool {
-        self.panel.enabled = enabled;
-        let pressed = p.buttons[0] && !self.panel.pressed;
-        self.panel.pressed = p.buttons[0];
+        let click = p.buttons[0] && !prev[0];
         if !p.buttons[0] {
             self.panel.capture = false;
         }
-        if !enabled {
+        let target = self
+            .panel
+            .hits
+            .iter()
+            .rev()
+            .find(|(r, _)| inside(r, self.panel.cursor))
+            .map(|(_, a)| *a)
+            .or_else(|| inside(&toggle_rect(), self.panel.cursor).then_some(Action::Toggle));
+        let modal = self.boundary.popup.is_some() || self.panel.browse;
+        if target.is_none() && !modal && !self.panel.capture {
             return false;
         }
-        if (428. ..510.).contains(&p.x) && (14. ..60.).contains(&p.y) {
-            if pressed {
-                self.active = !self.active;
-                self.panel.inspect = true;
-                self.panel.capture = true;
-            }
-            return true;
-        }
-        if !self.active || !(LEFT..LEFT + W).contains(&p.x) || !(TOP..row_y(16)).contains(&p.y) {
-            return self.panel.capture;
-        }
-        if !pressed && p.wheel == 0. {
-            return true;
-        }
-        if pressed {
+        if click {
             self.panel.capture = true;
-        }
-        let x = p.x - LEFT;
-        let sign = if p.wheel != 0. {
-            p.wheel.signum()
-        } else if x < 272. {
-            -1.
-        } else {
-            1.
-        };
-        let step = if p.ctrl { 10 } else { 1 };
-        let change = |v: u32| {
-            if sign > 0. {
-                v.saturating_add(step)
+            if let Some(a) = target.filter(|a| {
+                !modal
+                    || matches!(
+                        a,
+                        Action::Corner(_) | Action::Choose(_) | Action::Dismiss | Action::Page(_)
+                    )
+            }) {
+                if let Err(e) = self.action(live, a, p.ctrl) {
+                    self.note = e;
+                }
             } else {
-                v.saturating_sub(step)
+                self.boundary.popup = None;
+                self.panel.browse = false;
             }
-        };
-        let row = (0..16).find(|i| p.y < row_y(i + 1)).unwrap_or(14);
-        match row {
-            0 if pressed => {
-                self.panel.inspect = x < 160.;
-                self.panel.selected = None;
-                self.note.clear();
-            }
-            1 => {
-                self.radius = (self.radius + sign * if p.ctrl { 1. } else { 0.1 }).clamp(0.1, 512.)
-            }
-            2 => {
-                self.length = (self.length + sign * if p.ctrl { 0.1 } else { 0.01 }).clamp(0.03, 5.)
-            }
-            3 => self.panel.density = change(self.panel.density).clamp(1, 225),
-            4 => self.panel.page = change_page(self.panel.page, self.panel.weights.len(), sign),
-            5..=10 => {
-                if let Some((_, w)) = self.panel.weights.get_mut(self.panel.page * PAGE + row - 5) {
-                    *w = if pressed && x < 215. {
-                        if *w == 0 { 10 } else { 0 }
-                    } else {
-                        change(*w)
-                    };
-                }
-            }
-            11 if pressed => {
-                if x < 160. {
-                    if let Err(e) = self.apply_selected(live) {
-                        self.note = e;
-                    }
-                } else {
-                    self.note = live
-                        .save_grass()
-                        .map_or_else(|e| e, |()| "Saved to scene".into());
-                }
-            }
-            15 if pressed => self.panel.litter = !self.panel.litter,
-            12 if pressed => {
-                if x < 160. {
-                    self.undo_last(live);
-                } else {
-                    self.active = false;
-                }
-            }
-            _ => {}
         }
+        if !modal && p.wheel != 0. {
+            if let Some(Action::Change(f, _)) = target {
+                let _ = self.action(live, Action::Change(f, p.wheel > 0.), p.ctrl);
+            }
+        }
+        p.buttons[0] = false;
+        p.buttons[1] = false;
+        p.wheel = 0.;
         true
     }
-    pub fn draw_menu(&self, out: &mut Vec<ScreenRect>) {
-        if !self.panel.enabled {
-            return;
-        }
-        let fg = [0.88, 0.96, 1.];
-        let accent = [0.38, 1., 0.84];
-        let bg = [0.055, 0.11, 0.15];
-        let tab = [0.16, 0.29, 0.36];
-        rect(out, 428., 14., 82., 46., if self.active { tab } else { bg });
-        label(out, "Flora", 438., 29., accent);
-        if !self.active {
-            return;
-        }
-        rect(out, LEFT, TOP, W, ROW * 15., bg);
-        for (i, name) in ["Inspect", "Paint", "Apply", "Save", "Undo", "Close"]
-            .iter()
-            .enumerate()
-        {
-            let row = [0, 0, 11, 11, 12, 12][i];
-            let x = LEFT + if i % 2 == 0 { 3. } else { 161. };
-            let selected = i < 2 && (i == 0) == self.panel.inspect;
-            rect(
-                out,
-                x,
-                row_y(row) + 2.,
-                155.,
-                24.,
-                if selected { accent } else { tab },
-            );
-            label(
-                out,
-                name,
-                x + 14.,
-                row_y(row) + 6.,
-                if selected { bg } else { fg },
-            );
-        }
-        rect(out, LEFT + 3., row_y(15) + 2., W - 6., 24., tab);
-        label(
-            out,
-            if self.panel.litter {
-                "Ground  Leaf litter"
-            } else {
-                "Ground  Grass"
-            },
-            LEFT + 10.,
-            row_y(15) + 6.,
-            accent,
+}
+
+struct Ui<'a> {
+    out: &'a mut Vec<ScreenRect>,
+    panel: &'a mut Panel,
+}
+impl Ui<'_> {
+    fn fill(&mut self, r: Rect, color: Colour) {
+        self.out.push(ScreenRect {
+            x: r.x,
+            y: r.y,
+            w: r.w,
+            h: r.h,
+            color,
+        });
+    }
+    fn text(&mut self, r: Rect, label: &str, fg: Colour, bg: Colour) {
+        self.panel.font.paint(r, label, fg, bg, |p| {
+            self.out.push(ScreenRect {
+                x: p.x,
+                y: p.y,
+                w: p.w,
+                h: p.h,
+                color: p.color,
+            })
+        });
+    }
+    fn button(&mut self, r: Rect, label: &str, a: Action, active: bool) {
+        let bg = if active {
+            MINT
+        } else if inside(&r, self.panel.cursor) {
+            [0.27, 0.45, 0.55]
+        } else {
+            KEY
+        };
+        self.panel.hits.push((r, a));
+        self.fill(r, bg);
+        let gap = ((r.w - self.panel.font.width(label)) * 0.5).max(5.).round();
+        self.text(
+            rect(r.x + gap, r.y, r.w - gap - 3., r.h),
+            label,
+            if active { BG } else { TEXT },
+            bg,
         );
-        let page = self.panel.page;
-        let mut rows = vec![
-            format!("Radius {:.1} m", self.radius),
-            format!("Height {:.2} m", self.length),
-            format!("Density {}", self.panel.density),
-            format!(
-                "Weights {}/{}",
-                page + 1,
-                self.panel.weights.len().div_ceil(PAGE)
-            ),
-        ];
-        for (id, w) in self.panel.weights.iter().skip(page * PAGE).take(PAGE) {
-            let name = Path::new(id)
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or(id);
-            let short = if name.chars().count() > 13 {
-                format!(
-                    "{:.8}-{}",
-                    name,
-                    name.chars()
-                        .skip(name.chars().count() - 4)
-                        .collect::<String>()
-                )
+    }
+    fn step(&mut self, x: f32, y: f32, w: f32, label: &str, f: Field) {
+        self.fill(rect(x, y, w, 30.), ROW);
+        self.text(rect(x + 7., y, w - 70., 30.), label, TEXT, ROW);
+        for up in [false, true] {
+            self.button(
+                rect(x + w - if up { 28. } else { 58. }, y, 28., 30.),
+                if up { "+" } else { "-" },
+                Action::Change(f, up),
+                false,
+            );
+        }
+    }
+    fn library(&mut self, size: Point) {
+        let w = (size[0] - LEFT - WIDTH - 28.).clamp(294., 516.);
+        let x = if size[0] < 700. {
+            LEFT
+        } else {
+            LEFT + WIDTH + 8.
+        };
+        let h = (size[1] - TOP - 30.).clamp(300., 530.);
+        let r = rect(x, TOP, w, h);
+        self.panel.hits.push((r, Action::Block));
+        self.fill(r, BG);
+        self.text(
+            rect(x + 14., TOP + 4., w - 60., 35.),
+            if self.panel.replace {
+                "Replace plant"
             } else {
-                name.to_string()
+                "Add a plant"
+            },
+            MINT,
+            BG,
+        );
+        self.button(
+            rect(x + w - 42., TOP + 6., 34., 28.),
+            "X",
+            Action::Dismiss,
+            false,
+        );
+        let cw = (w - 36.) / 3.;
+        let ch = (h - 100.) / 3.;
+        for i in 0..PAGE {
+            let idx = self.panel.page * PAGE + i;
+            let Some(id) = self.panel.library.get(idx).cloned() else {
+                break;
             };
-            rows.push(format!("{short} {w}"));
-        }
-        for (i, text) in rows.iter().enumerate() {
-            let y = row_y(i + 1);
-            label(
-                out,
-                text,
-                LEFT + 9.,
-                y + 6.,
-                if i == 3 { accent } else { fg },
-            );
-            for (x, t) in [(225., "-"), (273., "+")] {
-                rect(out, LEFT + x, y + 2., 43., 24., tab);
-                label(out, t, LEFT + x + 16., y + 6., fg);
-            }
-        }
-        label(
-            out,
-            if self.panel.inspect {
-                "Pick area then Apply"
+            let x = x + 10. + number(i % 3) * (cw + 8.);
+            let y = TOP + 44. + number(i / 3) * (ch + 5.);
+            let card = rect(x, y, cw, ch);
+            let bg = if inside(&card, self.panel.cursor) {
+                KEY
             } else {
-                "Drag paint  Shift erase"
-            },
-            LEFT + 8.,
-            row_y(13) + 6.,
-            accent,
+                ROW
+            };
+            self.panel.hits.push((card, Action::Choose(idx)));
+            self.fill(card, bg);
+            self.panel
+                .gallery
+                .draw(self.out, &id, x + 4., y + 4., cw - 8., ch - 36.);
+            self.text(
+                rect(x + 7., y + ch - 30., cw - 14., 27.),
+                &self.panel.label(&id),
+                TEXT,
+                bg,
+            );
+        }
+        let y = TOP + h - 38.;
+        self.button(
+            rect(x + 10., y, 60., 30.),
+            "Prev",
+            Action::Page(false),
+            false,
         );
-        label(
-            out,
-            &format!("{:.24}", self.note),
-            LEFT + 8.,
-            row_y(14) + 6.,
-            fg,
+        self.button(
+            rect(x + w - 70., y, 60., 30.),
+            "Next",
+            Action::Page(true),
+            false,
+        );
+        self.text(
+            rect(x + 80., y, w - 152., 30.),
+            &format!(
+                "{} plants    /    {} of {}",
+                self.panel.library.len(),
+                self.panel.page + 1,
+                self.panel.library.len().div_ceil(PAGE)
+            ),
+            DIM,
+            BG,
         );
     }
 }
-fn change_page(page: usize, n: usize, sign: f32) -> usize {
-    if sign > 0. {
-        (page + 1).min(n.saturating_sub(1) / PAGE)
-    } else {
-        page.saturating_sub(1)
+impl Brush {
+    pub(super) fn draw_lines(&self, out: &mut Vec<ScreenLine>) {
+        if self.panel.browse {
+            return;
+        }
+        for line in &self.boundary.lines {
+            let margin = line.width * 0.5 + 1.;
+            let touches = |r: &Rect| {
+                line.a[0].min(line.b[0]) <= r.x + r.w + margin
+                    && line.a[0].max(line.b[0]) >= r.x - margin
+                    && line.a[1].min(line.b[1]) <= r.y + r.h + margin
+                    && line.a[1].max(line.b[1]) >= r.y - margin
+            };
+            if line.a[1].min(line.b[1]) < TOP
+                || self
+                    .panel
+                    .hits
+                    .iter()
+                    .any(|(r, a)| matches!(a, Action::Block) && touches(r))
+                || self
+                    .boundary
+                    .popup
+                    .is_some_and(|([x, y], _)| touches(&rect(x, y, 202., 78.)))
+            {
+                continue;
+            }
+            out.push(*line);
+        }
+    }
+    pub(super) fn draw_menu(&mut self, out: &mut Vec<ScreenRect>, size: Point) {
+        self.panel.hits.clear();
+        let mut ui = Ui {
+            out,
+            panel: &mut self.panel,
+        };
+        ui.button(toggle_rect(), "Flora", Action::Toggle, self.active);
+        if !self.active {
+            return;
+        }
+        let x = LEFT + 11.;
+        let y = TOP;
+        let w = WIDTH - 22.;
+        let d = &self.draft;
+        let select = self.mode == Mode::Select && d.id.is_none();
+        let end = y + if select { 440. } else { 554. };
+        let body = rect(LEFT, y, WIDTH, end - y);
+        ui.panel.hits.push((body, Action::Block));
+        ui.fill(body, BG);
+        let caption = match self.mode {
+            Mode::Draw => format!("New zone   /   {} corners", d.polygon.len()),
+            Mode::Paint => "Paint brush".into(),
+            Mode::Select => d.id.map_or_else(
+                || "Flora zones".into(),
+                |i| {
+                    format!(
+                        "Zone {}   /   {}",
+                        i + 1,
+                        if d.polygon.is_empty() {
+                            "Disc".into()
+                        } else {
+                            format!("{} corners", d.polygon.len())
+                        }
+                    )
+                },
+            ),
+        };
+        ui.text(rect(x, y + 3., 244., 34.), &caption, MINT, BG);
+        ui.button(
+            rect(x + w - 82., y + 5., 82., 28.),
+            if select {
+                "Close"
+            } else if self.dirty {
+                "Cancel"
+            } else {
+                "All zones"
+            },
+            if select { Action::Toggle } else { Action::Back },
+            false,
+        );
+        if select {
+            ui.button(
+                rect(x, y + 44., 167., 34.),
+                "+ Draw zone",
+                Action::Mode(Mode::Draw),
+                true,
+            );
+            ui.button(
+                rect(x + 173., y + 44., 167., 34.),
+                "Paint brush",
+                Action::Mode(Mode::Paint),
+                false,
+            );
+            ui.text(rect(x, y + 84., 210., 30.), "Nearby zones", DIM, BG);
+            ui.button(
+                rect(x + 211., y + 84., 129., 28.),
+                if ui.panel.show {
+                    "Hide outlines"
+                } else {
+                    "Show outlines"
+                },
+                Action::Show,
+                false,
+            );
+            for i in 0..ui.panel.nearby.len() {
+                let (id, label) = ui.panel.nearby[i].clone();
+                ui.button(
+                    rect(x, y + 119. + number(i) * 34., w, 30.),
+                    &label,
+                    Action::Select(id),
+                    self.boundary.hover == Some(id),
+                );
+            }
+        } else {
+            ui.step(
+                x,
+                y + 41.,
+                167.,
+                &format!("Density {}", d.stroke.density),
+                Field::Density,
+            );
+            ui.step(
+                x + 173.,
+                y + 41.,
+                167.,
+                &format!("Base {:.2} m", d.stroke.length[1]),
+                Field::Height,
+            );
+            ui.button(
+                rect(x, y + 77., 167., 30.),
+                if d.litter {
+                    "Floor: Leaf litter"
+                } else {
+                    "Floor: Grass"
+                },
+                Action::Ground,
+                false,
+            );
+            if self.mode == Mode::Draw {
+                ui.button(
+                    rect(x + 173., y + 77., 167., 30.),
+                    "Undo corner",
+                    Action::Pop,
+                    false,
+                );
+            } else if d.polygon.is_empty() {
+                ui.step(
+                    x + 173.,
+                    y + 77.,
+                    167.,
+                    &format!("R {:.1} m", d.stroke.radius),
+                    Field::Radius,
+                );
+            } else {
+                ui.text(
+                    rect(x + 180., y + 77., 160., 30.),
+                    "Drag edges to edit",
+                    DIM,
+                    BG,
+                );
+            }
+            let focus = ui.panel.focus;
+            let count = d.plants.len();
+            ui.text(
+                rect(x, y + 115., 112., 32.),
+                &format!("Plant mix   /   {count}"),
+                DIM,
+                BG,
+            );
+            ui.button(
+                rect(x + 211., y + 115., 129., 30.),
+                "+ Browse",
+                Action::Browse(false),
+                false,
+            );
+            ui.button(
+                rect(x + 112., y + 115., 93., 30.),
+                "Clear mix",
+                Action::ClearMix,
+                false,
+            );
+            let first = focus.saturating_sub(1).min(count.saturating_sub(3));
+            for (i, plant) in d.plants.iter().enumerate().skip(first).take(3) {
+                let row = rect(x, y + 151. + number(i - first) * 54., w, 50.);
+                let bg = if i == focus { KEY } else { ROW };
+                ui.panel.hits.push((row, Action::Focus(i)));
+                ui.fill(row, bg);
+                if i == focus {
+                    ui.fill(rect(row.x, row.y, 3., row.h), MINT);
+                }
+                ui.panel
+                    .gallery
+                    .draw(ui.out, &plant.id, x + 7., row.y + 2., 46., 46.);
+                ui.text(
+                    rect(x + 60., row.y + 2., w - 64., 22.),
+                    &ui.panel.label(&plant.id),
+                    TEXT,
+                    bg,
+                );
+                ui.text(
+                    rect(x + 60., row.y + 24., w - 64., 22.),
+                    &format!(
+                        "Weight {}     {:.2} - {:.2}x",
+                        plant.weight, plant.scale[0], plant.scale[1]
+                    ),
+                    DIM,
+                    bg,
+                );
+            }
+            if let Some(plant) = d.plants.get(focus) {
+                for (i, (label, act)) in [
+                    ("Replace", Action::Browse(true)),
+                    ("Duplicate", Action::Duplicate),
+                    ("Remove", Action::Remove),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    ui.button(
+                        rect(x + number(i) * 115., y + 314., 110., 28.),
+                        label,
+                        act,
+                        false,
+                    );
+                }
+                ui.step(
+                    x,
+                    y + 351.,
+                    167.,
+                    &format!("Weight {}", plant.weight),
+                    Field::Weight,
+                );
+                ui.text(
+                    rect(x + 177., y + 351., 163., 30.),
+                    &format!(
+                        "{:.2} - {:.2} m",
+                        d.stroke.length[0] * plant.scale[0],
+                        d.stroke.length[1] * plant.scale[1]
+                    ),
+                    MINT,
+                    BG,
+                );
+                ui.step(
+                    x,
+                    y + 387.,
+                    167.,
+                    &format!("Min {:.2}x", plant.scale[0]),
+                    Field::Min,
+                );
+                ui.step(
+                    x + 173.,
+                    y + 387.,
+                    167.,
+                    &format!("Max {:.2}x", plant.scale[1]),
+                    Field::Max,
+                );
+            }
+            ui.text(
+                rect(x, y + 423., w, 26.),
+                if self.mode == Mode::Paint {
+                    "Drag to paint. Shift erases."
+                } else if self.mode == Mode::Draw {
+                    "Click terrain to add corners, then Apply."
+                } else {
+                    "Right-click an edge to add or remove corners."
+                },
+                DIM,
+                BG,
+            );
+        }
+        if self.draft.id.is_some() && !self.dirty {
+            ui.button(
+                rect(x, y + 451., w, 27.),
+                "Draw new zone with this mix",
+                Action::Mode(Mode::Draw),
+                false,
+            );
+        }
+        let note = if !self.note.is_empty() {
+            &self.note
+        } else if self.dirty {
+            "Unapplied changes"
+        } else if select {
+            "Pick a zone on the ground or in the list."
+        } else {
+            "Ctrl adjusts in larger steps."
+        };
+        ui.text(
+            rect(x, end - 73., w, 26.),
+            note,
+            if self.dirty { GOLD } else { DIM },
+            BG,
+        );
+        ui.button(rect(x, end - 41., 84., 32.), "Undo", Action::Undo, false);
+        if !select && self.mode != Mode::Paint {
+            ui.button(
+                rect(x + 90., end - 41., 118., 32.),
+                "Apply",
+                Action::Apply,
+                true,
+            );
+        }
+        ui.button(
+            rect(x + 214., end - 41., 126., 32.),
+            "Save scene",
+            Action::Save,
+            false,
+        );
+        if ui.panel.browse {
+            ui.library(size);
+        }
+        if let Some(([x, y], _)) = self.boundary.popup {
+            ui.fill(rect(x, y, 202., 78.), BG);
+            ui.button(
+                rect(x + 5., y + 5., 192., 32.),
+                "Add corner",
+                Action::Corner(true),
+                false,
+            );
+            ui.button(
+                rect(x + 5., y + 41., 192., 32.),
+                "Remove nearest corner",
+                Action::Corner(false),
+                false,
+            );
+        }
     }
 }

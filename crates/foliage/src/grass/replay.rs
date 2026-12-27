@@ -15,6 +15,25 @@ pub fn parse_litter(stroke: &Value) -> Result<bool, String> {
 }
 
 impl Grass {
+    /// Apply one JSON stroke, including authored corners and scale ranges.
+    ///
+    /// # Errors
+    /// Rejects malformed brush settings or invalid outlines.
+    pub fn apply_json(
+        &mut self,
+        value: &Value,
+        ground: impl Fn(f32, f32) -> Option<f32>,
+    ) -> Result<(), String> {
+        self.apply_zone(
+            Stroke::from_json(value)?,
+            super::parse_mix(value)?,
+            parse_litter(value)?,
+            super::palette::scales(value)?,
+            super::zone::parse(value)?,
+            ground,
+        )
+    }
+
     /// Save the brush history. Ground heights and spring state stay local.
     #[must_use]
     pub fn to_json(&self) -> Value {
@@ -30,6 +49,14 @@ impl Grass {
                             (self.mixes.get(&id), &mut value)
                         {
                             fields.push(("mix".into(), mix.to_json()));
+                        }
+                        if let (Some(points), Value::Object(fields)) =
+                            (self.polygon(id), &mut value)
+                        {
+                            fields.push((
+                                "polygon".into(),
+                                array(points.iter().copied().map(super::zone::json).collect()),
+                            ));
                         }
                         if self.is_litter(id) {
                             if let Value::Object(fields) = &mut value {
@@ -57,15 +84,8 @@ impl Grass {
             .ok_or("expected grass strokes")?;
         let mut grass = Self::default();
         for (index, value) in strokes.iter().enumerate() {
-            Stroke::from_json(value)
-                .and_then(|stroke| {
-                    grass.apply_ground(
-                        stroke,
-                        super::parse_mix(value)?,
-                        parse_litter(value)?,
-                        &height_at,
-                    )
-                })
+            grass
+                .apply_json(value, &height_at)
                 .map_err(|error| format!("grass stroke {index}: {error}"))?;
         }
         Ok(grass)
@@ -113,9 +133,15 @@ impl Stroke {
             }
             Err(format!("expected two numbers for {key}"))
         };
+        let polygon = super::zone::parse(value)?;
+        let (center, radius) = if polygon.is_empty() {
+            (pair("center")?, number("radius")?)
+        } else {
+            super::zone::bounds(&polygon)?
+        };
         let stroke = Self {
-            center: pair("center")?,
-            radius: number("radius")?,
+            center,
+            radius,
             density: integer("density")?,
             length: pair("length")?,
             width: number("width")?,

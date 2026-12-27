@@ -40,7 +40,10 @@ fn placement(node: &MeshInstance) -> Option<Plant> {
 
 /// Brushes use a single reusable model at the local origin. Never load
 /// external buffers or textures from a path supplied by paint history.
-pub(super) fn brush_mesh(dir: &std::path::Path, id: &str) -> Result<PlantMesh, String> {
+///
+/// # Errors
+/// Rejects missing, transformed, skinned or textured components.
+pub fn brush_mesh(dir: &std::path::Path, id: &str) -> Result<PlantMesh, String> {
     let path = std::path::Path::new(id);
     if path.is_absolute()
         || !path
@@ -52,13 +55,32 @@ pub(super) fn brush_mesh(dir: &std::path::Path, id: &str) -> Result<PlantMesh, S
     let source = genos_load::FileSource::new(dir.join(path));
     let model = genos_load::load_gltf(&source, &|_| Err(genos_load::LoadError::Unrecognized))
         .map_err(|e| e.to_string())?;
-    let [instance] = model.instances.as_slice() else {
-        return Err("expected one plant mesh instance".into());
-    };
-    if instance.skin.is_some() || instance.transform != genos_math::Mat4::IDENTITY.cols {
-        return Err("expected a rigid plant with its transform baked into the mesh".into());
+    if model.instances.is_empty() {
+        return Err("expected plant geometry".into());
     }
-    triangles(&model, instance.mesh)
+    // The nursery exports solid trunks and decorative leaves separately.
+    // Only merge distinct meshes sharing the same support point.
+    let mut seen = std::collections::BTreeSet::new();
+    let mut plant = PlantMesh {
+        vertices: Vec::new(),
+        normals: Vec::new(),
+        colors: Vec::new(),
+    };
+    for instance in &model.instances {
+        if instance.skin.is_some()
+            || instance.transform != genos_math::Mat4::IDENTITY.cols
+            || !seen.insert(instance.mesh)
+        {
+            return Err(
+                "expected distinct rigid plant parts with transforms baked into the mesh".into(),
+            );
+        }
+        let part = triangles(&model, instance.mesh)?;
+        plant.vertices.extend(part.vertices);
+        plant.normals.extend(part.normals);
+        plant.colors.extend(part.colors);
+    }
+    Ok(plant)
 }
 
 fn triangles(model: &GltfScene, mesh: usize) -> Result<PlantMesh, String> {

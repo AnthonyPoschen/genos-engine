@@ -670,7 +670,7 @@ fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
         }
     } else {
         preview::draw_quads(renderer, session.rig.preview.as_deref(), viewport)?;
-        paint_frame(&mut session.rig.editor, &session.rig.live, &session.rig.tools, &session.rig.brush, renderer, plate)
+        paint_frame(&mut session.rig.editor, &session.rig.live, &session.rig.tools, &mut session.rig.brush, renderer, plate)
     };
     finish_frame(opts, session, &overlay, read)
 }
@@ -852,11 +852,11 @@ fn step(
         rig.vehicle.as_ref().and_then(vehicle::Preview::parked_hull),
         rig.vehicle.as_ref().and_then(vehicle::Preview::driving_hit),
     );
-    let can_paint = !previewing && rig.live.terrain_grass().is_some() && rig.editor.viewport_keys()
+    let can_paint = !rig.editor.cells_open() && !previewing && rig.live.terrain_grass().is_some() && rig.editor.viewport_keys()
         && !rig.vehicle.as_ref().is_some_and(vehicle::Preview::active)
         && rig.motion.is_none() && (frame.focused || scripted.is_some());
     if can_paint && input.keyboard.pressed(InputCode::key_b) && !pointer.ctrl {
-        rig.brush.active ^= true;
+        rig.brush.toggle();
         pointer.keys.retain(|k| !matches!(k, EditorKey::Char('b' | 'B')));
     }
     if let Some(play) = rig.play {
@@ -1017,7 +1017,7 @@ fn paint_frame(
     editor: &mut Editor,
     live: &LiveScene,
     tools: &genos_debug::Tools,
-    brush: &grass_brush::Brush,
+    brush: &mut grass_brush::Brush,
     renderer: &mut Renderer,
     plate: FpsPlate<'_>,
 ) -> Vec<ScreenRect> {

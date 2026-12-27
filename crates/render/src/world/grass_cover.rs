@@ -17,18 +17,18 @@ impl World {
     /// Replace the ground cover on every terrain surface. Pass an empty
     /// history to clear it, for example when switching floors.
     pub fn set_grass_cover(&mut self, strokes: &[Stroke]) {
-        self.set_cover(strokes, |_| false);
+        self.set_cover(strokes, None);
     }
 
     /// Use the full paint history, including the material beneath each brush.
     pub fn set_painted_cover(&mut self, grass: &Grass) {
-        self.set_cover(grass.strokes(), |id| grass.is_litter(id));
+        self.set_cover(grass.strokes(), Some(grass));
     }
 
-    fn set_cover(&mut self, strokes: &[Stroke], litter: impl Fn(usize) -> bool) {
+    fn set_cover(&mut self, strokes: &[Stroke], grass: Option<&Grass>) {
         let air = self.grass_cover.air;
         self.grass_cover = if crate::gate::guard(crate::gate::GRASS_COVER) {
-            GrassCover::new(strokes, litter)
+            GrassCover::new(strokes, grass)
         } else {
             GrassCover::default()
         };
@@ -37,16 +37,21 @@ impl World {
 }
 
 impl GrassCover {
-    fn new(strokes: &[Stroke], litter: impl Fn(usize) -> bool) -> Self {
+    fn new(strokes: &[Stroke], grass: Option<&Grass>) -> Self {
         let mut seen = HashSet::new();
         let mut discs: Vec<_> = strokes
             .iter()
             .enumerate()
             .rev()
-            .filter(|(_, s)| seen.insert([s.center[0], s.center[1], s.radius].map(f32::to_bits)))
+            // Polygons can have identical bounding circles but different footprints.
+            .filter(|(i, s)| {
+                grass.and_then(|g| g.polygon(*i)).is_some()
+                    || seen.insert([s.center[0], s.center[1], s.radius].map(f32::to_bits))
+            })
             .map(|(i, stroke)| Disc {
                 rank: index(i + 1),
-                litter: litter(i),
+                litter: grass.is_some_and(|g| g.is_litter(i)),
+                polygon: grass.and_then(|g| g.polygon(i)),
                 stroke,
             })
             .collect();
@@ -79,6 +84,7 @@ struct Disc<'a> {
     rank: u32,
     litter: bool,
     stroke: &'a Stroke,
+    polygon: Option<&'a [[f32; 2]]>,
 }
 
 fn index(n: usize) -> u32 {
@@ -134,13 +140,27 @@ fn write_tree(discs: &mut [Disc<'_>], nodes: &mut Vec<BoneDualQuat>) -> [f32; 4]
         [d] if d.stroke.density > 0 && d.stroke.length[1] < 0.35 => 1.,
         _ => 0.,
     };
+    // Polygon leaves carry their edges inline. The same skip link jumps over
+    // either all children of a branch or all edges of a polygon.
+    let polygon = match discs {
+        [d] => d.polygon,
+        _ => None,
+    };
+    if let Some(points) = polygon {
+        for (a, b) in points.iter().zip(points.iter().cycle().skip(1)) {
+            nodes.push(BoneDualQuat {
+                real: [a[0], a[1], b[0], b[1]],
+                dual: [0.; 4],
+            });
+        }
+    }
     nodes[start] = BoneDualQuat {
         real,
         dual: [
             f32::from_bits(index(nodes.len())),
             f32::from_bits(latest),
             material,
-            0.0,
+            f32::from_bits(u32::from(polygon.is_some())),
         ],
     };
     extent
@@ -151,7 +171,7 @@ mod tests {
     use super::*;
     use crate::budget::FrameMemory;
     use crate::pack::pack_frame;
-    use crate::world::{identity_pose, DrawKind, Object, Surface};
+    use crate::world::{DrawKind, Object, Surface, identity_pose};
     use crate::{TerrainPatch, TerrainSample, TerrainVertex};
     use genos_scene::{Floor, Scene, Vec3};
 

@@ -190,19 +190,24 @@ Keep landscape brush centers within ±131,072 m on both axes. Static grass field
 Choose a terrain level whose active height range covers the whole flight.
 The [foliage system](foliage.md) owns the brush format and simulation.
 
-Open **Flora** in the terrain viewport. **Inspect** picks the most recent stroke under the cursor within 256 m. An eraser hides earlier strokes. Adjust radius, height, density or weights and click **Apply** to replace the selected stroke in its original order. Clicking the ground setting switches between grass and leaf litter. Changing the surface keeps the plant mix, so a forest floor can have ferns only.
+Open **Flora** in the terrain viewport. Pick a painted area on the ground or select one of the seven nearest zones within 350 m. Ground selection follows paint order. An eraser hides earlier strokes.
 
-Choose **Paint** to make new strokes with the current settings. Drag to paint, Shift-drag to erase, use the wheel for radius and Ctrl+wheel for height. **B** toggles the brush. The editor also accepts `--grass-brush` to start in paint mode. **Undo** or Ctrl+Z restores the previous drag or applied edit.
+* Choose **Draw zone** and click at least three corners on loaded terrain. Drag a corner to move it or drag an edge to move both ends. Right-click an edge to insert a corner or remove its nearest endpoint. Existing circles stay round until you reshape their outlines. The editor then uses a 16-sided polygon as the starting shape.
+* Choose **Clear mix** to start empty, then **Browse** to add plants from mesh previews. Select a row to replace, duplicate or remove it. A weight of 3 next to a weight of 1 gives the first entry about three quarters of the placements. The density control affects the whole zone.
+* **Base** sets the upper end of the zone height range and adjusts the lower end proportionally. Each row multiplies sampled heights by its own random scale between **Min** and **Max**. The highlighted measurement shows the resulting height range. Hold Ctrl for larger steps. Duplicate a fern to mix mature and young plants without loading another mesh.
+* Switch the floor between grass and leaf litter independently of the plant mix. Click **Apply** to update the terrain. Use **Draw new zone with this mix** to reuse the settings elsewhere. **Save scene** applies pending edits and writes the history to the scene's existing `terrain-grass` file. Undo cancels a pending draft or restores the last applied edit. Save again to persist an undo.
 
-The plus and minus buttons beside **Weights** page through variants. Click a mesh name to disable or enable it. Use its plus and minus buttons or the wheel to adjust the relative weight. Hold Ctrl for larger steps. A 3 to 1 mix picks the first mesh for about three quarters of the placements. Change density separately. Add a file named after the scene, such as `plain.flora.json`, beside the scene in `GENOS_SCENES` to extend the eight built-in grass forms.
+Choose **Paint** for circular strokes. Drag to paint, Shift-drag to erase, scroll for radius or Ctrl-scroll for height. **B** toggles Flora. The editor also accepts `--grass-brush` to start in paint mode. Releasing a paint drag exports a working copy to `<out>/foliage/grass.json`.
+
+Add a file named after the scene, such as `plain.flora.json`, beside it in `GENOS_SCENES` to extend the eight built-in grass forms. Labels are optional.
 
 ```json
-{"meshes":["plants/sword-fern.glb","plants/small-shrub.glb"]}
+{"meshes":["plants/sword-fern.glb"],"labels":{"plants/sword-fern.glb":"Sword fern 01"}}
 ```
 
-Supply one rigid, untextured GLB mesh per file with its transform baked. Paths are relative to the scene. Each selected mesh is scaled to the stroke's height range. Keep dense brushes on small, inexpensive bundles. The [foliage guide](foliage.md) covers mesh construction and distribution.
+Supply rigid, untextured GLBs relative to the scene. One plant can include multiple rigid parts. Painted trees are decorative instances. Keep dense brushes on small, inexpensive bundles. The [foliage guide](foliage.md) covers mesh construction and distribution.
 
-**Save** writes the current history to the scene's existing `terrain-grass` file. Apply changes to an inspected area before saving. Releasing a paint drag also exports a working copy to `<out>/foliage/grass.json`. Reopen the scene to verify the saved settings.
+A stroke can include `"polygon":[[10,10],[20,10],[20,18],[10,18]]` in map XZ metres. Use 3–256 vertices without self-intersections or a repeated closing point. Each mix entry accepts an optional multiplier range, for example `{"mesh":"plants/sword-fern.glb","weight":3,"scale":[1.2,1.8]}`. The default is `[1,1]`.
 
 Use these MCP commands on the open terrain scene. The example hit breaks the trunk.
 

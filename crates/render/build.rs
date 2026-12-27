@@ -392,6 +392,7 @@ fn rerun_shader_pieces() {
         "strands.glsl",
         "grass_tuft.glsl",
         "grass_cover.glsl",
+        "grass_mask.glsl",
         "turf.glsl",
         "grass_palette.glsl",
         "terrain_morph.glsl",

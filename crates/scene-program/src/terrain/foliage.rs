@@ -1,7 +1,7 @@
 use super::Ground;
 use genos_debug::foliage::{count, read_vec, stats, update_wind};
 use genos_foliage::{
-    grass::{parse_litter, parse_mix, Grass, Stroke},
+    grass::{parse_mix, Grass, Stroke},
     tree::Tree,
     Contact, Wind,
 };
@@ -235,6 +235,23 @@ impl Foliage {
         Ok(())
     }
 
+    pub(crate) fn paint_json(
+        &mut self,
+        ground: &Ground,
+        world: &mut World,
+        value: &Value,
+    ) -> Result<(), String> {
+        if value.get("polygon").is_none() {
+            let [x, z] = Stroke::from_json(value)?.center;
+            ground.height([x, self.floor, z]).ok_or("grass brush needs resident terrain")?;
+        }
+        let mix = parse_mix(value)?;
+        self.ensure_meshes(mix.iter().map(|(id, _)| id.as_str()))?;
+        self.grass.apply_json(value, |x, z| ground.height([x, self.floor, z]))?;
+        self.replant(world);
+        Ok(())
+    }
+
     pub(crate) fn paint(
         &mut self,
         ground: &Ground,
@@ -430,7 +447,7 @@ impl Foliage {
         match name {
             "foliage_stats" => {}
             "foliage_wind" => update_wind(&mut self.wind, args)?,
-            "foliage_paint" => self.paint(ground, world, Stroke::from_json(args)?, parse_mix(args)?, parse_litter(args)?)?,
+            "foliage_paint" => self.paint_json(ground, world, args)?,
             "foliage_hit" => {
                 let point = read_vec(args, "point")?;
                 let impulse = read_vec(args, "impulse")?;

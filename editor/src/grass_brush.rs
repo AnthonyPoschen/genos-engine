@@ -1,216 +1,320 @@
+//! Flora drafts live in map XZ. Only Apply changes the ordered terrain paint.
+mod boundary;
+mod gallery;
 mod panel;
-// Paint the triangles under the editor cursor. A drag is one undo step.
+
 use genos_editor_dock::{EditorInput, EditorKey};
-use genos_foliage::grass::Stroke;
+use genos_foliage::grass::{Grass, Stroke};
 use genos_gizmo::{Picture, Pixel, Ray};
-use genos_json::Value;
+use genos_json::{Value, array, float, int, object};
 use genos_render::{ScreenLine, ScreenRect};
 use genos_scene::Vec3;
 use genos_scene_program::LiveScene;
 use std::path::{Path, PathBuf};
 
+type Point = [f32; 2];
+
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Select,
+    Draw,
+    Paint,
+}
+#[derive(Clone, PartialEq)]
+struct Plant {
+    id: String,
+    weight: u32,
+    scale: Point,
+}
+#[derive(Clone)]
+struct Draft {
+    id: Option<usize>,
+    stroke: Stroke,
+    polygon: Vec<Point>,
+    plants: Vec<Plant>,
+    litter: bool,
+}
+fn default_mix() -> Vec<Plant> {
+    (0..8)
+        .map(|i| Plant {
+            id: format!("grass:{i}"),
+            weight: 10,
+            scale: [1.; 2],
+        })
+        .collect()
+}
+impl Default for Draft {
+    fn default() -> Self {
+        Self {
+            id: None,
+            stroke: Stroke {
+                center: [0.; 2],
+                radius: 1.,
+                density: 225,
+                length: [0.33, 0.55],
+                width: 0.025,
+                seed: 13,
+            },
+            polygon: vec![],
+            plants: default_mix(),
+            litter: false,
+        }
+    }
+}
+impl Draft {
+    fn load(grass: &Grass, id: usize) -> Self {
+        let scales = grass.scales(id);
+        let mut plants: Vec<_> = grass
+            .mix(id)
+            .into_iter()
+            .enumerate()
+            .map(|(i, (id, weight))| Plant {
+                id,
+                weight,
+                scale: scales.get(i).copied().unwrap_or([1.; 2]),
+            })
+            .collect();
+        if plants.is_empty() {
+            plants = default_mix();
+        }
+        Self {
+            id: Some(id),
+            stroke: grass.strokes()[id],
+            polygon: grass.polygon(id).unwrap_or_default().to_vec(),
+            plants,
+            litter: grass.is_litter(id),
+        }
+    }
+    fn json(&self, stamp: Option<Point>, erase: bool) -> Result<Value, String> {
+        let mut stroke = self.stroke;
+        if let Some(p) = stamp {
+            stroke.center = p;
+        }
+        if erase {
+            stroke.density = 0;
+        }
+        let mut value = stroke.to_json();
+        let Value::Object(fields) = &mut value else {
+            unreachable!()
+        };
+        let pair = |[a, b]: Point| array(vec![float(a.into()), float(b.into())]);
+        if stamp.is_none() && !self.polygon.is_empty() {
+            fields.push((
+                "polygon".into(),
+                array(self.polygon.iter().copied().map(pair).collect()),
+            ));
+        }
+        if !erase {
+            if self.plants.is_empty() {
+                return Err("Add a plant first".into());
+            }
+            if self.litter {
+                fields.push(("ground".into(), Value::String("litter".into())));
+            }
+            if self.plants != default_mix() {
+                fields.push((
+                    "mix".into(),
+                    array(
+                        self.plants
+                            .iter()
+                            .map(|plant| {
+                                object([
+                                    ("mesh", Value::String(plant.id.clone())),
+                                    ("weight", int(plant.weight.into())),
+                                    ("scale", pair(plant.scale)),
+                                ])
+                            })
+                            .collect(),
+                    ),
+                ));
+            }
+        }
+        Ok(value)
+    }
+}
+
 pub(super) struct Brush {
     pub active: bool,
+    mode: Mode,
+    draft: Draft,
+    dirty: bool,
     panel: panel::Panel,
-    out: PathBuf,
-    length: f32,
-    radius: f32,
+    boundary: boundary::Boundary,
+    previous: [bool; 3],
     last: Option<Vec3>,
     undo: Option<Value>,
-    ring: Vec<ScreenLine>,
     note: String,
-    erase: bool,
+    out: PathBuf,
 }
 
 impl Brush {
     pub fn new(active: bool, out: &Path, live: &LiveScene) -> Result<Self, String> {
         Ok(Self {
-            panel: panel::Panel::new(live)?,
             active,
-            out: out.join("foliage"),
-            length: 0.55,
-            radius: 1.0,
+            mode: if active { Mode::Paint } else { Mode::Select },
+            draft: Draft::default(),
+            dirty: false,
+            panel: panel::Panel::new(live)?,
+            boundary: boundary::Boundary::default(),
+            previous: [false; 3],
             last: None,
             undo: None,
-            ring: Vec::new(),
             note: String::new(),
-            erase: false,
+            out: out.join("foliage"),
         })
     }
-
+    pub fn toggle(&mut self) {
+        self.active = !self.active;
+        self.panel.browse = false;
+        self.boundary.popup = None;
+        self.boundary.drag = None;
+    }
     pub fn close(&mut self) {
         self.active = false;
         self.last = None;
         self.undo = None;
+        self.reset();
+    }
+    fn reset(&mut self) {
+        self.mode = Mode::Select;
+        self.draft = Draft::default();
+        self.dirty = false;
+        self.panel.focus = 0;
+        self.panel.browse = false;
+        self.boundary = boundary::Boundary::default();
         self.note.clear();
-        self.ring.clear();
     }
-
-    fn undo_last(&mut self, live: &mut LiveScene) {
-        if let Some(history) = self.undo.take() {
-            match live.restore_grass(&history) {
-                Ok(()) => {
-                    self.panel.selected = None;
-                    self.export(live);
-                }
-                Err(err) => {
-                    self.undo = Some(history);
-                    self.note = err;
-                }
-            }
-        }
+    fn select(&mut self, grass: &Grass, id: usize) {
+        self.reset();
+        self.draft = Draft::load(grass, id);
+        self.panel.remember(&self.draft.plants);
     }
-    pub fn update(
-        &mut self,
-        live: &mut LiveScene,
-        pointer: &mut EditorInput,
-        picture: Picture,
-        enabled: bool,
-    ) {
-        self.ring.clear();
-        let was_down = self.panel.pressed;
-        if self.menu(live, pointer, enabled) {
-            pointer.buttons[0] = false;
-            pointer.wheel = 0.;
-            if self.last.take().is_some() {
-                self.export(live);
-            }
-            return;
+    fn undo_last(&mut self, live: &mut LiveScene) -> Result<(), String> {
+        if self.dirty {
+            self.cancel(live);
+            return Ok(());
         }
-        let down = enabled && self.active && pointer.buttons[0];
-        if !down && self.last.take().is_some() {
-            self.export(live);
-        }
-        if !enabled || !self.active {
-            return;
-        }
-        pointer.buttons[0] = false;
-        self.erase = !self.panel.inspect && pointer.shift;
-        if !self.panel.inspect {
-            if pointer.ctrl {
-                self.length = (self.length + pointer.wheel * 0.05).clamp(0.03, 5.);
-            } else {
-                self.radius = (self.radius + pointer.wheel * 0.1).clamp(0.1, 512.);
-            }
-            pointer.wheel = 0.;
-        }
-        if pointer.keys.contains(&EditorKey::Undo) {
-            pointer.keys.retain(|key| *key != EditorKey::Undo);
-            self.undo_last(live);
-            return;
-        }
-        let ray = picture.ray(Pixel::new(pointer.x, pointer.y));
-        let height = |p: Vec3| live.terrain_height(Vec3::new(p.x, ray.origin.y, p.z));
-        let hit_point = hit(ray, height);
-        if self.panel.inspect && down && !was_down {
-            if let Some(p) = hit_point {
-                self.select(live, p);
-            }
-        }
-        let point = if self.panel.inspect {
-            let Some(grass) = live.terrain_grass() else {
+        let history = self.undo.as_ref().ok_or("No changes to undo")?;
+        live.restore_grass(history)?;
+        self.undo = None;
+        self.reset();
+        self.export(live);
+        Ok(())
+    }
+    fn cancel(&mut self, live: &LiveScene) {
+        if let (Some(grass), Some(i)) = (live.terrain_grass(), self.draft.id) {
+            if i < grass.strokes().len() {
+                self.select(grass, i);
                 return;
-            };
-            let Some(s) = self.panel.selected.and_then(|id| grass.strokes().get(id)) else {
-                return;
-            };
-            Vec3::new(s.center[0], ray.origin.y, s.center[1])
-        } else if let Some(p) = hit_point {
-            p
-        } else {
-            return;
-        };
-
-        let color = if self.erase {
-            [1., 0.4, 0.2]
-        } else {
-            [0.36, 1., 0.8]
-        };
-        let edge = |i: u16| {
-            let (s, c) = (f32::from(i) * std::f32::consts::TAU / 40.).sin_cos();
-            let p = point + Vec3::new(s, 0., c) * self.radius;
-            let pixel = picture.project(Vec3::new(p.x, height(p)?, p.z))?;
-            Some([pixel.x, pixel.y])
-        };
-        for i in 0..40 {
-            if let (Some(a), Some(b)) = (edge(i), edge(i + 1)) {
-                self.ring.push(ScreenLine {
-                    a,
-                    b,
-                    color,
-                    width: 2.,
-                });
             }
         }
-        if self.panel.inspect
-            || !down
-            || self
-                .last
-                .is_some_and(|p| (point - p).length() < self.radius * 0.32)
-        {
-            return;
-        }
-        let history = self
-            .last
-            .is_none()
-            .then(|| {
-                live.terrain_grass()
-                    .map(genos_foliage::grass::Grass::to_json)
-            })
-            .flatten();
-        let mut stroke = self.stroke([point.x, point.z]);
-        let mix = if self.erase {
-            stroke.density = 0;
-            Vec::new()
-        } else {
-            match self.panel.mix() {
-                Ok(m) => m,
-                Err(e) => {
-                    self.note = e;
-                    return;
-                }
-            }
-        };
-        match live.paint_flora(stroke, mix, self.panel.litter) {
-            Ok(()) => {
-                if self.last.is_none() {
-                    self.undo = history;
-                }
-                self.last = Some(point);
-                self.note.clear();
-            }
-            Err(err) => self.note = err,
-        }
+        self.reset();
     }
-
+    fn apply(&mut self, live: &mut LiveScene) -> Result<(), String> {
+        if self.mode == Mode::Paint {
+            return Ok(());
+        }
+        if self.mode == Mode::Draw && self.draft.polygon.len() < 3 {
+            return Err("Place at least three corners".into());
+        }
+        let grass = live.terrain_grass().ok_or("No terrain")?;
+        let old = grass.to_json();
+        let zone = self.draft.json(None, false)?;
+        let id = if let Some(i) = self.draft.id {
+            let mut history = old.clone();
+            let Value::Object(fields) = &mut history else {
+                return Err("Invalid paint history".into());
+            };
+            let Some((_, Value::Array(entries))) = fields.iter_mut().find(|(k, _)| k == "strokes")
+            else {
+                return Err("No zones".into());
+            };
+            *entries.get_mut(i).ok_or("Pick the zone again")? = zone;
+            live.restore_grass(&history)?;
+            i
+        } else {
+            let i = grass.strokes().len();
+            live.paint_flora_json(&zone)?;
+            i
+        };
+        self.undo = Some(old);
+        self.mode = Mode::Select;
+        self.draft.id = Some(id);
+        self.dirty = false;
+        self.boundary = boundary::Boundary::default();
+        self.export(live);
+        Ok(())
+    }
     fn export(&mut self, live: &LiveScene) {
         let Some(grass) = live.terrain_grass() else {
             return;
         };
-        let path = self.out.join("grass.json");
         let save = std::fs::create_dir_all(&self.out).and_then(|()| {
             let tmp = self.out.join("grass.json.tmp");
             std::fs::write(&tmp, genos_json::encode(&grass.to_json()))?;
-            std::fs::rename(tmp, &path)
+            std::fs::rename(tmp, self.out.join("grass.json"))
         });
-        match save {
-            Ok(()) => self.note = "Saved foliage/grass.json".into(),
-            Err(e) => {
-                eprintln!("genos-editor: {}: {e}", path.display());
-                self.note = "Could not save grass.json".into();
+        self.note = match save {
+            Ok(()) => "Applied  /  Save to keep changes".into(),
+            Err(e) => format!("Copy failed: {e}"),
+        };
+    }
+    pub fn update(
+        &mut self,
+        live: &mut LiveScene,
+        p: &mut EditorInput,
+        pic: Picture,
+        enabled: bool,
+    ) {
+        let prev = std::mem::replace(&mut self.previous, p.buttons);
+        self.panel.enabled = enabled;
+        self.boundary.lines.clear();
+        if !p.buttons[0] && self.last.take().is_some() {
+            self.export(live);
+        }
+        if !enabled {
+            return;
+        }
+        if self.active {
+            if p.keys.contains(&EditorKey::Undo) {
+                p.keys.retain(|k| *k != EditorKey::Undo);
+                if let Err(e) = self.undo_last(live) {
+                    self.note = e;
+                }
+            }
+            if p.keys.contains(&EditorKey::Clear) {
+                p.keys.retain(|k| *k != EditorKey::Clear);
+                if self.boundary.popup.take().is_none() {
+                    if self.panel.browse {
+                        self.panel.browse = false;
+                    } else {
+                        self.cancel(live);
+                    }
+                }
             }
         }
+        let menu = self.menu(live, p, pic, prev);
+        if !self.active {
+            return;
+        }
+        if !menu && p.y > 60. {
+            if let Err(e) = self.on_ground(live, p, pic, prev) {
+                self.note = e;
+            }
+            p.buttons[0] = false;
+        }
+        if !self.previous[0] {
+            self.boundary.drag = None;
+        }
+        self.outlines(live, pic);
     }
-
-    pub fn overlay(
-        &self,
-        overlay: &mut Vec<ScreenRect>,
-        lines: &mut Vec<ScreenLine>,
-        _size: [f32; 2],
-    ) {
-        self.draw_menu(overlay);
+    pub fn overlay(&mut self, out: &mut Vec<ScreenRect>, lines: &mut Vec<ScreenLine>, size: Point) {
+        if !self.panel.enabled {
+            return;
+        }
+        self.draw_menu(out, size);
         if self.active {
-            lines.extend_from_slice(&self.ring);
+            self.draw_lines(lines);
         }
     }
 }
@@ -257,3 +361,6 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod interaction;

@@ -5,7 +5,7 @@ use std::{collections::BTreeSet, sync::Arc};
 
 #[derive(Clone, Debug)]
 pub(super) struct Palette {
-    entries: Vec<(Arc<str>, u32)>,
+    entries: Vec<(Arc<str>, u32, [f32; 2])>,
     total: u64,
 }
 
@@ -48,7 +48,15 @@ pub fn parse_mix(stroke: &Value) -> Result<Vec<(String, u32)>, String> {
 }
 
 impl Palette {
-    pub(super) fn new(mix: Vec<(String, u32)>) -> Result<Self, String> {
+    pub(super) fn new(
+        mix: Vec<(String, u32)>,
+        scales: Vec<[f32; 2]>,
+        max_height: f32,
+    ) -> Result<Self, String> {
+        if !scales.is_empty() && scales.len() != mix.len() {
+            return Err("expected one scale pair per mesh entry".into());
+        }
+        let mut ranges = scales.into_iter();
         let mut entries = Vec::with_capacity(mix.len());
         let mut total = 0_u64;
         for (mesh, weight) in mix {
@@ -56,17 +64,23 @@ impl Palette {
             total = total
                 .checked_add(u64::from(weight))
                 .ok_or("grass mesh weight overflow")?;
-            entries.push((Arc::from(mesh), weight));
+            let scale = ranges.next().unwrap_or([1., 1.]);
+            if !(scale[0] > 0. && scale[0] <= scale[1] && (scale[1] * max_height).is_finite()) {
+                return Err("expected positive ascending grass scale range".into());
+            }
+            entries.push((Arc::from(mesh), weight, scale));
         }
         Ok(Self { entries, total })
     }
 
-    pub(super) fn pick(&self, hash: u32) -> Option<Arc<str>> {
+    pub(super) fn pick(&self, hash: u32) -> Option<(Arc<str>, f32)> {
         // Scale the entire 32-bit range so even large weights are reachable.
         let mut pick = (u128::from(hash) * u128::from(self.total)) >> 32;
-        for (mesh, weight) in &self.entries {
+        for (mesh, weight, [low, high]) in &self.entries {
             if pick < u128::from(*weight) {
-                return Some(Arc::clone(mesh));
+                let [a, b, _, _] = super::mix(hash).to_le_bytes();
+                let t = f32::from(u16::from_le_bytes([a, b])) / 65535.;
+                return Some((Arc::clone(mesh), low + t * (high - low)));
             }
             pick -= u128::from(*weight);
         }
@@ -77,18 +91,42 @@ impl Palette {
         array(
             self.entries
                 .iter()
-                .map(|(id, weight)| {
-                    object([
+                .map(|(id, weight, scale)| {
+                    let mut entry = object([
                         ("mesh", Value::String(id.to_string())),
                         ("weight", int(i64::from(*weight))),
-                    ])
+                    ]);
+                    if scale.map(f32::to_bits) != [1_f32.to_bits(); 2] {
+                        if let Value::Object(fields) = &mut entry {
+                            fields.push(("scale".into(), super::zone::json(*scale)));
+                        }
+                    }
+                    entry
                 })
                 .collect(),
         )
     }
 }
 
+pub(super) fn scales(value: &Value) -> Result<Vec<[f32; 2]>, String> {
+    value
+        .get("mix")
+        .and_then(Value::as_array)
+        .unwrap_or_default()
+        .iter()
+        .map(|entry| entry.get("scale").map_or(Ok([1., 1.]), super::zone::pair))
+        .collect()
+}
 impl Grass {
+    #[must_use]
+    pub fn scales(&self, index: usize) -> Vec<[f32; 2]> {
+        self.mixes
+            .get(&index)
+            .into_iter()
+            .flat_map(|p| p.entries.iter().map(|e| e.2))
+            .collect()
+    }
+
     /// Weighted mesh IDs for this stroke. Unpainted indices and default
     /// tufts both return an empty list.
     #[must_use]
@@ -97,7 +135,7 @@ impl Grass {
             .get(&index)
             .into_iter()
             .flat_map(|p| p.entries.iter())
-            .map(|(id, weight)| (id.to_string(), *weight))
+            .map(|(id, weight, _)| (id.to_string(), *weight))
             .collect()
     }
 
@@ -105,7 +143,7 @@ impl Grass {
     pub fn mesh_ids(&self) -> impl Iterator<Item = &str> {
         self.mixes
             .values()
-            .flat_map(|mix| mix.entries.iter().map(|(id, _)| id.as_ref()))
+            .flat_map(|mix| mix.entries.iter().map(|(id, _, _)| id.as_ref()))
             .collect::<BTreeSet<_>>()
             .into_iter()
     }

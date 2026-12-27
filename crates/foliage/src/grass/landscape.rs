@@ -60,7 +60,10 @@ impl Grass {
     /// interactive CPU guides and skip distant diagnostic patches.
     #[must_use]
     pub fn terrain(eye: Vec3) -> Self {
-        Self { guides_only: true, ..Self::landscape(eye) }
+        Self {
+            guides_only: true,
+            ..Self::landscape(eye)
+        }
     }
 
     /// Restore the same brush format with local guide simulation.
@@ -86,12 +89,23 @@ impl Grass {
             .ok_or("expected grass strokes")?;
         for (id, value) in strokes.iter().enumerate() {
             self.strokes.push(Stroke::from_json(value)?);
+            let points = super::zone::parse(value)?;
+            if !points.is_empty() {
+                self.polygons.insert(id, points);
+            }
             if super::parse_litter(value)? {
                 self.litter.insert(id);
             }
             let mix = super::parse_mix(value)?;
             if !mix.is_empty() {
-                self.mixes.insert(id, super::palette::Palette::new(mix)?);
+                self.mixes.insert(
+                    id,
+                    super::palette::Palette::new(
+                        mix,
+                        super::palette::scales(value)?,
+                        self.strokes[id].length[1],
+                    )?,
+                );
             }
         }
         self.reindex();
@@ -206,7 +220,10 @@ impl Grass {
                     };
                     let prev = self.batches.get(&key);
                     if dirty.is_some_and(|overlaps| {
-                        !overlaps([x - spread, z - spread], [x + size + spread, z + size + spread])
+                        !overlaps(
+                            [x - spread, z - spread],
+                            [x + size + spread, z + size + spread],
+                        )
                     }) {
                         if let Some(batch) = prev {
                             next.insert(key, batch.clone());
@@ -227,7 +244,10 @@ impl Grass {
                         // Restore brush order across grid levels before applying erasers.
                         ids.sort_unstable();
                         paint.clear();
-                        paint.extend(ids.iter().map(|&id| &self.strokes[id]));
+                        paint.extend(ids.iter().map(|&id| super::zone::Area {
+                            stroke: self.strokes[id],
+                            polygon: self.polygons.get(&id).map(Vec::as_slice),
+                        }));
                         if paint.is_empty() {
                             continue;
                         }
@@ -276,7 +296,7 @@ fn scatter(
     [x, z]: [f32; 2],
     width_m: u16,
     cap: u16,
-    paint: &[&Stroke],
+    paint: &[super::zone::Area<'_>],
     ground: &impl Fn(f32, f32) -> Option<f32>,
     altitude: f32,
     reach: f32,
@@ -297,7 +317,8 @@ fn scatter(
     let mut footprints = Vec::new();
     // Last stroke wins, including erasures. For each seed the candidate prefix
     // is stable as density changes. Avoid visiting paint hidden by later discs.
-    for (index, stroke) in paint.iter().enumerate().rev() {
+    for (index, area_ref) in paint.iter().enumerate().rev() {
+        let stroke = area_ref.stroke;
         let candidates = stroke
             .density
             .saturating_mul(u32::from(width_m).pow(2))
@@ -306,7 +327,7 @@ fn scatter(
         let width_scale = (area / f32::from(cap)).sqrt().clamp(1., size.min(64.));
         for mut root in stroke.candidates([x, z], size, candidates) {
             let (px, pz) = (root.position.x, root.position.z);
-            if !stroke.contains(px, pz)
+            if !area_ref.contains(px, pz)
                 || paint[index + 1..]
                     .iter()
                     .any(|later| later.contains(px, pz))
@@ -322,7 +343,7 @@ fn scatter(
                 footprints.push(footprint(
                     root.position,
                     size,
-                    stroke,
+                    area_ref,
                     &paint[index + 1..],
                     heights,
                     ground,
@@ -334,7 +355,7 @@ fn scatter(
             }
         }
         if roots.len() == usize::from(cap)
-            || corners.iter().all(|&[cx, cz]| stroke.contains(cx, cz))
+            || area_ref.polygon.is_none() && corners.iter().all(|&[cx, cz]| stroke.contains(cx, cz))
         {
             break;
         }
@@ -361,15 +382,14 @@ fn scatter(
 fn footprint(
     point: Vec3,
     size: f32,
-    stroke: &Stroke,
-    later: &[&Stroke],
+    stroke: &super::zone::Area<'_>,
+    later: &[super::zone::Area<'_>],
     heights: [Option<f32>; 4],
     ground: &impl Fn(f32, f32) -> Option<f32>,
 ) -> crate::strand::Footprint {
-    let distance = |s: &Stroke| (point.x - s.center[0]).hypot(point.z - s.center[1]);
-    let mut radius = crown_radius(size).min(stroke.radius - distance(stroke));
+    let mut radius = crown_radius(size).min(stroke.distance(point.x, point.z));
     for s in later {
-        radius = radius.min(distance(s) - s.radius);
+        radius = radius.min(s.distance(point.x, point.z));
     }
     let slope = if size >= 32. && radius > 0.1 {
         let sample = |dx, dz| ground(point.x + dx, point.z + dz).filter(|v| v.is_finite());

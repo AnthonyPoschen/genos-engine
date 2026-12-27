@@ -1,0 +1,147 @@
+//! A stroke's disc bounds its authored outline for the spatial index.
+use super::{Grass, Stroke};
+use genos_json::{array, float, Value};
+use genos_math::f32_from_f64;
+
+type Point = [f32; 2];
+
+fn edges(points: &[Point]) -> impl Iterator<Item = (Point, Point)> + '_ {
+    points
+        .iter()
+        .copied()
+        .zip(points.iter().copied().cycle().skip(1))
+}
+
+fn turn(a: Point, b: Point, p: Point) -> f64 {
+    let start = a.map(f64::from);
+    let end = b.map(f64::from);
+    let point = p.map(f64::from);
+    (end[0] - start[0]) * (point[1] - start[1]) - (end[1] - start[1]) * (point[0] - start[0])
+}
+
+fn between(a: Point, b: Point, p: Point) -> bool {
+    (0..2).all(|i| (a[i].min(b[i])..=a[i].max(b[i])).contains(&p[i]))
+}
+
+fn crosses(a: Point, b: Point, c: Point, d: Point) -> bool {
+    let opposite = |x: f64, y: f64| (x < 0. && y > 0.) || (x > 0. && y < 0.);
+    let (ac, ad, ca, cb) = (turn(a, b, c), turn(a, b, d), turn(c, d, a), turn(c, d, b));
+    (opposite(ac, ad) && opposite(ca, cb))
+        || ac == 0. && between(a, b, c)
+        || ad == 0. && between(a, b, d)
+        || ca == 0. && between(c, d, a)
+        || cb == 0. && between(c, d, b)
+}
+
+pub(super) fn bounds(points: &[Point]) -> Result<(Point, f32), String> {
+    if !(3..=256).contains(&points.len()) || !points.iter().flatten().all(|v| v.abs() <= 131_072.) {
+        return Err("expected 3 to 256 polygon corners within 131072 m on both axes".into());
+    }
+    let n = points.len();
+    for (i, (a, b)) in edges(points).enumerate() {
+        let c = points[(i + 2) % n];
+        if (a[0] - b[0]).hypot(a[1] - b[1]) == 0. || turn(a, b, c) == 0. && !between(a, c, b) {
+            return Err("polygon has a repeated corner or a doubled-back edge".into());
+        }
+        for (j, (p, q)) in edges(points).enumerate().skip(i + 2) {
+            if !(i == 0 && j == n - 1) && crosses(a, b, p, q) {
+                return Err("polygon edges must not cross or touch".into());
+            }
+        }
+    }
+    let center = std::array::from_fn(|i| {
+        let coords = points.iter().map(|p| p[i]);
+        f32::midpoint(
+            coords.clone().fold(f32::MAX, f32::min),
+            coords.fold(f32::MIN, f32::max),
+        )
+    });
+    let radius = points
+        .iter()
+        .map(|p| (p[0] - center[0]).hypot(p[1] - center[1]))
+        .fold(0., f32::max);
+    Ok((center, radius))
+}
+
+pub(super) fn pair(point: &Value) -> Result<Point, String> {
+    let Some([a, b]) = point.as_array() else {
+        return Err("expected a numeric pair".into());
+    };
+    let number = |n: &Value| {
+        n.as_f64()
+            .map(f32_from_f64)
+            .ok_or_else(|| "expected number".to_string())
+    };
+    Ok([number(a)?, number(b)?])
+}
+pub(super) fn json([x, z]: Point) -> Value {
+    array(vec![float(x.into()), float(z.into())])
+}
+pub(super) fn parse(value: &Value) -> Result<Vec<Point>, String> {
+    let Some(raw) = value.get("polygon") else {
+        return Ok(vec![]);
+    };
+    let points = raw.as_array().ok_or("expected polygon array")?;
+    if !(3..=256).contains(&points.len()) {
+        return Err("expected 3 to 256 polygon corners".into());
+    }
+    points.iter().map(pair).collect()
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Area<'a> {
+    pub stroke: Stroke,
+    pub polygon: Option<&'a [Point]>,
+}
+
+impl Area<'_> {
+    pub fn contains(&self, x: f32, z: f32) -> bool {
+        let Some(points) = self.polygon else {
+            return self.stroke.contains(x, z);
+        };
+        let mut inside = false;
+        for (a, b) in edges(points) {
+            let side = turn(a, b, [x, z]);
+            if side == 0. && between(a, b, [x, z]) {
+                return true;
+            }
+            if (a[1] > z) != (b[1] > z) && ((b[1] > a[1]) == (side > 0.)) {
+                inside = !inside;
+            }
+        }
+        inside
+    }
+    pub fn distance(&self, x: f32, z: f32) -> f32 {
+        let Some(points) = self.polygon else {
+            return ((x - self.stroke.center[0]).hypot(z - self.stroke.center[1])
+                - self.stroke.radius)
+                .abs();
+        };
+        edges(points)
+            .map(|([a, b], [u, v])| {
+                let (dx, dz) = (u - a, v - b);
+                let t = (((x - a) * dx + (z - b) * dz) / (dx * dx + dz * dz)).clamp(0., 1.);
+                (x - a - t * dx).hypot(z - b - t * dz)
+            })
+            .fold(f32::MAX, f32::min)
+    }
+}
+
+impl Grass {
+    #[must_use]
+    pub fn polygon(&self, index: usize) -> Option<&[[f32; 2]]> {
+        self.polygons.get(&index).map(Vec::as_slice)
+    }
+    #[must_use]
+    pub fn contains_point(&self, index: usize, [x, z]: [f32; 2]) -> bool {
+        self.strokes
+            .get(index)
+            .is_some_and(|&stroke| self.area(index, stroke).contains(x, z))
+    }
+    pub(super) fn area(&self, index: usize, stroke: Stroke) -> Area<'_> {
+        Area {
+            stroke,
+            polygon: self.polygon(index),
+        }
+    }
+}
