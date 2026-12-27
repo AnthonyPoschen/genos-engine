@@ -193,7 +193,9 @@ error and 3 a tool or input error. The command writes no files.
 
 ## Rebuild Dunlin
 
-Run `python3 assets/source/dunlin/build.py` from the root. This offline
+From the root, run `cargo build --release -p genos-meshkernel --example mesh_do`,
+then `cargo build --release -p genos-tools --bin dunlin`. Run
+`target/release/dunlin` (`--help` or `-h` lists the options). This offline
 example writes a native character with 13 slots, sibling maps, a skeleton
 and four clips. The editor previews the outfits through Slots and plays
 the embedded motion through Clips. The GLB contains the default outfit,

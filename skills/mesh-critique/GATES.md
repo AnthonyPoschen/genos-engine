@@ -119,7 +119,7 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
   the depth change at the inner lid with the highlight under fixed light.
   Inspect the ear rim from behind for a separate tube end.
 
-  Run `python3 -m unittest discover -s assets/source/dunlin -p 'test_*.py'`
+  Run `cargo test --release -p genos-tools --bin dunlin -- --include-ignored`
   in the engine checkout with `mesh_do` built. The [Dunlin checks](../../docs/plans/dunlin-review.md#shape-and-fit)
   caught both the flat shoulder line and the chin crease. They measure
   this character in its standing pose. Repeat the lit review after baking.
@@ -135,7 +135,7 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
   bright patches on both lobes. Compare each lobe with nearby bare skin
   in [unlit colour](../pbr-materials/SKILL.md#4-read-the-maps), then check
   the folds from the side and behind in the lit view. In the engine
-  checkout, `python3 assets/source/dunlin/test_neck.py -k ear_colour`
+  checkout, `cargo test --release -p genos-tools --bin dunlin ear_colour -- --include-ignored`
   checks colour continuity, surface variation and bowl contrast.
   It cannot detect a seam caused by geometry or baked occlusion.
 
@@ -144,7 +144,7 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
   intersected the skull. Even after joining them, the cheek rose 5.65 mm
   before reaching the flap. Check the shared edges, the profile across
   the whole strip and the depth of the fold behind the tragus. Run
-  `python3 -m unittest discover -s assets/source/dunlin -p 'test_*.py'`
+  `cargo test --release -p genos-tools --bin dunlin -- --include-ignored`
   for [the Dunlin measurements](../../docs/plans/dunlin-review.md#ear-attachment).
 
 - **Generic success with broken skin.** Read `evaluate` with `body` set to the actual part. Generic evaluation passed on a body with 60 folds. A successful tool call can return `ok: false`. For fixed outfits check one continuous surface at a time. Inspect each finger root in clay and wireframe. An island count of one still allowed folded webs.
@@ -369,7 +369,7 @@ simulation, runtime blending or collisions.
   extends past the neighbouring joints and how far the skin dips
   between the knuckle peaks. Compare at the original camera angle
   after baking. In the engine checkout, run
-  `python3 -m unittest discover -s assets/source/dunlin -p test_motion.py`.
+  `cargo test --release -p genos-tools --bin dunlin motion -- --include-ignored`.
   The [finger root comparison](../../docs/plans/dunlin-review.md#finger-roots)
   shows the landmarks and the limits of this check.
 - **A thumb that looks like another finger.** Compare the open palm,

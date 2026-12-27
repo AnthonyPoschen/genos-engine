@@ -16,7 +16,7 @@ The subject is fictional. The source files are unmodified.
 | [portrait.png](portrait.png) | Face shape and projected skin colour. The frontal eye centres are about 210 pixels apart. | `cffb3a2942eedc39b57d49371ea2b12197c0899b51d429712a3ace4871308556` |
 
 Keep the 1536 × 1024 portrait intact in Git LFS. The [head workflow](../../../skills/humanoid/HEAD.md#a-head-built-from-cross-sections)
-uses both views and `finishes.py` samples the original pixel coordinates.
+uses both views and `finishes.rs` samples the original pixel coordinates.
 If a checkout contains only the pointer, run the following from the
 repository root to restore the image from the local LFS cache and verify it.
 
@@ -42,14 +42,13 @@ the source for the character's features and skin.
 
 ## Rebuild from the repository root
 
-Use the LFS originals. The offline builder ran on Python 3.14.10 with
-NumPy 2.5.5, SciPy 1.18.1, Pillow 13.0.0 and trimesh 4.11.5.
-Genos needs none of these Python packages to display the result.
+Use the LFS originals and build both Rust tools.
 
 ```sh
 cargo build --release -p genos-meshkernel --example mesh_do
-python3 assets/source/dunlin/build.py --clay
-python3 assets/source/dunlin/build.py
+cargo build --release -p genos-tools --bin dunlin
+target/release/dunlin --clay
+target/release/dunlin
 ```
 
 Review `genos-debug/dunlin/dunlin.gmesh` with [the saved character checks](../../../docs/plans/dunlin-review.md#repeat-the-checks).
@@ -64,35 +63,34 @@ installed native file and sample its vertices with Genos. Tests that
 build their own clay mesh also need the LFS originals.
 
 ```sh
-python3 -m unittest discover -s assets/source/dunlin -p 'test_*.py'
+cargo test --release -p genos-tools --bin dunlin -- --include-ignored
 ```
 
 ## Edit the source
 
-- `portrait.py` shapes the head, eyes, helmet and goggles. `uniform.py`
-  shapes the garments and equipment. `extremities.py` builds the boots.
-- `hands.py` constructs the palms, thumbs, fingers and exposed arms.
-  The same rings locate the joints, nail beds and glove seams.
-- `rig.py` binds both outfits and all the removable gear in the original
-  standing pose. `motion.py` authors four loops. Both start from this
-  character's dimensions. No motion capture, project rig or animation
-  data feeds the build. `glb_skin.py` converts the resulting tracks and
-  weights to glTF for the default outfit.
-- `shoulders.py` sets the neck opening, shoulder slope and underarm
-  seams shared by the T-shirt and blouse. Fit the chest before editing
-  the vest. Its open armholes, front, back and shoulder pads depend on
-  the blouse. The base character wears a T-shirt under removable kit.
-  When Top is off, `build.py` supplies the pad offsets from the difference
-  between the blouse and T-shirt surfaces at each pad vertex.
-- `layers.py` builds blouse details, limbs, the patrol cap and sunglasses.
-  `wardrobe.py` groups the parts and sets native defaults and hides.
-  Add an alternative there and test both the equipped and empty mount.
-- `forms.py` joins cross sections and fits panels to the underlying
-  triangles. Dimensions are in millimetres. `build.py` converts to metres
-  and passes the native document through Genos for references and saving.
-- `finishes.py` shades surfaces and draws the fabric patterns.
-  `atlas.py` computes occlusion separately on each layer and packs
-  all options onto one atlas. `preview.py` checks that atlas, exports
-  the default visible faces and verifies the GLB. See the [system record](../../../docs/systems/mesh-kernel.md#rebuild-dunlin)
+The [patterns](patterns/assembly.json) list the pieces in construction order.
+Lengths are in millimetres. A piece can be a loft, pad, pipe, fitted panel,
+series of cross sections or triangle cage. The head, hands and tailored
+garments use measured control points in place of their original shaping
+formulas. Keep point order when editing a cage. The hand and glove loop
+indices locate finger joints and blend weights along their shared edges.
+
+- Adjust several pieces together in [controls.json](patterns/controls.json).
+  Each control scales points about its center and adds an offset. A positive
+  radius fades that effect along the axis. A zero radius leaves the effect
+  constant there. Controls run in name order.
+- Fit the chest before editing the vest. When Top is off, the builder
+  computes shoulder pad offsets from the difference between the blouse
+  and T-shirt surfaces. Edit slot choices, mounts and hides in
+  [wardrobe.json](patterns/wardrobe.json).
+- The [Rust builder](../../../scripts/rust-tools/src/bin/dunlin) joins rings,
+  fits panels and converts the native document to metres. Edit the standing
+  pose in [skeleton.json](patterns/skeleton.json), weight fields in
+  `rig.rs` and the four procedural loops in `motion.rs`. The motion uses
+  the character's own dimensions without motion capture or external rigs.
+- Edit projection and fabric patterns in `finishes.rs`. The baker computes
+  occlusion per layer and packs all choices onto one atlas. Chart boundaries
+  and grain differ slightly from the historical bake. The GLB includes the
+  default outfit, skeleton and motion. See the [system record](../../../docs/systems/mesh-kernel.md#rebuild-dunlin)
   for arguments and the [review](../../../docs/plans/dunlin-review.md) for
   the captures in `review/`.

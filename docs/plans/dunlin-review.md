@@ -99,7 +99,7 @@ uses Genos to sample both sides of the grip, all five counting poses,
 the exposed arms and sleeves, loop endpoints and boot contact.
 
 ```sh
-python3 -m unittest discover -s assets/source/dunlin -p test_motion.py
+cargo test --release -p genos-tools --bin dunlin motion -- --include-ignored
 ```
 
 #### Finger shading
@@ -283,7 +283,7 @@ cargo run -q -p genos-character --bin check-form -- "$doc" \
 target/release/examples/mesh_do "$doc" '{"command":"layer_check","poses":"clips","summary":true}' \
   --no-save --full | jq '{ok,poses,checked,failing,new:[.pairs[]|select(.rest==0)]}'
 cargo test -p genos-character --test check_form
-python3 -m unittest discover -s assets/source/dunlin -p 'test_*.py'
+cargo test --release -p genos-tools --bin dunlin -- --include-ignored
 ```
 
 For the longer standing-form audit, add `--surface ear_l --surface ear_r
@@ -337,7 +337,7 @@ cheek and the free rim turns back towards the skull.
   looked pasted on. A front view hid the difference. Inspect both
   [profiles](../../assets/source/dunlin/review/ears.jpg) with headgear off.
 - **Repeatable check.** Two manual colour probes became one command,
-  `python3 assets/source/dunlin/test_neck.py -k ear_colour`. Before the
+  `cargo test --release -p genos-tools --bin dunlin ear_colour -- --include-ignored`. Before the
   attachment pass it sampled 161 outward-facing lobe triangles and 30 nearby
   skin triangles per side before grain and lighting. It checks variation and the
   contrast between lobe and bowl. The thresholds apply to this portrait.
