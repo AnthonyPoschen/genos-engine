@@ -196,7 +196,7 @@ impl GrassDraw {
         let mut groups = vec![Vec::new(); self.slots.len()];
         if grass.is_landscape() {
             let distant = crate::gate::guard(crate::gate::GRASS_CLUMPS);
-            for clump in grass.clumps() {
+            for clump in grass.clumps_for_view(world.vegetation_focal_px) {
                 let tier = usize::from(clump.variant);
                 if !distant && (FORMS..MOWN).contains(&tier) {
                     continue;

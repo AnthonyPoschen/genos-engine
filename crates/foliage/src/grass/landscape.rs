@@ -30,6 +30,7 @@ fn crown_radius(size: f32) -> f32 {
 impl Grass {
     pub(super) fn reindex(&mut self) {
         self.paint = super::index::Paint::default();
+        self.rebuild_canopy();
         for (id, stroke) in self.strokes.iter().copied().enumerate() {
             self.paint.insert(id, stroke);
         }

@@ -292,78 +292,11 @@ vec4 nanite_terrain_noise(vec3 p) {
     return vec4(gradient * cubic_derivative * f * (1.0 - f), mix(row.x, row.y, t.y));
 }
 
-#include "grass_mask.glsl"
-
-void nanite_grass_cover(uint base, vec3 world, vec3 from_eye, vec3 dx, vec3 dy, inout vec3 albedo, out vec2 turf) {
-    const float min_axis_ratio = 0.15;
-    vec2 span = vec2(length(dx), length(dy));
-    float footprint = max(min(span.x, span.y), max(span.x, span.y) * min_axis_ratio);
-    turf.y = footprint;
-    float cover = grass_coverage(base, world.xz, turf.x);
-    if (cover <= 0.0 || turf.x < 0.) {
-        return;
-    }
-    const float coarse_frequency = 0.008;
-    const float frequency_ratio = 3.0;
-    const vec2 octave_fade = vec2(0.12, 1.05);
-    const float grain_strength = 0.68;
-    vec3 p = NANITE_TERRAIN_TURN * world;
-    float variation = 0.0;
-    float frequency = coarse_frequency;
-    for (int i = 0; i < 9; ++i) {
-        float fade = 1.0 - smoothstep(octave_fade.x, octave_fade.y, footprint * frequency);
-        if (fade == 0.0) {
-            break;
-        }
-        float grain = nanite_terrain_noise(p * frequency).w;
-        variation += fade * grain * grain_strength;
-        p = NANITE_TERRAIN_TURN * p;
-        frequency *= frequency_ratio;
-    }
-    const vec2 stalk_fade = vec2(0.016, 0.11);
-    const vec3 fibre_scale = vec3(32.0, 7.0, 14.0);
-    float fine = 1.0 - smoothstep(stalk_fade.x, stalk_fade.y, footprint);
-    vec3 fibre = vec3(world.x * fibre_scale.x, world.z * fibre_scale.y, world.z * fibre_scale.z);
-    float stalks = nanite_terrain_noise(fibre).w;
-    const float detail_scale = 1.7;
-    const float min_cell_size = 0.001;
-    const vec2 detail_levels = vec2(-8.0, 5.0);
-    const float octave_ratio = 2.0;
-    vec2 band = grass_bands(world.xz);
-    float density = grass_density(band);
-    const vec2 distant = vec2(90.0, 570.0);
-    const float high_cover = 0.75;
-    const vec2 aerial = vec2(4.0, 10.0);
-    float narrow = length(cross(dx, dy)) / max(max(span.x, span.y), min_cell_size);
-    float clumps = smoothstep(distant.x, distant.y, length(from_eye) * (1.0 + high_cover * density))
-                 * (1.0 - smoothstep(aerial.x, aerial.y, narrow));
-    const vec2 tip_span = vec2(0.86, 0.52);
-    float cell_span = mix(footprint, narrow * mix(tip_span.x, tip_span.y, density), clumps);
-    float level = clamp(-log2(max(cell_span * detail_scale, min_cell_size)), detail_levels.x, detail_levels.y);
-    vec3 cell = NANITE_TERRAIN_TURN * world * exp2(floor(level));
-    float detail = mix(nanite_terrain_noise(cell).w, nanite_terrain_noise(cell * octave_ratio).w, fract(level));
-
-    const vec3 rates = vec3(0.0625, 0.375, 1.75);
-    const vec3 amounts = vec3(0.57, 0.68, 0.71);
-    float habitat_span = mix(max(span.x, span.y), footprint, clumps);
-    float dry = 0.0;
-    for (int i = 0; i < 3; ++i) {
-        float fade = 1.0 - smoothstep(octave_fade.x, octave_fade.y, habitat_span * rates[i]);
-        dry += fade * amounts[i] * nanite_terrain_noise(vec3(world.xz * rates[i], 0.0)).w;
-    }
-    vec3 grass = grass_stand(band, dry, cell_span);
-    const float variation_contrast = 0.085;
-    const float stalk_contrast = 0.24;
-    const vec2 contrast = vec2(0.27, 0.31);
-    float detail_contrast = mix(contrast.x, contrast.y, clumps);
-    const float near_fill = 0.83;
-    const float full_fill_distance = 4.5;
-    grass *= 1.0 + variation * variation_contrast + fine * stalks * stalk_contrast + detail * detail_contrast;
-    float fill = mix(near_fill, 1.0, smoothstep(0.0, full_fill_distance, length(from_eye)));
-    float edge = cover * (1.0 - cover);
-    float blend = clamp(cover + edge * (dry + detail), 0.0, 1.0);
-    albedo = mix(albedo, grass, blend * fill);
-}
+#define GRASS_COMPUTE
+#define terrain_noise nanite_terrain_noise
+#include "grass_cover.glsl"
+#undef terrain_noise
+#undef GRASS_COMPUTE
 
 vec3 nanite_terrain_grain(vec4 color_rect, vec2 uv, vec2 dx, vec2 dy) {
     const mat2 second = mat2(0.61, 0.43, -0.43, 0.61);
@@ -729,7 +662,7 @@ void main() {
     if (is_terrain) {
         vec2 turf = vec2(0.);
         if (skin_count == 0u && nanite_inst_skin_base(inst) != 0u) {
-            nanite_grass_cover(
+            grass_cover(
                 nanite_inst_skin_base(inst) - 1u,
                 world_abs,
                 from_eye,

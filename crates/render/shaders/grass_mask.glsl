@@ -17,8 +17,9 @@ float polygon_inset(vec2 point, uint start, uint end) {
     return inside ? sqrt(nearest) : -sqrt(nearest);
 }
 
-float grass_coverage(uint base, vec2 point, out float turf) {
+float grass_coverage(uint base, vec2 point, out float turf, out vec3 canopy) {
     turf = 0.;
+    canopy = vec3(0.);
     uint node_len = uint(cover_index.nodes.length());
     if (base >= node_len) {
         return 0.0;
@@ -32,14 +33,15 @@ float grass_coverage(uint base, vec2 point, out float turf) {
         vec4 b = node.bounds_or_disc;
         uint next = node.links.x;
         if (node.links.y > newest || (turf < 0. && turf > -1.)) {
-            if (next == i + 1u || node.links.w != 0u) {
+            bool polygon = (node.links.w & 1u) != 0u;
+            if (next == i + 1u || polygon) {
                 vec2 delta = point - b.xy;
                 float distance2 = dot(delta, delta);
                 if (distance2 <= b.z) {
                     float radius = sqrt(b.z);
                     float fringe = min(0.45 * radius, 6.0);
                     float inside = radius - sqrt(distance2);
-                    if (node.links.w != 0u) {
+                    if (polygon) {
                         inside = polygon_inset(point, base + i + 1u, base + next);
                         if (inside < 0.) {
                             i = next;
@@ -52,6 +54,7 @@ float grass_coverage(uint base, vec2 point, out float turf) {
                     if (turf < 0. && kind < 0.) material = min(turf, material);
                     if (node.links.y > newest) {
                         cover = b.w * smoothstep(0.0, fringe, inside);
+                        canopy = unpackUnorm4x8(node.links.w).yzw * smoothstep(0., min(fringe, .3), inside);
                         turf = material;
                         newest = node.links.y;
                     } else if (kind < 0.) {

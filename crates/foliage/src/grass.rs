@@ -1,5 +1,7 @@
 //! World-space paint strokes that regenerate static roots on resident ground.
 
+mod canopy;
+pub use canopy::{CanopyPatch, SHRUB_RADIUS_M, TREE_RADIUS_M};
 mod clumps;
 pub use clumps::Clump;
 mod forest;
@@ -41,6 +43,7 @@ pub struct Grass {
     tree_meshes: std::collections::BTreeSet<String>,
     litter: std::collections::BTreeSet<usize>,
     paint: index::Paint,
+    canopy: canopy::Index,
     tiles: clumps::Tiles,
     guides_only: bool,
     air: (Wind, f32),
@@ -125,8 +128,11 @@ impl Grass {
         if result.is_err() {
             self.polygons.remove(&index);
             self.mixes.remove(&index);
-        } else if litter {
-            self.litter.insert(index);
+        } else {
+            self.index_canopy(index);
+            if litter {
+                self.litter.insert(index);
+            }
         }
         result
     }
@@ -198,6 +204,7 @@ impl Grass {
                 self.batches.remove(&key);
             }
         }
+        self.paint.insert(self.strokes.len(), stroke);
         self.strokes.push(stroke);
         Ok(())
     }

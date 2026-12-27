@@ -310,26 +310,47 @@ slice. At two bundles per square metre, submitting an entire square
 kilometre of near grass would need 160 MB of transforms per frame before
 cluster candidates. This example assumes all two million placements pass culling.
 
-Trees can switch to a crown voxel when one is available. Grass bypasses
-that switch because the voxel fills the gaps between blades. Painted
-shrubs currently share the grass placement bands. Painted trees stream
-separately from a 1,024 m search around the viewer.
+### How painted vegetation reaches the horizon
 
-For horizon coverage, the next step is to store cover and canopy summaries
-per terrain tile. Choose the representation from projected pixel size in
-each main or magnified view. Keep bundles where blades are resolved, draw
-groups of shrubs and tree crowns where their silhouettes are resolved,
-then blend the remaining cover into the terrain material. Use the same
-paint order and species weights at each scale. Invalidate only edited
-tiles and their parent summaries. Keep physical tree identities independent
-of render detail. This tile hierarchy is a proposal.
+The editor sets `World::vegetation_focal_px` from viewport height and camera
+field of view. An active optic requests finer detail for both views on the
+next update. Other hosts default to 624 px. [Nanite plant submission](../../crates/render/src/nanite_world/plants.rs)
+switches a multi-cluster tree to its 4×4×4 voxel brick below 8–14 pixels
+of projected extent, beyond 48 m. The root determines the threshold so a row
+of trees changes gradually. Grass bundles and single-cluster crowns keep
+their triangles. The distant grass fans retire between 0.02 and 0.14 pixels
+of projected blade height. Terrain shading preserves the painted ground.
+
+The [canopy index](../../crates/foliage/src/grass/canopy.rs) stores species
+weights and heights for each woody brush and indexes occupied 4 km squares.
+Each view subdivides those squares by projected width down to 16 m. Shrubs
+hand over at 640 m and trees at 1,024 m of horizontal distance. Each leaf
+samples the latest paint at nine points. Erasure and polygon boundaries
+apply at each sample. A narrow strip can fall between samples, and a crown
+can extend past a boundary. Keep clearances in the paint around paved areas.
+
+Each leaf supplies up to four [shared crown instances](../../crates/render/src/foliage/canopy.rs)
+per layer on resident terrain. Their proportions come from patch width and
+painted height. They use a generic silhouette and palette. The renderer
+phases them out between 0.22 and 1.08 pixels of height. Terrain carries
+the remaining coverage through the visible horizon, subject to fog.
+The renderer uses the same paint records for both terrain shading paths.
+No new scene files or network state are required. Nearby trees retain
+their placement keys, physics and damage state across render changes.
+
+Use `foliage_stats.canopy_patches` for the number of selected patches before
+height sampling and pixel rejection. Run
+`cargo test -p genos-foliage --test grass_canopy -- --nocapture` to check
+zoom, mixed zones, erasure and the 32 km forest case. Run
+`cargo test -p genos-scene-program --lib painted_grove` to check the flight
+into a grove, the return to the distant view and undo.
 
 The [simulation grids](../../crates/foliage/src/grass/landscape.rs)
 track distance in three dimensions. The 1 m and 4 m grids update local
 guides. Terrain scenes use `Grass::terrain` and `Grass::terrain_from_json`
 to skip the seven coarser CPU grids. `Grass::landscape` retains the
 additional grids for flight diagnostics.
-The renderer takes its placements directly from `Grass::clumps()`.
+The renderer selects grass placements with `Grass::clumps_for_view`.
 
 The [ground cover](../../crates/render/shaders/grass_cover.glsl)
 continues to the visible terrain horizon. Density, blade area and the

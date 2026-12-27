@@ -3,7 +3,7 @@
 
 use super::{BoneDualQuat, Bounds, World};
 use genos_foliage::grass::{Grass, Stroke};
-use genos_math::f32_from_f64;
+use genos_math::{f32_from_f64, floor_i32};
 use std::{collections::HashSet, sync::Arc};
 
 #[derive(Clone, Debug, Default)]
@@ -50,6 +50,7 @@ impl GrassCover {
             })
             .map(|(i, stroke)| Disc {
                 rank: index(i + 1),
+                canopy: canopy(stroke, grass, i),
                 litter: grass.is_some_and(|g| g.is_litter(i)),
                 polygon: grass.and_then(|g| g.polygon(i)),
                 stroke,
@@ -82,9 +83,40 @@ impl GrassCover {
 
 struct Disc<'a> {
     rank: u32,
+    canopy: [u8; 3],
     litter: bool,
     stroke: &'a Stroke,
     polygon: Option<&'a [[f32; 2]]>,
+}
+
+// Expected occupancy when individual crowns are too small to resolve.
+// Approximate the projected area of each class at full planting density.
+// Tree candidates occupy a 7 m grid, shrubs use two candidates per m²,
+// and a clipped lawn uses an additional dense layer of overlapping tufts.
+fn canopy(stroke: &Stroke, grass: Option<&Grass>, i: usize) -> [u8; 3] {
+    if stroke.density == 0 {
+        return [0; 3];
+    }
+    let [shrubs, trees] = grass.map(|g| g.canopy_layers(i)).unwrap_or_default();
+    let occupancy = |area: f64| {
+        let covered = 1. - (-area).exp();
+        u8::try_from(floor_i32(covered * 255. + 0.5)).unwrap_or_default()
+    };
+    let crowns = |[cover, weighted_height]: [f32; 2], per_m2: f64| {
+        if cover <= 0. {
+            return 0;
+        }
+        let height = f64::from(weighted_height / cover);
+        occupancy(f64::from(cover) * per_m2 * height.powi(2))
+    };
+    let lawn = if stroke.length[1] < 0.35 {
+        let density = f64::from(stroke.density);
+        let woody = f64::from(shrubs[0] + trees[0]) / (density / 225.).min(1.);
+        occupancy((1. - woody).max(0.) * (density / 110.).min(1.) * 2.5)
+    } else {
+        0
+    };
+    [lawn, crowns(shrubs, 2.), crowns(trees, 1. / 49.)]
 }
 
 fn index(n: usize) -> u32 {
@@ -154,13 +186,20 @@ fn write_tree(discs: &mut [Disc<'_>], nodes: &mut Vec<BoneDualQuat>) -> [f32; 4]
             });
         }
     }
+    // Keep the existing 32-byte node. The low byte marks polygon leaves
+    // and the remaining three bytes hold projected cover in grass_mask.glsl.
+    let [lawn, shrubs, trees] = match discs {
+        [d] => d.canopy,
+        _ => [0; 3],
+    };
+    let flags = u32::from_le_bytes([u8::from(polygon.is_some()), lawn, shrubs, trees]);
     nodes[start] = BoneDualQuat {
         real,
         dual: [
             f32::from_bits(index(nodes.len())),
             f32::from_bits(latest),
             material,
-            f32::from_bits(u32::from(polygon.is_some())),
+            f32::from_bits(flags),
         ],
     };
     extent
@@ -174,6 +213,47 @@ mod tests {
     use crate::world::{DrawKind, Object, Surface, identity_pose};
     use crate::{TerrainPatch, TerrainSample, TerrainVertex};
     use genos_scene::{Floor, Scene, Vec3};
+
+    #[test]
+    fn far_cover_tracks_lawn_density_and_woody_palette() -> Result<(), String> {
+        let brush = Stroke {
+            center: [0.; 2],
+            radius: 5.,
+            density: 110,
+            length: [0.08, 0.14],
+            width: 0.003,
+            seed: 3,
+        };
+        let bytes = |g: &Grass| {
+            let cover = GrassCover::new(g.strokes(), Some(g));
+            cover.nodes[0].dual[3].to_bits().to_le_bytes()
+        };
+        let mut grass = Grass::terrain(Vec3::ZERO);
+        grass.set_tree_meshes(vec!["tree".into()]);
+        grass.apply(brush, |_, _| None)?;
+        let [polygon, lawn, shrubs, trees] = bytes(&grass);
+        assert_eq!([polygon, shrubs, trees], [0; 3]);
+        assert!(lawn > 200, "full turf must survive beyond the last tuft");
+        let mut plant = |density, weight, scale| -> Result<_, String> {
+            grass.apply_zone(
+                Stroke { density, ..brush },
+                vec![("tree".into(), weight), ("fern".into(), 2)],
+                true,
+                vec![[scale; 2], [8.; 2]],
+                vec![],
+                |_, _| None,
+            )?;
+            Ok(bytes(&grass))
+        };
+        let [polygon, lawn, shrubs, trees] = plant(110, 1, 70.)?;
+        assert_eq!([polygon, lawn], [0, 0]);
+        assert!(shrubs > 0 && trees > 0);
+        assert!(plant(110, 1, 90.)?[3] > trees);
+        assert!(plant(55, 1, 70.)?[3] < trees);
+        let [_, _, fewer, more] = plant(110, 4, 70.)?;
+        assert!(fewer < shrubs && more > trees);
+        Ok(())
+    }
 
     #[test]
     fn litter_overrides_turf_and_erasing_clears_both() -> Result<(), String> {

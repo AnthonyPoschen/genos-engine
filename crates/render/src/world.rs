@@ -637,6 +637,8 @@ pub struct World {
     pub frame_budget_bytes: u64,
     /// Terrain fades into the sky at this distance. Zero leaves other scenes unchanged.
     pub terrain_horizon_m: f32,
+    /// Vertical focal length in pixels for vegetation LOD. Defaults to 720p, 60 degrees.
+    pub vegetation_focal_px: f32,
     pub(crate) grass_cover: grass_cover::GrassCover,
     pub(crate) plants: std::collections::HashMap<usize, crate::foliage::spatial::Batch>,
     pub(crate) plant_branches: std::collections::HashMap<usize, crate::foliage::plants::BranchRange>,
@@ -880,6 +882,7 @@ impl World {
         Self {
             frame_budget_bytes: crate::budget::DEFAULT_BUDGET,
             terrain_horizon_m: 0.0,
+            vegetation_focal_px: 624.,
             grass_cover: grass_cover::GrassCover::default(),
             plants: std::collections::HashMap::new(),
             plant_branches: std::collections::HashMap::new(),

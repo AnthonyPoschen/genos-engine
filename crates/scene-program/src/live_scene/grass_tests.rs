@@ -199,3 +199,40 @@ fn painted_tree_participates_in_wind_vehicle_collision_and_replay(
     fs::remove_dir_all(dir)?;
     Ok(())
 }
+
+#[test]
+fn painted_grove_switches_between_canopy_and_interactive_trees() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = std::env::temp_dir().join(format!("genos-distant-grove-{}", std::process::id()));
+    fs::create_dir_all(&dir)?;
+    let raw = dir.join("flat.r16");
+    let packed = dir.join("flat.terrain");
+    fs::write(&raw, vec![0; 257 * 257 * 2])?;
+    genos_terrain::pack(&raw, &packed, [0, 0], [1, 1], [0., 24.])?;
+    fs::write(dir.join("tree.glb"), blade_glb())?;
+    fs::write(dir.join("grove.flora.json"), r#"{"meshes":["tree.glb"],"trees":["tree.glb"]}"#)?;
+    fs::write(dir.join("grove.scene"), "name grove\nkind terrain\nterrain flat.terrain\nterrain-spacing 20\n\
+        checkpoint hill 512 2 512 yaw 0\ncheck hill mean 1\nterrain-grass paint.json\n")?;
+    fs::write(dir.join("paint.json"), r#"{"strokes":[]}"#)?;
+    let mut live = LiveScene::open_game(&dir, std::path::Path::new("grove.scene"), &dir)?;
+    let blank = live.terrain_grass().unwrap().to_json();
+    let visible = |scene: &LiveScene| scene.world().objects.iter()
+        .filter(|o| !o.hidden && matches!(o.kind, DrawKind::Mesh { .. })).count();
+    let empty = visible(&live);
+    let stamp = Stroke {
+        center: [3200., 512.], radius: 96., seed: 33,
+        length: [8., 10.], width: 0.02, density: 225,
+    };
+    live.paint_grass_mix(stamp, vec![("tree.glb".into(), 1)])?;
+    assert_eq!(live.terrain_trees().count(), 0);
+    assert!(visible(&live) > empty);
+    let far = visible(&live);
+    live.prepare_terrain(genos_scene::Vec3::new(3200., 2., 512.))?;
+    assert!(live.terrain_trees().count() > 1);
+    assert_eq!(visible(&live), empty + 1, "only the species batch remains");
+    live.prepare_terrain(genos_scene::Vec3::new(512., 2., 512.))?;
+    assert_eq!(visible(&live), far);
+    live.restore_grass(&blank)?;
+    assert_eq!(visible(&live), empty);
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}

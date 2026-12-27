@@ -1,4 +1,6 @@
 //! Resident foliage geometry. Animation changes only the palette and bounds.
+mod canopy;
+pub use canopy::CanopyDraw;
 mod meadow;
 pub mod nanite_foliage;
 pub(crate) mod plants;

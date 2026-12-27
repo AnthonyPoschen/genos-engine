@@ -5,12 +5,13 @@ use std::f32::consts::TAU;
 
 const PITCH: f32 = 7.;
 const JITTER: f32 = 2.25;
-const FULL: u32 = 225;
+pub(super) const FULL: u32 = 225;
 
 impl Grass {
     /// Set the scene's interactive tree mesh IDs before applying any strokes.
     pub fn set_tree_meshes(&mut self, ids: Vec<String>) {
         self.tree_meshes = ids.into_iter().collect();
+        self.rebuild_canopy();
     }
 
     /// Whether this scene gives the selected mesh a tree rig.

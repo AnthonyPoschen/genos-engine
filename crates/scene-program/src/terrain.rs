@@ -521,12 +521,13 @@ impl Stream {
         }
         new.frame_budget_bytes = old.frame_budget_bytes;
         new.terrain_horizon_m = old.terrain_horizon_m;
+        new.vegetation_focal_px = old.vegetation_focal_px;
         let start = self.base;
         self.base = new.objects.len() + self.models;
         let end = start + slot_start(self.slots.len(), self.near_slots);
         new.move_landscape_from(old, start - self.models..end);
         self.damage.cache_fragments(new, self.base - self.models);
-        self.foliage.rebind(new);
+        self.foliage.rebind(new, &self.ground);
     }
 
     fn wanted(&self, [x, y, z]: [f32; 3]) -> Wanted {

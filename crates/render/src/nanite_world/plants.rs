@@ -1,0 +1,293 @@
+//! Submit plant species with screen-space detail selection.
+use super::*;
+
+impl NaniteWorldCompiler {
+    /// Push one instanced foliage/plant species batch into Nanite (near/mid `128v/128t`
+    /// clusters with 4-bone skeletal dynamic wind + distant 4x4x4 `GpuVoxelBrick`s).
+    /// Returns the number of placements accepted.
+    pub(crate) fn push_plant_batch(
+        &mut self,
+        world: &World,
+        input: &NanitePlantInput<'_>,
+    ) -> usize {
+        if input.placements.is_empty() {
+            return 0;
+        }
+        let Some(DrawKind::Mesh {
+            vertices,
+            normals,
+            colors,
+            surface,
+            ..
+        }) = input
+            .obj_index
+            .and_then(|i| world.objects.get(i))
+            .map(|o| &o.kind)
+        else {
+            return 0;
+        };
+        if vertices.is_empty() {
+            return 0;
+        }
+
+        let material = NaniteMaterialDesc::from_world_surface(
+            input.color,
+            input.emission,
+            [0.0; 4],
+            [0.0; 4],
+            input.roughness,
+            input.metallic,
+            input.material_flags | MAT_BASE | MAT_PBR,
+            true,
+            0.0,
+        );
+
+        let grass = surface
+            .and_then(|slot| world.plants.get(&slot))
+            .is_some_and(|b| b.grass);
+        let is_branched = input.branches.head > 0 || input.branches.tail > 0;
+        let total = input.placements.len();
+        if !is_branched {
+            return self.push_plant_slice(
+                input.key,
+                vertices,
+                normals,
+                colors,
+                input.object_id,
+                material,
+                input.placements,
+                input.eye,
+                world.vegetation_focal_px,
+                grass,
+            );
+        }
+
+        let alt_count = usize::try_from(input.branches.alternate)
+            .unwrap_or(0)
+            .min(total);
+        let orig_count = total.saturating_sub(alt_count);
+        let head = usize::try_from(input.branches.head)
+            .unwrap_or(0)
+            .min(vertices.len());
+        let tail = usize::try_from(input.branches.tail)
+            .unwrap_or(0)
+            .min(vertices.len());
+        let orig_end = vertices.len().saturating_sub(tail);
+
+        let mut accepted = 0_usize;
+        if orig_count > 0 && orig_end > 0 {
+            accepted += self.push_plant_slice(
+                input.key ^ 0x51A0_0001,
+                &vertices[..orig_end],
+                &normals[..orig_end.min(normals.len())],
+                &colors[..orig_end.min(colors.len())],
+                input.object_id,
+                material,
+                &input.placements[..orig_count],
+                input.eye,
+                world.vegetation_focal_px,
+                grass,
+            );
+        }
+        if alt_count > 0 && head < vertices.len() {
+            accepted += self.push_plant_slice(
+                input.key ^ 0x51A0_0002,
+                &vertices[head..],
+                &normals[head.min(normals.len())..],
+                &colors[head.min(colors.len())..],
+                input.object_id,
+                material,
+                &input.placements[orig_count..],
+                input.eye,
+                world.vegetation_focal_px,
+                grass,
+            );
+        }
+        accepted
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        clippy::too_many_lines,
+        reason = "internal helper caches one foliage species slice and splits near clusters vs distant voxels"
+    )]
+    fn push_plant_slice(
+        &mut self,
+        cache_key: u64,
+        vertices: &[[f32; 3]],
+        normals: &[[f32; 3]],
+        colors: &[[f32; 3]],
+        object_id: u32,
+        material: NaniteMaterialDesc,
+        placements: &[BoneDualQuat],
+        eye: [f32; 3],
+        focal_px: f32,
+        grass: bool,
+    ) -> usize {
+        if self.foliage_meta_cache.contains_key(&cache_key) {
+            if let Some(entry) = self.pool_map.get_mut(&PoolKey::FoliageTri(cache_key)) {
+                entry.last_used_frame = self.frame_seq;
+            }
+            if let Some(entry) = self.pool_map.get_mut(&PoolKey::FoliageVoxel(cache_key)) {
+                entry.last_used_frame = self.frame_seq;
+            }
+        } else {
+            let built = self
+                .precomputed
+                .plants
+                .remove(&cache_key)
+                .unwrap_or_else(|| build_foliage_clusters(vertices, normals, colors, 0));
+            let tri_alloc = self.append_clusters_to_pool(
+                &built.clusters,
+                &built.vertices,
+                &built.indices,
+                false,
+            );
+            let voxel_alloc = if built.voxel_brick.occupied_count() > 0 {
+                Some(self.append_clusters_to_pool(&[built.voxel_cluster], &[], &[], false))
+            } else {
+                None
+            };
+            let tri_bytes = cluster_payload_bytes(
+                built.clusters.len(),
+                built.vertices.len(),
+                built.indices.len(),
+            );
+            self.pool_map.insert(
+                PoolKey::FoliageTri(cache_key),
+                PoolEntry {
+                    slice: tri_alloc.slice,
+                    vertex_span: tri_alloc.vertex_span,
+                    index_span: tri_alloc.index_span,
+                    bytes: tri_bytes,
+                    last_used_frame: self.frame_seq,
+                    pinned: false,
+                },
+            );
+            let voxel_cluster_idx = voxel_alloc.map(|va| {
+                self.pool_map.insert(
+                    PoolKey::FoliageVoxel(cache_key),
+                    PoolEntry {
+                        slice: va.slice,
+                        vertex_span: va.vertex_span,
+                        index_span: va.index_span,
+                        bytes: 112,
+                        last_used_frame: self.frame_seq,
+                        pinned: false,
+                    },
+                );
+                va.slice.cluster_base
+            });
+            self.foliage_meta_cache.insert(
+                cache_key,
+                CachedFoliageMeta {
+                    tri_slice: tri_alloc.slice,
+                    voxel_cluster_idx,
+                    voxel_brick: built.voxel_brick,
+                    avg_color: built.avg_color,
+                },
+            );
+        }
+        let Some(meta) = self.foliage_meta_cache.get(&cache_key) else {
+            return 0;
+        };
+        let has_clusters = meta.tri_slice.cluster_count > 0;
+        let has_voxels = meta.voxel_cluster_idx.is_some();
+        if !has_clusters && !has_voxels {
+            return 0;
+        }
+
+        let mut tri_placements = Vec::with_capacity(placements.len());
+        let mut voxel_placements = Vec::new();
+        for rec in placements {
+            let root = [rec.real[0], rec.real[1], rec.real[2]];
+            let height = rec.real[3].max(1.0e-3);
+            let cos_yaw = rec.dual[0];
+            let sin_yaw = rec.dual[1];
+            let dx = root[0] - eye[0];
+            let dy = root[1] - eye[1];
+            let dz = root[2] - eye[2];
+            let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+            // Wide grass patches already have sparse, coarse triangle LODs.
+            // Cubic crown voxels would turn those blades into solid walls.
+            let use_voxel = !grass && has_voxels && meta.tri_slice.cluster_count > 1 && {
+                // Stagger the handoff by root so adjacent crowns do not all
+                // become 4³ bricks together. Preserve detail through zoom.
+                let seed = root[0].to_bits().rotate_left(13) ^ root[2].to_bits();
+                let rank = f32::from((seed.wrapping_mul(0x9e37_79b9) >> 16) as u16) / 65535.;
+                dist > 48. && height * meta.voxel_brick.extent * focal_px < dist * (8. + 6. * rank)
+            };
+            let item = PlantPlacement {
+                root,
+                height,
+                cos_yaw,
+                sin_yaw,
+                settled: grass && dist > 260.,
+                wind_base: wind_bucket_base(root, cos_yaw, sin_yaw),
+            };
+            if use_voxel {
+                voxel_placements.push(item);
+            } else if has_clusters {
+                tri_placements.push(item);
+            } else if has_voxels {
+                voxel_placements.push(item);
+            }
+        }
+        let accepted = tri_placements.len() + voxel_placements.len();
+        if accepted == 0 {
+            return 0;
+        }
+        self.frame_plants.push(PlantBatchSubmission {
+            cache_key,
+            object_id,
+            material,
+            tri_placements,
+            voxel_placements,
+        });
+        accepted
+    }
+}
+
+#[test]
+fn zoom_refines_the_same_distant_crown_and_grass_keeps_its_gaps() {
+    let mut compiler = NaniteWorldCompiler::default();
+    let vertices = [[0., 0., 0.], [1., 0., 0.], [0., 1., 1.]].repeat(256);
+    let normals = vec![[0., 1., 0.]; vertices.len()];
+    let placements = [BoneDualQuat {
+        real: [0., 0., 0., 8.],
+        dual: [1., 0., 0., 0.],
+    }];
+    let mut submit = |focal, grass| {
+        let material = NaniteMaterialDesc::from_world_surface(
+            [1.; 3],
+            [0.; 3],
+            [0.; 4],
+            [0.; 4],
+            1.,
+            0.,
+            MAT_BASE | MAT_PBR,
+            true,
+            0.,
+        );
+        assert_eq!(
+            compiler.push_plant_slice(
+                99,
+                &vertices,
+                &normals,
+                &normals,
+                1,
+                material,
+                &placements,
+                [0., 0., 900.],
+                focal,
+                grass,
+            ),
+            1
+        );
+        let batch = compiler.frame_plants.pop().unwrap();
+        (batch.tri_placements.len(), batch.voxel_placements.len())
+    };
+    assert_eq!(submit(480., false), (0, 1));
+    assert_eq!(submit(2500., false), (1, 0));
+    assert_eq!(submit(480., true), (1, 0));
+}

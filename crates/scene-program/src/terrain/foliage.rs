@@ -9,7 +9,7 @@ use genos_foliage::{
 use genos_json::{bool, float, object, Value};
 use genos_math::Vec3;
 use genos_render::{
-    foliage::{GrassDraw, TreeDraw},
+    foliage::{CanopyDraw, GrassDraw, TreeDraw},
     World,
 };
 use genos_scene_lib::{TerrainFoliage, TerrainTree};
@@ -56,6 +56,11 @@ impl Planted {
 #[derive(Default)]
 pub(crate) struct Foliage {
     forest: forest::Forest,
+    canopy: CanopyDraw,
+    canopy_count: usize,
+    canopy_eye: Option<Vec3>,
+    focal_px: f32,
+    grass_focal_px: f32,
     floor: f32,
     eye: [f32; 3],
     on_floor: bool,
@@ -152,7 +157,9 @@ impl Foliage {
         Ok(())
     }
 
-    pub(super) fn rebind(&mut self, world: &mut World) {
+    pub(super) fn rebind(&mut self, world: &mut World, ground: &Ground) {
+        self.canopy.reset_slots();
+        self.project_canopy(world, ground, true);
         self.forest.rebind(world);
         self.draw.reset_slots();
         self.replant(world);
@@ -174,15 +181,15 @@ impl Foliage {
         if on_floor != self.on_floor {
             self.on_floor = on_floor;
             self.draw.set_hidden(world, !on_floor);
+            self.canopy.set_hidden(world, !on_floor);
             self.set_cover(world);
         }
         let before = self.grass.clump_revision();
-        if self
-            .grass
-            .follow(Vec3::new(self.eye[0], self.eye[1], self.eye[2]), |x, z| {
-                ground.height([x, self.floor, z])
-            })?
-            && self.grass.clump_revision() != before
+        self.grass.follow(Vec3::new(eye[0], eye[1], eye[2]), |x, z| {
+            ground.height([x, self.floor, z])
+        })?;
+        if self.grass.clump_revision() != before
+            || (world.vegetation_focal_px - self.grass_focal_px).abs() >= 0.05 * world.vegetation_focal_px
         {
             self.bind_grass(world);
         }
@@ -190,6 +197,7 @@ impl Foliage {
     }
 
     fn project_forest(&mut self, world: &mut World, ground: &Ground, force: bool) {
+        self.project_canopy(world, ground, force);
         self.forest.follow(
             world,
             &self.grass,
@@ -197,6 +205,26 @@ impl Foliage {
             [self.eye[0], self.floor, self.eye[2]],
             force,
         );
+    }
+
+    fn project_canopy(&mut self, world: &mut World, ground: &Ground, force: bool) {
+        let [x, y, z] = self.eye;
+        let focal = world.vegetation_focal_px;
+        if !force && self.canopy_eye.is_some_and(|p| {
+            (p.x - x).hypot(p.z - z) < 16. && (p.y - y).abs() < 32.
+                && (focal - self.focal_px).abs() < 0.05 * focal
+        }) {
+            return;
+        }
+        self.focal_px = focal;
+        let eye = Vec3::new(x, y, z);
+        self.canopy_eye = Some(eye);
+        let patches = self.grass.canopy_patches(eye, focal, world.terrain_horizon_m);
+        self.canopy_count = patches.len();
+        self.canopy.replant(world, &patches, eye, |x, z| {
+            ground.height([x, self.floor, z])
+        });
+        self.canopy.set_hidden(world, !self.on_floor);
     }
 
     fn set_cover(&self, world: &mut World) {
@@ -213,6 +241,7 @@ impl Foliage {
     }
 
     fn bind_grass(&mut self, world: &mut World) {
+        self.grass_focal_px = world.vegetation_focal_px;
         self.draw.replant(world, &self.grass);
         self.draw.set_hidden(world, !self.on_floor);
     }
@@ -441,11 +470,12 @@ impl Foliage {
         if let Value::Object(fields) = &mut report {
             let mut variants = [false; 256];
             let mut clumps = 0;
-            for tuft in self.grass.clumps() {
+            for tuft in self.grass.clumps_for_view(self.grass_focal_px) {
                 variants[usize::from(tuft.variant)] = true;
                 clumps += 1;
             }
             fields.extend([
+                ("canopy_patches".into(), count(self.canopy_count)),
                 ("resident_clumps".into(), count(clumps)),
                 (
                     "clump_variants".into(),

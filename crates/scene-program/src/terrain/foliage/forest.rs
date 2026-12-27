@@ -1,7 +1,7 @@
 //! An upright tree shares the species batch. Only a struck tree needs a
 //! separate skinned draw. Damage belongs to its world placement, not a tile.
 use super::*;
-use genos_foliage::grass::Clump;
+use genos_foliage::grass::{Clump, TREE_RADIUS_M};
 use genos_render::foliage::PlantMesh;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -10,7 +10,6 @@ use std::{
 
 type Key = ([u32; 4], Arc<str>);
 pub(super) type Poses = BTreeMap<Key, Tree>;
-const VIEW: f32 = 1024.;
 const CONTACT: f32 = 128.;
 
 fn key(c: &Clump) -> Key {
@@ -112,7 +111,7 @@ impl Forest {
             old.insert(key(&self.plants[p.index]), p);
         }
         self.plants.clear();
-        for mut c in grass.painted_trees([x, z], VIEW) {
+        for mut c in grass.painted_trees([x, z], TREE_RADIUS_M) {
             let Some(h) = ground.height([c.root.x, y, c.root.z]) else {
                 continue;
             };

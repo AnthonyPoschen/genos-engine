@@ -28,7 +28,7 @@ const LEVELS: [(f32, i16, u32); 4] = [
 
 // Two independent world-space ranks stagger entry and exit. Adjacent tiers
 // overlap, so a whole ring never swaps to a coarser mesh in a single frame.
-fn visible(eye: Vec3, tier: u8, tuft: &Clump) -> bool {
+fn visible(eye: Vec3, tier: u8, tuft: &Clump, focal_px: f32) -> bool {
     let d2 = (eye - tuft.root).length_squared();
     let hash = mix(tuft.root.x.to_bits() ^ mix(tuft.root.z.to_bits()));
     let rank = |bits: u32| f32::from_bits(1_f32.to_bits() | (bits >> 9)) - 1.;
@@ -37,6 +37,21 @@ fn visible(eye: Vec3, tier: u8, tuft: &Clump) -> bool {
     // mass of departures at the start of the fade.
     let t = rank(hash);
     let end_rank = t.min(rank(hash.rotate_left(16)));
+    if tier == 2 {
+        if tuft.mesh.as_ref().is_some_and(|id| !id.starts_with("grass:")) {
+            let delta = eye - tuft.root;
+            if delta.x * delta.x + delta.z * delta.z >= super::SHRUB_RADIUS_M.powi(2) {
+                return false;
+            }
+        } else {
+            // Fade subpixel fans into the continuous terrain layer. Retire
+            // different roots at different sizes, independent of tile order.
+            let pixels = 0.02 + 0.12 * rank(mix(hash ^ 0xa1da_9c77));
+            if (tuft.height * focal_px).powi(2) < d2 * pixels * pixels {
+                return false;
+            }
+        }
+    }
     // Keep irregular stands in the middle distance. Interpolate the habitat
     // field across tile seams, and stagger each root's transition into a gap.
     if tier == 1 && d2 > 128. * 128. && tuft.height >= MOWN {
@@ -94,6 +109,11 @@ impl Grass {
     }
 
     pub fn clumps(&self) -> impl Iterator<Item = Clump> + '_ {
+        self.clumps_for_view(624.)
+    }
+
+    /// Resolve distant fan detail against the viewport focal length in pixels.
+    pub fn clumps_for_view(&self, focal_px: f32) -> impl Iterator<Item = Clump> + '_ {
         let [x, y, z] = self
             .tiles
             .close
@@ -104,7 +124,7 @@ impl Grass {
             .entries
             .iter()
             .flat_map(|(&(tier, _), tile)| tile.iter().map(move |tuft| (tier, tuft)))
-            .filter(move |(tier, c)| visible(eye, *tier, c))
+            .filter(move |(tier, c)| visible(eye, *tier, c, focal_px))
             .map(|(_, c)| c.clone())
     }
 

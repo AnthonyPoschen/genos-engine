@@ -617,6 +617,12 @@ fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
         session.size = (renderer.width(), renderer.height());
     }
     session.rig.editor.set_viewport([f32_of(session.size.0), f32_of(session.size.1)]);
+    if let Some(world) = session.rig.live.terrain_world_mut() {
+        // Both views share the plant batches. Keep the finer detail when
+        // the previous frame had a magnified optic.
+        let zoom = renderer.scope().map_or(1., genos_render::scope::ScopeView::magnification);
+        world.vegetation_focal_px = zoom * 0.5 * f32_of(session.size.1) / session.rig.camera.view_tan.max(0.001);
+    }
     apply_ui_calls(&mut session.rig, renderer);
     apply_context_calls(&mut session.rig);
     let gated = session.focus.gate(&frame);
