@@ -69,7 +69,7 @@ fn notes_show_the_local_grid_and_annotated_cells_without_the_world_grid() -> Res
         editor.input_on_terrain(
             &genos_editor_dock::EditorInput {
                 x: 310.,
-                y: 294.,
+                y: 261.,
                 buttons: [down, false, false],
                 ..Default::default()
             },

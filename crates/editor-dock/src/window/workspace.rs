@@ -63,11 +63,21 @@ pub(super) struct HostRequests {
 pub(super) enum CellTask {
     #[default]
     Mark,
+    Browse,
+    Move,
     Subgroup(String),
     Notes,
 }
 
 impl Workspace {
+    pub(super) fn focus_group(&self) -> Option<&String> {
+        self.pending_parent().or(self.active_group.as_ref())
+    }
+
+    pub(super) fn browsing_group(&self) -> bool {
+        matches!(self.cell_task, CellTask::Browse | CellTask::Move)
+    }
+
     pub(super) fn note_mode(&self) -> bool {
         matches!(self.cell_task, CellTask::Notes)
     }
@@ -75,7 +85,7 @@ impl Workspace {
     pub(super) fn pending_parent(&self) -> Option<&String> {
         match &self.cell_task {
             CellTask::Subgroup(parent) => Some(parent),
-            CellTask::Mark | CellTask::Notes => None,
+            CellTask::Mark | CellTask::Notes | CellTask::Browse | CellTask::Move => None,
         }
     }
 }

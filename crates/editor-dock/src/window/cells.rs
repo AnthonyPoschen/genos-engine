@@ -2,7 +2,7 @@ use super::{workspace::CellTask, Editor};
 use genos_gizmo::{Pixel, Ray};
 use genos_json::{array, float, int, object, Value};
 use genos_scene::Vec3;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 const MARK_LIMIT: usize = 4096;
 const HIT_M: f32 = 400_000.;
@@ -20,6 +20,19 @@ pub(super) enum Grid {
     #[default]
     Regional,
     Detail,
+    Fine(u16),
+}
+
+pub(super) const FINE_SIZES: [u16; 4] = [128, 64, 32, 16];
+
+impl Grid {
+    pub fn metres(self, width: f32) -> f32 {
+        match self {
+            Self::Regional => width,
+            Self::Detail => DETAIL_M,
+            Self::Fine(size) => f32::from(size),
+        }
+    }
 }
 type Indices = BTreeSet<[i32; 2]>;
 
@@ -27,21 +40,28 @@ type Indices = BTreeSet<[i32; 2]>;
 pub(super) struct Marks {
     pub regional: Indices,
     pub detail: Indices,
+    pub fine: BTreeMap<u16, Indices>,
 }
 
 fn covered(cell: [i32; 2], regional: &Indices, width: f32) -> bool {
+    covered_at(cell, 256, regional, width)
+}
+
+fn covered_at(cell: [i32; 2], size: u16, regional: &Indices, width: f32) -> bool {
     regional.iter().any(|coarse| {
         (0..2).all(|i| {
-            let start = f64::from(cell[i]) * f64::from(DETAIL_M);
+            let start = f64::from(cell[i]) * f64::from(size);
             let origin = f64::from(coarse[i]) * f64::from(width);
-            start >= origin && start + f64::from(DETAIL_M) <= origin + f64::from(width)
+            start >= origin && start + f64::from(size) <= origin + f64::from(width)
         })
     })
 }
 
 impl Marks {
     pub fn len(&self) -> usize {
-        self.regional.len() + self.detail.len()
+        self.regional.len()
+            + self.detail.len()
+            + self.fine.values().map(Indices::len).sum::<usize>()
     }
     pub fn is_empty(&self) -> bool {
         self.len() == 0
@@ -49,43 +69,101 @@ impl Marks {
     pub fn clear(&mut self) {
         *self = Self::default();
     }
+    pub fn local_cells(&self) -> impl Iterator<Item = (u16, [i32; 2])> + '_ {
+        self.detail.iter().map(|c| (256, *c)).chain(
+            self.fine
+                .iter()
+                .flat_map(|(&size, set)| set.iter().map(move |c| (size, *c))),
+        )
+    }
+
+    pub fn contains_at(&self, cell: [i32; 2], size: u16, width: f32) -> bool {
+        covered_at(cell, size, &self.regional, width)
+            || self.detail.contains(&ancestor(cell, size, 256))
+            || self
+                .fine
+                .range(size..)
+                .any(|(&m, set)| set.contains(&ancestor(cell, size, m)))
+    }
+
+    fn intersects_local(&self, cell: [i32; 2], size: u16, width: f32) -> bool {
+        self.contains_at(cell, size, width)
+            || self
+                .fine
+                .range(..size)
+                .any(|(&m, set)| set.iter().any(|&c| ancestor(c, m, size) == cell))
+    }
+
     pub fn includes_mark(&self, selection: &Self, width: f32) -> bool {
         if selection.len() != 1 {
             return false;
         }
-        if let Some(cell) = selection.detail.first() {
-            return self.detail.contains(cell) || covered(*cell, &self.regional, width);
+        if let Some((size, c)) = selection.local_cells().next() {
+            return self.intersects_local(c, size, width);
         }
         selection
             .regional
             .first()
             .is_some_and(|c| self.regional.contains(c))
             || self
-                .detail
-                .iter()
-                .any(|c| covered(*c, &selection.regional, width))
+                .local_cells()
+                .any(|(size, c)| covered_at(c, size, &selection.regional, width))
     }
 
-    fn toggle(&mut self, cell: [i32; 2], width: f32, detail: bool) -> Result<(), String> {
-        let mut next = self.clone();
-        if detail {
-            if covered(cell, &next.regional, width) {
-                return Err("Already covered by regional marks".into());
-            }
-            if !next.detail.remove(&cell) {
-                next.detail.insert(cell);
-            }
-        } else if !next.regional.remove(&cell) {
-            next.regional.insert(cell);
-            next.detail
-                .retain(|fine| !covered(*fine, &next.regional, width));
+    pub(super) fn insert_local(&mut self, size: u16, cell: [i32; 2]) {
+        if size == 256 {
+            self.detail.insert(cell);
+        } else {
+            self.fine.entry(size).or_default().insert(cell);
         }
+    }
+
+    pub fn toggle(&mut self, cell: [i32; 2], width: f32, grid: Grid) -> Result<(), String> {
+        let mut next = self.clone();
+        if grid == Grid::Regional {
+            if !next.regional.remove(&cell) {
+                next.regional.insert(cell);
+                next.detail
+                    .retain(|fine| !covered(*fine, &next.regional, width));
+                for (&size, set) in &mut next.fine {
+                    set.retain(|c| !covered_at(*c, size, &next.regional, width));
+                }
+            }
+        } else {
+            let size = if let Grid::Fine(size) = grid {
+                size
+            } else {
+                256
+            };
+            let removed = if size == 256 {
+                next.detail.remove(&cell)
+            } else {
+                next.fine
+                    .get_mut(&size)
+                    .is_some_and(|set| set.remove(&cell))
+            };
+            if !removed {
+                if next.contains_at(cell, size, width) {
+                    return Err("Already covered by larger marks".into());
+                }
+                for (&m, set) in next.fine.range_mut(..size) {
+                    set.retain(|&c| ancestor(c, m, size) != cell);
+                }
+                next.insert_local(size, cell);
+            }
+        }
+        next.fine.retain(|_, set| !set.is_empty());
         if next.len() > MARK_LIMIT {
             return Err("Cell marks are full".into());
         }
         *self = next;
         Ok(())
     }
+}
+
+// Aligned powers of two. Euclidean division keeps cells west and north of zero aligned.
+fn ancestor(cell: [i32; 2], size: u16, outer: u16) -> [i32; 2] {
+    cell.map(|i| i.div_euclid(i32::from(outer / size)))
 }
 
 fn indices(marked: &Indices) -> Value {
@@ -98,7 +176,7 @@ fn indices(marked: &Indices) -> Value {
 }
 
 fn marked_json(cell_m: Option<f32>, marked: &Marks) -> Value {
-    object([
+    let mut result = object([
         (
             "cell_m",
             cell_m.map_or(Value::Null, |m| float(f64::from(m))),
@@ -106,7 +184,25 @@ fn marked_json(cell_m: Option<f32>, marked: &Marks) -> Value {
         ("cells", indices(&marked.regional)),
         ("detail_cell_m", float(f64::from(DETAIL_M))),
         ("detail_cells", indices(&marked.detail)),
-    ])
+    ]);
+    if let Value::Object(fields) = &mut result {
+        if !marked.fine.is_empty() {
+            fields.push((
+                "planning".into(),
+                array(
+                    marked
+                        .fine
+                        .iter()
+                        .rev()
+                        .map(|(&size, set)| {
+                            object([("cell_m", int(i64::from(size))), ("cells", indices(set))])
+                        })
+                        .collect(),
+                ),
+            ));
+        }
+    }
+    result
 }
 
 fn hit(ray: Ray, height: &dyn Fn(Vec3) -> Option<f32>) -> Option<Vec3> {
@@ -172,6 +268,13 @@ impl Editor {
                 "layers".into(),
                 self.selection_layers(&self.workspace.marked),
             ));
+            fields.push((
+                "grid_m".into(),
+                self.workspace.cell_m.map_or(Value::Null, |w| {
+                    float(f64::from(self.workspace.grid.metres(w)))
+                }),
+            ));
+            fields.push(("group_view".into(), self.group_view()));
             fields.push(("view".into(), self.view_json()));
             fields.push((
                 "show_grid".into(),
@@ -243,10 +346,10 @@ impl Editor {
             fields.push(("groups".into(), groups::describe(&self.workspace.groups)));
             fields.push((
                 "grid".into(),
-                genos_json::string(if self.workspace.grid == Grid::Detail {
-                    "detail"
-                } else {
-                    "regional"
+                genos_json::string(match self.workspace.grid {
+                    Grid::Regional => "regional",
+                    Grid::Detail => "detail",
+                    Grid::Fine(_) => "planning",
                 }),
             ));
             if let Some(error) = &self.workspace.group_error {
@@ -256,9 +359,15 @@ impl Editor {
         value
     }
 
-    fn group_path(&self) -> std::path::PathBuf {
+    /// Location of this scene's editor annotations.
+    #[must_use]
+    pub fn cell_group_path(&self) -> std::path::PathBuf {
+        Self::group_file(&self.assets.root, &self.scene_name)
+    }
+
+    fn group_file(root: &std::path::Path, scene: &str) -> std::path::PathBuf {
         let mut file = String::new();
-        for b in self.scene_name.bytes() {
+        for b in scene.bytes() {
             if b.is_ascii_alphanumeric() || b"-_".contains(&b) {
                 file.push(char::from(b));
             } else {
@@ -266,15 +375,70 @@ impl Editor {
                 let _ = write!(file, "%{b:02X}");
             }
         }
-        self.assets
-            .root
-            .join(".genos/cell-groups")
-            .join(format!("{file}.json"))
+        root.join(".genos/cell-groups").join(format!("{file}.json"))
+    }
+
+    /// Load a saved plan for a project worker without opening a scene window.
+    /// # Errors
+    /// Reject missing, linked or invalid group files.
+    pub fn saved_cell_plan(
+        root: &std::path::Path,
+        scene: &str,
+    ) -> Result<(std::path::PathBuf, Value), String> {
+        let path = Self::group_file(root, scene);
+        if scene.is_empty() || path.canonicalize().as_ref().ok() != Some(&path) || !path.is_file() {
+            return Err("Expected a scene name with existing cell groups in this checkout".into());
+        }
+        Ok((path.clone(), groups::describe(&groups::read(&path)?)))
+    }
+
+    /// Check or commit an additive plan against the same snapshot used for preview.
+    /// # Errors
+    /// Reject stale snapshots, conflicting annotations and invalid subdivisions.
+    pub fn plan_cells(
+        path: &std::path::Path,
+        changes: &Value,
+        apply: bool,
+        expected: &str,
+    ) -> Result<Value, String> {
+        groups::plan(path, changes, apply, Some(expected))
+    }
+
+    /// Accept new groups and notes without changing marks or replacing unsaved edits.
+    pub fn refresh_cell_groups(&mut self) {
+        let fresh = match groups::read(&self.cell_group_path()) {
+            Ok(g) => g,
+            Err(e) => {
+                self.workspace.group_error = Some(e);
+                return;
+            }
+        };
+        let ws = &mut self.workspace;
+        if fresh == ws.groups {
+            return;
+        }
+        if ws.group_input.is_some()
+            || ws.groups.iter().any(|(name, old)| {
+                fresh.get(name).is_none_or(|g| {
+                    g.cells != old.cells
+                        || g.parent != old.parent
+                        || g.description != old.description
+                        || g.elevation_m != old.elevation_m
+                        || old.notes.iter().any(|(k, v)| g.notes.get(k) != Some(v))
+                })
+            })
+        {
+            self.notify("Groups changed. Reopen Cells to refresh");
+            return;
+        }
+        ws.groups = fresh;
+        ws.group_error = None;
+        self.notify("Updated cell groups");
     }
 
     pub(super) fn reload_groups(&mut self) {
         self.workspace.group_error = None;
-        self.workspace.groups = groups::read(&self.group_path()).unwrap_or_else(|error| {
+        self.workspace.groups = groups::read(&self.cell_group_path()).unwrap_or_else(|error| {
             self.workspace.group_error = Some(error);
             groups::Groups::new()
         });
@@ -324,13 +488,13 @@ impl Editor {
         }
         let mut group = ws.groups.get(name).ok_or("Unknown cell group")?.clone();
         if action == "note" {
-            let target = ws
+            let (size, target) = ws
                 .marked
-                .detail
-                .first()
+                .local_cells()
+                .next()
                 .filter(|_| ws.marked.len() == 1)
-                .ok_or("Select one 256 m cell")?;
-            group.set_note(*target, text.ok_or("Missing cell note")?.trim())?;
+                .ok_or("Select one detail or planning cell")?;
+            group.set_note(size, target, text.ok_or("Missing cell note")?.trim())?;
         } else if action == "update" {
             group.cells = ws.marked.clone();
         }
@@ -397,7 +561,7 @@ impl Editor {
         } else {
             let group = self.prepare_group(action, name, rename, cell_m)?;
             self.workspace.groups = groups::save(
-                &self.group_path(),
+                &self.cell_group_path(),
                 &self.workspace.groups,
                 action,
                 name,
@@ -405,13 +569,11 @@ impl Editor {
                 group,
             )?;
         }
-        if matches!(action, "recall" | "save" | "delete" | "update") {
-            self.workspace.cell_task = CellTask::Mark;
-        }
+
         if action == "delete" {
             self.workspace.visible_groups.remove(name);
             if self.workspace.active_group.as_deref() == Some(name) {
-                self.workspace.active_group = None;
+                self.clear_marks();
             }
         } else if action == "rename" {
             if let Some(slot) = self.workspace.visible_groups.remove(name) {
@@ -426,6 +588,8 @@ impl Editor {
             }
         } else if matches!(action, "save" | "update" | "recall") {
             self.workspace.active_group = Some(name.to_owned());
+            self.workspace.cell_task = CellTask::Browse;
+            self.workspace.scroll = 0;
         }
         self.workspace.group_input = None;
         self.workspace.confirm_delete = None;
@@ -463,7 +627,15 @@ impl Editor {
                 Some("detail") if self.workspace.cell_m.is_some_and(|m| m > DETAIL_M) => {
                     Grid::Detail
                 }
-                _ => return Err("Grid unavailable".into()),
+                _ => Grid::Fine(
+                    grid.as_i64()
+                        .and_then(|m| u16::try_from(m).ok())
+                        .filter(|m| {
+                            FINE_SIZES.contains(m)
+                                && self.workspace.cell_m.is_some_and(|w| w >= DETAIL_M)
+                        })
+                        .ok_or("Grid unavailable")?,
+                ),
             };
         }
         if args.get("clear").and_then(Value::as_bool) == Some(true) {
@@ -482,26 +654,55 @@ impl Editor {
         Ok(())
     }
 
+    fn grid_point(&self, ray: Ray) -> Option<[f32; 2]> {
+        if ray.direction.y >= -0.001 {
+            return None;
+        }
+        let distance = -ray.origin.y / ray.direction.y;
+        if !(0.0..=HIT_M).contains(&distance) {
+            return None;
+        }
+        let p = ray.origin + ray.direction * distance;
+        let cell = genos_terrain::cell_at(p.x, p.z, spacing_m(self.workspace.cell_m?));
+        self.workspace
+            .world_grid
+            .bounds
+            .iter()
+            .any(|(origin, count)| {
+                (0..2).all(|i| cell[i] >= origin[i] && cell[i].abs_diff(origin[i]) < count[i])
+            })
+            .then_some([p.x, p.z])
+    }
+
     pub(super) fn mark_cell_click(&mut self, x: f32, y: f32, height: &dyn Fn(Vec3) -> Option<f32>) {
+        if self.workspace.browsing_group() {
+            self.notify("Choose Edit cells or New subgroup to mark ground");
+            return;
+        }
         let ray = self.picture().ray(Pixel::new(x, y));
         let eye_y = ray.origin.y;
         let ground = |point: Vec3| height(Vec3::new(point.x, eye_y, point.z));
-        let Some(point) = hit(ray, &ground) else {
-            self.notify("No terrain");
-            return;
+        let result = if let Some(point) = hit(ray, &ground) {
+            self.mark_world(point.x, point.z)
+        } else if let Some([x, z]) = self.grid_point(ray).filter(|_| {
+            self.workspace.world_grid.shown
+                || matches!(self.workspace.grid, Grid::Fine(_))
+                || self.workspace.focus_group().is_some()
+                || !self.workspace.visible_groups.is_empty()
+        }) {
+            self.mark_world(x, z)
+                .map(|()| self.notify("Used the distant grid at sea level"))
+        } else {
+            Err("No terrain".into())
         };
-        if let Err(error) = self.mark_world(point.x, point.z) {
+        if let Err(error) = result {
             self.notify(&error);
         }
     }
 
     fn mark_world(&mut self, x: f32, z: f32) -> Result<(), String> {
         let cell_m = self.workspace.cell_m.ok_or("no terrain cells")?;
-        let cell_m = if self.workspace.grid == Grid::Detail {
-            DETAIL_M
-        } else {
-            cell_m
-        };
+        let cell_m = self.workspace.grid.metres(cell_m);
         self.toggle_cell(genos_terrain::cell_at(x, z, spacing_m(cell_m)))
     }
 
@@ -511,9 +712,30 @@ impl Editor {
             return self.pick_note(cell);
         }
         let width = self.workspace.cell_m.ok_or("no terrain cells")?;
-        self.workspace
-            .marked
-            .toggle(cell, width, self.workspace.grid == Grid::Detail)?;
+        let grid = self.workspace.grid;
+        if let Some(owner) = self.workspace.pending_parent().or_else(|| {
+            self.workspace
+                .active_group
+                .as_ref()
+                .and_then(|name| self.workspace.groups.get(name)?.parent.as_ref())
+        }) {
+            let parent = self
+                .workspace
+                .groups
+                .get(owner)
+                .ok_or("Parent no longer exists")?;
+            if !match grid {
+                Grid::Regional => parent.cells.regional.contains(&cell),
+                Grid::Detail => parent.contains_detail(cell),
+                Grid::Fine(m) => parent.cells.contains_at(cell, m, width),
+            } {
+                return Err(format!("Choose a cell inside {owner}"));
+            }
+        }
+        self.workspace.marked.toggle(cell, width, grid)?;
+        if self.workspace.browsing_group() {
+            self.workspace.cell_task = CellTask::Mark;
+        }
         if self.cells_open() && self.workspace.marked.len() == 1 {
             self.workspace.scroll = 0;
         }

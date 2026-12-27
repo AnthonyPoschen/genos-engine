@@ -421,6 +421,8 @@ impl Editor {
                 self.workspace.clear_draft();
             } else if self.workspace.group_input.is_some() || self.workspace.confirm_delete.is_some() {
                 self.cell_action(super::cell_panel::CellAction::Cancel);
+            } else if self.cells_open() && self.workspace.focus_group().is_some() {
+                self.cell_action(super::cell_panel::CellAction::Back);
             } else if self.workspace.surface == Surface::Settings && self.panel.back() {
                 self.workspace.scroll = 0;
             } else {

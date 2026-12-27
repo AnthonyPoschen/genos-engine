@@ -348,6 +348,35 @@ The other menu entries act on the project.
   window cancels the queue. Resume before restarting the worker. Check
   `hold` and `held` in `mcp status --json`.
 
+## Plan terrain subgroups
+
+Call `editor.cell_plan` with a current `selection_id` and the scene's declared
+name. Use `action: "read"` to inspect saved groups even when the terrain
+window is closed. Use `editor.context` for the author's live selection.
+
+Preview a batch under an existing group. Each coordinate is a global
+[X, Z] index on the specified grid. Use floor division for negative metres.
+
+```json
+{
+  "selection_id": "<from worktree.select>",
+  "scene": "island",
+  "action": "preview",
+  "changes": [
+    {"name":"Apron","parent":"Airfield","cell_m":64,"cells":[[2,3],[3,3]],"description":"Keep the taxi lane clear"},
+    {"name":"Tower","parent":"Apron","cell_m":16,"cells":[[8,12]],"notes":[{"cell_m":16,"cell":[8,12],"text":"Face the runway"}]}
+  ]
+}
+```
+
+Review the returned groups. Repeat the changes with `action: "apply"` and
+the returned `preview` token. The whole batch saves together. If the file
+or changes differ, preview again. List each group once, parents before
+children. For an existing group send only its name and new notes. An agent
+cannot replace an existing note, delete a group or change terrain through
+this tool. The editor picks up additions without changing the selection.
+If a field is being edited, finish that edit and reopen Cells to refresh.
+
 ## Standalone terrain context
 
 Every project MCP client can read `editor.context.terrain_view` while the

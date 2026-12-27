@@ -180,6 +180,40 @@ fn project_tool(
     tool(name, description, schema(&required, fields))
 }
 
+fn cell_plan_tool() -> Value {
+    let list = |items| json::object([("type", json::string("array")), ("items", items)]);
+    let pair = || {
+        json::object([
+            ("type", json::string("array")),
+            ("items", integer_range(i32::MIN.into(), i32::MAX.into())),
+            ("minItems", json::int(2)),
+            ("maxItems", json::int(2)),
+        ])
+    };
+    let note = schema(
+        &["cell_m", "cell", "text"],
+        vec![
+            ("cell_m", integer_range(16, 256)),
+            ("cell", pair()),
+            ("text", string_schema()),
+        ],
+    );
+    let change = schema(
+        &["name"],
+        vec![
+            ("name", string_schema()),
+            ("parent", string_schema()),
+            ("description", string_schema()),
+            ("cell_m", number_schema()),
+            ("cells", list(pair())),
+            ("notes", list(note)),
+        ],
+    );
+    project_tool("editor.cell_plan",
+        "Read saved groups by scene name, or preview then apply an additive batch. New subgroups need name, parent, cell_m and cells (global [x,z] indices). Put parents first. Existing groups accept only name and new notes. Use the regional width, 256, 128, 64, 32 or 16 m. Notes use 256 m or finer. To apply repeat changes with the preview token. Does not build terrain or change selection.",
+        vec!["scene","action"],vec![("action",enum_schema(&["read","preview","apply"])),("changes",list(change)),("preview",string_schema())])
+}
+
 fn project_context_tool() -> Value {
     project_tool(
             "editor.context",
@@ -287,6 +321,7 @@ pub fn project_tools() -> Vec<Value> {
     };
     let mut tools = vec![
         project_context_tool(),
+        cell_plan_tool(),
         project_history_tool(),
         project_tool(
             "read_scene",

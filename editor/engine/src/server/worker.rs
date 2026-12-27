@@ -1,5 +1,6 @@
 //! A replaceable engine behind the supervisor's private socket pair.
 //! Only the active worker holds the writer lease or accepts scene commands.
+mod cell_plan;
 mod hold;
 use super::viewport::Views;
 use super::{artifact::Artifact, endpoint::Endpoint, nonce, CONTROL, PROTOCOL};
@@ -268,6 +269,11 @@ impl Engine {
                     Err(error) => genos_mcp::tool_content(error, true),
                 },
             )
+        } else if method == "tools/call" && tool == "editor.cell_plan" {
+            Ok(match cell_plan::call(project, params) {
+                Ok(value) => genos_mcp::tool_content(json::encode(&value), false),
+                Err(error) => genos_mcp::tool_content(error, true),
+            })
         } else if method == "tools/call" && tool == "editor.context" {
             let mut result = Self::context(&mut self.views.ask, &token, session, params);
             if let Ok(Value::Object(fields)) = &mut result {

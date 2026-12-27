@@ -497,7 +497,7 @@ impl Editor {
                 .len()
                 .saturating_sub(self.request_capacity()),
             Surface::Settings => self.settings_limit(),
-            Surface::Cells => self.workspace.groups.len().saturating_sub(self.group_capacity()),
+            Surface::Cells => self.group_count().saturating_sub(self.group_capacity()),
             Surface::Move | Surface::Find => 0,
         }
     }

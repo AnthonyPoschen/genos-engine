@@ -1,4 +1,4 @@
-use super::{group_color, spacing_m, Editor, Marks, Vec3, DETAIL_M, MARK};
+use super::{group_color, spacing_m, Editor, Grid, Indices, Marks, Vec3, MARK};
 use genos_gizmo::{Picture, Stroke};
 
 const EDGE_SAMPLES: u16 = 8;
@@ -30,19 +30,81 @@ impl Editor {
         grid
     }
 
-    fn note_grid(&self, grid: &mut Marks, picture: Picture) -> Marks {
+    // Keep a fixed window around the terrain hit. A single 5120 m
+    // region would otherwise need over 100,000 squares at 16 m.
+    fn planning_grid(&self, grid: &mut Marks, picture: Picture, size: u16) -> Marks {
         let ws = &self.workspace;
         let mut annotated = Marks::default();
-        if !ws.note_mode() {
-            return annotated;
-        }
-        let Some(group) = ws
-            .active_group
-            .as_ref()
-            .and_then(|name| ws.groups.get(name))
+        let Some(width) = ws
+            .cell_m
+            .filter(|_| self.cells_open() && !ws.browsing_group())
         else {
             return annotated;
         };
+        let focus = ws.focus_group().and_then(|name| ws.groups.get(name));
+        let limit = if ws.note_mode() || ws.pending_parent().is_some() {
+            focus
+        } else {
+            focus.and_then(|g| ws.groups.get(g.parent.as_ref()?))
+        };
+        let [x, z] = ws
+            .world_grid
+            .focus
+            .or_else(|| {
+                self.grid_point(picture.ray(genos_gizmo::Pixel::new(
+                    picture.width / 2.,
+                    picture.height / 2.,
+                )))
+            })
+            .unwrap_or([picture.eye.x, picture.eye.z]);
+        let spacing = spacing_m(f32::from(size));
+        let [cx, cz] = genos_terrain::cell_at(x, z, spacing);
+        let squares = grid.fine.entry(size).or_default();
+        for row in cz.saturating_sub(24)..=cz.saturating_add(24) {
+            for col in cx.saturating_sub(24)..=cx.saturating_add(24) {
+                let cell = [col, row];
+                if limit.is_some_and(|g| !g.cells.contains_at(cell, size, width)) {
+                    continue;
+                }
+                let packs = &ws.world_grid.bounds;
+                if !packs.is_empty() {
+                    let [left, top] = genos_terrain::cell_origin_m(cell, spacing);
+                    let region = genos_terrain::cell_at(left, top, spacing_m(width));
+                    if !packs.iter().any(|(origin, count)| {
+                        (0..2).all(|i| {
+                            region[i] >= origin[i] && region[i].abs_diff(origin[i]) < count[i]
+                        })
+                    }) {
+                        continue;
+                    }
+                }
+                squares.insert(cell);
+                if ws.note_mode() && focus.is_some_and(|g| g.notes.contains_key(&(size, cell))) {
+                    annotated.fine.entry(size).or_default().insert(cell);
+                }
+            }
+        }
+        annotated
+    }
+
+    fn local_grid(&self, grid: &mut Marks, picture: Picture) -> Marks {
+        let ws = &self.workspace;
+        let mut annotated = Marks::default();
+        if let Grid::Fine(size) = ws.grid {
+            return self.planning_grid(grid, picture, size);
+        }
+        let Some(group) = ws.focus_group().and_then(|name| ws.groups.get(name)) else {
+            return annotated;
+        };
+        if !ws.note_mode() {
+            if ws.pending_parent().is_none() {
+                return annotated;
+            }
+            if ws.grid == Grid::Regional {
+                grid.regional.extend(&group.cells.regional);
+                return annotated;
+            }
+        }
         grid.detail.clone_from(&group.cells.detail);
         // Aim at the view centre on the sea-level plane, or below the eye
         // for a level or upward camera. Limit the cost of large regions.
@@ -72,13 +134,13 @@ impl Editor {
                 }
             }
         }
-        annotated.detail.extend(
-            group
-                .notes
-                .keys()
-                .filter(|c| grid.detail.contains(*c))
-                .copied(),
-        );
+        if ws.note_mode() {
+            annotated
+                .detail
+                .extend(group.notes.keys().filter_map(|&(size, cell)| {
+                    (size == genos_terrain::CELL_M && grid.detail.contains(&cell)).then_some(cell)
+                }));
+        }
         annotated
     }
 
@@ -91,6 +153,9 @@ impl Editor {
         let mut visible = self.workspace.visible_groups.iter().collect::<Vec<_>>();
         visible.sort_by_key(|(_, slot)| **slot);
         for (name, slot) in visible {
+            if self.workspace.focus_group() == Some(name) {
+                continue;
+            }
             if let Some(group) = self.workspace.groups.get(name) {
                 layers.push((&group.cells, group_color(*slot)));
             }
@@ -106,12 +171,12 @@ impl Editor {
         height: &dyn Fn(Vec3) -> Option<f32>,
     ) -> Vec<Stroke> {
         let mut in_view = Marks::default();
-        let strokes = self.project_cells(height, &mut in_view);
-        self.workspace.world_grid.in_view = in_view;
         self.workspace.world_grid.focus = self
             .workspace
             .cell_m
             .and_then(|_| focus_ground(self.picture(), height));
+        let strokes = self.project_cells(height, &mut in_view);
+        self.workspace.world_grid.in_view = in_view;
         strokes
     }
 
@@ -128,24 +193,26 @@ impl Editor {
         let ground = |point: Vec3| height(Vec3::new(point.x, eye_y, point.z));
         let mut strokes = Vec::new();
         let mut world = self.world_grid();
-        let annotated = self.note_grid(&mut world, picture);
+        let annotated = self.local_grid(&mut world, picture);
         let (layers, notes_index) = self.cell_layers(&world, &annotated);
-        // Reserve the true grid for the selection and paint it last.
+        let focus = self
+            .workspace
+            .focus_group()
+            .and_then(|n| self.workspace.groups.get(n));
+        // Draw the saved perimeter over other overlays but under working marks.
         for i in (0..layers.len()).rev() {
+            if let (0, Some(group)) = (i, focus) {
+                let browsing = self.workspace.browsing_group();
+                let color = if browsing { MARK } else { [0.36, 1., 0.83] };
+                perimeter(&mut strokes, picture, &ground, group, color, in_view);
+                if browsing {
+                    continue;
+                }
+            }
             let (marks, color) = layers[i];
-            for detail in [false, true] {
-                let grid: fn(&Marks) -> &super::Indices = if detail {
-                    |m| &m.detail
-                } else {
-                    |m| &m.regional
-                };
-                let size = if detail { DETAIL_M } else { cell_m };
-                let cells = grid(marks);
-                let seen = if detail {
-                    &mut in_view.detail
-                } else {
-                    &mut in_view.regional
-                };
+            for (grid, cells) in levels(marks) {
+                let size = grid.metres(cell_m);
+                let seen = seen_cells(in_view, grid);
                 let prior_groups = if i == 0 || i >= notes_index {
                     &[][..]
                 } else {
@@ -153,7 +220,7 @@ impl Editor {
                 };
                 for &[x, z] in cells {
                     let [x0, z0] = genos_terrain::cell_origin_m([x, z], spacing_m(size));
-                    if !detail && i >= notes_index && self.ungrouped([x, z]) {
+                    if grid == Grid::Regional && i >= notes_index && self.ungrouped([x, z]) {
                         let mid = [x0 + size * 0.5, z0 + size * 0.5];
                         unassigned(&mut strokes, picture, mid[0], mid[1], &ground);
                     }
@@ -175,23 +242,22 @@ impl Editor {
                         let rank = prior_groups
                             .iter()
                             .filter(|(other, _)| {
-                                let prior = grid(other);
+                                let prior = match grid {
+                                    Grid::Regional => &other.regional,
+                                    Grid::Detail => &other.detail,
+                                    Grid::Fine(n) => {
+                                        let Some(cells) = other.fine.get(&n) else {
+                                            return false;
+                                        };
+                                        cells
+                                    }
+                                };
                                 prior.contains(&[x, z]) || (internal && prior.contains(&neighbor))
                             })
                             .count();
                         let style = Edge {
                             color,
-                            width: if i == notes_index {
-                                3.5
-                            } else if i >= notes_index {
-                                1.
-                            } else if i == 0 {
-                                2.
-                            } else if internal {
-                                1.5
-                            } else {
-                                4.
-                            },
+                            width: stroke_width(i, notes_index, internal),
                             offset: 4. * crate::widgets::px(rank),
                         };
                         let steps = if rank == 0 && picture.parallel_half > size * 8. {
@@ -219,6 +285,133 @@ impl Editor {
             }
         }
         strokes
+    }
+}
+
+fn levels(marks: &Marks) -> impl Iterator<Item = (Grid, &Indices)> {
+    [
+        (Grid::Regional, &marks.regional),
+        (Grid::Detail, &marks.detail),
+    ]
+    .into_iter()
+    .chain(marks.fine.iter().map(|(&n, cells)| (Grid::Fine(n), cells)))
+    .filter(|(_, cells)| !cells.is_empty())
+}
+
+fn seen_cells(marks: &mut Marks, grid: Grid) -> &mut Indices {
+    match grid {
+        Grid::Regional => &mut marks.regional,
+        Grid::Detail => &mut marks.detail,
+        Grid::Fine(size) => marks.fine.entry(size).or_default(),
+    }
+}
+
+fn stroke_width(i: usize, notes_index: usize, internal: bool) -> f32 {
+    if i == notes_index {
+        3.5
+    } else if i >= notes_index {
+        1.
+    } else if i == 0 {
+        2.
+    } else if internal {
+        1.5
+    } else {
+        4.
+    }
+}
+
+fn perimeter(
+    strokes: &mut Vec<Stroke>,
+    picture: Picture,
+    ground: &dyn Fn(Vec3) -> Option<f32>,
+    group: &super::Group,
+    color: [f32; 3],
+    in_view: &mut Marks,
+) {
+    let edge = Edge {
+        color,
+        width: 4.,
+        offset: 0.,
+    };
+    for (grid, marks) in levels(&group.cells) {
+        let size = grid.metres(group.cell_m);
+        let seen = seen_cells(in_view, grid);
+        for &cell in marks {
+            let origin = genos_terrain::cell_origin_m(cell, spacing_m(size));
+            let before = strokes.len();
+            for axis in 0..2 {
+                for sign in [-1, 1] {
+                    let mut adjacent = cell;
+                    adjacent[axis] = adjacent[axis].saturating_add(sign);
+                    if marks.contains(&adjacent) {
+                        continue;
+                    }
+                    let mut start = origin;
+                    if sign > 0 {
+                        start[axis] += size;
+                    }
+                    exposed_segments(start, axis, sign, grid, group, |from, to| {
+                        edge.draw(strokes, picture, from, to, EDGE_SAMPLES, ground);
+                    });
+                }
+            }
+            if strokes.len() != before {
+                seen.insert(cell);
+            }
+        }
+    }
+}
+
+// A shared edge can meet multiple smaller cells of different sizes.
+// Remove the covered intervals in spatial order regardless of grid size.
+fn exposed_segments(
+    start: [f32; 2],
+    axis: usize,
+    sign: i32,
+    grid: Grid,
+    group: &super::Group,
+    mut draw: impl FnMut([f32; 2], [f32; 2]),
+) {
+    let along = 1 - axis;
+    let mut end = start;
+    end[along] += grid.metres(group.cell_m);
+    let mut cuts = Vec::new();
+    for (other, cells) in levels(&group.cells) {
+        let size = other.metres(group.cell_m);
+        if grid == other || start[axis] % size != 0. {
+            continue;
+        }
+        let spacing = spacing_m(size);
+        let mut cell = genos_terrain::cell_at(start[0], start[1], spacing);
+        if sign < 0 {
+            cell[axis] = cell[axis].saturating_sub(1);
+        }
+        loop {
+            let low = genos_terrain::cell_origin_m(cell, spacing)[along];
+            if low >= end[along] {
+                break;
+            }
+            if cells.contains(&cell) {
+                cuts.push((low, low + size));
+            }
+            let Some(next) = cell[along].checked_add(1) else {
+                break;
+            };
+            cell[along] = next;
+        }
+    }
+    cuts.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    let mut remaining = start;
+    for (low, high) in cuts {
+        if low > remaining[along] {
+            let mut to = start;
+            to[along] = low;
+            draw(remaining, to);
+        }
+        remaining[along] = remaining[along].max(high);
+    }
+    if remaining[along] < end[along] {
+        draw(remaining, end);
     }
 }
 

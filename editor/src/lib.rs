@@ -29,6 +29,7 @@ pub mod audio_workstation;
 pub use road_motion::VehicleLoadPoint;
 pub use vehicle::{PreviewModel, PreviewVehicle};
 mod grass_brush;
+mod group_refresh;
 mod road_motion;
 #[cfg(unix)]
 mod session_log;
@@ -266,6 +267,7 @@ fn follow(editor: &mut Editor, camera: &Camera) {
 /// The editor, the scene it edits, and the debug pages around it.
 struct Rig {
     brush: grass_brush::Brush,
+    groups: group_refresh::Watch,
     editor: Editor,
     vehicle: Option<vehicle::Preview>,
     play: Option<preview::Play>,
@@ -416,6 +418,7 @@ fn start(opts: &Options, play: Option<preview::Play>) -> Result<Option<Session>,
     let mut tools = genos_debug::Tools::new();
     tools.set_out_dir(opts.out.join("shots"));
     editor.set_scene_name(live.scene_name());
+    let groups = group_refresh::Watch::new(&editor);
     editor.set_ui_catalog(live.ui_bindings(&tools, None), live.ui_unavailable(&tools));
     if let Err(error) = editor.load_ui(opts.ui_system.clone(), Some(opts.ui_project.clone())) {
         eprintln!("genos-editor: using default UI: {error}");
@@ -458,6 +461,7 @@ fn start(opts: &Options, play: Option<preview::Play>) -> Result<Option<Session>,
     let size = (renderer.width(), renderer.height());
     let initial_pipelines = renderer.pipeline_times().len();
     let mut rig = Rig {
+        groups,
         documents: documents::Documents::new(&editor),
         brush: grass_brush::Brush::new(opts.grass_brush && live.terrain_grass().is_some(), &opts.out),
         editor,
@@ -596,6 +600,9 @@ fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
     }
     let rig = &mut session.rig;
     rig.documents.serve_live(&mut rig.editor, &mut rig.live, &rig.camera);
+    if rig.live.terrain_cell_m().is_some() {
+        rig.groups.poll(&mut rig.editor, Instant::now());
+    }
     if let Some(view) = &session.terrain_view {
         let scene = rig.live.terrain_cell_m().and_then(|_| rig.live.entry().path.as_deref());
         view.poll(scene, || rig.editor.agent_context(&genos_json::object([])).ok());

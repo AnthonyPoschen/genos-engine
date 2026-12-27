@@ -514,3 +514,178 @@ fn confirming_delete_requires_a_separate_target_and_grid_does_not_mark() -> Resu
     assert_eq!(groups().trim(), "[]");
     std::fs::remove_dir_all(root).map_err(|e| e.to_string())
 }
+
+#[test]
+fn entering_a_group_supports_siblings_back_and_nested_subdivision() -> Result<(), String> {
+    let root = std::env::temp_dir().join(format!("genos-subdivide-{}", std::process::id()));
+    let mut e = demo();
+    e.set_assets_root(&root);
+    e.set_terrain_cells(Some(5120.));
+    e.set_terrain_bounds([([0, 0], [4, 2])]);
+    e.set_camera(Vec3::new(2560., 0., 2560.), 0., -1.5, 80.);
+    e.drive(r#"{"do":"cells"}"#)?;
+    for i in 0..3 {
+        e.drive(&format!(r#"{{"do":"cells","mark":[{i},0]}}"#))?;
+    }
+    e.drive(r#"{"do":"cells","group":"save","name":"Forest"}"#)?;
+    let view = |e: &mut Editor| {
+        context(e)
+            .get("marked_cells")
+            .and_then(|v| v.get("group_view"))
+            .expect("view")
+            .clone()
+    };
+    let save = |e: &mut Editor, name: &str| -> Result<(), String> {
+        click(e, 125., 176., &|_| None);
+        e.input(&EditorInput {
+            keys: name
+                .chars()
+                .map(genos_editor_dock::EditorKey::Char)
+                .chain([genos_editor_dock::EditorKey::Enter])
+                .collect(),
+            ..EditorInput::default()
+        })?;
+        Ok(())
+    };
+    click(&mut e, 640., 360., &|_| Some(0.));
+    assert_eq!(marked(&mut e).len(), 3);
+    for (i, name) in ["East", "West"].into_iter().enumerate() {
+        click(&mut e, 269., 173., &|_| None);
+        assert_eq!(
+            view(&mut e).get("mode").and_then(Value::as_str),
+            Some("subgroup")
+        );
+        assert!(e.drive(r#"{"do":"cells","mark":[3,0]}"#).is_err());
+        if i == 0 {
+            click(&mut e, 640., 360., &|_| None);
+            assert_eq!(marked(&mut e), [[0, 0]]);
+        } else {
+            e.drive(r#"{"do":"cells","mark":[1,0]}"#)?;
+        }
+        save(&mut e, name)?;
+        assert_eq!(
+            view(&mut e).get("path"),
+            Some(&genos_json::parse(r#"["Forest"]"#)?)
+        );
+        assert_eq!(marked(&mut e).len(), 3);
+    }
+    assert_eq!(
+        view(&mut e).get("children"),
+        Some(&genos_json::parse(r#"["East","West"]"#)?)
+    );
+    click(&mut e, 350., 356., &|_| None);
+    assert_eq!(
+        context(&mut e)
+            .get("marked_cells")
+            .and_then(|m| m.get("visible_groups")),
+        Some(&genos_json::parse(r#"["East","West"]"#)?)
+    );
+    click(&mut e, 124., 394., &|_| None);
+    assert_eq!(
+        view(&mut e).get("path"),
+        Some(&genos_json::parse(r#"["Forest","East"]"#)?)
+    );
+    click(&mut e, 270., 173., &|_| None);
+    click(&mut e, 300., 133., &|_| None);
+    assert!(e.drive(r#"{"do":"cells","mark":[20,0]}"#).is_err());
+    e.drive(r#"{"do":"cells","mark":[19,0]}"#)?;
+    save(&mut e, "Grove")?;
+    assert_eq!(
+        view(&mut e).get("children"),
+        Some(&genos_json::parse(r#"["Grove"]"#)?)
+    );
+    click(&mut e, 110., 91., &|_| None);
+    assert_eq!(
+        view(&mut e).get("path"),
+        Some(&genos_json::parse(r#"["Forest"]"#)?)
+    );
+    click(&mut e, 100., 175., &|_| None);
+    e.drive(r#"{"do":"cells","mark":[2,0]}"#)?;
+    assert_eq!(marked(&mut e).len(), 2);
+    click(&mut e, 103., 92., &|_| None);
+    assert_eq!(marked(&mut e).len(), 3);
+    e.drive(r#"{"do":"cells","group":"recall","name":"Grove"}"#)?;
+    click(&mut e, 196., 300., &|_| None);
+    assert_eq!(
+        view(&mut e).get("mode").and_then(Value::as_str),
+        Some("move")
+    );
+    click(&mut e, 111., 250., &|_| None);
+    assert_eq!(
+        view(&mut e).get("path"),
+        Some(&genos_json::parse(r#"["Forest","Grove"]"#)?)
+    );
+    std::fs::remove_dir_all(root).map_err(|e| e.to_string())
+}
+
+#[test]
+fn planning_cells_layer_airfield_notes_at_their_own_scale() -> Result<(), String> {
+    let root = std::env::temp_dir().join(format!("genos-airfield-{}", std::process::id()));
+    let open = || {
+        let mut e = demo();
+        e.set_assets_root(&root);
+        e.set_terrain_cells(Some(5120.));
+        e.set_terrain_bounds([([-1, -1], [2, 2])]);
+        e.set_camera(Vec3::new(-8., 0., -8.), 0., -1.5, 80.);
+        e
+    };
+    let mut e = open();
+    e.drive(r#"{"do":"cells"}"#)?;
+    e.drive(r#"{"do":"cells","grid":"detail","mark":[-1,-1]}"#)?;
+    e.drive(r#"{"do":"cells","group":"save","name":"Airfield"}"#)?;
+    click(&mut e, 269., 173., &|_| None);
+    click(&mut e, 350., 133., &|_| None);
+    for (x, size) in [(125., 128), (200., 64), (280., 32), (350., 16)] {
+        click(&mut e, x, 133., &|_| None);
+        assert_eq!(
+            context(&mut e)
+                .get("marked_cells")
+                .and_then(|m| m.get("grid_m"))
+                .and_then(Value::as_f64),
+            Some(f64::from(size))
+        );
+    }
+    click(&mut e, 640., 360., &|_| Some(0.));
+    e.drive(r#"{"do":"cells","group":"save","name":"Tower"}"#)?;
+    click(&mut e, 300., 260., &|_| None);
+    click(&mut e, 350., 175., &|_| None);
+    click(&mut e, 640., 360., &|_| Some(0.));
+    e.input(&EditorInput {
+        keys: "ATC"
+            .chars()
+            .map(genos_editor_dock::EditorKey::Char)
+            .chain([genos_editor_dock::EditorKey::Enter])
+            .collect(),
+        ..EditorInput::default()
+    })?;
+    e.drive(r#"{"do":"cells","clear":true,"grid":64,"at":[-8,-8]}"#)?;
+    e.drive(r#"{"do":"cells","group":"note","name":"Airfield","to":"Apron"}"#)?;
+    let mut e = open();
+    assert!(e.drive(r#"{"do":"cells","grid":126}"#).is_err());
+    e.drive(r#"{"do":"cells","grid":16,"at":[-8,-8]}"#)?;
+    e.drive(r#"{"do":"ask","text":"Place this building"}"#)?;
+    e.drive(r#"{"do":"cells","clear":true,"at":[-17,-8]}"#)?;
+    let live = context(&mut e);
+    let layers = |v: &Value| {
+        v.get("marked_cells")
+            .and_then(|m| m.get("layers"))
+            .and_then(Value::as_array)
+            .expect("layers")
+            .to_vec()
+    };
+    let snap = layers(&live.get("requests").and_then(Value::as_array).expect("Ask")[0]);
+    assert_eq!(snap.len(), 2);
+    for (g, (size, text)) in snap.iter().zip([(64, "Apron"), (16, "ATC")]) {
+        let notes = g.get("notes").and_then(Value::as_array).expect("notes");
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].get("cell_m").and_then(Value::as_i64), Some(size));
+        assert_eq!(notes[0].get("text").and_then(Value::as_str), Some(text));
+    }
+    assert_eq!(layers(&live).len(), 1);
+    e.drive(r#"{"do":"cells","grid":128,"mark":[-1,-1]}"#)?;
+    assert_eq!(layers(&context(&mut e)).len(), 2);
+    assert!(e
+        .drive(r#"{"do":"cells","grid":32,"mark":[-1,-1]}"#)
+        .is_err());
+    std::fs::remove_dir_all(root).map_err(|e| e.to_string())
+}
