@@ -203,13 +203,13 @@ fn watcher_and_dry_run() -> Result {
     check(
         pre()
             .env("GENOS_VERDICT_BASE", "main")
-            .env("GENOS_VERDICT_DISPLAY", "DP-1"),
+            .env("GENOS_VERDICT_DISPLAY", "DP-3"),
         3,
     )?;
     let text = check(
         pre()
             .env("GENOS_VERDICT_BASE", "main")
-            .env("GENOS_VERDICT_DISPLAY", "DP-1")
+            .env("GENOS_VERDICT_DISPLAY", "HDMI-A-2")
             .args(["--display", "wayland-1"]),
         0,
     )?;

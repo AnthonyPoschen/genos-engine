@@ -213,7 +213,10 @@ impl Args {
     }
     fn display(&self) -> Result<&str> {
         let name = self.need("display")?;
-        if matches!(name, "HDMI-A-1" | "DP-1") {
+        if name.rsplit_once('-').is_some_and(|(kind, index)| {
+            matches!(kind, "HDMI-A" | "DP" | "eDP" | "DVI-D" | "VGA")
+                && index.parse::<u32>().is_ok()
+        }) {
             return Err("display name is a connector, pass a Wayland display".into());
         }
         if name.starts_with('.') || name.contains(['/', '\\']) || name.is_empty() {
