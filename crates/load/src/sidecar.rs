@@ -7,6 +7,7 @@
 //! `World::add_landscape_instances`, etc.) streams cooked DAGs automatically
 //! without changing [`GltfScene`] struct literals.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, RwLock};
@@ -30,7 +31,10 @@ pub fn model_path(path: &Path) -> PathBuf {
     path.to_owned()
 }
 
-pub(crate) fn load_runtime(path: &Path) -> Result<GltfScene, crate::LoadError> {
+pub(crate) fn load_runtime(
+    path: &Path,
+    lease: Option<&mut SidecarLease>,
+) -> Result<GltfScene, crate::LoadError> {
     use crate::{ByteSource, FileSource, LoadError};
     let bytes = FileSource::new(path).read_bytes()?;
     let model = crate::runtime_model::Model::open(&bytes).map_err(|_| LoadError::Unrecognized)?;
@@ -41,18 +45,44 @@ pub(crate) fn load_runtime(path: &Path) -> Result<GltfScene, crate::LoadError> {
     let decoded = read_geometry(&geometry, true).map_err(|_| LoadError::Unrecognized)?;
     drop(geometry);
     let scene = model.scene().map_err(|_| LoadError::Unrecognized)?;
-    if register(&scene, decoded.cluster_dags) == 0 {
+    if register(&scene, decoded.cluster_dags, lease) == 0 {
         return Err(LoadError::Unrecognized);
     }
     Ok(scene)
 }
 
 type PrimitiveKey = (u64, u64);
+type Dags = HashMap<PrimitiveKey, Arc<ClusterDag>>;
 
-static SIDECAR_DAGS: OnceLock<RwLock<HashMap<PrimitiveKey, Arc<ClusterDag>>>> = OnceLock::new();
+fn registry() -> &'static RwLock<Dags> {
+    static REGISTRY: OnceLock<RwLock<Dags>> = OnceLock::new();
+    REGISTRY.get_or_init(RwLock::default)
+}
 
-fn registry() -> &'static RwLock<HashMap<PrimitiveKey, Arc<ClusterDag>>> {
-    SIDECAR_DAGS.get_or_init(|| RwLock::new(HashMap::new()))
+thread_local! {
+    static IMPORT: RefCell<Option<Dags>> = const { RefCell::new(None) };
+}
+
+/// Keeps a single model's cooked geometry available during import.
+#[derive(Debug, Default)]
+#[must_use]
+pub struct SidecarLease(Dags);
+
+impl SidecarLease {
+    /// Restrict sidecar lookups on this thread to the model during `import`.
+    /// The renderer keeps any DAGs it selects. All other DAGs drop on return.
+    pub fn with_dags<T>(self, import: impl FnOnce() -> T) -> T {
+        struct Restore(Option<Dags>);
+
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                IMPORT.replace(self.0.take());
+            }
+        }
+
+        let _restore = Restore(IMPORT.replace(Some(self.0)));
+        import()
+    }
 }
 
 /// Return the sidecar `.gcook` path next to a `.glb`/`.gltf` source file.
@@ -112,6 +142,15 @@ pub fn primitive_dag_key(primitive: &Primitive) -> PrimitiveKey {
 /// of registered primitives (0 if absent, stale, or invalid).
 #[must_use]
 pub fn load_sidecar_gcook(gltf_path: &Path, source_bytes: &[u8], scene: &GltfScene) -> usize {
+    load_sidecar(gltf_path, source_bytes, scene, None)
+}
+
+pub(crate) fn load_sidecar(
+    gltf_path: &Path,
+    source_bytes: &[u8],
+    scene: &GltfScene,
+    lease: Option<&mut SidecarLease>,
+) -> usize {
     let sidecar = sidecar_path_for(gltf_path);
     if !sidecar.is_file() {
         return 0;
@@ -137,10 +176,10 @@ pub fn load_sidecar_gcook(gltf_path: &Path, source_bytes: &[u8], scene: &GltfSce
     {
         return 0;
     }
-    register(scene, decoded.cluster_dags)
+    register(scene, decoded.cluster_dags, lease)
 }
 
-fn register(scene: &GltfScene, dags: Vec<ClusterDag>) -> usize {
+fn register(scene: &GltfScene, dags: Vec<ClusterDag>, lease: Option<&mut SidecarLease>) -> usize {
     let non_empty: Vec<&Primitive> = scene
         .meshes
         .iter()
@@ -161,10 +200,10 @@ fn register(scene: &GltfScene, dags: Vec<ClusterDag>) -> usize {
     if count == 0 {
         return 0;
     }
-    if let Ok(mut guard) = registry().write() {
-        for (key, dag) in entries {
-            guard.insert(key, dag);
-        }
+    if let Some(lease) = lease {
+        lease.0.extend(entries);
+    } else if let Ok(mut guard) = registry().write() {
+        guard.extend(entries);
     }
     count
 }
@@ -172,12 +211,17 @@ fn register(scene: &GltfScene, dags: Vec<ClusterDag>) -> usize {
 /// Look up a pre-cooked sidecar [`ClusterDag`] matching `primitive`, if loaded.
 #[must_use]
 pub fn lookup_sidecar_dag(primitive: &Primitive) -> Option<Arc<ClusterDag>> {
-    let guard = registry().read().ok()?;
-    if guard.is_empty() {
-        return None;
+    fn lookup(dags: &Dags, primitive: &Primitive) -> Option<Arc<ClusterDag>> {
+        if dags.is_empty() {
+            return None;
+        }
+        dags.get(&primitive_dag_key(primitive)).cloned()
     }
-    let key = primitive_dag_key(primitive);
-    guard.get(&key).cloned()
+
+    IMPORT.with_borrow(|active| match active {
+        Some(dags) => lookup(dags, primitive),
+        None => lookup(&*registry().read().ok()?, primitive),
+    })
 }
 
 /// Register a cooked [`ClusterDag`] directly for `primitive` (used by tests).
@@ -191,6 +235,45 @@ pub fn register_sidecar_dag(primitive: &Primitive, dag: Arc<ClusterDag>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nested_imports_restore_the_outer_dag_and_release_it_after_use() {
+        let primitive = Primitive::default();
+        let dag = Arc::new(ClusterDag {
+            limits: crate::LIMITS_64_64,
+            quant_step: 1.0,
+            clusters: vec![],
+            groups: vec![],
+            bvh_nodes: vec![],
+            root_page: crate::ClusterPage {
+                page_id: 0,
+                is_root: true,
+                sha256: [0; 32],
+                quant_origin: [0.0; 3],
+                quant_step: 1.0,
+                positions_q: vec![],
+                normals: vec![],
+                uvs: vec![],
+                indices: vec![],
+                encoded: vec![],
+            },
+            stream_pages: vec![],
+            assemblies: vec![],
+            wind_bones: vec![],
+        });
+        let weak = Arc::downgrade(&dag);
+        let lease = SidecarLease(Dags::from([(primitive_dag_key(&primitive), dag)]));
+        let selected = lease.with_dags(|| {
+            SidecarLease::default().with_dags(|| {
+                assert!(lookup_sidecar_dag(&primitive).is_none());
+            });
+            lookup_sidecar_dag(&primitive)
+        });
+        assert!(lookup_sidecar_dag(&primitive).is_none());
+        assert!(selected.is_some());
+        drop(selected);
+        assert!(weak.upgrade().is_none());
+    }
 
     #[test]
     fn sidecar_path_replaces_glb_extension_with_gcook() {

@@ -197,6 +197,12 @@ vertices and indices. Eviction and reload require no file reads. A caller that n
 the vertex arrays of a stored page uses `ClusterPage::decoded`. The standalone
 `decode_geometry` API still returns fully expanded pages for tools.
 
+For a terrain import, use `load_gltf_file_scoped`. Pass the returned scene
+to the renderer inside `SidecarLease::with_dags` on the importing thread.
+When the closure returns, only the selected draws keep their cooked pages.
+Independent imports can use the same geometry at the same time.
+The regular `load_gltf_file` API keeps its process-wide registry.
+
 For one model, run `genos-cook --sidecar FILE`. Test background updates with
 `cargo test --locked -p genos-editor --lib autocook`. Test release selection,
 cache reuse and repair with `cargo test --locked -p genos-package`.

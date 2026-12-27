@@ -94,7 +94,7 @@ pub use shade::{shade_sets, shade_uv, ShadeSample};
 pub use shade_mean::primitive_shades;
 pub use sidecar::{
     load_sidecar_gcook, lookup_sidecar_dag, model_path, primitive_dag_key, register_sidecar_dag,
-    sidecar_path_for,
+    sidecar_path_for, SidecarLease,
 };
 pub use skin::{
     joint_index, pack_influences, rest_model, sample_channel, sample_clip, Channel, ChannelPath,
@@ -148,10 +148,26 @@ fn notify_model_loaded(path: &std::path::Path) {
 /// per-primitive Nanite [`ClusterDag`]s for automatic streaming. A GCR4 file
 /// can supply the entire scene if the source file is absent.
 pub fn load_gltf_file(path: impl AsRef<std::path::Path>) -> Result<GltfScene, LoadError> {
-    let path = path.as_ref();
+    load_model(path.as_ref(), None)
+}
+
+/// Load a model without registering its cooked geometry globally.
+/// Call [`SidecarLease::with_dags`] around the renderer import.
+pub fn load_gltf_file_scoped(
+    path: impl AsRef<std::path::Path>,
+) -> Result<(GltfScene, SidecarLease), LoadError> {
+    let mut lease = SidecarLease::default();
+    let scene = load_model(path.as_ref(), Some(&mut lease))?;
+    Ok((scene, lease))
+}
+
+fn load_model(
+    path: &std::path::Path,
+    lease: Option<&mut SidecarLease>,
+) -> Result<GltfScene, LoadError> {
     let resolved = model_path(path);
     if resolved.extension().is_some_and(|e| e.eq_ignore_ascii_case("gcook")) {
-        return sidecar::load_runtime(&resolved);
+        return sidecar::load_runtime(&resolved, lease);
     }
     let dir = path
         .parent()
@@ -161,7 +177,7 @@ pub fn load_gltf_file(path: impl AsRef<std::path::Path>) -> Result<GltfScene, Lo
     let scene = gltf::decode_gltf(&bytes, &|uri| {
         FileSource::new(dir.join(uri)).read_bytes()
     })?;
-    let _ = sidecar::load_sidecar_gcook(path, &bytes, &scene);
+    sidecar::load_sidecar(path, &bytes, &scene, lease);
     notify_model_loaded(path);
     Ok(scene)
 }
@@ -180,7 +196,7 @@ pub fn load_gltf_file_phased(
     let resolved = model_path(path);
     if resolved.extension().is_some_and(|e| e.eq_ignore_ascii_case("gcook")) {
         let start = std::time::Instant::now();
-        let scene = sidecar::load_runtime(&resolved);
+        let scene = sidecar::load_runtime(&resolved, None);
         phases.import += start.elapsed();
         return scene;
     }
