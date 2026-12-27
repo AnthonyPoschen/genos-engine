@@ -1,3 +1,4 @@
+mod decals;
 mod trace;
 use genos_terrain::collision::{Hull, Obstacles};
 use genos_terrain::{pack, pack_with_albedo, Terrain, CELL_M, PAYLOAD_OFFSET, SPACING_M, VERSION};
@@ -8,6 +9,7 @@ use std::str::FromStr;
 const HELP: &str = "genos-terrain-view
   pack INPUT.r16 OUTPUT.terrain --cells NX NZ --origin X Z --height-m MIN MAX
        [--albedo FILE.rgb]
+  decals PLAN.json OUTPUT.png|OUTPUT.rgb
   metrics FILE.terrain
   lod INSET.terrain BASE_SPACING OFFSET_Y EYE_X EYE_Y EYE_Z
   dump FILE.terrain X Z
@@ -24,6 +26,10 @@ NX and NZ count world cells. X and Z are signed world cell coordinates.
 The origin identifies the cell at the first sample.
 Albedo uses the same grid, with three sRGB bytes per sample in RGB order.
 
+Decals bakes ordered XZ stamps onto a repeating base image. Image paths are
+relative to the plan. The plan gives base, repeat [metres], bounds [xmin,zmin,xmax,zmax],
+size [width,height] in pixels and decals with center, size in metres, optional yaw
+in radians and either color [R,G,B,A] bytes or image path. Output is RGB8.
 Metrics reads the header and checks the file length.
 LOD reports each inset cell's sample stride and blend on arrival.
 Use the regional sample spacing, vertical offset and camera position in metres. Dump reads one cell.
@@ -63,6 +69,7 @@ fn metres(value: &str) -> Result<f32, String> {
 
 fn run(args: &[String]) -> Result<(), String> {
     match args {
+        [cmd, path, output] if cmd == "decals" => decals::run(path, output)?,
         [flag] if flag == "--help" || flag == "-h" => println!("{HELP}"),
         [cmd, input, output, options @ ..] if cmd == "pack" => {
             pack_grid(Path::new(input), Path::new(output), options)?;

@@ -597,3 +597,41 @@ The current stream runs locally. The [networking plan](core-networking/plan.md) 
 - [ADR 0049](../adr/0049-world-cells-and-shared-ref-counted-residency.md) proposes shared world cells. The scene spacing affects terrain only.
 - [ADR 0050](../adr/0050-gpu-driven-rendering.md) proposes GPU culling.
 - [ADR 0012](../adr/0012-gi.md) keeps stored light independent of the camera.
+
+## Surface decals
+
+For permanent paint on a road, apron or other surface, bake the artwork into
+the receiving material. Run `genos-terrain-view decals plan.json tile.png`.
+Use `tile.rgb` for raw row-major RGB8. The command reports the output
+dimensions and the number of stamps. This example uses two local images.
+
+```json
+{
+  "base": "concrete.png",
+  "repeat": [4, 4],
+  "bounds": [-10, -5, 10, 5],
+  "size": [512, 256],
+  "decals": [
+    {"center": [0, 0], "size": [18, 0.25], "color": [245, 235, 180, 225]},
+    {"center": [3, 1], "size": [2, 1], "yaw": 0.3, "image": "arrow.png"}
+  ]
+}
+```
+
+Image paths resolve from the plan directory. Set the output size in pixels
+and distances in metres. Map the receiving mesh's XZ bounds to UV [0, 1],
+with +X to the right and +Z down. The base repeats from the world origin.
+Each stamp uses its centre, width and depth. Positive yaw turns +X toward
++Z in radians. Supply either RGBA bytes or an image with an alpha channel.
+
+The [baker](../../crates/terrain/src/decals.rs) clips each stamp to the
+tile and blends it over earlier stamps in sRGB byte space. It samples
+16 points per covered pixel. The result is opaque. Keep each image and
+the output at or below 16,777,216 pixels. For larger surfaces use adjacent
+tiles and the same plan coordinates. Allow a filtering border around
+each tile when its sampler wraps.
+
+The mesh owns depth, normals and collision. This bake adds no geometry.
+It does not change a moving surface at runtime. Use `cargo test -p
+genos-terrain --test decals` to check tile alignment, clipping, rotation
+and alpha.
