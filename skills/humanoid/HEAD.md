@@ -181,13 +181,13 @@ It depicts a fictional adult. The [source record](../../assets/source/dunlin/CRE
 identifies the generated sheet and its checksum. Keep it at native size.
 The projection reads pixels directly from that file.
 
-1. **Register each view.** In [Dunlin's projection](../../assets/source/dunlin/finishes.py),
+1. **Register each view.** In [Dunlin's projection](../../scripts/rust-tools/src/bin/dunlin/finishes.rs),
    the midpoint between the eyes is at pixel (385, 393). The eyes are about 210 px
    apart on the sheet and 62 mm apart on the head. Check the chosen
    scale of 3.32 px/mm against the chin and brow. Align the profile
    separately at the ear, nose and jaw. Recheck the landmarks when
    the source changes.
-2. **Shape the bare head and neck together.** In [portrait.py](../../assets/source/dunlin/portrait.py),
+2. **Shape the bare head and neck together.** In [the head pattern](../../assets/source/dunlin/patterns/head.json),
    one surface runs from below the collar to the crown. Give the nape
    its own curve. Round the chin at equal distances along the surface,
    then restore the rising jaw edge locally below the ear. Fit collars
@@ -258,5 +258,5 @@ the [profile and the lit result](../mesh-critique/GATES.md#body-and-head).
 ## Torso outline (found on the same body)
 
 - A "slight step" in a plan becomes a hard step at cage density (rows 3 to 5 cm apart). The S1 torso's side profile was a polyline: a point on the pectoral, a dent under it, a step at the rib edge, lumps down the belly. Its landmark widths and depths all passed.
-- The gate `tools/character/torso_profile.py` reads the outline: the kink along the side outlines and the front midline (12 degrees), bumps on the front (3 or fewer), and the face-normal band across rows on the chest and belly (20 degrees). It failed the S1 body at 35.4 and 75.7 degrees.
+- The gate `cargo run -q -p genos-character --bin torso-profile --` reads the outline: the kink along the side outlines and the front midline (12 degrees), bumps on the front (3 or fewer), and the face-normal band across rows on the chest and belly (20 degrees). It failed the S1 body at 35.4 and 75.7 degrees.
 - `tools/character/soldier_s1/torso_smooth.py` lays the front and back into smooth masses (Gaussian depth, sigma 2 cm across and 2.5 cm down, faded at the region edges and at the turn onto the sides). Two passes took the S1 torso to 8.6 and 15.0 degrees. The pectoral is now a broad soft plane; add a rounded lower border in the S4 sculpt, not with cage steps.

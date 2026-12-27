@@ -94,3 +94,9 @@ millimetres. Set `--reach` (0.05), `--min` (0) and `--worst` (5). Use
 `--radius` (0.02). The source mesh stays unchanged. Use `--seat MAX` to
 check the mount-facing patch of a rigid outer part against one or more
 comma-separated inner parts. A missing patch or gap above MAX fails.
+
+For an undressed soldier JSON document, run
+`cargo run -p genos-character --bin body-landmarks -- DOC` to compare
+cross-sections and segment lengths with the targets in the soldier
+specification. `cargo run -p genos-character --bin torso-profile -- DOC --json`
+measures outline turns, bumps and row bands. Omit `--json` for the text verdict.

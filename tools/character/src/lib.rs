@@ -5,5 +5,6 @@ pub mod joint_limits;
 mod solve;
 pub use solve::least_squares;
 pub mod document;
+pub mod geometry;
 pub mod layer_gaps;
 pub mod template;
