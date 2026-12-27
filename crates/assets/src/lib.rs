@@ -309,8 +309,7 @@ impl Library {
     }
 }
 
-/// Whether a `.json` file is a saved native `genos-mesh-document` (not a
-/// `.history.json`), from the format its head names.
+/// Recognize native mesh documents and terrain grass paint histories.
 fn json_kind(path: &Path) -> Option<Kind> {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
     if name.to_ascii_lowercase().ends_with(".history.json") {
@@ -324,6 +323,9 @@ fn json_kind(path: &Path) -> Option<Kind> {
         return lfs_mesh_folder(path).then_some(Kind::Mesh);
     }
     let head: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    if head.starts_with(r#"{"strokes":["#) {
+        return Some(Kind::Terrain);
+    }
     head.contains("\"format\":\"genos-mesh-document\"").then_some(Kind::Mesh)
 }
 

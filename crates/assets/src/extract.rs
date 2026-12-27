@@ -367,7 +367,7 @@ fn scene(text: &str, path: &str, root: &Path, known: &BTreeSet<String>) -> Vec<E
             continue;
         }
         let terrain = match word {
-            "terrain" | "terrain-inset" => Some((0, Kind::Terrain)),
+            "terrain" | "terrain-inset" | "terrain-grass" => Some((0, Kind::Terrain)),
             "terrain-level" => Some((3, Kind::Terrain)),
             "terrain-detail" => Some((0, Kind::Texture)),
             "terrain-model" => Some((0, Kind::Model)),
