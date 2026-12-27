@@ -39,7 +39,8 @@ for shader in src/backends/vk/shaders/fsr3upscaler/*.glsl; do
         compile "$shader" accumulate_sharpen 1
     fi
 done
-(cd "$work"; python3 "$bridge/generate.py" > blobs.cpp)
+rustc --edition=2021 "$bridge/generate.rs" -o "$work/generate"
+(cd "$work"; ./generate > blobs.cpp)
 # The SDK packs the Vulkan context after its resource array without
 # accounting for EffectContext alignment. Reserve the padding in bridge.cpp.
 sed '/backendContext->pEffectContexts = (BackendContext_VK::EffectContext\*)pMem;/i\
