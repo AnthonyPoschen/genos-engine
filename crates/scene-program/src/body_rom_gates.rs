@@ -1,6 +1,6 @@
 //! The body's range of motion and contact on the dressed soldier (soldier
 //! A8), shared by the aim and the carry gates. One definition each, the
-//! same as `tools/character/soldier_a3/body.py` (`neck_rom`, `clavicles`);
+//! same as `tools/character/animation/src/upper/measure.rs` (`neck_rom`, `clavicles`);
 //! the ranges are the shared skeleton's joint limits and share rules
 //! (`assets/rigs/humanoid.skeleton`), not constants here:
 //!

@@ -3,6 +3,7 @@ use genos_character_outfit::{
     args, centre, id, json, nearest, percentile, points, read, save, tris, BTreeMap, Body, Result,
     Set, Value, Vec3,
 };
+mod neighbors;
 mod tight;
 fn deflate(body: &mut Body, mesh: &mut Value) -> Result {
     let mut skin = body.tree("body")?;
@@ -52,7 +53,7 @@ fn deflate(body: &mut Body, mesh: &mut Value) -> Result {
         }
         displacement[i] = (q + (p - q) / dist.max(1e-9) * new - p) * factor;
     }
-    let nb = adjacency(&body.within(&coat));
+    let nb = neighbors::adjacent(&body.within(&coat));
     for _ in 0..6 {
         let mut next = displacement.clone();
         for &i in &base {

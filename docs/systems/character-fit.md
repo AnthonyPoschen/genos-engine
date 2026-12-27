@@ -55,10 +55,10 @@ The `.gmesh` stores the sockets and the slots as JSON, so it keeps both. Files w
 | A socket does not follow the vest's shape or the pose | `sockets` with `wear`, and with `clip`/`time`; gate column `pocket` |
 | A surface anchor points at a deleted vertex or face | `set_socket` refuses it; `genos-assets check` `socket_anchor_unknown` |
 | A pouch deforms with the vest | `fit_to_layer` `rigid` reply; `tests/fit_shapes.rs` checks its edge lengths |
-| A combination pokes through, tears or shows a hidden region | gate columns `layer`, `tears`, `exposed`; `tools/character/soldier_tops/exposed.py` and `layers.py` split them by region and pair |
+| A combination pokes through, tears or shows a hidden region | gate columns `layer`, `tears`, `exposed`; `soldier-tops-exposed` and `soldier-tops-layers` split them by region and pair |
 | The butt pocket is buried or inside a layer | gate column `pocket` (height over the drawn surface, `buried`) |
-| Which parts tear or show a hidden region in which pose, for one combination | `tools/character/soldier_rig5/wear_probe.py` (the worn parts only, as the gate) |
-| Which layer pairs fail in the normal and production poses only | `tools/character/soldier_rig5/layer_probe.py` (the options' clip sets left out) |
+| Which parts tear or show a hidden region in which pose, for one combination | `target/release/character-fit wear-probe` (the worn parts only, as the gate) |
+| Which layer pairs fail in the normal and production poses only | `target/release/character-fit layer-probe` (the options' clip sets left out) |
 
 Tunables: `gap`, `reach`, `smooth`, `thickness`, `attach` (fit); `reach`, `except` (contact); `--gap-max`, `--pocket-max`, `--reach`, `--contact-reach`, `--poses` (gate). Each is a command field or a gate argument.
 
@@ -100,3 +100,144 @@ For an undressed soldier JSON document, run
 cross-sections and segment lengths with the targets in the soldier
 specification. `cargo run -p genos-character --bin torso-profile -- DOC --json`
 measures outline turns, bumps and row bands. Omit `--json` for the text verdict.
+
+## Rebuild the soldier fit and inspect the head
+
+Run these builds at the engine root. The commands below live in
+`target/release/`. Rendered sheets, plots and profile tracing require
+ImageMagick 7 (`magick`). Sheet labels use Fontconfig (`fc-match`).
+
+```sh
+cargo build --release -p genos-character --bin character-fit --bin ear-gate --bin jaw-gate --bin fold-probe
+cargo build --release -p genos-character-animation --bin posed-check
+cargo build --release -p genos-character-outfit --bin soldier-tops-fit
+cargo build --release -p genos-meshkernel --example mesh_do --example face_measure
+```
+
+For a full run, use `tools/character/soldier_face2/apply.sh`,
+`tools/character/soldier_rig5/run.sh` and `tools/character/soldier_rig6/run.sh`.
+Choose `--out DIR` for each run. The scripts replace source assets only with
+`--write`. Use a fresh input for each face round because the field adds
+displacement to the positions it reads.
+
+### Head
+
+- `character-fit design OUT [--measurements FILE]` rebuilds the template
+  cage from the traced ear and the editable controls in
+  [measurements.json](../../tools/character/head_template/measurements.json).
+  The head grid has 13 rows of eight points per side. The 24 ear spokes
+  share a smooth attachment field with the surrounding skin.
+- `character-fit trace-profile PHOTO X0,Y0,X1,Y1 THRESHOLD OUT.csv`
+  follows a right-facing silhouette, using the last dark pixel per row
+  and rejecting isolated excursions. See the [reference photographs](../../assets/source/head/CREDITS.md).
+- `character-fit ear-views DOC.json DIR LABEL` renders nine views and
+  `ear_sheet.png` in head coordinates. `ear-gate DOC.json [--offset X Y Z]
+  [--scale X Y Z] [--debug] [--png FILE]` checks the outline, relief,
+  seam, ear wall and lower lid. Use the scale and offset of the placed
+  head. Debug output includes section samples and outline areas.
+- `fold-probe DOC.json [LIMIT] [--offset X Y Z]` reports ear turns past
+  LIMIT (150 degrees by default) and the worst angle. Use 160 for the gate.
+- `character-fit reshape FIELD.json BODY.json OUT.json [DOC.json DEST.json]…`
+  applies the facial field to skin and carries it to each paired document.
+  `character-fit layer-gaps BEFORE.json AFTER.json` compares skin distances.
+- `jaw-gate DOC [--offset X Y Z] [--out DIR] [--json]` measures the jaw
+  and neck after subdivision. The default offset is the soldier's
+  `0 1.535 0.0599` metres. The output directory receives `profile.png`.
+  Use `--json` for numeric output.
+- `character-fit clay BEFORE AFTER OUT.png [--label TEXT]` compares six
+  face and neck views.
+
+### Clothing and weights
+
+Use `character-fit` with the following subcommands. The collar and head
+commands take native input and output paths. Work on copies for in-place
+edits. Lengths are metres. Separate part and zone names with commas.
+
+- `blouse-collar DOC OUT [--work DIR]` drapes the open collar and calls
+  the adjacent `soldier-tops-fit` executable to press and refit the layers.
+  `head-refit DOC OUT [--work DIR]` replaces the head, bridges the neck
+  and transfers weights and ear tuck. Use `--work` for intermediate files.
+- `smooth-field DOC.json [--region waist] [--sigma 0.04]` transfers a
+  smoothed skin field. `smooth-parts DOC.json --parts NAMES [--hold NAMES]
+  [--passes 20] [--drop-arms]` relaxes part weights while holding selected
+  vertices or removing arm influences. Both edit the document in place.
+- `panels DOC.json [--parts carrier_front,carrier_back]` transfers plate
+  weights. `under-carrier DOC.json` blends them into the skin and tops.
+  `pockets DOC` updates shoulder sockets. Each edits its input.
+- `joint-field DOC.json [--zones crotch,seat]` edits leg weights in place.
+  `seat-spec DOC.json OUT [--lift 0.012] [--back 0] [--radius 0.07]
+  [--box X0,X1,Y0,Y1,Z0,Z1]` writes mirrored corrective strokes for
+  `soldier-s3b hand-fix`. The round 6 script applies them only with
+  `--seat --clips FILE`.
+
+### Pose reports
+
+Run `posed-check DOC --clips-only --out DIR` to write `pose_clips.json`.
+Without `--clips-only`, select comma-separated sets with `--sets` from
+`rest,normal,production,extreme,sweep,surface` or request `clips`.
+Choose baked clips with `--production FILE`, rig axes with `--skeleton FILE`
+and the number of printed tear patches per pose with `--list N`.
+
+Use `character-fit wear-probe DOC --clips FILE` for tears and exposure,
+or `character-fit layer-probe DOC --clips FILE` for pair gaps. Supply
+`--wear SLOT=OPTION …`, `--sets normal,production` or `--only POSE,…`.
+Wear reports can include `--list N` patches per pose. All three probes
+accept `--mesh-do PATH` and `--out DIR` for the kernel executable and reports.
+
+### Historical soldier builds
+
+Run the following commands from the engine root. Use a scratch directory
+for the exported documents. Several passes change their input in place.
+
+```sh
+cargo build --release -p genos-meshkernel --example mesh_do
+cargo build --release -p genos-character -p genos-character-outfit -p genos-character-animation --bins
+target/release/soldier-s3b bind --help
+target/release/soldier-s3b openings --help
+```
+
+The older recipes use the matching generation of the body and clothing
+cages. Vertex IDs and part names matter. For example, a newer face export
+can leave thousands of vertices unmatched in an older dressed cage.
+`soldier-s3b bind prep` rejects that combination before writing the mesh.
+
+| Command in `target/release` | Inputs and checks |
+| --- | --- |
+| `soldier-s3a-fit-skeleton BODY.json OUT.skeleton` | Fit the original spine and neck. Use `--groups-from FILE` for bone groups and the socket frame. |
+| `soldier-s3a-check-skeleton BODY.json SKELETON` | Set clearance with `--min-mm N` and the report with `--out FILE`. |
+| `soldier-s3a-commands bones SKELETON OUT.json` | The `renders PNG_DIR OUT.json` mode selects a pose with `--clip NAME --time SECONDS`, a prefix with `--tag TEXT` and views with `--only NAME,…`. |
+| `soldier-s3a-weight-rules BOUND.json SKELETON OUT.json` | Apply the numbered batches in order. Check the result with `soldier-s3a-weights-report BOUND.json [--limit FRACTION]`. |
+| `soldier-s3a-pose-check DOC.gmesh SKELETON` | Check five poses with `--limit FRACTION` for volume or section loss. Use `--out DIR`, `--no-renders` or `--mesh-do PATH`. |
+| `soldier-skel2-skeleton --in FILE` | Preview the split, use `--merged FILE` for binding or `--write --out FILE` to save the split. The write default replaces the humanoid skeleton. Limits and shares live under `tools/character/soldier_skel2/`. |
+| `soldier-skel2-reweight DOC.json` | Split weights in place with `--skeleton FILE`. Set `--neck-blend`, `--spine-blend` and `--neck-smooth` in metres. |
+| `soldier-skel3-symmetrize BODY.json` | Repair pairs in place within `--tol METRES`. Use `--dressed FILE` to move matching skin in a second document. Inspect unpaired IDs even if the tool moved other vertices. |
+| `soldier-skel3-neck-weights DOC.json` | Adjust the leaning plane with `--tilt N`, `--zone LO,HI` and `--knots A,B,C,D` in place. The knots flag overrides `NECK_KNOTS`. |
+| `soldier-skel4-neck-correctives DOC CLIPS OUT` | Test candidate shapes against every selected pose. Set `--poses PREFIX,…`, `--max RATIO`, `--rounds N`, `--top PART` and `--mesh-do PATH`. Keep a trial only if the selected pose improves without increasing worst stretch beyond tolerance. |
+
+The dressed passes share `soldier-s3b` and the tables in
+`tools/character/soldier_s3b/`. Run each subcommand with `--help`.
+
+- `bind prep DOC BOUND SKELETON OUT` writes the initial weights and emits
+  transfer commands. After running them, use `bind rules DOC [COPY]`
+  with `--rim-share F`, `--chest-rule all|torso` and
+  `--bend LO,HI|edge,FADE|none`. Finish with `bind report DOC`.
+- `openings close DOC` adds bands. Repeating it updates band weights.
+  `openings cover DOC [--skeleton FILE] [--sight all|skin|none]` rebuilds
+  hides. `openings check DOC [--out FILE]` checks the default outfit,
+  individual slots off and four pairs off. The optional final vertex ID
+  in each opening fixes the starting point of the sampled rim. Changing
+  the starting point can change which narrow gaps a ray sees.
+- `hand-fix [--clips FILE] [--mesh-do PATH]` accepts `probe DOC POSE…
+  [--detail]`, `apply DOC SPEC [--only NAME,…]` or
+  `check DOC [--sets LIST]`. Apply edits to a copy.
+- `correctives DOC OUT` records automatic corrections. Select
+  `--stage 1` for normal poses, `2` for extremes or `3` for waist tucks.
+  Set `--only NAME,…`, `--iterations N`, `--clips FILE` or `--mesh-do PATH`.
+  Check the resulting contacts as well as the reported target distance.
+
+For a reproducibility check, run `cargo test -p genos-character --test soldier`
+and `cargo test -p genos-character-outfit`. The former exercises missing
+mirror pairs, matching body and clothing positions, rigid parts and neck
+gaps. The latter covers adjacency order. A changed summation order once
+moved one fitted vertex by 2.35 mm even though the contact counts matched.
+Compare positions and corrective offsets as well as summary counts.

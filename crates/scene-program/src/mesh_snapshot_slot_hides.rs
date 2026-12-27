@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::{view_open_file, view_snapshot};
 
 const PATH: &str = "assets/source/soldier/dressed_cage.gmesh";
-/// Metres along a corner normal within which the hiding garment must be (`bind.py` `COVER_REACH` plus a margin).
+/// Metres along a corner normal within which the hiding garment must be (`soldier_s3b/binding.json` `COVER_REACH` plus a margin).
 const REACH: f32 = 0.06;
 
 fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {

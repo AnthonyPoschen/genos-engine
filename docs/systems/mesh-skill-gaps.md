@@ -1276,7 +1276,7 @@ kept beside the asset under `genos-debug/soldier/`, not in the repository.
   - No way to see what the editor's scene `camera` and `screenshot` show
     after the orbit camera moves; a screenshot on a Retina display was
     over 16 MB. Not reproduced here. (d)
-  - Texture painting is offline (a Python bake through the UVs). A bake
+  - Texture painting is offline (a Rust bake through the UVs). A bake
     or paint command on the document is missing. (b)
 
 ## Soldier v2 + Assets Browser session retro
@@ -1375,7 +1375,7 @@ and the docked `Assets` + `Selection` Inspector workflow.
     `.history.json` synchronously on the UI thread (~132 MB after subdivision). Both need a
     spatial index (BVH/KD-tree) and background/async execution. (c)
   - **Missing kernel weight-smoothing and built-in two-bone IK commands**: Eliminating armpit
-    and crotch stretch required an external Python Laplacian weight-diffusion pass and
+    and crotch stretch required an external Laplacian weight-diffusion pass and
     two-bone IK solver. Adding `smooth_weights {iterations, factor}` and a clip IK helper to
     `meshkernel` would make high-detail character rigging self-contained. (b)
 

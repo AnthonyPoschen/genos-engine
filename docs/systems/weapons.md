@@ -86,7 +86,7 @@ Tunables are the `.weapon` fields: travel, rest, axis, pivot, follow maps, `lock
 
 - Mechanism data and gates: `crates/weapons/src/{mechanism,gates}.rs`; rules tests: `crates/weapons/tests/rules.rs`.
 - Viewer: `crates/scene-program/src/weapon_view.rs`, `crates/editor-dock/src/window/viewer_panels.rs`.
-- Hand actions: `crates/weapons/src/hands.rs` (`advance`, `run`, `HandSet`; tests `crates/weapons/tests/hands.rs`, with the lagged server, owner and remote), `crates/weapons/src/net.rs` (`Predictor`), the hand turn and the back-dated play in `crates/scene/src/animator.rs` and `crates/scene/src/ik.rs`, `crates/scene-program/src/held_weapon.rs`, the one-shot layer in `crates/scene/src/animator.rs`; clips `tools/character/soldier_a3/actions.py`; gates `crates/scene-program/src/held_weapon_gates.rs`; side-handle fixture `debug/weapons/examples/side_rifle/main.rs`.
+- Hand actions: `crates/weapons/src/hands.rs` (`advance`, `run`, `HandSet`; tests `crates/weapons/tests/hands.rs`, with the lagged server, owner and remote), `crates/weapons/src/net.rs` (`Predictor`), the hand turn and the back-dated play in `crates/scene/src/animator.rs` and `crates/scene/src/ik.rs`, `crates/scene-program/src/held_weapon.rs`, the one-shot layer in `crates/scene/src/animator.rs`; clips `cargo run -q --release -p genos-character-animation -- actions`; gates `crates/scene-program/src/held_weapon_gates.rs`; side-handle fixture `debug/weapons/examples/side_rifle/main.rs`.
 - Assets: `assets/weapons/*.weapon`; rig: `target/release/examples/weapon_build rig`.
 
 ## Side-handle fixture

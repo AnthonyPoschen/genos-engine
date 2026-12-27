@@ -1,6 +1,6 @@
 //! The worn-configuration checks the combination gate runs
 //! (`docs/systems/character-fit.md`), ported from the S3b surface checks
-//! (`tools/character/soldier_s3b/surface_check.py`):
+//! (`tools/character/src/surface_check.rs`):
 //!
 //! - tears: on each drawn face of a garment or kit layer (a slot of order
 //!   above 0), each edge keeps between [`TEAR_SHORT`] and [`TEAR_LONG`]

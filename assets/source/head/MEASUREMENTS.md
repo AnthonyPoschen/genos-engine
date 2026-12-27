@@ -67,7 +67,7 @@ All sizes are in mm, angles in degrees, for an adult man of 1.78 m.
 | Fork ridges | 1 or more | top directions that cross three ridges: the antihelix's inferior and superior crura, then the helix |
 | Concha depth | 7 to 20 | the highest ridge over the concha floor |
 
-`tools/character/head_template/ear_gate.py` scores the ear against the traced side view (`ear_lateral.csv`) and the lower lid against the eyeball:
+`target/release/ear-gate` scores the ear against the traced side view (`ear_lateral.csv`) and the lower lid against the eyeball:
 
 | Check | Gate | 2026-12-09 ring ear | v2 ear |
 |---|---|---|---|
@@ -94,7 +94,7 @@ The side outline's largest gap is reported, not gated: 6.8 mm at the subnasale (
 
 ## Jaw, chin and neck (soldier face stage, 2026-12-11)
 
-The gate is `tools/character/soldier_face2/jaw_gate.py DOC [--offset X Y Z]`. It reads the body skin after one subdivision, in the head template's frame. The user saw a "fat chin": the head looked soft and dull, not like a fit soldier. Every check below failed on that head (the 2026-12-11 asset) except the guards, which it already had right.
+The gate is `target/release/jaw-gate DOC [--offset X Y Z]`. It reads the body skin after one subdivision, in the head template's frame. The user saw a "fat chin": the head looked soft and dull, not like a fit soldier. Every check below failed on that head (the 2026-12-11 asset) except the guards, which it already had right.
 
 | Measure | Gate | 2026-12-11 head | After | Source |
 |---|---|---|---|---|

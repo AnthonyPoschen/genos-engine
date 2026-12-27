@@ -21,7 +21,11 @@ pub fn execute(doc: &Path, commands: &Value, external: Option<&Path>) -> Result<
         if !out.status.success() {
             return Err(format!("{} failed: {}", tool.display(), out.status).into());
         }
-        return Ok(serde_json::from_slice(&out.stdout)?);
+        // A save or import may append a status line after the protocol reply.
+        return Ok(serde_json::Deserializer::from_slice(&out.stdout)
+            .into_iter::<Value>()
+            .next()
+            .ok_or("empty mesh_do reply")??);
     }
     let mesh = if doc.exists() {
         Mesh::load_file(doc)?

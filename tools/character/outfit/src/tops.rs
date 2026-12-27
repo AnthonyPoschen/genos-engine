@@ -156,16 +156,17 @@ pub fn ray(triangles: &[Triangle], origin: Vec3, dir: Vec3, reach: f64) -> Optio
             continue;
         }
         let offset = origin - a;
-        let u = offset.dot(h) / det;
+        let inverse = det.recip();
+        let u = offset.dot(h) * inverse;
         if u < -1e-6 || u > 1.000_002 {
             continue;
         }
         let cross = offset.cross(edge);
-        let v = cross.dot(dir) / det;
+        let v = cross.dot(dir) * inverse;
         if v < -1e-6 || u + v > 1.000_001 {
             continue;
         }
-        let t = other.dot(cross) / det;
+        let t = other.dot(cross) * inverse;
         if t > 1e-7 && t < best {
             best = t;
         }

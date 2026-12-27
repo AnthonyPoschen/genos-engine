@@ -32,7 +32,7 @@ OPTIONS:
                       skeleton's, -0.62259,0.92494,0.04306,22,16,0). Give it
                       with a --skeleton whose right hand is elsewhere, such
                       as assets/rigs/humanoid.skeleton (its socket is in
-                      tools/character/soldier_s3a/fit_skeleton.py's output).
+                      the soldier-s3a-fit-skeleton command's output).
   -h, --help          Show this help text and exit.
 
 Run it from the repository root: the documents link to the test skeleton,
@@ -44,9 +44,9 @@ keeps its key.
 const MATERIALS: &str = "assets/test/materials";
 const ANIM: &str ="assets/test/anims/test_humanoid.anim";
 const CLIP_SETS: [&str; 5] = ["hands", "locomotion", "combat", "aim", "directional"];
-/// The skin shoulder pocket from the right clavicle's head (the soldier's
-/// skin socket on the dressed soldier, `tools/character/soldier_a3/body.py` `WEAR_POCKET` (A7)), and how far a
-/// worn coat's and plate carrier's faces put it, (inboard, up, forward) (`WEAR_POCKET`).
+/// The dressed soldier’s shoulder offset from the right clavicle head and
+/// the displacement to each worn surface (inboard, up, forward). See
+/// `Context::pocket` in `tools/character/animation/src/upper.rs`.
 const POCKET_FROM_CLAVICLE: [f64; 3] = [-0.0855, -0.0127, 0.0163];
 const COAT_OUT: [f64; 3] = [0.0003, 0.0015, 0.0024];
 const CARRIER_OUT: [f64; 3] = [0.0056, 0.002, 0.0138];
@@ -302,7 +302,7 @@ fn pistol(out: &Path) -> Result<(String, String), String> {
     for (name, at) in sockets {
         doc.run(&format!(r#"{{"command":"set_socket","name":"{name}","position":{}}}"#, v(at)))?;
     }
-    // The pistol sits in the hand at its own angle (the production pistol's, from upper.py --fit-pistol-grip).
+    // The pistol sits in the hand at its own angle (the production pistol's, from upper --fit-pistol-grip).
     doc.run(r#"{"command":"set_socket","name":"grip_r","position":[0,-0.05,-0.035],"rotation":[-31.51,53.91,-17.56]}"#)?;
     let file = out.join("test_pistol.json");
     let key = doc.save(&file)?;

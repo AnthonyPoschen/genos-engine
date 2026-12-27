@@ -220,7 +220,7 @@ fn measure(name: &str, option: &str, two: bool) -> Option<Measured> {
             }
             let clear = arm_clear(&bound, &frames, rest_chest, if two { &["l", "r"] } else { &["r"] });
             if at == 0 {
-                // The arm joints in the chest's rest frame (the kit boxes' frame), for comparing with upper.py.
+                // The arm joints in the chest's rest frame (the kit boxes' frame), for comparing with upper.
                 let joints: Vec<String> = ["upper_arm_r", "forearm_r", "hand_r", "upper_arm_l", "forearm_l", "hand_l"]
                     .iter()
                     .map(|n| {

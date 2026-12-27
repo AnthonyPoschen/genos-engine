@@ -7,6 +7,7 @@ members = [
     "tools/lighting",
     "tools/character",
     "tools/character/outfit",
+    "tools/character/animation",
     "crates/input",
     "crates/math",
     "crates/fog-ref",

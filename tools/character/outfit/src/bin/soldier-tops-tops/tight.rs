@@ -1,4 +1,4 @@
-use genos_character_outfit::tops::{adjacency, array, newell, ray};
+use genos_character_outfit::tops::{array, newell, ray};
 use genos_character_outfit::{
     edges, id, json, list, num, points, tris, BTreeMap, Body, Faces, Result, Set, Triangle, Value,
     Vec3,
@@ -133,7 +133,7 @@ pub fn build(
     let faces = body.within(&selected);
     let normals = genos_character_outfit::tops::fan_normals(&body.pos, &body.surface("body")?.0);
     let used: Set = faces.iter().flatten().copied().collect();
-    let nb = adjacency(&faces);
+    let nb = super::neighbors::adjacent(&faces);
     let mut req = BTreeMap::new();
     let mut lifted = 0;
     let base = |i: &usize| {
@@ -232,7 +232,7 @@ fn trim(
     parts: &mut Vec<Value>,
     name: &str,
     map: &BTreeMap<usize, usize>,
-    nb: &BTreeMap<usize, Set>,
+    nb: &BTreeMap<usize, Vec<usize>>,
     sleeve: &Set,
     collar: &Set,
 ) -> Result {

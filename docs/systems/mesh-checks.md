@@ -21,25 +21,26 @@ A mesh an agent edits needs a way to say what is wrong with it, in ids the agent
 
 ## Animated surface deformation
 
-Run [human_deform.py](../../tools/character/human_deform.py) from a
-game root with NumPy, the release `mesh_do` example and Pillow for PNG
-output. These examples assume a sibling engine checkout. Set `model`
+Build the [human-deform probe](../../tools/character/src/bin/human-deform/main.rs)
+with `cargo build --release -p genos-character --bin human-deform` in the
+engine checkout. Run it from a game root. PNG output uses ImageMagick 7
+(`magick`). These examples assume a sibling engine checkout. Set `model`
 and `clips` to the object's document and external clip set. The probe
 works on deforming meshes without requiring a humanoid skeleton.
 
 ```sh
-probe=../genos-engine/tools/character/human_deform.py
-python3 "$probe" "$model" --part body --rest --heatmap --out genos-debug/bind
-python3 "$probe" "$model" --clips "$clips" --all-clips --fps 30 \
+probe=../genos-engine/target/release/human-deform
+"$probe" "$model" --part body --rest --heatmap --out genos-debug/bind
+"$probe" "$model" --clips "$clips" --all-clips --fps 30 \
   --group-by bone --limit stretch=2 --limit compression=3 \
   --heatmap --view 0 0 --out genos-debug/front > genos-debug/clips.json
-python3 "$probe" "$model" --part body --clips "$clips" --clip sprint \
+"$probe" "$model" --part body --clips "$clips" --clip sprint \
   --bounds -.24 .63 -.19 .24 1.05 .19 --fps 120 \
   --limit compression=3 --limit bend_deg=60 --heatmap --peak bend_deg
 ```
 
-- Pass a native `.gmesh` or JSON document. Override the default release
-  executable with `--mesh-do PATH`. The tool saves a temporary copy and
+- Pass a native `.gmesh` or JSON document. The default uses the linked
+  mesh kernel. Supply `--mesh-do PATH` to run a separate kernel executable. The tool saves a temporary copy and
   reads the kernel's `sample_clip` positions, including pose correctives.
 - Choose `--rest` for the bind pose, `--clip NAME` for a single animation
   or `--all-clips` for the entire set. Supply `--clips FILE` to replace
@@ -70,8 +71,8 @@ python3 "$probe" "$model" --part body --clips "$clips" --clip sprint \
   sweep. Calibrate limits by material, region and pose before using them
   as acceptance criteria.
 - Test contact separately. For two local patches chosen in bind space,
-  call `human_checks.crossing_quads(posed, ribs, arms)` with zero-based
-  quad indices into the same NumPy position array. Each returned pair
+  call `genos_character::human_checks::crossing_quads(&posed, &ribs, &arms)` with zero-based
+  quad indices into the same `Vec3` position array. Each returned pair
   indexes the original patch rows, once per crossing pair of quads.
   The test uses both edge directions and skips faces sharing a vertex.
   It catches strict crossings through the interior of the native 0–2
@@ -118,9 +119,9 @@ python3 "$probe" "$model" --part body --clips "$clips" --clip sprint \
 | `aspect` | Condition number of the quad's centre Jacobian. A square gives 1. |
 | `corner_deg` | 90° minus the smallest included corner of a quad. A limit of 70 flags corners below 20°. |
 
-Use [DeformationScan](../../tools/character/deformation.py) with a mesh
-and call `measure(sample, limits)` on each native reply when embedding
-checks. The last four metrics need quads. Triangles use a fan from the
+For embedded checks, construct a [DeformationScan](../../tools/character/src/deformation.rs)
+with `DeformationScan::new(&mesh, None, &[], None)?` and call
+`scan.measure(&sample, &limits)?` on each native reply. The last four metrics need quads. Triangles use a fan from the
 first vertex of each face. A nearby surface can cross the patch without
 stretching it. Check self-intersections, silhouette and
 [hinge contact](#humanoid-bends) independently.
@@ -135,14 +136,15 @@ the clay section to distinguish a hollow from a ridge. See the
 
 ## Humanoid bends
 
-Use [human_bend.py](../../tools/character/human_bend.py) on a native
-mesh and a bent pose. The probe uses NumPy and the release
-`genos-meshkernel` example `mesh_do`. It samples the saved weights and
-correctives without saving changes. From a game root, substitute the
-project's asset paths, clips, bone names and measured dimensions.
+Build [human-bend](../../tools/character/src/bin/human-bend.rs) with
+`cargo build --release -p genos-character --bin human-bend` from the engine root.
+The probe samples the saved weights and correctives on a private copy
+using the linked mesh kernel. Supply `--mesh-do PATH` to run an external
+mesh executable instead. From a game root, substitute the project’s
+asset paths, clips, bone names and measured dimensions.
 
 ```sh
-python3 ../genos-engine/tools/character/human_bend.py "$model" \
+../genos-engine/target/release/human-bend "$model" \
   --clips "$clips" --part body --bone forearm_l --clip prone_crawl \
   --time 0.30 --radius-mm 44 --half-band-mm 87 \
   --clearance-mm 3 --min-run-mm 40 --min-gap-mm 0 --max-fold-deg 100
@@ -165,9 +167,9 @@ intersections. Follow the [rigging review](../../skills/humanoid/RIG.md#measure-
 for the silhouette and motion checks. The command exits 1 for a missed
 threshold and 2 for invalid input.
 
-To reuse a native `sample_clip` reply, call `human_bend.measure_bend`
-with the document's mesh, raw reply, bone name and dimensions.
-[human_checks.py](../../tools/character/human_checks.py) also provides
+To reuse a native `sample_clip` reply, call `genos_character::human_bend::measure_bend`
+with the document's mesh, raw reply and a `Bend` containing the bone name and dimensions.
+[human_checks](../../tools/character/src/human_checks.rs) also provides
 skin and mask validation, closed shell and hair checks, lid exposure,
 mouth gap and dental travel. For limb checks use these functions.
 
@@ -183,16 +185,14 @@ mouth gap and dental travel. For limb checks use these functions.
   once at rest. Pass the posed positions, the two joint centres and
   a direction toward the camera. Heights run from the pivot toward
   the proximal joint in projection. Keep unrelated limbs out of the patch.
-- `ground_clearances(points, regions)` takes vertex masks or index lists.
+- `ground_clearances(points, regions, ground_y)` takes vertex index lists.
   The output is each region's minimum height above the ground plane.
 
 Use document IDs for bind checks and
 zero-based array rows for posed faces. Supply positions in a common
 head frame to isolate the expressions. Keep clip choices, expected
 parts and acceptance thresholds in the game. Run the fixture tests
-with `python3 -m unittest discover -s tools/character -p 'test_human*.py'`
-and `python3 -m unittest discover -s tools/character -p 'test_deformation*.py'`
-from the engine root.
+with `cargo test -p genos-character` from the engine root.
 
 ## Choices
 
