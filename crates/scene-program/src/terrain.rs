@@ -1,5 +1,7 @@
 //! Camera residency for height fields. Keep the object indices of placed
 //! meshes stable when a row of terrain leaves the view.
+mod children;
+mod child_collision;
 mod damage;
 mod foliage;
 mod inset;
@@ -106,6 +108,7 @@ pub(super) struct Ground {
 pub(super) struct Stream {
     pub(super) ground: Ground,
     pub(super) foliage: Foliage,
+    children: children::Children,
     damage: Damage,
     scenery: Option<scenery::Residency>,
     textures: Option<genos_render::TextureStream>,
@@ -278,6 +281,20 @@ impl Stream {
         self.scenery.as_ref().map(|stream| stream.stats)
     }
 
+    pub(super) fn sync_children(&self, world: &mut World) {
+        self.children.sync(&world.scene, &mut world.objects[self.base - self.models..self.base]);
+    }
+
+    pub(super) fn save_children(&mut self, dir: &Path, entry: &Entry, scene: &genos_scene::Scene) -> Result<(), String> {
+        if let Kind::Terrain { models, .. } = &entry.kind {
+            if self.children.changed(scene) {
+                self.ground.obstacles = Arc::new(child_collision::rebuild(dir, models, scene)?);
+                self.children.committed(scene);
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn view_m(&self) -> f32 {
         VIEW_SAMPLES * self.ground.spacing_m
     }
@@ -296,6 +313,7 @@ impl Stream {
         root: &Path,
         entry: &Entry,
         world: &mut World,
+        defaults: &mut genos_scene::Scene,
     ) -> Result<Option<Self>, String> {
         let Kind::Terrain {
             sources: specs,
@@ -370,6 +388,7 @@ impl Stream {
         let fixed = world.objects.len();
         let mut obstacles = Obstacles::default();
         let mut damage = Damage::default();
+        let mut children = children::Children::default();
         // Decode at most one model ahead. Keep collision IDs, draw order and
         // errors in scene order, even when the consumer stops on a bad model.
         std::thread::scope(|scope| {
@@ -387,11 +406,23 @@ impl Stream {
                 }
             });
             for (path, model) in ready {
-                let (model, lease) = model?;
+                let (mut model, lease) = model?;
+                let slots = if scenery_cells.is_none() {
+                    children.attach(path, &mut model, &mut world.scene, defaults, &entry.overrides)?
+                } else {
+                    std::collections::HashMap::new()
+                };
                 obstacles
                     .add_model(&model)
                     .map_err(|err| format!("terrain model {path}: {err}"))?;
-                lease.with_dags(|| damage.add_model(world, &model, fixed, &obstacles, scenery_cells.is_some()));
+                lease.with_dags(|| damage.add_model(world, &model, fixed, &obstacles, scenery_cells.is_some(), |instance, draw| {
+                    if let Some(&slot) = slots.get(&instance) {
+                        children.bind(slot, draw);
+                        true
+                    } else {
+                        false
+                    }
+                }));
             }
             Ok::<_, String>(())
         })?;
@@ -430,6 +461,7 @@ impl Stream {
             },
             foliage: Foliage::default(),
             damage,
+            children,
             scenery: scenery_cells.map(|cells| scenery::Residency::open(world, fixed, eye, cells)).transpose()?,
             shadows: scenery_cells.and_then(|cells| genos_render::ShadowStream::open(world, fixed, cells)),
             textures: scenery_cells.and_then(|cells| genos_render::TextureStream::open(world, fixed, cells)),

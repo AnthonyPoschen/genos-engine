@@ -344,10 +344,10 @@ impl Scene {
         })
     }
 
-    /// Models that belong in a saved scene file. A row that stands for an
-    /// open mesh document (`Model::document`) is live only, and is not written.
+    /// Standalone saved models. Open documents are temporary. Terrain children
+    /// come from their owning model and save only their placement overrides.
     pub fn saved_models(&self) -> impl Iterator<Item = (SceneHandle, &Model)> {
-        self.models().filter(|(_, model)| model.document().is_none())
+        self.models().filter(|(_, model)| model.document().is_none() && model.terrain_child_id().is_none())
     }
 
     /// Insert a model row. The handle stays until [`Self::despawn_model`].
@@ -605,6 +605,7 @@ fn same_transforms(left: &Scene, right: &Scene) -> bool {
     handles.extend(left.wall_order.iter().copied());
     handles.extend(left.solid_order.iter().copied());
     handles.extend(left.light_order.iter().copied());
+    handles.extend(left.model_order.iter().copied());
     handles.iter().all(|handle| {
         left.local_transform(*handle) == right.local_transform(*handle)
             && left.objects.get::<LocalTransform>(*handle).is_some()

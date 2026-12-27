@@ -693,14 +693,9 @@ impl Editor {
     /// Nothing is selected, or the handle is not in the scene.
     pub fn frame_selection(&mut self) -> Result<(), String> {
         let handle = self.selection.ok_or("nothing selected")?;
-        let model = self
-            .scene
-            .models()
-            .find(|(item, _)| *item == handle)
-            .map(|(_, model)| model.center);
-        self.frame = self
-            .world_of(handle)
-            .or(model)
+        self.frame = self.scene.model_world_bounds(handle)
+            .map(|(center, _)| center)
+            .or_else(|| self.world_of(handle))
             .ok_or("scene handle is stale")?;
         Ok(())
     }
@@ -1428,6 +1423,10 @@ impl Editor {
     /// From the position (the base) to the middle of the box the renderer
     /// draws: half the height above the base.
     fn pivot_offset(&self, handle: SceneHandle) -> Vec3 {
+        if let Some(model) = self.scene.object_world().get::<genos_scene::Model>(handle) {
+            let [x, y, z] = model.center;
+            return Vec3::new(x, y, z);
+        }
         let number = |field: &str| {
             self.scene
                 .get_field(handle, field)

@@ -265,8 +265,11 @@ fn local_translation(scene: &Scene, handle: SceneHandle) -> Option<Vec3> {
 }
 
 fn world_matrix_of(scene: &Scene, handle: SceneHandle) -> Option<Mat4> {
-    let slot = pose_slot(scene, handle)?;
-    Some(slot_matrix(scene, slot))
+    if let Some(slot) = pose_slot(scene, handle) {
+        return Some(slot_matrix(scene, slot));
+    }
+    scene.terrain_child_id(handle)?;
+    Some(scene.local_transform(handle).matrix())
 }
 
 fn matrix_yaw(matrix: Mat4) -> f32 {

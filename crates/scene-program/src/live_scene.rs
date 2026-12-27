@@ -210,6 +210,9 @@ impl LiveScene {
         let mut overrides = disk.overrides;
         overrides.merge_changes(&pending.1, &self.app.authored);
         let next = overrides.merge_into(&text);
+        if let Some(stream) = &mut self.app.terrain {
+            stream.save_children(path.parent().ok_or("missing scene folder")?, entry, scene)?;
+        }
         if next != text {
             genos_scene_lib::replace_scene_text(path, &next)?;
         }
@@ -246,12 +249,16 @@ impl LiveScene {
             {
                 scene.sync_floor();
                 world.scene = scene;
+                if let Some(stream) = &self.app.terrain {
+                    stream.sync_children(world);
+                }
                 return;
             }
         }
         let mut next = World::from_scene(scene);
         if let (Some(stream), Show::Still(previous)) = (&mut self.app.terrain, &mut self.app.show) {
             stream.move_to(previous, &mut next);
+            stream.sync_children(&mut next);
         }
         self.app.show = Show::Still(next);
         // The placed meshes' rows came with the scene; their drawings did not.
@@ -770,6 +777,71 @@ mod terrain_tests {
     use genos_scene::{Camera, Ceiling};
     use std::fs;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn terrain_child_moves_one_draw_and_its_collision_across_boots() -> Result<(), Box<dyn std::error::Error>> {
+        use genos_scene::{saved::Overrides, Vec3};
+        use genos_terrain::collision::Hull;
+
+        let dir = std::env::temp_dir().join(format!("genos-terrain-child-{}", std::process::id()));
+        fs::create_dir_all(&dir)?;
+        let raw = dir.join("flat.r16");
+        fs::write(&raw, vec![0; 257 * 257 * 2])?;
+        let terrain = dir.join("flat.terrain");
+        if terrain.exists() {
+            fs::remove_file(&terrain)?;
+        }
+        genos_terrain::pack(&raw, &terrain, [0, 0], [1, 1], [0., 1.])?;
+        let vertices = [0_f32, 0., 0., 0., 4., 0., 4., 0., 0.];
+        fs::write(
+            dir.join("s.bin"),
+            vertices.into_iter().flat_map(f32::to_le_bytes).collect::<Vec<_>>(),
+        )?;
+        fs::write(
+            dir.join("hall.gltf"),
+            r#"{
+            "asset":{"version":"2.0"},
+            "buffers":[{"uri":"s.bin","byteLength":36}],
+            "bufferViews":[{"buffer":0,"byteLength":36}],
+            "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],
+            "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
+            "nodes":[
+                {"name":"Hall","translation":[100,0,100],"children":[1,2]},
+                {"mesh":0,"name":"Panel.solid","translation":[10,0,0]},
+                {"mesh":0,"name":"Panel.solid","translation":[20,0,0]}
+            ]
+        }"#,
+        )?;
+        let path = dir.join("hall.scene");
+        fs::write(&path, "name hall\nkind terrain\nterrain flat.terrain\nterrain-model hall.gltf\ncheckpoint start 100 2 95 yaw 0\ncheck start mean 1\n")?;
+        let open = || LiveScene::open_catalog(&dir, "hall", genos_scene_lib::load_dir(&dir)?);
+        let mut live = open()?;
+        let blocked = |live: &LiveScene, x| {
+            let at = |z| Hull::walker(Vec3::new(x, 0., z));
+            live.terrain_obstacles().unwrap().sweep(at(98.), at(102.)).is_some()
+        };
+        let drawn = |live: &LiveScene, x: f32| {
+            live.world().objects.iter().any(|o|
+            matches!(&o.kind, DrawKind::Mesh{pose,..} if (pose[12] - x).abs() < 0.001 && (o.bounds.center[0] - (x+2.)).abs() < 0.001))
+        };
+        assert!(blocked(&live, 111.) && !blocked(&live, 131.));
+        let mut edited = live.scene().clone();
+        let handle = edited.models().next().unwrap().0;
+        edited.set_field(handle, "x", "130")?;
+        let mut edits = Overrides::default();
+        edits.update(live.scene(), &edited)?;
+        live.replace_scene(edited.clone());
+        assert!(drawn(&live, 130.) && !drawn(&live, 110.) && drawn(&live, 120.));
+        live.save_editor_edits("hall", &edited, &edits)?;
+        assert!(blocked(&live, 131.) && !blocked(&live, 111.));
+        drop(live);
+        let reopened = open()?;
+        assert!(drawn(&reopened, 130.) && !drawn(&reopened, 110.) && drawn(&reopened, 120.));
+        assert!(blocked(&reopened, 131.) && !blocked(&reopened, 111.) && blocked(&reopened, 121.));
+        drop(reopened);
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
 
     fn bounds(live: &LiveScene) -> Option<[f32; 3]> {
         let mut bounds: Option<[f32; 3]> = None;

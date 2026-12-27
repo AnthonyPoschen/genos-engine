@@ -592,11 +592,27 @@ the leverage. Test the real wheel transforms on a diagonal ledge with
 `cargo test -p genos-editor --lib ride_tests`. A travel
 readout alone missed a hub shifting sideways relative to the body.
 
+### Move a prop in a terrain model
+
+Open the terrain scene in the native editor. Leave Cells mode and click the prop
+or select its numbered name in Find. Choose Move and drag an axis. Release
+to save. Rotate, Scale and Undo use the same placement. Check the new position
+with Inspect. Other copies keep the same mesh and their original transforms.
+
+The gizmo updates the material draws and selection bounds during the drag.
+The editor rebuilds the resident collision index on release. Large scenes
+can pause during this step. See [eligible nodes](../terrain.md#editable-placements)
+and [saved placement keys](../scene.md#editor-overrides).
+
+Run `cargo test -p genos-editor-dock --test live terrain_child` to check
+picking, dragging and undo. Run `cargo test -p genos-scene-program terrain_child_moves`
+to check the picture's draw poses, bounds, collision and a fresh load from disk.
+
 ### What the editor saves
 
 Release a slider, tuning row or gizmo to save the changed fields in the open `.scene` file. You can quit with the tool open. Closing with Done, X or Escape keeps your changes as one undo step. Before temporarily shows the values from when you opened the tool. Discard restores those values in the scene and on disk. Undo and redo also update the file.
 
-The editor saves [field overrides](../scene.md#editor-overrides) on existing lights, solids, walls and the floor, plus instance labels for placed models. Returning a field to its source value removes its override. The scene still inherits every untouched property from the source. Adding or removing objects, editing mesh assets and changing global preferences have separate lifecycles.
+The editor saves [field overrides](../scene.md#editor-overrides) on existing lights, solids, walls and the floor, plus transforms for editable terrain props and instance labels for placed models. Returning a field to its source value removes its override. The scene still inherits every untouched property from the source. Adding or removing objects, editing mesh assets and changing global preferences have separate lifecycles.
 
 If the file cannot be written, the view keeps the change and shows **Scene changes unsaved**. Check `editor.context` for `save_error` or read stderr for the path and reason. Correct the file problem and make another adjustment in the same scene to retry before closing it.
 

@@ -2847,11 +2847,11 @@ fn build_entry(root: &Path, entry: &Entry) -> Result<Loaded, String> {
     let mut show = build_defaults(root, entry)?;
     let scene = &mut world_mut(&mut show).scene;
     scene.water.clone_from(&entry.water);
-    let authored = Box::new(scene.clone());
+    let mut authored = Box::new(scene.clone());
     entry.overrides.apply(scene).map_err(|err| format!("scene {}: {err}", entry.name))?;
     scene.sync_floor();
     let terrain = match &mut show {
-        Show::Still(world) => terrain::Stream::open(root, entry, world)
+        Show::Still(world) => terrain::Stream::open(root, entry, world, &mut authored)
             .map_err(|err| format!("scene {}: {err}", entry.name))?,
         Show::Stress(_) => None,
     };

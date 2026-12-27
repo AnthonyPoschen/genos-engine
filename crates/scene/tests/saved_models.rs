@@ -100,3 +100,41 @@ fn an_instance_name_preserves_both_models_and_their_shared_asset() -> Result<(),
     assert!(renamed.rename(&live, second, "Stale target").is_err());
     Ok(())
 }
+
+#[test]
+fn a_terrain_child_keeps_its_pose_across_reordered_or_missing_siblings() -> Result<(), String> {
+    let left = model("Chair", "terrain-child:0123456789abcdef");
+    let right = model("Chair", "terrain-child:ffeeddccbbaa9988");
+    let mut defaults = blank();
+    let first = defaults.spawn_model(left.clone()).expect("first");
+    defaults.spawn_model(right.clone()).expect("second");
+    assert!(defaults.saved_models().next().is_none());
+    let mut edited = defaults.clone();
+    edited.move_object(first, 9., 2., -3.).expect("move");
+    edited.set_field(first, "rotation", "0 1 0 0").expect("turn");
+    edited.set_field(first, "scale", "1 2 3").expect("scale");
+    let mut changes = Overrides::default();
+    changes.update(&defaults, &edited)?;
+    let mut saved = changes.for_source(&edited, &defaults)?;
+    saved.rename(&edited, first, "Aisle")?;
+    let text = saved.merge_into("kind terrain\n");
+    assert!(text.contains("override terrain-child 0123456789abcdef x 9\n"));
+    let mut loaded = Overrides::parse(&text)?;
+    let mut reopened = blank();
+    let sibling = reopened.spawn_model(right).expect("sibling");
+    let untouched = reopened.local_transform(sibling);
+    loaded.apply(&mut reopened)?;
+    assert_eq!(reopened.local_transform(sibling), untouched);
+    let moved = reopened.spawn_model(left).expect("moved");
+    let reordered = reopened.clone();
+    loaded.apply(&mut reopened)?;
+    assert_eq!(reopened.local_transform(sibling), untouched);
+    assert_eq!(reopened.local_transform(moved), edited.local_transform(first));
+    assert_eq!(loaded.instance_names(&reopened).next(), Some((moved, "Aisle")));
+    let mut undo = Overrides::default();
+    undo.update(&reopened, &reordered)?;
+    undo.rename(&reopened, moved, "Chair")?;
+    loaded.merge_changes(&undo.for_source(&reopened, &defaults)?, &defaults);
+    assert!(loaded.is_empty());
+    Ok(())
+}

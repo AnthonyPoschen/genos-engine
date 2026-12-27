@@ -375,9 +375,7 @@ impl Editor {
         }
         let centre = self
             .scene
-            .models()
-            .find(|(item, _)| *item == handle)
-            .map(|(_, model)| (model.center, model.half))
+            .model_world_bounds(handle)
             .or_else(|| {
                 let solid = self.scene.solid_at(self.scene.solid_index(handle)?)?;
                 let mid = solid.position + Vec3::Y * (solid.height * 0.5);

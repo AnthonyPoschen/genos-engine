@@ -58,9 +58,9 @@ impl Editor {
         if let Some(pixel) = self.icon_pixel(h) {
             return Some(pixel);
         }
-        let point = self.scene.models().find(|(id, _)| *id == h).map_or_else(
+        let point = self.scene.model_world_bounds(h).map_or_else(
             || self.scene.world_matrix(h).transform_point(self.pivot_offset(h)),
-            |(_, m)| Vec3::new(m.center[0], m.center[1], m.center[2]),
+            |([x, y, z], _)| Vec3::new(x, y, z),
         );
         self.project(point)
             .filter(|[x, y]| view_rect(self.viewport).contains(*x, *y))

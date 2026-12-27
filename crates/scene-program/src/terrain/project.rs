@@ -34,8 +34,8 @@ impl ProjectTerrain {
         world.scene.water.clone_from(&entry.water);
         crate::adopt_hdr_preset(&mut world.scene);
         crate::apply_entry_hdr(&mut world.scene.hdr, entry);
-        let environment = world.scene.clone();
-        let stream = Stream::open(dir, entry, &mut world)?.ok_or("Missing terrain stream")?;
+        let mut environment = world.scene.clone();
+        let stream = Stream::open(dir, entry, &mut world, &mut environment)?.ok_or("Missing terrain stream")?;
         Ok(Self {
             stream,
             world,

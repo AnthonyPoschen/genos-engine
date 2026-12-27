@@ -105,6 +105,7 @@ impl Damage {
         first: usize,
         obstacles: &Obstacles,
         stream: bool,
+        mut bind_child: impl FnMut(usize, usize) -> bool,
     ) {
         for (instance, index) in world.terrain_parts(model, stream) {
             let name = model.instances[instance]
@@ -143,7 +144,9 @@ impl Damage {
                 .as_deref()
                 .and_then(Stage::parse)
             else {
-                world.fix_terrain_placement(index);
+                if !bind_child(instance, index - first) {
+                    world.fix_terrain_placement(index);
+                }
                 continue;
             };
             let object = &mut world.objects[index];

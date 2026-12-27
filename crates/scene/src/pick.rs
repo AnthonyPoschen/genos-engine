@@ -203,6 +203,27 @@ fn consider_lights(
     }
 }
 
+impl Scene {
+    /// Terrain children store bounds relative to their mounting point.
+    /// Other model rows carry bounds already measured in world space.
+    #[must_use]
+    pub fn model_world_bounds(&self, handle: SceneHandle) -> Option<([f32; 3], [f32; 3])> {
+        let model = self.objects.get::<crate::Model>(handle)?;
+        if model.terrain_child_id().is_none() {
+            return Some((model.center, model.half));
+        }
+        let matrix = self.local_transform(handle).matrix();
+        let [x, y, z] = model.center;
+        let centre = matrix.transform_point(Vec3::new(x, y, z));
+        let half = std::array::from_fn(|i| {
+            matrix.cols[i].abs() * model.half[0]
+                + matrix.cols[i + 4].abs() * model.half[1]
+                + matrix.cols[i + 8].abs() * model.half[2]
+        });
+        Some(([centre.x, centre.y, centre.z], half))
+    }
+}
+
 fn consider_models(
     scene: &Scene,
     origin: Vec3,
@@ -211,17 +232,20 @@ fn consider_models(
     best: &mut Option<SceneHandle>,
     tested: &mut u32,
 ) {
-    for (handle, model) in scene.models() {
+    for (handle, _) in scene.models() {
+        let Some((center, half)) = scene.model_world_bounds(handle) else {
+            continue;
+        };
         *tested = (*tested).saturating_add(1);
         let min = Vec3::new(
-            model.center[0] - model.half[0],
-            model.center[1] - model.half[1],
-            model.center[2] - model.half[2],
+            center[0] - half[0],
+            center[1] - half[1],
+            center[2] - half[2],
         );
         let max = Vec3::new(
-            model.center[0] + model.half[0],
-            model.center[1] + model.half[1],
-            model.center[2] + model.half[2],
+            center[0] + half[0],
+            center[1] + half[1],
+            center[2] + half[2],
         );
         if let Some(t) = ray_aabb(origin, direction, min, max) {
             if t < *best_t {
@@ -370,5 +394,6 @@ pub fn local_position(scene: &Scene, handle: SceneHandle) -> Option<Vec3> {
             return scene.light_at(index).map(|light| light.position);
         }
     }
-    None
+    scene.terrain_child_id(handle)?;
+    Some(scene.local_transform(handle).translation)
 }

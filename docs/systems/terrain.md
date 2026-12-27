@@ -337,6 +337,21 @@ poses. Check a hide and restore with
 `cargo test -p genos-render --lib shadow_checks_skip_fixed` and the
 scene transition with `cargo test -p genos-scene-program --lib terrain_damage`.
 
+### Editable placements
+
+In a resident terrain model, give each movable prop its own named `.solid`
+mesh node with a distinct placement. Mesh nodes may share the same mesh.
+The loader composes the parent transforms first. The editor uses the resulting
+world transform and the mesh's local bounds. The rigid transform must have
+no shear. Use a distinct name or source transform for each placement.
+
+The editor skips identity transforms, skinned meshes, damage and loose parts,
+and collision proxies paired with a visual node of the same base name and pose.
+Scenes with `terrain-stream-cells` retain their fixed scenery index.
+See [Move a prop](editor/README.md#move-a-prop-in-a-terrain-model).
+
+### Collision nodes
+
 Give a mesh **node** in a `terrain-model` file a name ending in `.solid`
 to block Walk and the vehicle preview. Split solid and passable faces into
 separate nodes when they share a material. The loader transforms triangles

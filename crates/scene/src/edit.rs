@@ -59,6 +59,9 @@ impl Scene {
     /// [`EditError::Stale`] when the generation is not live.
     /// [`EditError::Unknown`] when the object has no such field.
     pub fn get_field(&self, handle: SceneHandle, field: &str) -> Result<String, EditError> {
+        if self.terrain_child_id(handle).is_some() {
+            return pose_text(self, handle, field).ok_or(EditError::Unknown);
+        }
         let place = self.place(handle)?;
         if let Some(text) = pose_text(self, handle, field) {
             return Ok(text);
@@ -82,6 +85,9 @@ impl Scene {
         field: &str,
         value: &str,
     ) -> Result<bool, EditError> {
+        if self.terrain_child_id(handle).is_some() {
+            return self.set_pose_field(handle, field, value);
+        }
         let place = self.place(handle)?;
         if pose_field(field) {
             return self.set_pose_field(handle, field, value);
