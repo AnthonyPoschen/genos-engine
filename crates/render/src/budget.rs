@@ -187,6 +187,8 @@ pub struct FrameMemory {
     pub(crate) mesh_keys: MeshKeys,
     pub(crate) staging: crate::pack::DrawScratch,
     // Returned after the upload. Only the allocation survives a frame.
+    /// CPU-only Nanite placement records. Kept out of the legacy bone upload.
+    pub(crate) plant_scratch: Vec<crate::world::BoneDualQuat>,
     pub(crate) bone_scratch: Vec<crate::world::BoneDualQuat>,
 }
 
@@ -219,6 +221,7 @@ impl FrameMemory {
             packing: crate::pack::workers::Team::default(),
             mesh_keys: MeshKeys::default(),
             staging: crate::pack::DrawScratch::default(),
+            plant_scratch: Vec::new(),
             bone_scratch: Vec::new(),
         }
     }

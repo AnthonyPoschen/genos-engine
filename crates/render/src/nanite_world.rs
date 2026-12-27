@@ -278,6 +278,7 @@ struct PlantPlacement {
     cos_yaw: f32,
     sin_yaw: f32,
     wind_base: u32,
+    settled: bool,
 }
 
 struct PlantBatchSubmission {
@@ -1198,10 +1199,16 @@ impl NaniteWorldCompiler {
         self.frame_shapes.iter().any(|s| s.grass_cover != 0)
     }
 
-    /// Snapshot the packed `GrassNode` records (`pack.bones`) for terrain grass-cover shading.
+    /// The cover index is shared by all terrain patches. Upload only that tree,
+    /// not unrelated placements and skeletons sharing the legacy palette.
     pub(crate) fn set_grass_cover(&mut self, nodes: &[BoneDualQuat]) {
         self.frame_grass_cover.clear();
         self.frame_grass_cover.extend_from_slice(nodes);
+        for shape in &mut self.frame_shapes {
+            if shape.grass_cover != 0 {
+                shape.grass_cover = 1;
+            }
+        }
     }
 
     /// Push one instanced foliage/plant species batch into Nanite (near/mid `128v/128t`
@@ -1215,6 +1222,7 @@ impl NaniteWorldCompiler {
             vertices,
             normals,
             colors,
+            surface,
             ..
         }) = input.obj_index.and_then(|i| world.objects.get(i)).map(|o| &o.kind)
         else {
@@ -1236,6 +1244,7 @@ impl NaniteWorldCompiler {
             0.0,
         );
 
+        let grass = surface.and_then(|slot| world.plants.get(&slot)).is_some_and(|b| b.grass);
         let is_branched = input.branches.head > 0 || input.branches.tail > 0;
         let total = input.placements.len();
         if !is_branched {
@@ -1248,6 +1257,7 @@ impl NaniteWorldCompiler {
                 material,
                 input.placements,
                 input.eye,
+                grass,
             );
         }
 
@@ -1268,6 +1278,7 @@ impl NaniteWorldCompiler {
                 material,
                 &input.placements[..orig_count],
                 input.eye,
+                grass,
             );
         }
         if alt_count > 0 && head < vertices.len() {
@@ -1280,6 +1291,7 @@ impl NaniteWorldCompiler {
                 material,
                 &input.placements[orig_count..],
                 input.eye,
+                grass,
             );
         }
         accepted
@@ -1300,6 +1312,7 @@ impl NaniteWorldCompiler {
         material: NaniteMaterialDesc,
         placements: &[BoneDualQuat],
         eye: [f32; 3],
+        grass: bool,
     ) -> usize {
         if self.foliage_meta_cache.contains_key(&cache_key) {
             if let Some(entry) = self.pool_map.get_mut(&PoolKey::FoliageTri(cache_key)) {
@@ -1385,7 +1398,9 @@ impl NaniteWorldCompiler {
             let dy = root[1] - eye[1];
             let dz = root[2] - eye[2];
             let dist = (dx * dx + dy * dy + dz * dz).sqrt();
-            let use_voxel = has_voxels && {
+            // Wide grass patches already have sparse, coarse triangle LODs.
+            // Cubic crown voxels would turn those blades into solid walls.
+            let use_voxel = !grass && has_voxels && {
                 let voxel_switch_m = (220.0 * height).max(80.0);
                 dist > voxel_switch_m
             };
@@ -1394,6 +1409,7 @@ impl NaniteWorldCompiler {
                 height,
                 cos_yaw,
                 sin_yaw,
+                settled: grass && dist > 260.,
                 wind_base: wind_bucket_base(root, cos_yaw, sin_yaw),
             };
             if use_voxel {
@@ -2031,7 +2047,7 @@ impl NaniteWorldCompiler {
                     let model = plant_model_matrix(p.root, p.height, p.cos_yaw, p.sin_yaw);
                     let mut xform =
                         make_instance_transform(model, sub.object_id, true, eye, relative_z)
-                            .with_skin(p.wind_base, wind_chain_len)
+                            .with_skin(p.wind_base, if p.settled { 1 } else { wind_chain_len })
                             .with_material(mat_idx, 0);
                     xform.col1[3] =
                         f32::from_bits(plant_flags_hi | (xform.col1[3].to_bits() & 0xFFFF));

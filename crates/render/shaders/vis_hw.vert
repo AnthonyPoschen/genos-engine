@@ -87,7 +87,7 @@ void main() {
         uint idx0 = min(skin_base + min(j0, skin_count - 1u), bone_len - 1u);
         uint idx1 = min(skin_base + min(j1, skin_count - 1u), bone_len - 1u);
         vec3 dummy_nrm = vec3(0.0, 1.0, 0.0);
-        nanite_apply_wind_mat4_blend(local_pos, dummy_nrm, in_color_skin, bone_matrices[idx0], bone_matrices[idx1]);
+        nanite_apply_wind_mat4_blend(inst, local_pos, dummy_nrm, in_color_skin, bone_matrices[idx0], bone_matrices[idx1]);
     } else {
         uint mat_len = uint(materials.length());
         if (mat_len > 0u) {

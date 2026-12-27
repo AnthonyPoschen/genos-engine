@@ -1487,8 +1487,8 @@ impl Renderer {
                     if nanite_plant_eligible {
                         let start = usize::try_from(skin_base).unwrap_or(0);
                         let count = usize::try_from(skin_count).unwrap_or(0);
-                        let placements = pack
-                            .bones
+                        let records = if batch_terrain { &self.memory.plant_scratch } else { &pack.bones };
+                        let placements = records
                             .get(start..start.saturating_add(count))
                             .unwrap_or(&[]);
                         nanite_plant_candidates += self.nanite_world.push_plant_batch(
@@ -1729,7 +1729,7 @@ impl Renderer {
         self.gpu.prepare_skin_cache(&mut pack.bones, &pack.tables)?;
         self.gpu.write_bones(&pack.bones, &pack.tables, 0)?;
         if self.nanite_world.needs_grass_cover() {
-            self.nanite_world.set_grass_cover(&pack.bones);
+            self.nanite_world.set_grass_cover(&world.grass_cover.nodes);
         }
         pack.bones.clear();
         self.memory.bone_scratch = std::mem::take(&mut pack.bones);

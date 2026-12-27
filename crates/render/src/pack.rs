@@ -723,6 +723,7 @@ pub(crate) fn pack_frame_with_lens(
     } else {
         Vec::new()
     };
+    memory.plant_scratch.clear();
     let mut bones = std::mem::take(&mut memory.bone_scratch);
     let mut tables = crate::correctives::Tables::default();
     let mut skin_ranges = vec![None; world.skins.len()];
@@ -760,10 +761,13 @@ pub(crate) fn pack_frame_with_lens(
                             }).as_slice()
                         });
                         let (original, other) = batch.members.split_at(branches.map_or(batch.members.len(), |b| b.original_count));
+                        // A single Nanite view consumes these records on the CPU only.
+                        // Mirror and legacy draws still index their GPU palette.
+                        let records = if raster.batch_terrain { &mut memory.plant_scratch } else { &mut bones };
                         let mut append = |plants: &[u16]| {
                             crate::foliage::plants::append_visible(
                                 batch, plants, flags, view_proj,
-                                lens, world.plant_wind, &mut bones,
+                                lens, world.plant_wind, records,
                             )
                         };
                         let ((base, count), hits, inner) = append(original);

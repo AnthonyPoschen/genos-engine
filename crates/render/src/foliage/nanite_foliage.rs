@@ -180,8 +180,11 @@ pub(crate) fn build_wind_bone_palettes(wind: PlantWind) -> Vec<[f32; 16]> {
         let (phase_sin, phase_cos) = phi.sin_cos();
         let wave = phase_sin * wind.wave.1 - phase_cos * wind.wave.0;
         let ripple = phase_sin * wind.ripple.1 + phase_cos * wind.ripple.0;
-        let ang_x = wind.strength * (0.11 * wave + 0.03 * ripple);
-        let ang_z = -wind.strength * (0.14 * wave - 0.04 * ripple);
+        let [x, z] = wind.direction;
+        let along = 0.07 + 0.09 * wave + 0.02 * ripple;
+        let across = 0.04 * ripple;
+        let ang_x = wind.strength * (along * z + across * x);
+        let ang_z = -wind.strength * (along * x - across * z);
 
         // Bone 0: rigid root.
         let mut chain = identity_pose();
@@ -343,6 +346,7 @@ mod tests {
         }
         let breezy = build_wind_bone_palettes(PlantWind {
             strength: 0.8,
+            direction: [1., 0.],
             wave: (0.6, 0.8),
             ripple: (0.3, 0.95),
         });

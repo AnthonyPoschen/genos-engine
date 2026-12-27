@@ -180,7 +180,7 @@ impl World {
         let kind = &self.objects[index].kind;
         let DrawKind::Mesh { surface, .. } = kind else { return false };
         self.mesh_occlusion(kind).is_none() && surface.is_none_or(|id| {
-            !self.surfaces[id].mirror && self.surfaces[id].glass.is_none()
+            !self.plants.contains_key(&id) && !self.surfaces[id].mirror && self.surfaces[id].glass.is_none()
         })
     }
 

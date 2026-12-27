@@ -185,15 +185,24 @@ Save this brush history as `paint.json` beside the scene. Open the scene in the 
 
 The tree stands 4 m tall at (32, 12, 32). The grass varies from 25 to 65 cm.
 Each stroke replaces grass in a disc. The center uses world X and Z. Radius, length and width use meters.
-Density sets the number of candidates per square meter. A density of zero erases grass.
-Keep each center coordinate within ±32,768 m. Terrain brushes accept radii up to 32,768 m. The [camera grids](foliage.md#flight-over-a-painted-landscape) cap roots locally.
+Density sets the fraction of the [placement budget](foliage.md#flight-over-a-painted-landscape) in use. Zero erases grass.
+Keep landscape brush centers within ±131,072 m on both axes. Static grass fields retain the ±32,768 m limit. Terrain brushes accept radii up to 32,768 m. The [camera grids](foliage.md#flight-over-a-painted-landscape) cap roots locally.
 Choose a terrain level whose active height range covers the whole flight.
 The [foliage system](foliage.md) owns the brush format and simulation.
 
-Press **B** in the editor viewport to toggle the [grass brush](../../editor/src/grass_brush.rs), or start `genos-editor --scene terrain-example --grass-brush`.
-Aim at resident terrain within 256 m. Drag with the left button to paint and hold Shift to erase. The wheel changes radius. Ctrl+wheel changes maximum length. Ctrl+Z in brush mode undoes the last drag. Press B again to return to object selection.
+Open **Flora** in the terrain viewport. **Inspect** picks the most recent stroke under the cursor within 256 m. An eraser hides earlier strokes. Adjust radius, height, density or weights and click **Apply** to replace the selected stroke in its original order. Clicking the ground setting switches between grass and leaf litter. Changing the surface keeps the plant mix, so a forest floor can have ferns only.
 
-Releasing the button exports the current history to `<out>/foliage/grass.json`. The editor defaults to `./genos-debug/editor`. Each export replaces that copy. To keep the result, copy it beside the scene and point `terrain-grass` at it. Reopen the scene and compare both edges of the stroke. To exercise a click in the example above, add `--size 1024x660 --press 470,423 --frames 36` to the brush command.
+Choose **Paint** to make new strokes with the current settings. Drag to paint, Shift-drag to erase, use the wheel for radius and Ctrl+wheel for height. **B** toggles the brush. The editor also accepts `--grass-brush` to start in paint mode. **Undo** or Ctrl+Z restores the previous drag or applied edit.
+
+The plus and minus buttons beside **Weights** page through variants. Click a mesh name to disable or enable it. Use its plus and minus buttons or the wheel to adjust the relative weight. Hold Ctrl for larger steps. A 3 to 1 mix picks the first mesh for about three quarters of the placements. Change density separately. Add a file named after the scene, such as `plain.flora.json`, beside the scene in `GENOS_SCENES` to extend the eight built-in grass forms.
+
+```json
+{"meshes":["plants/sword-fern.glb","plants/small-shrub.glb"]}
+```
+
+Supply one rigid, untextured GLB mesh per file with its transform baked. Paths are relative to the scene. Each selected mesh is scaled to the stroke's height range. Keep dense brushes on small, inexpensive bundles. The [foliage guide](foliage.md) covers mesh construction and distribution.
+
+**Save** writes the current history to the scene's existing `terrain-grass` file. Apply changes to an inspected area before saving. Releasing a paint drag also exports a working copy to `<out>/foliage/grass.json`. Reopen the scene to verify the saved settings.
 
 Use these MCP commands on the open terrain scene. The example hit breaks the trunk.
 
@@ -211,7 +220,7 @@ The [terrain stream](../../crates/scene-program/src/terrain/foliage.rs) places r
 When the ground leaves memory, the stream releases the draw geometry. Returning regenerates the roots from paint and preserves tree damage. Camera height changes guide density even inside one tile.
 The `resident` field refers to the selected tree. `trees` counts all placements. `step_us` covers the last foliage step and draw updates.
 
-`LiveScene` exposes `paint_grass`, `terrain_grass`, `restore_grass`, `plant_tree`, `terrain_tree`, `hit_tree` and `terrain_wind_mut`.
+`LiveScene` exposes `paint_grass`, `paint_flora`, `save_grass`, `terrain_grass`, `restore_grass`, `plant_tree`, `terrain_tree`, `hit_tree` and `terrain_wind_mut`.
 `terrain_wind()` returns the same wind parameters and time in seconds for GPU consumers.
 Use `advance_with_contacts` for one step or `advance_with_physics` for a sequence of timed contact samples. `advance` supplies no external contacts.
 For two-way contact, use `with_terrain_physics` to sweep the chassis against resident trees and apply the [tree response](foliage.md#intent-and-code) before advancing the car.

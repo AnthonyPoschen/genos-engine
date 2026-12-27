@@ -463,7 +463,7 @@ fn start(opts: &Options, play: Option<preview::Play>) -> Result<Option<Session>,
     let mut rig = Rig {
         groups,
         documents: documents::Documents::new(&editor),
-        brush: grass_brush::Brush::new(opts.grass_brush && live.terrain_grass().is_some(), &opts.out),
+        brush: grass_brush::Brush::new(opts.grass_brush && live.terrain_grass().is_some(), &opts.out, &live)?,
         editor,
         vehicle,
         play,

@@ -157,6 +157,7 @@ void nanite_apply_terrain_morph(
 }
 
 void nanite_apply_wind_mat4_blend(
+    GpuInstanceTransform inst,
     inout vec3 pos,
     inout vec3 nrm,
     uvec4 color_skin,
@@ -171,8 +172,15 @@ void nanite_apply_wind_mat4_blend(
     mat4 m = (w.y <= 1e-5)
         ? b0
         : ((w.x / wsum) * b0 + (w.y / wsum) * b1);
+    // Bone rotations follow world wind even when clumps have different yaw.
+    vec2 cs = normalize(inst.col0.xz);
+    mat2 yaw = mat2(cs, vec2(-cs.y, cs.x));
+    pos.xz = yaw * pos.xz;
+    nrm.xz = yaw * nrm.xz;
     pos = (m * vec4(pos, 1.0)).xyz;
     vec3 wn = mat3(m) * nrm;
+    pos.xz = transpose(yaw) * pos.xz;
+    wn.xz = transpose(yaw) * wn.xz;
     float len2 = dot(wn, wn);
     nrm = (len2 > 1e-20) ? (wn * inversesqrt(len2)) : nrm;
 }

@@ -2,13 +2,44 @@ use super::{Grass, Stroke};
 use genos_json::{array, float, int, object, Value};
 use genos_math::f32_from_f64;
 
+/// Read the optional ground material on a foliage stroke.
+///
+/// # Errors
+/// Refuses unknown materials and non-string values.
+pub fn parse_litter(stroke: &Value) -> Result<bool, String> {
+    match stroke.get("ground") {
+        None => Ok(false),
+        Some(id) if id.as_str() == Some("litter") => Ok(true),
+        Some(_) => Err("expected grass ground material litter or omit ground".into()),
+    }
+}
+
 impl Grass {
     /// Save the brush history. Ground heights and spring state stay local.
     #[must_use]
     pub fn to_json(&self) -> Value {
         object([(
             "strokes",
-            array(self.strokes.iter().copied().map(Stroke::to_json).collect()),
+            array(
+                self.strokes
+                    .iter()
+                    .enumerate()
+                    .map(|(id, stroke)| {
+                        let mut value = stroke.to_json();
+                        if let (Some(mix), Value::Object(fields)) =
+                            (self.mixes.get(&id), &mut value)
+                        {
+                            fields.push(("mix".into(), mix.to_json()));
+                        }
+                        if self.is_litter(id) {
+                            if let Value::Object(fields) = &mut value {
+                                fields.push(("ground".into(), Value::String("litter".into())));
+                            }
+                        }
+                        value
+                    })
+                    .collect(),
+            ),
         )])
     }
 
@@ -27,7 +58,14 @@ impl Grass {
         let mut grass = Self::default();
         for (index, value) in strokes.iter().enumerate() {
             Stroke::from_json(value)
-                .and_then(|stroke| grass.apply(stroke, &height_at))
+                .and_then(|stroke| {
+                    grass.apply_ground(
+                        stroke,
+                        super::parse_mix(value)?,
+                        parse_litter(value)?,
+                        &height_at,
+                    )
+                })
                 .map_err(|error| format!("grass stroke {index}: {error}"))?;
         }
         Ok(grass)

@@ -402,8 +402,9 @@ void main() {
     float rough = v_rough;
     float metal = v_metal;
     bool textured = v_uv.x >= 0.0 && v_atlas.z > 0.5;
+    vec2 turf = vec2(0.);
     if (v_grass_cover != 0u && (v_mat & MAT_TERRAIN) != 0u) {
-        grass_cover(v_grass_cover - 1u, world, from_eye, albedo);
+        grass_cover(v_grass_cover - 1u, world, from_eye, albedo, turf);
     }
     if (textured && (v_mat & MAT_TERRAIN) != 0u) {
         surface_normal = lighting_pack_surface_normal(n);
@@ -466,6 +467,7 @@ void main() {
     uint i = p.y * gbuf.header.x + p.x;
     // Along the pixel's ray: from the eye, or in a parallel view
     // (scene.view_up.w > 0) from the plane through the eye.
+    turf_material(from_eye.xz + mod(scene.eye.xz, 8.), turf.y, turf.x, albedo, n);
     if (scene.relative_z != 0.) from_eye = curve_relative(from_eye);
     float dist = scene.view_up.w > 0.0
         ? max(dot(from_eye, scene.view_forward.xyz), 1.0e-6)

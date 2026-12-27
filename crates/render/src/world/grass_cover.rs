@@ -2,14 +2,14 @@
 //! draws. New paint wins even where discs on opposite sides of a split overlap.
 
 use super::{BoneDualQuat, Bounds, World};
-use genos_foliage::grass::Stroke;
+use genos_foliage::grass::{Grass, Stroke};
 use genos_math::f32_from_f64;
 use std::{collections::HashSet, sync::Arc};
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct GrassCover {
     pub(crate) air: Option<BoneDualQuat>,
-    nodes: Arc<[BoneDualQuat]>,
+    pub(crate) nodes: Arc<[BoneDualQuat]>,
     extent: [f32; 4],
 }
 
@@ -17,9 +17,18 @@ impl World {
     /// Replace the ground cover on every terrain surface. Pass an empty
     /// history to clear it, for example when switching floors.
     pub fn set_grass_cover(&mut self, strokes: &[Stroke]) {
+        self.set_cover(strokes, |_| false);
+    }
+
+    /// Use the full paint history, including the material beneath each brush.
+    pub fn set_painted_cover(&mut self, grass: &Grass) {
+        self.set_cover(grass.strokes(), |id| grass.is_litter(id));
+    }
+
+    fn set_cover(&mut self, strokes: &[Stroke], litter: impl Fn(usize) -> bool) {
         let air = self.grass_cover.air;
         self.grass_cover = if crate::gate::guard(crate::gate::GRASS_COVER) {
-            GrassCover::new(strokes)
+            GrassCover::new(strokes, litter)
         } else {
             GrassCover::default()
         };
@@ -28,7 +37,7 @@ impl World {
 }
 
 impl GrassCover {
-    fn new(strokes: &[Stroke]) -> Self {
+    fn new(strokes: &[Stroke], litter: impl Fn(usize) -> bool) -> Self {
         let mut seen = HashSet::new();
         let mut discs: Vec<_> = strokes
             .iter()
@@ -37,6 +46,7 @@ impl GrassCover {
             .filter(|(_, s)| seen.insert([s.center[0], s.center[1], s.radius].map(f32::to_bits)))
             .map(|(i, stroke)| Disc {
                 rank: index(i + 1),
+                litter: litter(i),
                 stroke,
             })
             .collect();
@@ -67,6 +77,7 @@ impl GrassCover {
 
 struct Disc<'a> {
     rank: u32,
+    litter: bool,
     stroke: &'a Stroke,
 }
 
@@ -116,12 +127,19 @@ fn write_tree(discs: &mut [Disc<'_>], nodes: &mut Vec<BoneDualQuat>) -> [f32; 4]
         write_tree(second, nodes);
         extent
     };
+    // The third link carries a signed material mask. Internal nodes and
+    // erasers have no material. Explicit litter overrides clipped turf.
+    let material = match discs {
+        [d] if d.stroke.density > 0 && d.litter => -1.,
+        [d] if d.stroke.density > 0 && d.stroke.length[1] < 0.35 => 1.,
+        _ => 0.,
+    };
     nodes[start] = BoneDualQuat {
         real,
         dual: [
             f32::from_bits(index(nodes.len())),
             f32::from_bits(latest),
-            0.0,
+            material,
             0.0,
         ],
     };
@@ -136,6 +154,36 @@ mod tests {
     use crate::world::{identity_pose, DrawKind, Object, Surface};
     use crate::{TerrainPatch, TerrainSample, TerrainVertex};
     use genos_scene::{Floor, Scene, Vec3};
+
+    #[test]
+    fn litter_overrides_turf_and_erasing_clears_both() -> Result<(), String> {
+        let mut world = World::from_scene(Scene::empty(Floor {
+            position: Vec3::ZERO,
+            half_x: 10.,
+            half_z: 10.,
+            color: [0.; 3],
+        }));
+        let brush = Stroke {
+            center: [0.; 2],
+            radius: 1.,
+            density: 110,
+            length: [0.1, 0.2],
+            width: 0.02,
+            seed: 3,
+        };
+        let mut grass = Grass::terrain(Vec3::ZERO);
+        for (litter, density, expected) in [(false, 110, 1.), (true, 110, -1.), (true, 0, 0.)] {
+            grass.apply_ground(Stroke { density, ..brush }, vec![], litter, |_, _| Some(0.))?;
+            world.set_painted_cover(&grass);
+            if density == 0 {
+                assert!(world.grass_cover.nodes.is_empty());
+            } else {
+                assert_eq!(world.grass_cover.nodes.len(), 1);
+                assert_eq!(world.grass_cover.nodes[0].dual[2], expected);
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn neighbouring_tiles_share_paint_and_only_visible_terrain_uploads_it() {

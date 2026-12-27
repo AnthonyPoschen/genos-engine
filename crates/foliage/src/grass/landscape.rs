@@ -1,12 +1,11 @@
-//! World-locked patch grids. The last grid extends across valleys at low altitude.
-//! A patch enters before the first strand grows and leaves after the last fades.
+//! World-locked simulation grids and optional distant samples for diagnostics.
 use super::{Batch, Grass, Stroke};
 use genos_json::Value;
 use genos_math::{f32_from_f64, Vec3};
 use std::collections::BTreeMap;
 
 // Side in metres and maximum roots per patch. Larger patches use broader tufts.
-// The outer edge is six patch widths in grass_tuft.glsl.
+// The terrain runtime needs only the first two grids for contact response.
 const GRIDS: [(u16, u16); 9] = [
     (1, 248),
     (4, 104),
@@ -29,6 +28,13 @@ fn crown_radius(size: f32) -> f32 {
 }
 
 impl Grass {
+    pub(super) fn reindex(&mut self) {
+        self.paint = super::index::Paint::default();
+        for (id, stroke) in self.strokes.iter().copied().enumerate() {
+            self.paint.insert(id, stroke);
+        }
+    }
+
     /// Start a camera-driven field. Painting records discs at any distance.
     #[must_use]
     pub fn landscape(eye: Vec3) -> Self {
@@ -47,16 +53,50 @@ impl Grass {
         eye: Vec3,
         ground: impl Fn(f32, f32) -> Option<f32>,
     ) -> Result<Self, String> {
-        let mut grass = Self::landscape(eye);
-        grass.strokes = value
+        Self::landscape(eye).read_paint(value, ground)
+    }
+
+    /// Terrain scenes use shared clumps at every range. Keep only the
+    /// interactive CPU guides and skip distant diagnostic patches.
+    #[must_use]
+    pub fn terrain(eye: Vec3) -> Self {
+        Self { guides_only: true, ..Self::landscape(eye) }
+    }
+
+    /// Restore the same brush format with local guide simulation.
+    ///
+    /// # Errors
+    /// Refuses invalid paint or ground data.
+    pub fn terrain_from_json(
+        value: &Value,
+        eye: Vec3,
+        ground: impl Fn(f32, f32) -> Option<f32>,
+    ) -> Result<Self, String> {
+        Self::terrain(eye).read_paint(value, ground)
+    }
+
+    fn read_paint(
+        mut self,
+        value: &Value,
+        ground: impl Fn(f32, f32) -> Option<f32>,
+    ) -> Result<Self, String> {
+        let strokes = value
             .get("strokes")
             .and_then(Value::as_array)
-            .ok_or("expected grass strokes")?
-            .iter()
-            .map(Stroke::from_json)
-            .collect::<Result<_, _>>()?;
-        grass.reproject(ground)?;
-        Ok(grass)
+            .ok_or("expected grass strokes")?;
+        for (id, value) in strokes.iter().enumerate() {
+            self.strokes.push(Stroke::from_json(value)?);
+            if super::parse_litter(value)? {
+                self.litter.insert(id);
+            }
+            let mix = super::parse_mix(value)?;
+            if !mix.is_empty() {
+                self.mixes.insert(id, super::palette::Palette::new(mix)?);
+            }
+        }
+        self.reindex();
+        self.reproject(ground)?;
+        Ok(self)
     }
 
     #[must_use]
@@ -111,8 +151,13 @@ impl Grass {
             self.focus = Some(eye);
             return Ok(false);
         }
-        let mut changed = false;
+        let mut changed = self.refresh_clumps(eye, ground, edit, dirty);
+        let mut ids = Vec::new();
+        let mut paint = Vec::new();
         for (side, cap) in GRIDS {
+            if self.guides_only && side > 4 {
+                break;
+            }
             let size = f32::from(side);
             let snap = |v: Vec3| {
                 // Keep snap intervals half-open on both sides of the origin.
@@ -135,8 +180,6 @@ impl Grass {
             // of camera movement on each axis before the next snap.
             let gap = |d: f32| (d.abs() - 0.75 * size).max(0.);
             let tier = u32::from(side);
-            // Preserve paint order, including erasers. A disc that misses
-            // the entire grid cannot affect any patch in this tier.
             let low = base.map(|v| v - f32::from(RING) * size);
             let high = base.map(|v| v + f32::from(RING) * size + size);
             if dirty.is_some_and(|overlaps| {
@@ -144,10 +187,6 @@ impl Grass {
             }) {
                 continue;
             }
-            let local: Vec<_> = self.strokes.iter().filter(|s| {
-                let gap = |i: usize| s.center[i] - s.center[i].clamp(low[i], high[i]);
-                gap(0).powi(2) + gap(1).powi(2) <= (s.radius + spread).powi(2)
-            }).collect();
             for i in -RING..=RING {
                 for j in -RING..=RING {
                     let x = base[0] + f32::from(i) * size;
@@ -179,7 +218,16 @@ impl Grass {
                     {
                         b.clone()
                     } else {
-                        let paint: Vec<_> = local.iter().copied().filter(|s| touches(s)).collect();
+                        ids.clear();
+                        let overlaps = self.paint.candidates(
+                            [x - spread, z - spread],
+                            [x + size + spread, z + size + spread],
+                        );
+                        ids.extend(overlaps.filter(|&id| touches(&self.strokes[id])));
+                        // Restore brush order across grid levels before applying erasers.
+                        ids.sort_unstable();
+                        paint.clear();
+                        paint.extend(ids.iter().map(|&id| &self.strokes[id]));
                         if paint.is_empty() {
                             continue;
                         }

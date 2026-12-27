@@ -1,0 +1,438 @@
+//! Landscape and painted grass share the plant placement and wind path.
+use super::{BoneDualQuat, Plant, PlantMesh, Vec3, World, plants, xyz};
+use genos_foliage::grass::Grass;
+use std::{collections::BTreeMap, sync::Arc};
+
+const FORMS: usize = 8;
+const MOWN: usize = FORMS * 3;
+const VARIANTS: usize = MOWN + FORMS;
+
+/// One cluster per tuft. Six crowns of seven fanned blades use 126 vertices.
+/// The same geometry supplies both Nanite and conventional instanced draws.
+fn tuft(variant: usize) -> PlantMesh {
+    let mut mesh = PlantMesh {
+        vertices: Vec::with_capacity(126),
+        normals: Vec::with_capacity(126),
+        colors: Vec::with_capacity(126),
+    };
+    let phase = f32::from(u16::try_from(variant).unwrap()) * 0.79;
+    let (radius, width) = match variant / FORMS {
+        0 => (2.38, 0.012),
+        1 => (1.8, 0.27),
+        2 => (9.5, 1.9),
+        _ => (2.42, 0.09),
+    };
+    let mown = variant >= MOWN;
+    let blades = 42_u16;
+    let canopy = crate::gate::guard(crate::gate::GRASS_CANOPY);
+    for i in 0..blades {
+        let angle = 2.4 * f32::from(i) + phase;
+        let (s, c) = angle.sin_cos();
+        // Each crown has upright inner leaves and shorter, wider outer leaves.
+        let crown = f32::from(i / 7);
+        let leaf = f32::from(i % 7) / 6.;
+        let (a, b) = (angle + 0.31 * c + 1.3 * crown).sin_cos();
+        let axis = Vec3::new(a, 0., b);
+        let spread = Vec3::new(b, 0., -a);
+        let (u, v) = (2.4 * crown + phase).sin_cos();
+        let fraction = (crown + 0.24) / 6.;
+        let centre = Vec3::new(u, 0., v) * (radius * fraction.sqrt());
+        let vigor = 0.95 + 0.13 * (crown * 7.13 + phase).cos();
+        let offset = centre + spread * (0.085 * leaf * radius);
+        let bend = spread * ((0.11 + 0.76 * leaf) * vigor * (radius / 2.2));
+        let height = (0.98 - 0.27 * leaf + 0.14 * a) * vigor;
+        let side = axis * (width * (1. + 0.17 * s));
+        let base = offset - Vec3::Y * 0.075;
+        let tip = offset + Vec3::Y * height + bend;
+        for p in [base - side, base + side, tip] {
+            mesh.vertices.push(xyz(p));
+            mesh.normals.push(xyz((Vec3::Y - bend * p.y).normalize()));
+            let light = if canopy {
+                (0.34 + 0.96 * p.y) * (1. + if mown { 0.38 } else { 0.97 } * c)
+            } else {
+                1.
+            };
+            mesh.colors
+                .push([0.133 + 0.032 * s, 0.245, 0.022].map(|channel| channel * light));
+        }
+    }
+    mesh
+}
+
+#[derive(Clone, Debug, Default)]
+struct Slots {
+    objects: Vec<usize>,
+    active: usize,
+}
+
+#[derive(Clone, Debug)]
+struct Imported {
+    vertices: Arc<[[f32; 3]]>,
+    normals: Arc<[[f32; 3]]>,
+    colors: Arc<[[f32; 3]]>,
+}
+
+fn form(id: &str) -> Option<usize> {
+    match id.as_bytes() {
+        [b'g', b'r', b'a', b's', b's', b':', digit @ b'0'..=b'7'] => {
+            Some(usize::from(*digit - b'0'))
+        }
+        _ => None,
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct GrassDraw {
+    slots: Vec<Slots>,
+    imports: Vec<Imported>,
+    ids: BTreeMap<String, usize>,
+}
+
+impl Default for GrassDraw {
+    fn default() -> Self {
+        Self {
+            slots: vec![Slots::default(); VARIANTS],
+            imports: Vec::new(),
+            ids: BTreeMap::new(),
+        }
+    }
+}
+
+impl GrassDraw {
+    pub fn new(world: &mut World, grass: &Grass) -> Self {
+        let mut draw = Self::default();
+        draw.replant(world, grass);
+        draw
+    }
+
+    #[must_use]
+    pub fn has_mesh(&self, id: &str) -> bool {
+        form(id).is_some() || self.ids.contains_key(id)
+    }
+
+    /// Forget object handles after replacing the world. Retain the mesh library.
+    pub fn reset_slots(&mut self) {
+        self.slots.fill_with(Slots::default);
+    }
+
+    /// Register an immutable, vertex-coloured triangle mesh for weighted brushes.
+    /// Keep its horizontal pivot and ground the base at zero. Placement heights
+    /// then scale the whole mesh uniformly, independent of its source units.
+    ///
+    /// # Errors
+    /// Rejects missing IDs, malformed triangle streams and degenerate heights.
+    pub fn register_mesh(&mut self, id: &str, mut mesh: PlantMesh) -> Result<(), String> {
+        if self.has_mesh(id) {
+            return Ok(());
+        }
+        let n = mesh.vertices.len();
+        if id.trim().is_empty()
+            || n == 0
+            || !n.is_multiple_of(3)
+            || mesh.normals.len() != n
+            || mesh.colors.len() != n
+            || !mesh
+                .vertices
+                .iter()
+                .chain(&mesh.normals)
+                .chain(&mesh.colors)
+                .flatten()
+                .all(|v| v.is_finite())
+        {
+            return Err(format!(
+                "invalid grass mesh {id:?}: expected finite coloured triangles"
+            ));
+        }
+        let (lo, hi) = mesh
+            .vertices
+            .iter()
+            .fold((f32::MAX, f32::MIN), |(lo, hi), p| {
+                (lo.min(p[1]), hi.max(p[1]))
+            });
+        let height = hi - lo;
+        if height <= 0. || !height.is_finite() {
+            return Err(format!(
+                "invalid grass mesh {id:?}: expected positive vertical extent"
+            ));
+        }
+        for [x, y, z] in &mut mesh.vertices {
+            *x /= height;
+            *y = (*y - lo) / height;
+            *z /= height;
+            if !x.is_finite() || !z.is_finite() {
+                return Err(format!(
+                    "invalid grass mesh {id:?}: horizontal extent overflow"
+                ));
+            }
+        }
+        self.ids.insert(id.to_owned(), self.slots.len());
+        self.imports.push(Imported {
+            vertices: mesh.vertices.into(),
+            normals: mesh.normals.into(),
+            colors: mesh.colors.into(),
+        });
+        self.slots.push(Slots::default());
+        Ok(())
+    }
+
+    fn variant(&self, index: usize, mesh: Option<&str>) -> Option<usize> {
+        let Some(id) = mesh else {
+            return Some(index);
+        };
+        if let Some(choice) = form(id) {
+            return Some(index / FORMS * FORMS + choice);
+        }
+        self.ids.get(id).copied()
+    }
+
+    /// Reuse the immutable tuft meshes and material slots across terrain edits.
+    pub fn replant(&mut self, world: &mut World, grass: &Grass) {
+        let mut groups = vec![Vec::new(); self.slots.len()];
+        if grass.is_landscape() {
+            let distant = crate::gate::guard(crate::gate::GRASS_CLUMPS);
+            for clump in grass.clumps() {
+                let tier = usize::from(clump.variant);
+                if !distant && (FORMS..MOWN).contains(&tier) {
+                    continue;
+                }
+                let Some(index) = self.variant(tier, clump.mesh.as_deref()) else {
+                    continue;
+                };
+                groups[index].push(Plant {
+                    root: clump.root,
+                    height: clump.height,
+                    yaw: clump.yaw,
+                });
+            }
+        } else {
+            for (i, root) in grass
+                .batches()
+                .flat_map(genos_foliage::strand::Batch::roots)
+                .enumerate()
+            {
+                groups[i % FORMS].push(Plant {
+                    root: root.position,
+                    height: root.length,
+                    yaw: root.uv[0] * 77. + root.uv[1] * 39.,
+                });
+            }
+        }
+        for (variant, (group, slots)) in groups.iter().zip(&mut self.slots).enumerate() {
+            let batches = group.chunks(usize::from(u16::MAX));
+            slots.active = batches.len();
+            for (i, batch) in batches.enumerate() {
+                if let Some(&object) = slots.objects.get(i) {
+                    plants::replant(world, object, batch);
+                } else {
+                    let mesh = if variant < VARIANTS {
+                        tuft(variant)
+                    } else {
+                        let source = &self.imports[variant - VARIANTS];
+                        PlantMesh {
+                            vertices: source.vertices.to_vec(),
+                            normals: source.normals.to_vec(),
+                            colors: source.colors.to_vec(),
+                        }
+                    };
+                    slots.objects.push(
+                        world
+                            .add_plants(mesh.vertices, mesh.normals, mesh.colors, batch)
+                            .expect("validated grass clumps"),
+                    );
+                }
+                let super::DrawKind::Mesh {
+                    surface: Some(slot),
+                    ..
+                } = world.objects[slots.objects[i]].kind
+                else {
+                    unreachable!("grass is an instanced mesh");
+                };
+                world.plants.get_mut(&slot).expect("planted batch").grass = true;
+            }
+            for &object in &slots.objects[slots.active..] {
+                world.objects[object].hidden = true;
+            }
+        }
+        self.sync(world, grass);
+    }
+
+    pub fn sync(&mut self, world: &mut World, grass: &Grass) {
+        let (wind, time) = grass.air();
+        world.set_foliage_wind(time, &wind);
+        world.grass_cover.air = (wind.velocity != Vec3::ZERO).then(|| BoneDualQuat {
+            real: [wind.velocity.x, wind.velocity.y, wind.velocity.z, time],
+            dual: [wind.gust, wind.phase(), 0., 0.],
+        });
+    }
+
+    pub fn set_hidden(&self, world: &mut World, hidden: bool) {
+        for slots in &self.slots {
+            for &object in &slots.objects[..slots.active] {
+                world.objects[object].hidden = hidden;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{budget::FrameMemory, identity_pose, pack::pack_frame};
+    use genos_foliage::{Wind, grass::Stroke};
+    use genos_scene::{Floor, Scene};
+
+    #[test]
+    fn tuft_groups_blades_at_several_root_points() {
+        for variant in 0..VARIANTS {
+            let mesh = tuft(variant);
+            // Recover each leaf's ground anchor from the middle of its bottom edge.
+            let mut roots = Vec::new();
+            for blade in mesh.vertices.chunks_exact(3) {
+                let [a, b, tip] = [blade[0], blade[1], blade[2]];
+                assert!(a[1] <= 0. && b[1] <= 0. && tip[1] > 0.);
+                roots.push([(a[0] + b[0]) * 0.5, (a[2] + b[2]) * 0.5]);
+            }
+            let distance = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+            let radius = roots.iter().map(|&p| distance(p, [0.; 2])).fold(0., f32::max);
+            // At least two separated crowns must each carry a fan of leaves.
+            // Keep the actual number of crowns and leaves species-specific.
+            let fans: Vec<_> = roots.iter().copied().filter(|&p| {
+                roots.iter().filter(|&&q| distance(p, q) < radius * 0.15).count() >= 2
+            }).collect();
+            assert!(fans.iter().any(|&p| fans.iter().any(|&q| distance(p, q) > radius)),
+                    "variant {variant} lost its grouped roots");
+        }
+    }
+
+    #[test]
+    fn clumps_reuse_geometry_across_edits_and_wind_ticks() -> Result<(), String> {
+        let mut world = World::from_scene(Scene::empty(Floor {
+            position: Vec3::ZERO,
+            half_x: 80.,
+            half_z: 80.,
+            color: [0.; 3],
+        }));
+        let mut field = Grass::landscape(Vec3::ZERO);
+        field.apply(
+            Stroke {
+                center: [0.; 2],
+                radius: 32.,
+                density: 100,
+                length: [0.12, 0.28],
+                width: 0.015,
+                seed: 31,
+            },
+            |_, _| Some(0.),
+        )?;
+        let count = field.clumps().count();
+        assert!(count > 4000);
+        let mut draw = GrassDraw::new(&mut world, &field);
+        let objects = world.objects.len();
+        assert_eq!(world.plants.len(), FORMS);
+        assert_eq!(
+            world
+                .plants
+                .values()
+                .map(|b| b.members.len())
+                .sum::<usize>(),
+            count
+        );
+        let mut view = identity_pose();
+        view[0] = 0.01;
+        view[10] = 0.005;
+        view[14] = 0.5;
+        let mut memory = FrameMemory::default();
+        let mut samples = |world: &World| {
+            pack_frame(world, &view, [0.; 3], &mut memory)
+                .bones
+                .iter()
+                .map(|b| b.dual)
+                .collect::<Vec<_>>()
+        };
+        let still = samples(&world);
+        assert_eq!(still.len(), count);
+        field.step(0.2, 0.1, &Wind::new(Vec3::X * 6.0, 0.8, 42), &[]);
+        draw.sync(&mut world, &field);
+        assert_ne!(samples(&world), still);
+        draw.set_hidden(&mut world, true);
+        assert!(samples(&world).is_empty());
+        draw.replant(&mut world, &Grass::default());
+        draw.replant(&mut world, &field);
+        assert_eq!(world.objects.len(), objects);
+        assert_eq!(samples(&world).len(), count);
+        Ok(())
+    }
+
+    #[test]
+    fn weighted_mesh_selection_reuses_grounded_assets_and_ignores_missing_ids() -> Result<(), String>
+    {
+        let mut field = Grass::landscape(Vec3::ZERO);
+        field.apply_mix(
+            Stroke {
+                center: [0.; 2],
+                radius: 12.,
+                density: 110,
+                length: [0.2, 0.3],
+                width: 0.01,
+                seed: 14,
+            },
+            vec![
+                ("fern".into(), 40),
+                ("grass:3".into(), 40),
+                ("missing".into(), 20),
+            ],
+            |_, _| Some(2.),
+        )?;
+        let mut draw = GrassDraw::default();
+        let mut world = World::from_scene(Scene::empty(Floor {
+            position: Vec3::ZERO,
+            half_x: 40.,
+            half_z: 40.,
+            color: [0.; 3],
+        }));
+        draw.register_mesh(
+            "fern",
+            PlantMesh {
+                vertices: vec![[-1., 3., 0.], [1., 3., 0.], [0., 5., 0.]],
+                normals: vec![[0., 0., 1.]; 3],
+                colors: vec![[0., 1., 0.]; 3],
+            },
+        )?;
+        draw.replant(&mut world, &field);
+        assert_eq!(world.plants.len(), 2);
+        for (id, index) in [("fern", VARIANTS), ("grass:3", MOWN + 3)] {
+            let object = &world.objects[draw.slots[index].objects[0]];
+            let super::super::DrawKind::Mesh {
+                vertices,
+                surface: Some(slot),
+                ..
+            } = &object.kind
+            else {
+                panic!("expected planted mesh")
+            };
+            let expected = field
+                .clumps()
+                .filter(|c| c.mesh.as_deref() == Some(id))
+                .collect::<Vec<_>>();
+            let batch = &world.plants[slot];
+            assert_eq!(batch.members.len(), expected.len());
+            assert!(batch.grass);
+            if id == "fern" {
+                assert_eq!(
+                    &vertices[..],
+                    &[[-0.5, 0., 0.], [0.5, 0., 0.], [0., 1., 0.]]
+                );
+                for (placement, c) in batch.iter().zip(expected) {
+                    assert_eq!(placement.record.real, [c.root.x, 2., c.root.z, c.height]);
+                }
+            }
+        }
+        let count = world.objects.len();
+        draw.replant(&mut world, &field);
+        assert_eq!(world.objects.len(), count);
+        draw.reset_slots();
+        assert!(draw.has_mesh("fern") && draw.has_mesh("grass:3"));
+        assert!(draw.slots.iter().all(|s| s.objects.is_empty()));
+        Ok(())
+    }
+}

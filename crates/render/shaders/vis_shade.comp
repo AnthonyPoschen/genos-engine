@@ -13,6 +13,7 @@
 #include "nanite_common.glsl"
 #include "nanite_atlas.glsl"
 #include "grass_palette.glsl"
+#include "turf.glsl"
 
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
@@ -291,7 +292,8 @@ vec4 nanite_terrain_noise(vec3 p) {
     return vec4(gradient * cubic_derivative * f * (1.0 - f), mix(row.x, row.y, t.y));
 }
 
-float nanite_grass_coverage(uint base, vec2 point) {
+float nanite_grass_coverage(uint base, vec2 point, out float turf) {
+    turf = 0.;
     uint node_len = uint(cover_index.nodes.length());
     if (base >= node_len) {
         return 0.0;
@@ -304,15 +306,25 @@ float nanite_grass_coverage(uint base, vec2 point) {
         GrassNode node = cover_index.nodes[base + i];
         vec4 b = node.bounds_or_disc;
         uint next = node.links.x;
-        if (node.links.y > newest) {
+        if (node.links.y > newest || (turf < 0. && turf > -1.)) {
             if (next == i + 1u) {
                 vec2 delta = point - b.xy;
                 float distance2 = dot(delta, delta);
                 if (distance2 <= b.z) {
                     float radius = sqrt(b.z);
                     float fringe = min(0.45 * radius, 6.0);
-                    cover = b.w * smoothstep(0.0, fringe, radius - sqrt(distance2));
-                    newest = node.links.y;
+                    float inside = radius - sqrt(distance2);
+                    float kind = uintBitsToFloat(node.links.z);
+                    float material = kind * smoothstep(0., min(fringe, kind < 0. ? 1.6 : .18), inside);
+                    // Overlapping leaf-fall stamps share a continuous floor.
+                    if (turf < 0. && kind < 0.) material = min(turf, material);
+                    if (node.links.y > newest) {
+                        cover = b.w * smoothstep(0.0, fringe, inside);
+                        turf = material;
+                        newest = node.links.y;
+                    } else if (kind < 0.) {
+                        turf = material;
+                    }
                 }
             } else if (all(greaterThanEqual(point, b.xy)) && all(lessThanEqual(point, b.zw))) {
                 next = i + 1u;
@@ -323,12 +335,13 @@ float nanite_grass_coverage(uint base, vec2 point) {
     return cover;
 }
 
-void nanite_grass_cover(uint base, vec3 world, vec3 from_eye, vec3 dx, vec3 dy, inout vec3 albedo) {
+void nanite_grass_cover(uint base, vec3 world, vec3 from_eye, vec3 dx, vec3 dy, inout vec3 albedo, out vec2 turf) {
     const float min_axis_ratio = 0.15;
     vec2 span = vec2(length(dx), length(dy));
     float footprint = max(min(span.x, span.y), max(span.x, span.y) * min_axis_ratio);
-    float cover = nanite_grass_coverage(base, world.xz);
-    if (cover <= 0.0) {
+    turf.y = footprint;
+    float cover = nanite_grass_coverage(base, world.xz, turf.x);
+    if (cover <= 0.0 || turf.x < 0.) {
         return;
     }
     const float coarse_frequency = 0.008;
@@ -635,21 +648,21 @@ void main() {
         uint bone_len = max(uint(bone_matrices.length()), 1u);
         uint j00 = v0.color_skin.y & 0xFFFFu;
         uint j01 = v0.color_skin.y >> 16u;
-        nanite_apply_wind_mat4_blend(
+        nanite_apply_wind_mat4_blend(inst,
             lp0, ln0, v0.color_skin,
             bone_matrices[min(skin_base + min(j00, skin_count - 1u), bone_len - 1u)],
             bone_matrices[min(skin_base + min(j01, skin_count - 1u), bone_len - 1u)]
         );
         uint j10 = v1.color_skin.y & 0xFFFFu;
         uint j11 = v1.color_skin.y >> 16u;
-        nanite_apply_wind_mat4_blend(
+        nanite_apply_wind_mat4_blend(inst,
             lp1, ln1, v1.color_skin,
             bone_matrices[min(skin_base + min(j10, skin_count - 1u), bone_len - 1u)],
             bone_matrices[min(skin_base + min(j11, skin_count - 1u), bone_len - 1u)]
         );
         uint j20 = v2.color_skin.y & 0xFFFFu;
         uint j21 = v2.color_skin.y >> 16u;
-        nanite_apply_wind_mat4_blend(
+        nanite_apply_wind_mat4_blend(inst,
             lp2, ln2, v2.color_skin,
             bone_matrices[min(skin_base + min(j20, skin_count - 1u), bone_len - 1u)],
             bone_matrices[min(skin_base + min(j21, skin_count - 1u), bone_len - 1u)]
@@ -732,6 +745,7 @@ void main() {
     uint surface_normal = 0u;
     bool textured = color_rect.z > 0.5 && color_rect.w > 0.5 && uv.x >= 0.0;
     if (is_terrain) {
+        vec2 turf = vec2(0.);
         if (skin_count == 0u && nanite_inst_skin_base(inst) != 0u) {
             nanite_grass_cover(
                 nanite_inst_skin_base(inst) - 1u,
@@ -739,7 +753,7 @@ void main() {
                 from_eye,
                 ddx_pos,
                 ddy_pos,
-                albedo
+                albedo, turf
             );
         }
         if (textured) {
@@ -756,6 +770,7 @@ void main() {
                 shading_normal
             );
         }
+        turf_material(world_pos.xz + mod(u.world_origin_and_pad.xz, 8.), turf.y, turf.x, albedo, shading_normal);
     } else if (textured) {
         vec2 sample_uv = uv;
         if ((world_flags & MAT_DETAIL_HEIGHT) != 0u && alpha_cutoff <= 0.0) {

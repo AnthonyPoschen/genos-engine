@@ -1,8 +1,14 @@
 //! World-space paint strokes that regenerate static roots on resident ground.
 
+mod clumps;
+pub use clumps::Clump;
+mod index;
 mod landscape;
 pub mod meadow;
 mod replay;
+pub use replay::parse_litter;
+mod palette;
+pub use palette::parse_mix;
 
 use crate::strand::{Batch, Root};
 use crate::{Contact, Wind};
@@ -28,6 +34,11 @@ pub struct Stroke {
 #[derive(Clone, Debug, Default)]
 pub struct Grass {
     strokes: Vec<Stroke>,
+    mixes: BTreeMap<usize, palette::Palette>,
+    litter: std::collections::BTreeSet<usize>,
+    paint: index::Paint,
+    tiles: clumps::Tiles,
+    guides_only: bool,
     air: (Wind, f32),
     planar: BTreeMap<[u32; 2], Arc<[Root]>>,
     batches: BTreeMap<[u32; 3], Batch>,
@@ -44,12 +55,69 @@ impl Grass {
         stroke: Stroke,
         height_at: impl Fn(f32, f32) -> Option<f32>,
     ) -> Result<(), String> {
+        self.apply_mix(stroke, Vec::new(), height_at)
+    }
+
+    /// Paint a stable weighted selection of mesh IDs, or use the default
+    /// variants when the list is empty.
+    ///
+    /// # Errors
+    /// Rejects invalid mesh weights, empty IDs and invalid strokes.
+    pub fn apply_mix(
+        &mut self,
+        stroke: Stroke,
+        mix: Vec<(String, u32)>,
+        height_at: impl Fn(f32, f32) -> Option<f32>,
+    ) -> Result<(), String> {
+        self.apply_ground(stroke, mix, false, height_at)
+    }
+
+    /// True when the stroke requests leaf litter beneath the foliage.
+    #[must_use]
+    pub fn is_litter(&self, index: usize) -> bool {
+        self.litter.contains(&index)
+    }
+
+    /// Paint a weighted mesh list and choose the material beneath the plants.
+    ///
+    /// # Errors
+    /// Rejects invalid mesh weights, empty IDs and invalid strokes.
+    pub fn apply_ground(
+        &mut self,
+        stroke: Stroke,
+        mix: Vec<(String, u32)>,
+        litter: bool,
+        height_at: impl Fn(f32, f32) -> Option<f32>,
+    ) -> Result<(), String> {
+        let index = self.strokes.len();
+        if !mix.is_empty() {
+            self.mixes.insert(index, palette::Palette::new(mix)?);
+        }
+        let result = self.paint_stroke(stroke, height_at);
+        if result.is_err() {
+            self.mixes.remove(&index);
+        } else if litter {
+            self.litter.insert(index);
+        }
+        result
+    }
+
+    fn paint_stroke(
+        &mut self,
+        stroke: Stroke,
+        height_at: impl Fn(f32, f32) -> Option<f32>,
+    ) -> Result<(), String> {
         stroke.validate()?;
         if let Some(eye) = self.focus {
+            if !eye.length_squared().is_finite() {
+                return Err("expected a finite grass eye".into());
+            }
+            self.paint.insert(self.strokes.len(), stroke);
             self.strokes.push(stroke);
             // Invalidate the footprint only. Paint away from the camera is just history.
             if let Err(e) = self.refresh(eye, &height_at, Some(stroke), None) {
                 self.strokes.pop();
+                self.reindex();
                 return Err(e);
             }
             return Ok(());
@@ -152,6 +220,7 @@ impl Grass {
         trees: impl IntoIterator<Item = &'a crate::tree::Tree>,
     ) {
         if self.batches.is_empty() {
+            self.step(dt_s, time_s, wind, contacts);
             return;
         }
         let mut wood: Vec<_> = trees
@@ -184,8 +253,8 @@ impl Grass {
 
 impl Stroke {
     fn validate(self) -> Result<(), String> {
-        if !self.center.into_iter().all(|v| v.abs() <= 32_768.0) {
-            return Err("grass center must be within 32768 m of the origin on both axes".into());
+        if !self.center.into_iter().all(|v| v.abs() <= 131_072.0) {
+            return Err("grass center must be within 131072 m of the origin on both axes".into());
         }
         if !(self.radius > 0.0 && self.radius <= 32768.0) {
             return Err("grass radius must be positive and at most 32768 m".into());
@@ -206,6 +275,9 @@ impl Stroke {
     }
 
     fn validate_static(self) -> Result<(), String> {
+        if !self.center.into_iter().all(|v| v.abs() <= 32_768.0) {
+            return Err("grass center must be within 32768 m of the origin on both axes".into());
+        }
         if !(self.radius > 0.0 && self.radius <= 128.0) {
             return Err("grass radius must be positive and at most 128 m".into());
         }

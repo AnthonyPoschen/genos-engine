@@ -4,6 +4,7 @@ mod children;
 mod child_collision;
 mod damage;
 mod foliage;
+mod imported_plants;
 mod inset;
 mod project;
 pub use project::ProjectTerrain;
@@ -407,7 +408,7 @@ impl Stream {
             });
             for (path, model) in ready {
                 let (mut model, lease) = model?;
-                let slots = if scenery_cells.is_none() {
+                let mut slots = if scenery_cells.is_none() {
                     children.attach(path, &mut model, &mut world.scene, defaults, &entry.overrides)?
                 } else {
                     std::collections::HashMap::new()
@@ -415,6 +416,7 @@ impl Stream {
                 obstacles
                     .add_model(&model)
                     .map_err(|err| format!("terrain model {path}: {err}"))?;
+                imported_plants::extract(world, &mut model, &mut slots)?;
                 lease.with_dags(|| damage.add_model(world, &model, fixed, &obstacles, scenery_cells.is_some(), |instance, draw| {
                     if let Some(&slot) = slots.get(&instance) {
                         children.bind(slot, draw);

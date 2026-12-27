@@ -306,6 +306,13 @@ impl World {
             }
             true
         });
+        for object in &old.objects[range.clone()] {
+            if let DrawKind::Mesh { surface: Some(slot), .. } = object.kind {
+                if let Some(batch) = old.plants.remove(&slot) {
+                    self.plants.insert(slot, batch);
+                }
+            }
+        }
         self.objects.extend(old.objects.drain(range));
     }
 }

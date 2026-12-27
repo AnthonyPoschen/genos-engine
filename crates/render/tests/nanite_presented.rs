@@ -1492,3 +1492,51 @@ fn sidecar_gcook_auto_loads_streams_and_renders_via_add_gltf() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn nanite_mown_grass_uses_plant_candidates_and_moves_in_wind() {
+    use genos_foliage::{Wind, grass::{Grass, Stroke}};
+    use genos_render::{DebugView, ViewMode, foliage::GrassDraw};
+    let mut renderer = Renderer::open_offscreen(640, 360).expect("offscreen renderer");
+    renderer.set_debug_view(DebugView { mode: ViewMode::Albedo, ..DebugView::default() });
+    let mut scene = Scene::empty(Floor {
+        position: Vec3::ZERO,
+        half_x: 40.,
+        half_z: 40.,
+        color: [0.32, 0.22, 0.12],
+    });
+    scene.ceiling = None;
+    scene.lighting = build_lit_scene().lighting;
+    let mut world = World::from_scene(scene);
+    let mut grass = Grass::landscape(Vec3::ZERO);
+    grass.apply(Stroke {
+        center: [0., 0.],
+        radius: 32.,
+        density: 200,
+        length: [0.12, 0.25],
+        width: 0.015,
+        seed: 51,
+    }, |_, _| Some(0.)).expect("paint mown field");
+    let mut draw = GrassDraw::new(&mut world, &grass);
+    let mut camera = Camera::new(0., 0., 0.);
+    camera.position.y = 0.8;
+    camera.pitch = -0.14;
+    let calm = renderer.draw(&world, &camera, true).unwrap().unwrap();
+    let candidates = renderer.plant_cull_stats().gpu_candidates;
+    assert!(candidates > 100, "missing Nanite grass candidates: {candidates}");
+    grass.step(0.1, 1.2, &Wind::new(Vec3::X * 5., 0.25, 13), &[]);
+    draw.sync(&mut world, &grass);
+    let moving = renderer.draw(&world, &camera, true).unwrap().unwrap();
+    let mut rgb = Vec::new();
+    let mut changed = 0;
+    for (a, b) in calm.chunks_exact(4).zip(moving.chunks_exact(4)) {
+        rgb.extend_from_slice(&[b[2], b[1], b[0]]);
+        if b[1] > b[0] && b[1] > b[2] && a[1].abs_diff(b[1]) > 6 {
+            changed += 1;
+        }
+    }
+    let path = std::path::Path::new("genos-debug/nanite-presented/mown_grass.png");
+    write_uncompressed_png(path, 640, 360, &rgb);
+    eprintln!("Nanite grass candidates {candidates}, moving green pixels {changed}");
+    assert!(changed > 500, "missing mown grass wind");
+}

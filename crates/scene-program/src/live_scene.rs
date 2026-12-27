@@ -21,6 +21,8 @@ use super::{
 };
 
 mod bindings;
+#[cfg(test)]
+mod grass_tests;
 
 /// Keep a released preview's trail moving with the editor clock.
 pub(super) fn advance_water(scene: &mut Scene, dt: f32) {
@@ -397,8 +399,33 @@ impl LiveScene {
     /// # Errors
     /// The brush is invalid or its center has no resident terrain.
     pub fn paint_grass(&mut self, stroke: Stroke) -> Result<(), String> {
+        self.paint_grass_mix(stroke, Vec::new())
+    }
+
+    /// Paint a weighted selection of built-in tufts and scene-relative plant GLBs.
+    /// An empty list selects the default grass.
+    ///
+    /// # Errors
+    /// The brush, mesh, or ground is invalid. Previous paint stays intact.
+    pub fn paint_grass_mix(&mut self, stroke: Stroke, mix: Vec<(String, u32)>) -> Result<(), String> {
+        self.paint_flora(stroke, mix, false)
+    }
+
+    /// Paint foliage with an optional leaf-litter ground layer.
+    ///
+    /// # Errors
+    /// The brush, mesh, or ground is invalid. Previous paint stays intact.
+    pub fn paint_flora(&mut self, stroke: Stroke, mix: Vec<(String, u32)>, litter: bool) -> Result<(), String> {
         let (stream, world) = self.app.terrain_mut()?;
-        stream.foliage.paint(&stream.ground, world, stroke)
+        stream.foliage.paint(&stream.ground, world, stroke, mix, litter)
+    }
+
+    /// Atomically replace the current scene's existing terrain-grass file.
+    ///
+    /// # Errors
+    /// No paint file is configured, the file is missing or it cannot be written.
+    pub fn save_grass(&self) -> Result<(), String> {
+        self.app.terrain.as_ref().ok_or("no terrain")?.foliage.save()
     }
 
     /// Replace the paint with a saved brush history, including strokes outside the current view.
@@ -897,7 +924,7 @@ mod terrain_tests {
         fs::write(&scene, text)?;
         let open = || LiveScene::open_catalog(&dir, "meadow", genos_scene_lib::load_dir(&dir)?);
         let visible = |live: &LiveScene| live.world().objects.iter().filter(|object| {
-            !object.hidden && matches!(object.kind, DrawKind::SkinnedMesh { .. })
+            !object.hidden && matches!(object.kind, DrawKind::Mesh { .. } | DrawKind::SkinnedMesh { .. })
         }).count();
         let brush = Stroke {
             center: [32., 32.], radius: 1., seed: 13, length: [0.25, 0.65], width: 0.025, density: 64,
@@ -943,6 +970,13 @@ mod terrain_tests {
         let report = command(&mut live, "foliage_snapshot", r#"{"dump":true}"#)?;
         assert_eq!(report.get("paint"), Some(&saved));
         command(&mut live, "foliage_wind", r#"{"x":-3}"#)?;
+        let mut fern = brush.to_json();
+        if let genos_json::Value::Object(fields) = &mut fern {
+            fields.push(("ground".into(), genos_json::Value::String("litter".into())));
+        }
+        command(&mut live, "foliage_paint", &genos_json::encode(&fern))?;
+        let painted = live.terrain_grass().ok_or("missing brush")?;
+        assert!(painted.is_litter(painted.strokes().len() - 1));
         let erase = genos_json::encode(&Stroke { density: 0, ..brush }.to_json());
         let erased = command(&mut live, "foliage_paint", &erase)?;
         assert_eq!(erased.get("roots"), Some(&genos_json::int(0)));
@@ -1023,12 +1057,16 @@ mod terrain_tests {
             live.poll_load(&mut camera)?;
             live.advance(1. / 60.);
             let grass = live.terrain_grass().ok_or("missing field")?;
-            assert_eq!(grass.guide_count(), live.world().skins.iter().map(Vec::len).sum::<usize>());
+            assert!(live.world().skins.is_empty(), "grass should share rigid tuft meshes");
+            assert!(grass.clumps().next().is_some());
+            let variants = grass.clumps().map(|c| c.variant).collect::<std::collections::BTreeSet<_>>();
+            assert_eq!(variants.len(), live.world().objects.iter().filter(|o| {
+                !o.hidden && matches!(o.kind, genos_render::DrawKind::Mesh { .. })
+            }).count());
             counts.push((grass.root_count(), grass.guide_count()));
         }
-        assert_eq!(counts[0], (0, 0));
-        assert!(counts[1].0 > 0 && counts[2].0 > counts[1].0);
-        assert_eq!(counts[2].1, 0);
+        // No distant CPU anchor grids. The mesh placements above remain resident.
+        assert_eq!(counts[..3], [(0, 0); 3]);
         assert!(counts[3].1 > 0 && counts[3].1 < counts[4].1);
         assert_eq!(counts[5..], [counts[3], counts[1], counts[0]]);
         fs::remove_dir_all(dir)?;

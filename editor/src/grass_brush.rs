@@ -1,4 +1,5 @@
-//! Paint the triangles under the editor cursor. A drag is one undo step.
+mod panel;
+// Paint the triangles under the editor cursor. A drag is one undo step.
 use genos_editor_dock::{EditorInput, EditorKey};
 use genos_foliage::grass::Stroke;
 use genos_gizmo::{Picture, Pixel, Ray};
@@ -10,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 pub(super) struct Brush {
     pub active: bool,
+    panel: panel::Panel,
     out: PathBuf,
     length: f32,
     radius: f32,
@@ -21,8 +23,9 @@ pub(super) struct Brush {
 }
 
 impl Brush {
-    pub fn new(active: bool, out: &Path) -> Self {
-        Self {
+    pub fn new(active: bool, out: &Path, live: &LiveScene) -> Result<Self, String> {
+        Ok(Self {
+            panel: panel::Panel::new(live)?,
             active,
             out: out.join("foliage"),
             length: 0.55,
@@ -32,7 +35,7 @@ impl Brush {
             ring: Vec::new(),
             note: String::new(),
             erase: false,
-        }
+        })
     }
 
     pub fn close(&mut self) {
@@ -43,6 +46,20 @@ impl Brush {
         self.ring.clear();
     }
 
+    fn undo_last(&mut self, live: &mut LiveScene) {
+        if let Some(history) = self.undo.take() {
+            match live.restore_grass(&history) {
+                Ok(()) => {
+                    self.panel.selected = None;
+                    self.export(live);
+                }
+                Err(err) => {
+                    self.undo = Some(history);
+                    self.note = err;
+                }
+            }
+        }
+    }
     pub fn update(
         &mut self,
         live: &mut LiveScene,
@@ -51,6 +68,15 @@ impl Brush {
         enabled: bool,
     ) {
         self.ring.clear();
+        let was_down = self.panel.pressed;
+        if self.menu(live, pointer, enabled) {
+            pointer.buttons[0] = false;
+            pointer.wheel = 0.;
+            if self.last.take().is_some() {
+                self.export(live);
+            }
+            return;
+        }
         let down = enabled && self.active && pointer.buttons[0];
         if !down && self.last.take().is_some() {
             self.export(live);
@@ -59,28 +85,42 @@ impl Brush {
             return;
         }
         pointer.buttons[0] = false;
-        self.erase = pointer.shift;
-        if pointer.ctrl {
-            self.length = (self.length + pointer.wheel * 0.05).clamp(0.05, 2.0);
-        } else {
-            self.radius = (self.radius + pointer.wheel * 0.1).clamp(0.1, 8.0);
+        self.erase = !self.panel.inspect && pointer.shift;
+        if !self.panel.inspect {
+            if pointer.ctrl {
+                self.length = (self.length + pointer.wheel * 0.05).clamp(0.03, 5.);
+            } else {
+                self.radius = (self.radius + pointer.wheel * 0.1).clamp(0.1, 512.);
+            }
+            pointer.wheel = 0.;
         }
-        pointer.wheel = 0.;
         if pointer.keys.contains(&EditorKey::Undo) {
             pointer.keys.retain(|key| *key != EditorKey::Undo);
-            if let Some(history) = self.undo.take() {
-                match live.restore_grass(&history) {
-                    Ok(()) => self.export(live),
-                    Err(err) => self.note = err,
-                }
-            }
+            self.undo_last(live);
             return;
         }
         let ray = picture.ray(Pixel::new(pointer.x, pointer.y));
         let height = |p: Vec3| live.terrain_height(Vec3::new(p.x, ray.origin.y, p.z));
-        let Some(point) = hit(ray, height) else {
+        let hit_point = hit(ray, height);
+        if self.panel.inspect && down && !was_down {
+            if let Some(p) = hit_point {
+                self.select(live, p);
+            }
+        }
+        let point = if self.panel.inspect {
+            let Some(grass) = live.terrain_grass() else {
+                return;
+            };
+            let Some(s) = self.panel.selected.and_then(|id| grass.strokes().get(id)) else {
+                return;
+            };
+            Vec3::new(s.center[0], ray.origin.y, s.center[1])
+        } else if let Some(p) = hit_point {
+            p
+        } else {
             return;
         };
+
         let color = if self.erase {
             [1., 0.4, 0.2]
         } else {
@@ -102,7 +142,8 @@ impl Brush {
                 });
             }
         }
-        if !down
+        if self.panel.inspect
+            || !down
             || self
                 .last
                 .is_some_and(|p| (point - p).length() < self.radius * 0.32)
@@ -117,15 +158,20 @@ impl Brush {
                     .map(genos_foliage::grass::Grass::to_json)
             })
             .flatten();
-        let stroke = Stroke {
-            center: [point.x, point.z],
-            radius: self.radius,
-            density: if self.erase { 0 } else { 225 },
-            length: [self.length * 0.6, self.length],
-            width: 0.025,
-            seed: 13,
+        let mut stroke = self.stroke([point.x, point.z]);
+        let mix = if self.erase {
+            stroke.density = 0;
+            Vec::new()
+        } else {
+            match self.panel.mix() {
+                Ok(m) => m,
+                Err(e) => {
+                    self.note = e;
+                    return;
+                }
+            }
         };
-        match live.paint_grass(stroke) {
+        match live.paint_flora(stroke, mix, self.panel.litter) {
             Ok(()) => {
                 if self.last.is_none() {
                     self.undo = history;
@@ -160,45 +206,11 @@ impl Brush {
         &self,
         overlay: &mut Vec<ScreenRect>,
         lines: &mut Vec<ScreenLine>,
-        size: [f32; 2],
+        _size: [f32; 2],
     ) {
-        if !self.active {
-            return;
-        }
-        lines.extend_from_slice(&self.ring);
-        let mode = if self.erase { "Erase" } else { "Grass" };
-        let labels = [
-            format!(
-                "{mode}   Radius {:.1} m   Length {:.2} m   {}",
-                self.radius, self.length, self.note
-            ),
-            "Wheel radius   Ctrl+wheel length   Shift erase   Ctrl+Z undo   B exit".into(),
-        ];
-        let scale = if size[0] >= 900. { 2. } else { 1. };
-        let rows = labels
-            .iter()
-            .zip([[0.52, 1., 0.78], [0.92, 0.96, 1.]])
-            .map(|(text, color)| genos_ui::small_text(text, 0., 0., color))
-            .collect::<Vec<_>>();
-        let width = rows.iter().map(|row| row.1).fold(0., f32::max) * scale;
-        let x = ((size[0] - width) * 0.5).max(12.);
-        let y = 76.;
-        overlay.push(ScreenRect {
-            x: x - 9.,
-            y: y - 8.,
-            w: width + 18.,
-            h: 22. * scale + 14.,
-            color: [0.055, 0.095, 0.12],
-        });
-        for ((paints, w), top) in rows.into_iter().zip([y, y + 12. * scale]) {
-            let left = x + ((width - w * scale) * 0.5).round();
-            overlay.extend(paints.into_iter().map(|p| ScreenRect {
-                x: left + scale * p.x,
-                y: top + scale * p.y,
-                w: scale * p.w,
-                h: scale * p.h,
-                color: p.color,
-            }));
+        self.draw_menu(overlay);
+        if self.active {
+            lines.extend_from_slice(&self.ring);
         }
     }
 }

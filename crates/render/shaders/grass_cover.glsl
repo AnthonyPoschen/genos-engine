@@ -1,4 +1,5 @@
 #include "grass_palette.glsl"
+#include "turf.glsl"
 // The zero-length skin on painted terrain addresses an index of discs
 // packed by world/grass_cover.rs. Both stages see the same 32-byte stride.
 struct GrassNode {
@@ -9,7 +10,8 @@ layout(std430, set = 0, binding = 8) readonly buffer GrassIndex {
     GrassNode nodes[];
 } cover_index;
 
-float grass_coverage(uint base, vec2 point) {
+float grass_coverage(uint base, vec2 point, out float turf) {
+    turf = 0.;
     uint end = cover_index.nodes[base].links.x;
     uint newest = 0u;
     float cover = 0.0;
@@ -18,15 +20,25 @@ float grass_coverage(uint base, vec2 point) {
         GrassNode node = cover_index.nodes[base + i];
         vec4 b = node.bounds_or_disc;
         uint next = node.links.x;
-        if (node.links.y > newest) {
+        if (node.links.y > newest || (turf < 0. && turf > -1.)) {
             if (next == i + 1u) {
                 vec2 delta = point - b.xy;
                 float distance2 = dot(delta, delta);
                 if (distance2 <= b.z) {
                     float radius = sqrt(b.z);
                     float fringe = min(0.45 * radius, 6.0);
-                    cover = b.w * smoothstep(0.0, fringe, radius - sqrt(distance2));
-                    newest = node.links.y;
+                    float inside = radius - sqrt(distance2);
+                    float kind = uintBitsToFloat(node.links.z);
+                    float material = kind * smoothstep(0., min(fringe, kind < 0. ? 1.6 : .18), inside);
+                    // Overlapping leaf-fall stamps share a continuous floor.
+                    if (turf < 0. && kind < 0.) material = min(turf, material);
+                    if (node.links.y > newest) {
+                        cover = b.w * smoothstep(0.0, fringe, inside);
+                        turf = material;
+                        newest = node.links.y;
+                    } else if (kind < 0.) {
+                        turf = material;
+                    }
                 }
             } else if (all(greaterThanEqual(point, b.xy)) && all(lessThanEqual(point, b.zw))) {
                 next = i + 1u;
@@ -37,15 +49,16 @@ float grass_coverage(uint base, vec2 point) {
     return cover;
 }
 
-void grass_cover(uint base, vec3 world, vec3 from_eye, inout vec3 albedo) {
+void grass_cover(uint base, vec3 world, vec3 from_eye, inout vec3 albedo, out vec2 turf) {
     // At grazing angles preserve detail across the short axis of a pixel.
     const float min_axis_ratio = 0.15;
     vec3 dx = dFdx(v_pos);
     vec3 dy = dFdy(v_pos);
     vec2 span = vec2(length(dx), length(dy));
     float footprint = max(min(span.x, span.y), max(span.x, span.y) * min_axis_ratio);
-    float cover = grass_coverage(base, world.xz);
-    if (cover <= 0.0) {
+    turf.y = footprint;
+    float cover = grass_coverage(base, world.xz, turf.x);
+    if (cover <= 0.0 || turf.x < 0.) {
         return;
     }
     // Filter away each octave before it becomes smaller than the pixel.

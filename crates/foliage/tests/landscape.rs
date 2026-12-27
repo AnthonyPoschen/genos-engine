@@ -195,3 +195,66 @@ fn distant_ground_changes_preserve_local_roots_and_match_a_full_projection() -> 
     assert_eq!(positions(&grass), positions(&reference));
     Ok(())
 }
+
+#[test]
+fn a_distant_airstrip_reloads_grass_at_the_camera() -> Result<(), String> {
+    let eye = Vec3::new(-80_000., 24., 73_200.);
+    let lawn = Stroke {
+        center: [eye.x, eye.z],
+        radius: 4.,
+        ..FIELD
+    };
+    let flat = |_, _| Some(22.);
+    let mut grass = Grass::landscape(Vec3::ZERO);
+    grass.apply(lawn, flat)?;
+    let loaded = Grass::landscape_from_json(&grass.to_json(), eye, flat)?;
+    assert!(loaded.root_count() > 0);
+    assert!(Grass::from_json(&grass.to_json(), flat).is_err());
+    Ok(())
+}
+
+#[test]
+fn visible_grass_keeps_its_roots_while_tiles_stream_and_erase() -> Result<(), String> {
+    let mut field = Grass::landscape(Vec3::ZERO);
+    let flat = |_, _| Some(2.);
+    let meadow = Stroke { radius: 3000., length: [0.75, 1.25], ..FIELD };
+    field.apply(meadow, flat)?;
+    let local = |g: &Grass| g.clumps().filter(|c| c.root.x.hypot(c.root.z) < 10.).collect::<Vec<_>>();
+    let before = local(&field);
+    assert!(!before.is_empty());
+    assert!(field.clumps().any(|c| c.variant / 8 == 1 && c.root.x > 200.));
+    assert!(field.clumps().any(|c| c.variant / 8 == 2 && c.root.x > 2000.));
+    let revision = field.clump_revision();
+    field.follow(Vec3::X * 14., flat)?;
+    assert_eq!(field.clump_revision(), revision);
+    field.follow(Vec3::X * 19., flat)?;
+    assert_eq!(local(&field), before);
+    field.apply(Stroke { density: 0, radius: 10., ..meadow }, flat)?;
+    assert!(local(&field).is_empty());
+    assert!(field.clumps().next().is_some());
+    Ok(())
+}
+
+#[test]
+fn short_lawns_feather_dense_local_bundles_without_moving_the_roots() -> Result<(), String> {
+    let mut field = Grass::terrain(Vec3::ZERO);
+    let flat = |_, _| Some(0.);
+    field.apply(Stroke { length: [0.1, 0.2], ..FIELD }, flat)?;
+    let density = |lo: f32, hi: f32| {
+        let count = field.clumps().filter(|c| {
+            let r = (c.root.x - 1.).hypot(c.root.z - 1.);
+            (lo..hi).contains(&r)
+        }).count();
+        count as f32 / (std::f32::consts::PI * (hi * hi - lo * lo))
+    };
+    assert!((16. ..20.).contains(&density(0., 9.)));
+    assert!((6. ..14.).contains(&density(13., 17.)));
+    assert!((1.8 ..2.2).contains(&density(22., 30.)));
+    let local = |f: &Grass| f.clumps().filter(|c| c.root.x.hypot(c.root.z) < 4.).collect::<Vec<_>>();
+    let before = local(&field);
+    field.follow(Vec3::X * 4.5, flat)?;
+    assert_eq!(local(&field), before);
+    field.apply(Stroke { radius: 4., density: 0, ..FIELD }, flat)?;
+    assert!(local(&field).is_empty());
+    Ok(())
+}
