@@ -69,7 +69,7 @@ lint-docs:
 	cargo run -q -p genos-tools --bin lint-plan-docs -- --self-test
 	cargo run -q -p genos-tools --bin lint-plan-docs --
 
-# Clippy, cargo-deny, semgrep, and the env-mirror registry.
+# Clippy, cargo-deny, source rules, and the env-mirror registry.
 lint:
 	./scripts/lint.sh
 

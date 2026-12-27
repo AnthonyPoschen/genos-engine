@@ -360,9 +360,9 @@ let _ = std::env::var("GENOS_NOT_A_MIRROR");
 
 The 82 `kind = "todo"` rows are the list. The cluster called out in `docs/lighting/RENAMES.md` item 14 is still env-only: `GENOS_LIGHTING_URGENT`, `GENOS_LIGHTING_BORROW`, `GENOS_LIGHTING_MOVED_DROP`. Young-only, cache picks, cache Hz, surface cache settle and world cap are now `LightingSettings.experiments` keys. Promote the live ones onto the settings value, the debug menu, and MCP, or delete them.
 
-## Semgrep
+## Rust and shader source rules
 
-`lint/semgrep/genos.yml`. `scripts/lint-semgrep.py` scans the repo (skipping `lint/fail`) and requires each rule to match its file in `lint/fail`. `lint/pass/output.rs` is the shape that should stay clean.
+`cargo run -q -p genos-tools --bin lint-source` reads `lint/source-rules.json`. It checks calls and streaming function bodies with the Rust syntax tree and runs text patterns against source, including comments. Each rule must match a fixture in `lint/fail`. The scan reports every match outside that directory, including matches in `lint/pass`.
 
 | Rule | Added | Why | Bad example | Backlog |
 |---|---|---|---|---|
@@ -376,7 +376,7 @@ The 82 `kind = "todo"` rows are the list. The cluster called out in `docs/lighti
 | `genos-no-device-teardown` | 2026-10-26 | Fence drain and device destruction stay on the app lifecycle. Do not call `vkDeviceWaitIdle` or abandon the device from a binary. A `drop` of the renderer is refused by `ShutdownPermit` and by `Gpu`'s `Drop`, which panics instead of waiting idle. | `lint/fail/device_teardown.rs` | The Vulkan load and the idle path stay in `crates/render/src/gpu.rs` and `crates/render/src/lighting_gpu.rs`. `crates/gpuref` is the offline reference. |
 | `genos-stream-no-wait` | 2026-10-26 | Streaming functions poll the transfer fence, including helpers such as `transfer_signaled`. They do not call `wait_for_fences`, `queue_wait_idle`, `vkWaitForFences`, `vkQueueWaitIdle`, `wait_fences`, `idle_device`, or `device_wait`. | `lint/fail/stream_wait.rs` | 0. |
 
-### TODO: semgrep excludes
+### TODO: source rule exclusions
 
 The excludes are the backlog. Delete a path from `paths.exclude` when that file is clean.
 
@@ -387,4 +387,4 @@ The excludes are the backlog. Delete a path from `paths.exclude` when that file 
 
 ## What this does not lint
 
-GI v1 prose in `docs/` and in the Historical section of `docs/lighting/GLOSSARY.md` is the record. The semgrep rule covers Rust and shaders only. Pending renames in `docs/lighting/RENAMES.md` are not banned; the names are still the ones in the tree.
+GI v1 prose in `docs/` and in the Historical section of `docs/lighting/GLOSSARY.md` is the record. The source rule covers Rust and shaders only. Pending renames in `docs/lighting/RENAMES.md` are not banned; the names are still the ones in the tree.
