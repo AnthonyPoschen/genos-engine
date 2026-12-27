@@ -113,11 +113,24 @@ impl Foliage {
         }
     }
 
-    pub(super) fn reproject(&mut self, ground: &Ground, world: &mut World) -> Result<(), String> {
-        if !self.grass.strokes().is_empty() {
-            self.grass
-                .reproject(|x, z| ground.height([x, self.floor, z]))?;
-            self.replant(world);
+    pub(super) fn reproject(
+        &mut self,
+        ground: &Ground,
+        world: &mut World,
+        changed: &[(usize, super::Cell)],
+    ) -> Result<(), String> {
+        let regions: Vec<_> = changed.iter().map(|&(source, cell)| {
+            let spacing = ground.sources[source].spacing(ground.spacing_m);
+            let lo = genos_terrain::cell_origin_m(cell, spacing);
+            (lo, lo.map(|v| v + genos_terrain::cell_m(spacing)))
+        }).collect();
+        if !self.grass.strokes().is_empty() && self.grass.reproject_changed(
+            |x, z| ground.height([x, self.floor, z]),
+            |min, max| regions.iter().any(|(lo, hi)| {
+                min[0] <= hi[0] && min[1] <= hi[1] && max[0] >= lo[0] && max[1] >= lo[1]
+            }),
+        )? {
+            self.bind_grass(world);
         }
         self.project_trees(ground, world);
         Ok(())

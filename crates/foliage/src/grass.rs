@@ -48,7 +48,7 @@ impl Grass {
         if let Some(eye) = self.focus {
             self.strokes.push(stroke);
             // Invalidate the footprint only. Paint away from the camera is just history.
-            if let Err(e) = self.refresh(eye, &height_at, Some(stroke), false) {
+            if let Err(e) = self.refresh(eye, &height_at, Some(stroke), None) {
                 self.strokes.pop();
                 return Err(e);
             }
@@ -111,7 +111,7 @@ impl Grass {
     /// Returns an error without changing the grass if projection fails.
     pub fn reproject(&mut self, height_at: impl Fn(f32, f32) -> Option<f32>) -> Result<(), String> {
         if let Some(eye) = self.focus {
-            self.refresh(eye, &height_at, None, true)?;
+            self.refresh(eye, &height_at, None, Some(&|_, _| true))?;
             return Ok(());
         }
         let mut next = BTreeMap::new();

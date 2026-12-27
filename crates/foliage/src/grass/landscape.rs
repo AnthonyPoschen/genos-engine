@@ -73,7 +73,25 @@ impl Grass {
         eye: Vec3,
         ground: impl Fn(f32, f32) -> Option<f32>,
     ) -> Result<bool, String> {
-        self.refresh(eye, &ground, None, false)
+        self.refresh(eye, &ground, None, None)
+    }
+
+    /// Refresh only patches whose height samples overlap changed terrain.
+    /// The two bounds include the sample reach of the widest tuft in a patch.
+    ///
+    /// # Errors
+    /// Propagates a failure to regenerate grass on the new ground.
+    pub fn reproject_changed(
+        &mut self,
+        ground: impl Fn(f32, f32) -> Option<f32>,
+        overlaps: impl Fn([f32; 2], [f32; 2]) -> bool,
+    ) -> Result<bool, String> {
+        if let Some(eye) = self.focus {
+            self.refresh(eye, &ground, None, Some(&overlaps))
+        } else {
+            self.reproject(ground)?;
+            Ok(true)
+        }
     }
 
     pub(super) fn refresh(
@@ -81,7 +99,7 @@ impl Grass {
         eye: Vec3,
         ground: &impl Fn(f32, f32) -> Option<f32>,
         edit: Option<Stroke>,
-        force: bool,
+        dirty: Option<&dyn Fn([f32; 2], [f32; 2]) -> bool>,
     ) -> Result<bool, String> {
         let Some(old) = self.focus else {
             return Ok(false);
@@ -102,7 +120,7 @@ impl Grass {
                 Vec3::new(axis(v.x), axis(v.y), axis(v.z))
             };
             let center = snap(eye);
-            if !force && edit.is_none() && center == snap(old) {
+            if dirty.is_none() && edit.is_none() && center == snap(old) {
                 continue;
             }
             let mut next = BTreeMap::new();
@@ -121,6 +139,11 @@ impl Grass {
             // the entire grid cannot affect any patch in this tier.
             let low = base.map(|v| v - f32::from(RING) * size);
             let high = base.map(|v| v + f32::from(RING) * size + size);
+            if dirty.is_some_and(|overlaps| {
+                !overlaps(low.map(|v| v - spread), high.map(|v| v + spread))
+            }) {
+                continue;
+            }
             let local: Vec<_> = self.strokes.iter().filter(|s| {
                 let gap = |i: usize| s.center[i] - s.center[i].clamp(low[i], high[i]);
                 gap(0).powi(2) + gap(1).powi(2) <= (s.radius + spread).powi(2)
@@ -143,8 +166,16 @@ impl Grass {
                         dx * dx + dz * dz <= (s.radius + spread).powi(2)
                     };
                     let prev = self.batches.get(&key);
+                    if dirty.is_some_and(|overlaps| {
+                        !overlaps([x - spread, z - spread], [x + size + spread, z + size + spread])
+                    }) {
+                        if let Some(batch) = prev {
+                            next.insert(key, batch.clone());
+                        }
+                        continue;
+                    }
                     let mut batch = if let Some(b) =
-                        prev.filter(|_| !force && !edit.as_ref().is_some_and(touches))
+                        prev.filter(|_| dirty.is_none() && !edit.as_ref().is_some_and(touches))
                     {
                         b.clone()
                     } else {

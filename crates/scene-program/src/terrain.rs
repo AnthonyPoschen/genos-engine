@@ -515,17 +515,20 @@ impl Stream {
                 *target = patch;
             }
         }
-        let added = !batch.tiles.is_empty();
-        let previous = self.ground.tiles.len();
+        let mut changed: Vec<_> = batch.tiles.keys().copied().collect();
         self.ground.tiles.extend(batch.tiles);
         self.ground.tiles.retain(|&(source, cell), _| {
-            self.slots[..self.near_slots]
+            let keep = self.slots[..self.near_slots]
                 .iter()
                 .flatten()
-                .any(|k| k.source == source && k.cell == cell)
+                .any(|k| k.source == source && k.cell == cell);
+            if !keep {
+                changed.push((source, cell));
+            }
+            keep
         });
-        if added || previous != self.ground.tiles.len() {
-            self.foliage.reproject(&self.ground, world)?;
+        if !changed.is_empty() {
+            self.foliage.reproject(&self.ground, world, &changed)?;
         }
         // Switch the parent and all of its children in the same frame.
         let mut refined = 0;

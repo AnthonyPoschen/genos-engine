@@ -10,6 +10,10 @@ the whole trunk. Games can reuse the strand simulation on other surfaces.
 The [geometry viewer](geometry.md#procedural-comparisons) tests procedural plants,
 shared forks and idle wind at fixed density. It uses instanced meshes.
 Painted grass and interactive trees keep their own simulation.
+When terrain cells enter or leave, `Grass::reproject_changed` resamples
+patches that overlap those cells, including the reach of tuft slope samples.
+Unchanged patches retain their roots and draw slots.
+Check against full reprojection with `cargo test -p genos-foliage distant_ground_changes`.
 
 ## Procedural plants
 

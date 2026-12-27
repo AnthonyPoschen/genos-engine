@@ -179,3 +179,19 @@ fn a_distant_brush_can_still_paint_and_erase_the_local_window() -> Result<(), St
     assert_eq!(near(&grass), expected);
     Ok(())
 }
+
+#[test]
+fn distant_ground_changes_preserve_local_roots_and_match_a_full_projection() -> Result<(), String> {
+    let mut grass = Grass::landscape(Vec3::Y);
+    grass.apply(FIELD, |_, _| Some(0.))?;
+    let near = grass.batches().find(|b| b.spacing() == 1).ok_or("no local roots")?
+        .shared_roots().clone();
+    let mut reference = grass.clone();
+    let ground = |x: f32, _: f32| Some(if x >= 512. { 1. } else { 0. });
+    reference.reproject(ground)?;
+    assert!(grass.reproject_changed(ground, |_, hi| hi[0] >= 512.)?);
+    assert!(grass.batches().any(|b| std::sync::Arc::ptr_eq(b.shared_roots(), &near)));
+    let positions = |g: &Grass| g.batches().flat_map(|b| b.roots().iter().map(|r| r.position)).collect::<Vec<_>>();
+    assert_eq!(positions(&grass), positions(&reference));
+    Ok(())
+}
