@@ -140,8 +140,8 @@ mod tests {
         assert_eq!(vertices.len(), colors.len());
         assert!(vertices
             .iter()
-            .chain(normals)
-            .chain(colors)
+            .chain(normals.iter())
+            .chain(colors.iter())
             .flatten()
             .all(|v| v.is_finite()));
         Ok(vertices)

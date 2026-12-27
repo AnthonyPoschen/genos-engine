@@ -166,6 +166,7 @@ impl Renderer {
                 else { continue };
             if self.shapes.contains(key) {
                 self.shape_keys[index] = Some(key);
+                self.pool_objects.insert(index);
                 continue;
             }
             let block = if let Some(mesh) = completed {
@@ -186,6 +187,7 @@ impl Renderer {
             if block.is_some() {
                 self.shapes.prefetched(key, eye);
                 self.shape_keys[index] = Some(key);
+                self.pool_objects.insert(index);
                 remaining -= bytes;
             }
         }
@@ -291,12 +293,14 @@ impl Renderer {
         let spare = self.memory.limit().saturating_sub(used);
         let room = shape_capacity(self.gpu.vram, resident).saturating_sub(used);
         let allowance = spare.min(return_budget(self.gpu.vram, room, resident));
-        let candidates = self
-            .shape_keys
-            .iter()
-            .zip(&world.objects)
-            .filter_map(|(key, object)| {
-                let key = (*key)?;
+        // Only legacy draws and prefetches own mesh pool blocks. Nanite
+        // placements have keys too, but their pages live in a separate pool.
+        self.pool_objects.retain(|&index| {
+            self.shape_keys.get(index).copied().flatten().is_some_and(|key| self.shapes.contains(key))
+        });
+        let candidates = self.pool_objects.iter().filter_map(|&index| {
+                let key = self.shape_keys[index]?;
+                let object = &world.objects[index];
                 if object.hidden || matches!(&object.kind, crate::DrawKind::Terrain { patch, .. } if patch.key != key) {
                     return None;
                 }

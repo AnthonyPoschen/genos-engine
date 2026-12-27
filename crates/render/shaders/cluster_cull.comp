@@ -40,6 +40,7 @@ layout(std140, binding = 0) uniform ClusterCullUniforms {
     uvec4 counts_and_hiz;      // x = clusters_per_mesh (0 = read Candidates), y = hiz_w, z = hiz_h, w = max_requests
     vec4 scale_and_capacities; // x = global_scale, y = scope_ppd, z = max_hw_draws, w = max_sw_clusters
     uvec4 inst_and_residency;  // x = instance_count, y = total_work, z = group_residency_offset, w = flags (bit0=zoomed, bit1=ortho)
+    vec4 pixel_axes[2];        // projected AABB diameter per unit half extent, pivot allowance
 } u;
 
 layout(std430, binding = 1) readonly buffer Clusters {
@@ -124,6 +125,19 @@ shared uint s_vis_base;
 shared uint s_hw_base;
 shared uint s_sw_base;
 shared uint s_post_base;
+
+// A single decision for the entire rigid placement, before LOD or page requests.
+// Match pack::PixelExtent. Four upward-rounded bfloat16 bounds occupy the
+// dynamic skin slots on these instances. Preserve the usual cluster frustum
+// and Hi-Z tests for every placement that survives.
+bool subpixel_terrain(GpuInstanceTransform inst) {
+    if (u.pixel_axes[0].w == 0.0 || (u.inst_and_residency.w & 3u) != 0u) {
+        return false;
+    }
+    vec4 bounds = uintBitsToFloat(uvec4(inst.meta.zw << 16u, inst.meta.zw & 0xffff0000u)).xzyw;
+    float depth = (u.view_proj * vec4(inst.col3.xyz, 1.0)).w;
+    return max(dot(bounds, u.pixel_axes[0]), dot(bounds, u.pixel_axes[1])) < depth;
+}
 
 bool sphere_in_frustum(vec3 center, float radius) {
     for (int i = 0; i < 6; ++i) {
@@ -302,7 +316,7 @@ void main() {
             if (!hiz_occluded_with(center, radius, u.view_proj, u.cam_pos_and_near.xyz, false)) {
                 draw_cluster = true;
             }
-        } else {
+        } else if ((inst_flags & NANITE_INST_FLAG_TERRAIN_BOUNDS) == 0u || !subpixel_terrain(inst)) {
             bool skip_viewmodel = ((u.inst_and_residency.w & 1u) != 0u)
                 && ((inst_flags & NANITE_INST_FLAG_VIEWMODEL) != 0u);
             float lod_error_px = u.viewport_and_lod.z;

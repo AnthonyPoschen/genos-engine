@@ -177,15 +177,21 @@ impl Damage {
         }
     }
 
-    pub(super) fn sync(&mut self, obstacles: &Obstacles, scenery: &mut [Object], dt: f32) {
+    pub(super) fn cache_fragments(&self, world: &mut World, first: usize) {
+        if !self.fragments.is_empty() {
+            world.set_dormant_fragments(self.fragments.iter().map(|f| first + f.index));
+        }
+    }
+
+    pub(super) fn sync(&mut self, obstacles: &Obstacles, scenery: &mut [Object], dt: f32) -> bool {
         if self.structures.is_empty() && self.fragments.is_empty() {
-            return;
+            return false;
         }
         let revision = obstacles.damage_revision();
         let changed = revision != self.revision;
         let active = obstacles.loose_stats().1 > 0;
         if !active && !changed && !self.moving {
-            return;
+            return false;
         }
         self.revision = revision;
         self.moving = active || obstacles.rubble_stats().1 > 0;
@@ -198,6 +204,7 @@ impl Damage {
             }
             self.moving |= group.advance(scenery, dt);
         }
+        changed
     }
 }
 

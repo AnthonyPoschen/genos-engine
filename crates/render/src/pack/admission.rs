@@ -82,11 +82,11 @@ mod tests {
                 half: [0.1, 0.1, 0.01],
             },
             kind: DrawKind::Mesh {
-                vertices: vec![[-0.1, 0., z], [0.1, 0., z], [0., 0.1, z]],
-                normals: vec![],
-                texcoords: vec![],
+                vertices: vec![[-0.1, 0., z], [0.1, 0., z], [0., 0.1, z]].into(),
+                normals: Default::default(),
+                texcoords: Default::default(),
                 color: [1.; 3],
-                colors: vec![],
+                colors: Default::default(),
                 pose: identity_pose(),
                 emission: [0.; 3],
                 surface: None,
@@ -121,7 +121,6 @@ mod tests {
             memory.begin_frame();
             let (pack, ranges, _) = pack_frame_with_lens(
                 &world, &identity_pose(), [0.; 3], &mut memory, Some(&lens), None,
-                None,
                 PlantRaster { remote, ..Default::default() },
             );
             memory.finish_frame();

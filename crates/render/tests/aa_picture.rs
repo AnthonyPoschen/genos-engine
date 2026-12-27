@@ -114,11 +114,11 @@ fn silhouette_world(pixel: f32) -> World {
             half: [3.0, 3.0, 3.0],
         },
         kind: DrawKind::Mesh {
-            vertices: vec![[-1.2, 0.3, 0.0], [1.2, 0.3, 0.0], [0.0, 2.4, 0.0]],
-            normals: Vec::new(),
-            texcoords: Vec::new(),
+            vertices: vec![[-1.2, 0.3, 0.0], [1.2, 0.3, 0.0], [0.0, 2.4, 0.0]].into(),
+            normals: Default::default(),
+            texcoords: Default::default(),
             color: [1.0, 1.0, 1.0],
-            colors: Vec::new(),
+            colors: Default::default(),
             pose: identity_pose(),
             emission: [0.0; 3],
             surface: None,
@@ -136,7 +136,7 @@ fn silhouette_world(pixel: f32) -> World {
     }
     let mut strips = world.objects.last().expect("silhouette").clone();
     if let DrawKind::Mesh { vertices, color, .. } = &mut strips.kind {
-        *vertices = ribs;
+        *vertices = ribs.into();
         *color = [0.25; 3];
     }
     world.objects.push(strips);

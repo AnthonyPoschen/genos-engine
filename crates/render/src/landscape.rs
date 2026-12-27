@@ -224,9 +224,9 @@ impl World {
         triangles.hash(&mut hash);
         let tree_key = hash.finish();
         // The tree may reorder faces. Snapshot UVs and tints follow source order.
-        for vertex in vertices { vertex.map(f32::to_bits).hash(&mut hash); }
-        for uv in texcoords { uv.map(f32::to_bits).hash(&mut hash); }
-        for tint in colors { tint.map(f32::to_bits).hash(&mut hash); }
+        for vertex in vertices.iter() { vertex.map(f32::to_bits).hash(&mut hash); }
+        for uv in texcoords.iter() { uv.map(f32::to_bits).hash(&mut hash); }
+        for tint in colors.iter() { tint.map(f32::to_bits).hash(&mut hash); }
         Some(Caster {
             object,
             key: hash.finish(),
@@ -244,6 +244,8 @@ impl World {
         if self.terrain_prototypes.get(index).is_some_and(|&id| id != usize::MAX)
             && !self.objects[index].hidden
         {
+            self.dormant = None;
+            self.scenery.take();
             self.fixed_scenery[index] = Some(crate::pack::relief::bounds(self, &self.objects[index]));
         }
     }
@@ -266,6 +268,10 @@ impl World {
             }
         }
         if !old.terrain_prototypes.is_empty() {
+            self.dormant = None;
+            self.scenery.take();
+            old.dormant = None;
+            old.scenery.take();
             self.scenery_revision = Arc::default();
             old.scenery_revision = Arc::default();
             old.fixed_scenery.resize(old.objects.len(), None);
@@ -412,7 +418,6 @@ impl<'a> Landscape<'a> {
 /// Each layer is a forest in the existing stackless format. A draw leaves
 /// the static tree once, on first motion, until the geometry changes.
 mod changes;
-pub(crate) use changes::{Prepared, Scan};
 
 #[derive(Default)]
 pub(crate) struct InstanceTrees {
@@ -433,6 +438,10 @@ pub(crate) struct InstanceTrees {
 impl InstanceTrees {
     pub(crate) fn keys(&mut self, landscape: Landscape<'_>, fields: u64) -> (u64, u64) {
         self.changes.keys(landscape, self.geometry, fields)
+    }
+
+    pub(crate) fn checked_count(&self) -> usize {
+        self.changes.checked()
     }
 
     pub(crate) fn changed_count(&self) -> usize {
@@ -482,7 +491,7 @@ impl InstanceTrees {
             self.movers.clear();
             self.moving = vec![false; parts.len()];
         } else {
-            for index in self.changes.apply() {
+            for index in self.changes.apply(landscape) {
                 if !self.moving[index] {
                     self.moving[index] = true;
                     self.movers.push(index);
@@ -585,11 +594,11 @@ fn cached_landscape_keys_follow_live_edits_and_visibility() {
         affects_light: false,
         bounds: crate::Bounds { center: [0.; 3], half: [1.; 3] },
         kind: DrawKind::Mesh {
-            vertices: vec![[0.; 3], [1., 0., 0.], [0., 1., 0.]],
-            normals: vec![],
-            texcoords: vec![],
+            vertices: vec![[0.; 3], [1., 0., 0.], [0., 1., 0.]].into(),
+            normals: Default::default(),
+            texcoords: Default::default(),
             color: [1.; 3],
-            colors: vec![],
+            colors: Default::default(),
             pose: crate::identity_pose(),
             emission: [0.; 3],
             surface: None,
@@ -607,16 +616,7 @@ fn cached_landscape_keys_follow_live_edits_and_visibility() {
     let mut trees = InstanceTrees::default();
     let mut sync = |world: &World, fields| {
         let scene = Landscape { world, parts: &world.landscape };
-        let prepared = trees.scan(scene).and_then(|mut scan| {
-            for object in 0..world.objects.len() {
-                scan.visit(object);
-            }
-            scan.finish()
-        });
-        let (key, geometry) = match prepared {
-            Some(scan) => scan.keys(&trees, fields),
-            None => trees.keys(scene, fields),
-        };
+        let (key, geometry) = trees.keys(scene, fields);
         assert_eq!((key, geometry), InstanceTrees::default().keys(scene, fields));
         let mut patch = |at: usize, data: &[u32]| {
             resident.resize(resident.len().max(at + data.len()), 0);
@@ -678,13 +678,14 @@ fn repeated_landscape_nodes_share_geometry_and_texture() -> Result<(), Box<dyn s
         camera.parallel_half = 110_000.;
         let matrix = genos_scene::view_proj(&camera, 1.);
         let (pack, _, _) = crate::pack::pack_frame_with_lens(
-            &world, &matrix, [0.; 3], &mut memory, None, None, None,
+            &world, &matrix, [0.; 3], &mut memory, None, None,
             crate::pack::PlantRaster { batch_terrain: true, ..Default::default() },
         );
         assert_eq!(pack.draws.len(), 1);
         let index = pack.draw_object[0];
         assert!(compiler.push_packed_shape(&world, &NanitePackedShape {
             draw: &pack.draws[0],
+            grouped: pack.copies.contains_key(&index),
             copies: pack.copies.get(&index).map_or(&[], Vec::as_slice),
             object_id: 0, obj_index: Some(index), skin_base: 0, skin_count: 0,
             opaque_batch_track: false, eye: [0.; 3],
@@ -751,13 +752,14 @@ fn cooked_terrain_keeps_visible_transforms_when_the_scene_reloads() -> Result<()
     let mut memory = crate::FrameMemory::default();
     memory.begin_frame();
     let (pack, _, _) = pack_frame_with_lens(
-        &world, &matrix, [0.; 3], &mut memory, None, None, None,
+        &world, &matrix, [0.; 3], &mut memory, None, None,
         PlantRaster { batch_terrain: true, ..Default::default() },
     );
     assert_eq!(pack.draw_object, [2]);
     let mut compiler = NaniteWorldCompiler::default();
     compiler.begin_frame();
     assert!(compiler.push_packed_shape(&world, &NanitePackedShape {
+        grouped: true,
         draw: &pack.draws[0], copies: &pack.copies[&2], object_id: 0, obj_index: Some(2),
         skin_base: 0, skin_count: 0, opaque_batch_track: false, eye: [0.; 3],
     }));
@@ -775,7 +777,7 @@ fn cooked_terrain_keeps_visible_transforms_when_the_scene_reloads() -> Result<()
     world.objects[1].hidden = false;
     memory.begin_frame();
     let (zoom, _, _) = pack_frame_with_lens(
-        &world, &matrix, [0.; 3], &mut memory, Some(&matrix), None, None, PlantRaster::default(),
+        &world, &matrix, [0.; 3], &mut memory, Some(&matrix), None, PlantRaster::default(),
     );
     assert_eq!(zoom.draw_object, [1, 2, 3]);
     Ok(())
@@ -805,7 +807,7 @@ fn only_the_main_view_skips_subpixel_terrain() -> Result<(), genos_load::LoadErr
             batch_terrain: !zoom, viewport: [extent; 2], ..Default::default()
         };
         let (pack, _, _) = pack_frame_with_lens(
-            &world, &matrix, [0.; 3], &mut memory, zoom.then_some(&matrix), None, None, raster,
+            &world, &matrix, [0.; 3], &mut memory, zoom.then_some(&matrix), None, raster,
         );
         pack.draw_object.len() + pack.copies.values().map(Vec::len).sum::<usize>()
     };

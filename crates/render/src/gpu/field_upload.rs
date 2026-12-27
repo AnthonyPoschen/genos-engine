@@ -9,24 +9,20 @@ impl Gpu {
         key: u64,
         live: &[&crate::mesh_field::FieldInstance],
         landscape: crate::landscape::Landscape<'_>,
-        prepared: Option<crate::landscape::Prepared>,
     ) -> Result<(), String> {
         let timed = self.profile.is_some()
             || self.gpu_times.as_ref().is_some_and(|t| t.print && t.every == 1);
         let start = timed.then(std::time::Instant::now);
         let elapsed = || start.map_or(0, |t| t.elapsed().as_micros());
         self.cone.voxel_inputs = key;
-        let (key, geometry) = match prepared {
-            Some(scan) => scan.keys(&self.instance_trees, key),
-            None => self.instance_trees.keys(landscape, key),
-        };
+        let (key, geometry) = self.instance_trees.keys(landscape, key);
         let keys = elapsed();
         let report = |gpu: &mut Self, mode: &str, parts: u128| {
             if timed {
                 let update = elapsed().saturating_sub(keys + parts);
                 let row = format!(
-                    "FIELD_US mode={mode} live={} casters={} changed={} keys={keys} parts={parts} update={update}",
-                    live.len(), landscape.caster_count(), gpu.instance_trees.changed_count()
+                    "FIELD_US mode={mode} live={} casters={} checked={} changed={} keys={keys} parts={parts} update={update}",
+                    live.len(), landscape.caster_count(), gpu.instance_trees.checked_count(), gpu.instance_trees.changed_count()
                 );
                 if let Some(profile) = &mut gpu.profile {
                     profile.push_str(&row);

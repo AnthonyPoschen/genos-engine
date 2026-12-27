@@ -99,9 +99,9 @@ pub(crate) struct RoofArea {
 }
 
 struct Reflector {
-    vertices: Vec<V3>,
-    colors: Vec<V3>,
-    texcoords: Vec<[f32; 2]>,
+    vertices: Arc<Vec<V3>>,
+    colors: Arc<Vec<V3>>,
+    texcoords: Arc<Vec<[f32; 2]>>,
 }
 
 struct GroundInstance {
@@ -724,7 +724,7 @@ pub(crate) fn geometry_key(world: &World, eye: Option<V3>, distant: &[V3]) -> u6
                 && world.surfaces[*index].material_flags & MAT_TERRAIN != 0 => {
                 pose.map(f32::to_bits).hash(&mut hash);
                 color.map(f32::to_bits).hash(&mut hash);
-                for v in vertices.iter().chain(colors) {
+                for v in vertices.iter().chain(colors.iter()) {
                     v.map(f32::to_bits).hash(&mut hash);
                 }
             }
@@ -850,11 +850,11 @@ mod tests {
                 half: [128., 0.1, 128.],
             },
             kind: DrawKind::Mesh {
-                vertices: vertices.to_vec(),
-                normals: vec![],
-                texcoords: vec![],
+                vertices: vertices.to_vec().into(),
+                normals: Default::default(),
+                texcoords: Default::default(),
                 color: [1.; 3],
-                colors: vec![[0.75, 0.5, 0.25]; 6],
+                colors: vec![[0.75, 0.5, 0.25]; 6].into(),
                 pose: crate::identity_pose(),
                 emission: [0.; 3],
                 surface: Some(surface),
@@ -942,6 +942,7 @@ mod tests {
         let mut roof = world.objects[1].clone();
         if let DrawKind::Mesh { vertices, surface, .. } = &mut roof.kind {
             *surface = None;
+            let vertices = std::sync::Arc::make_mut(vertices);
             vertices.reverse();
             for point in vertices {
                 point[1] += 4.;
@@ -990,7 +991,7 @@ mod tests {
         let Some(DrawKind::Mesh { colors, .. }) = world.objects.last_mut().map(|o| &mut o.kind) else {
             unreachable!()
         };
-        colors.fill([0.; 3]);
+        std::sync::Arc::make_mut(colors).fill([0.; 3]);
         assert_ne!(local, super::ground_key(&world, eye, &[]));
         assert_ne!(far, super::ground_key(&world, outside, &[edge]));
         assert_eq!(missed, super::ground_key(&world, edge, &[outside]));

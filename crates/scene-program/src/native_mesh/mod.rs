@@ -324,11 +324,11 @@ fn push_mesh_object(objects: &mut Vec<Object>, mesh: Triangulated, surface: Cach
         }
     } else {
         DrawKind::Mesh {
-            vertices: mesh.vertices,
-            normals: mesh.normals,
-            texcoords,
+            vertices: mesh.vertices.into(),
+            normals: mesh.normals.into(),
+            texcoords: texcoords.into(),
             color: surface.flat_color,
-            colors: vertex_colors,
+            colors: vertex_colors.into(),
             pose: genos_render::identity_pose(),
             emission: [0.0; 3],
             surface: surface.index,

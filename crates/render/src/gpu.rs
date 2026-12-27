@@ -320,6 +320,7 @@ impl MaterialStats {
 struct ParentLayer {
     identity: u64,
     shape_keys: Vec<Option<u64>>,
+    pool_objects: std::collections::BTreeSet<usize>,
     scale: f32,
     ev100: f64,
     look: Option<crate::hdr_output::HdrLook>,
@@ -341,6 +342,7 @@ pub struct Renderer {
     shapes: crate::pool::MeshPool,
     plant_stats: crate::foliage::PlantCullStats,
     shape_keys: Vec<Option<u64>>,
+    pool_objects: std::collections::BTreeSet<usize>,
     warmup: shapes::Warmup,
     /// Last overlay list. The same list reuses its vertices.
     overlay_rects: Vec<ScreenRect>,
@@ -395,6 +397,7 @@ impl Renderer {
             shapes: crate::pool::MeshPool::default(),
             plant_stats: crate::foliage::PlantCullStats::default(),
             shape_keys: Vec::new(),
+            pool_objects: std::collections::BTreeSet::new(),
             warmup: shapes::Warmup::default(),
             overlay_rects: Vec::new(),
             overlay_lines: Vec::new(),
@@ -1263,11 +1266,13 @@ impl Renderer {
                 // bindings and explicit scene batches depend on this layer.
                 if !returning {
                     self.shape_keys.clear();
+                    self.pool_objects.clear();
                 }
                 self.nanite_world.switch_layer();
                 self.gpu.invalidate_nanite_view();
             } else {
                 self.shape_keys.clear();
+                self.pool_objects.clear();
                 self.warmup = shapes::Warmup::default();
                 self.nanite_world.clear();
                 self.gpu.invalidate_nanite_cache();
@@ -1303,6 +1308,7 @@ impl Renderer {
             lens.shift = mask.shift_px;
         }
         let (projection, relative_z) = world.projection(camera, aspect);
+        checkpoint("projection");
         let temporal = matches!(self.gpu.antialias, Antialias::Taa | Antialias::Fsr | Antialias::Dlaa) && self.gpu.defocus == 0.
             && crate::gate::guard(crate::gate::TEMPORAL_AA)
             && self.gpu.lighting_active() && self.gpu.antialias.fxaa_layout(self.gpu.format).is_some()
@@ -1328,6 +1334,7 @@ impl Renderer {
             self.gpu.scope_portal = [0; crate::scope::PORTAL_WORDS];
             self.gpu.scope_lens = [0; crate::scope::LENS_WORDS];
         }
+        checkpoint("water_request");
         self.begin_geometry(world.frame_budget_bytes);
         self.shapes.begin_frame();
         self.shape_keys.resize(world.objects.len(), None);
@@ -1337,6 +1344,7 @@ impl Renderer {
             self.gpu.scope_lens[7] |= crate::scope::NATIVE;
             mask.project(matrix)
         }).or_else(|| monitor.map(|frame| frame.zoom));
+        checkpoint("geometry");
         let mut mirrors = crate::mesh_mirror::visible(world, camera, &matrix, aspect, [self.width, self.height]);
         let single_view = world.reflectors.is_empty() && mirrors.is_empty();
         let opaque = !wireframe && camera.parallel_half <= 0. && self.gpu.lighting_active() && single_view;
@@ -1349,9 +1357,7 @@ impl Renderer {
         let batch_terrain = nanite_rigid && single_view && zoom.is_none();
         let raster = pack::PlantRaster { batch_terrain, viewport: [self.width, self.height], opaque, remote: monitor.is_some(), mirrors: &mirrors };
         checkpoint("setup");
-        let mut scan = self.gpu.instance_trees.scan(crate::landscape::Landscape::new(world));
-        let (pack, ranges, stats) = pack::pack_frame_with_lens(world, &matrix, eye, &mut self.memory, zoom.as_ref(), mask, scan.as_mut(), raster);
-        let prepared_fields = scan.and_then(crate::landscape::Scan::finish);
+        let (pack, ranges, stats) = pack::pack_frame_with_lens(world, &matrix, eye, &mut self.memory, zoom.as_ref(), mask, raster);
         self.plant_stats = stats;
         for key in self.memory.take_dropped() {
             self.shapes.release(key);
@@ -1408,7 +1414,7 @@ impl Renderer {
         self.gpu.bind_flight();
         // Field movers must be noted before instance oid tagging so mesh KEEP
         // ids (10001+) match this frame's live set.
-        self.sync_fields(world, prepared_fields, &mut checkpoint)?;
+        self.sync_fields(world, &mut checkpoint)?;
         checkpoint("fields");
         let mut dynamic = Vec::new();
         let mut draws = Vec::new();
@@ -1513,6 +1519,7 @@ impl Renderer {
                         && self.nanite_world.push_packed_shape(
                             world,
                             &crate::nanite_world::NanitePackedShape {
+                                grouped: obj.is_some_and(|i| pack.copies.contains_key(&i)),
                                 copies: obj.and_then(|i| pack.copies.get(&i)).map_or(&[], Vec::as_slice),
                                 draw: item,
                                 object_id,
@@ -1546,6 +1553,7 @@ impl Renderer {
                     }
                     if let Some(index) = obj {
                         self.shape_keys[index] = Some(*key);
+                        self.pool_objects.insert(index);
                     }
                     let copies = if plants { skin_count } else {
                         crate::foliage::copies(*material_flags, object)
@@ -1881,12 +1889,12 @@ impl Renderer {
     }
 
     /// Hand the GPU tracer the world's mesh SDF instances when they changed.
-    fn sync_fields(&mut self, world: &World, prepared: Option<crate::landscape::Prepared>, checkpoint: &mut dyn FnMut(&str)) -> Result<(), String> {
+    fn sync_fields(&mut self, world: &World, checkpoint: &mut dyn FnMut(&str)) -> Result<(), String> {
         let live = crate::mesh_field::live_instances(world);
         self.gpu.note_field_movers(&live);
         checkpoint("movers");
         let key = crate::mesh_field::field_key(&live);
-        self.gpu.sync_fields(key, &live, crate::landscape::Landscape::new(world), prepared)
+        self.gpu.sync_fields(key, &live, crate::landscape::Landscape::new(world))
     }
 
     /// Write the world into the resident scene buffer. This does not present.
@@ -1899,7 +1907,7 @@ impl Renderer {
         let aspect = self.width as f32 / self.height.max(1) as f32;
         pack::apply_view(&mut pack, &camera, aspect);
         self.gpu.wait_all_inflight()?;
-        self.sync_fields(world, None, &mut |_| {})?;
+        self.sync_fields(world, &mut |_| {})?;
         self.gpu.upload_scene(&pack)?;
         Ok(())
     }

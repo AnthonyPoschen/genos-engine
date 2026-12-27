@@ -633,7 +633,7 @@ impl Gpu {
             frame.hiz_enabled,
         );
 
-        let cull_ubo_bytes = u64::try_from(size_of::<ClusterCullUniforms>()).unwrap_or(320);
+        let cull_ubo_bytes = u64::try_from(size_of::<ClusterCullUniforms>()).unwrap_or(352);
         let shade_ubo_bytes = u64::try_from(size_of::<ShadeUniforms>()).unwrap_or(224);
         let gen = &mut pass.bufs.buf_generation;
         ensure_buffer(self, &mut pass.bufs.cull_ubo, gen, cull_ubo_bytes, USAGE_UNIFORM | USAGE_TRANSFER_DST, Memory::Upload)?;
@@ -1100,6 +1100,7 @@ impl Gpu {
                 counts_and_hiz: [0, hiz_w, hiz_h, MAX_PAGE_REQUESTS],
                 scale_and_capacities: [1.0, 1.0, u32_to_f32(max_hw_u32), u32_to_f32(max_sw_u32)],
                 inst_and_residency: [instance_count, total_work, group_residency_offset, cull_flags],
+                pixel_axes: super::buffers::pixel_axes(&raw_vp, [width, height]),
             };
             let sw_ubo = SwRasterUniforms {
                 view_proj: raw_vp,
@@ -1613,7 +1614,7 @@ impl Gpu {
                     cmd,
                     bufs.cull_ubo.buffer,
                     0,
-                    u64::try_from(size_of::<ClusterCullUniforms>()).unwrap_or(320),
+                    u64::try_from(size_of::<ClusterCullUniforms>()).unwrap_or(352),
                     pod_bytes(&view.cull_ubo).as_ptr().cast(),
                 );
                 (self.fns.cmd_update_buffer)(

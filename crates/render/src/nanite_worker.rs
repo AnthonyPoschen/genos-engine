@@ -803,10 +803,10 @@ mod tests {
     fn direct_mesh_clustering_matches_rigid_vertices_path_bit_for_bit() {
         let tri = [[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 2.0, 0.0]];
         let kind = DrawKind::Mesh {
-            vertices: tri.repeat(4),
-            normals: Vec::new(), // triggers flat-normal fallback
-            texcoords: vec![[0.25, 0.75]; 6], // partial UVs -> [-1, -1] fallback
-            colors: vec![[0.5, 0.25, 0.75]; 6], // partial colors -> [1, 1, 1] fallback
+            vertices: tri.repeat(4).into(),
+            normals: Default::default(), // triggers flat-normal fallback
+            texcoords: vec![[0.25, 0.75]; 6].into(), // partial UVs -> [-1, -1] fallback
+            colors: vec![[0.5, 0.25, 0.75]; 6].into(), // partial colors -> [1, 1, 1] fallback
             color: [1.0; 3],
             emission: [0.0; 3],
             pose: identity_pose(),
@@ -860,10 +860,10 @@ mod tests {
     fn background_warmup_worker_clusters_mesh_and_drains_cleanly() {
         let mut worker = NaniteWarmupWorker::default();
         let kind = DrawKind::Mesh {
-            vertices: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
-            normals: vec![[0.0, 0.0, 1.0]; 3],
-            texcoords: vec![[0.0, 0.0]; 3],
-            colors: Vec::new(),
+            vertices: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]].into(),
+            normals: vec![[0.0, 0.0, 1.0]; 3].into(),
+            texcoords: vec![[0.0, 0.0]; 3].into(),
+            colors: Default::default(),
             color: [1.0; 3],
             emission: [0.0; 3],
             pose: identity_pose(),
@@ -930,10 +930,10 @@ mod tests {
                     half: [0.2, 0.2, 0.2],
                 },
                 kind: DrawKind::Mesh {
-                    vertices: verts,
-                    normals: Vec::new(),
-                    texcoords: Vec::new(),
-                    colors: Vec::new(),
+                    vertices: verts.into(),
+                    normals: Default::default(),
+                    texcoords: Default::default(),
+                    colors: Default::default(),
                     color: [0.8; 3],
                     emission: [0.0; 3],
                     pose: identity_pose(),

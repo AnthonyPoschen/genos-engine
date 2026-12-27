@@ -268,7 +268,7 @@ impl Gpu {
         inst_transforms: &[crate::nanite_vis::GpuInstanceTransform],
         view_proj: [f32; 16],
         eye: [f32; 3],
-        height: u32,
+        viewport: [u32; 2],
         lod_error_px: f32,
         sw_raster_tri_px: f32,
     ) -> Result<(u32, u32, u64, u32, u32, u32), String> {
@@ -306,7 +306,7 @@ impl Gpu {
             cam_pos_and_near: [eye[0], eye[1], eye[2], DEFAULT_NEAR_PLANE_M],
             prev_cam_and_far: [eye[0], eye[1], eye[2], 0.0],
             viewport_and_lod: [
-                u32_to_f32(height.max(1)),
+                u32_to_f32(viewport[1].max(1)),
                 (60.0_f32.to_radians() * 0.5).tan(),
                 lod_error_px.max(0.01),
                 sw_raster_tri_px.max(0.0),
@@ -319,9 +319,10 @@ impl Gpu {
                 u32_to_f32(max_sw_u32),
             ],
             inst_and_residency: [instance_count, total_work, group_residency_offset, 0],
+            pixel_axes: buffers::pixel_axes(&view_proj, viewport),
         };
 
-        let ubo_bytes = u64::try_from(size_of::<ClusterCullUniforms>()).unwrap_or(320);
+        let ubo_bytes = u64::try_from(size_of::<ClusterCullUniforms>()).unwrap_or(352);
         let req_bytes = u64::from(MAX_PAGE_REQUESTS)
             * u64::try_from(size_of::<GpuPageRequest>()).unwrap_or(16);
 
@@ -371,7 +372,7 @@ impl Gpu {
             inst_transforms,
             input.view_proj,
             input.eye,
-            input.height,
+            [input.width, input.height],
             input.lod_error_px,
             input.sw_raster_tri_px,
         )?;
@@ -425,7 +426,7 @@ impl Gpu {
                 inst_transforms,
                 input.view_proj,
                 input.eye,
-                input.height,
+                [input.width, input.height],
                 input.lod_error_px,
                 input.sw_raster_tri_px,
             )?;
@@ -568,3 +569,6 @@ impl Gpu {
         })
     }
 }
+
+#[cfg(test)]
+mod terrain_test;

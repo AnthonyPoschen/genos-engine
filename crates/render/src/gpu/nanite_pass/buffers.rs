@@ -31,8 +31,18 @@ pub(super) struct ClusterCullUniforms {
     pub(super) counts_and_hiz: [u32; 4],
     pub(super) scale_and_capacities: [f32; 4],
     pub(super) inst_and_residency: [u32; 4],
+    pub(super) pixel_axes: [[f32; 4]; 2],
 }
-const _: () = assert!(size_of::<ClusterCullUniforms>() == 320);
+const _: () = assert!(size_of::<ClusterCullUniforms>() == 352);
+
+pub(super) fn pixel_axes(vp: &[f32; 16], viewport: [u32; 2]) -> [[f32; 4]; 2] {
+    let Some(extent) = crate::pack::PixelExtent::new(vp, viewport) else {
+        return [[0.; 4]; 2];
+    };
+    // The offset stored with each instance is an L1 distance from the pivot.
+    let depth_scale = vp[3].abs().max(vp[7].abs()).max(vp[11].abs());
+    extent.axes.map(|[x, y, z]| [x, y, z, depth_scale])
+}
 
 #[repr(C)]
 #[derive(Clone, Copy)]

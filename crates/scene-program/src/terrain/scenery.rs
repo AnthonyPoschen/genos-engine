@@ -36,10 +36,10 @@ impl Corners {
         else {
             unreachable!("terrain draw changed type")
         };
-        std::mem::swap(vertices, &mut self.points);
-        std::mem::swap(normals, &mut self.normals);
-        std::mem::swap(texcoords, &mut self.uv);
-        std::mem::swap(colors, &mut self.colors);
+        std::mem::swap(std::sync::Arc::make_mut(vertices), &mut self.points);
+        std::mem::swap(std::sync::Arc::make_mut(normals), &mut self.normals);
+        std::mem::swap(std::sync::Arc::make_mut(texcoords), &mut self.uv);
+        std::mem::swap(std::sync::Arc::make_mut(colors), &mut self.colors);
     }
 
     fn distant(&self) -> Option<Self> {
@@ -451,10 +451,10 @@ mod tests {
             else {
                 return Err("lost mesh".into());
             };
-            assert_eq!(vertices, &points);
-            assert_eq!(normals, &vec![[0., 1., 0.]; points.len()]);
-            assert_eq!(texcoords, &vec![[0.3, 0.7]; points.len()]);
-            assert_eq!(colors, &vec![[0.1, 0.2, 0.3]; points.len()]);
+            assert_eq!(vertices.as_ref(), &points);
+            assert_eq!(normals.as_ref(), &vec![[0., 1., 0.]; points.len()]);
+            assert_eq!(texcoords.as_ref(), &vec![[0.3, 0.7]; points.len()]);
+            assert_eq!(colors.as_ref(), &vec![[0.1, 0.2, 0.3]; points.len()]);
             stream.update([-3300., 0., 0.], draws)?;
             assert_eq!(count(&draws[0]), points.len());
             stream.update(far, draws)?;

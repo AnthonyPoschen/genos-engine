@@ -440,7 +440,6 @@ mod tests {
                 &mut memory,
                 None,
                 None,
-                None,
                 crate::pack::PlantRaster {
                     batch_terrain: false,
                     viewport: [0; 2],

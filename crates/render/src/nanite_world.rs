@@ -6,6 +6,9 @@
 //! once with multi-primitive deduplication, and merges them with explicit
 //! `world.nanite_batches` into a frame upload payload with geometry-hash caching.
 
+mod terrain;
+pub(crate) use terrain::FixedTerrainInstance;
+
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hash, Hasher};
@@ -234,6 +237,8 @@ struct CachedExplicit {
 
 #[derive(Clone, Copy)]
 struct ShapeSubmission {
+    copies: terrain::Copies,
+    leader: Option<usize>,
     cache_key: u64,
     slice: PoolSlice,
     model: [f32; 16],
@@ -321,6 +326,7 @@ pub(crate) struct NaniteRigidInput<'a> {
 /// Inputs for one `PackedDraw::Shape` (rigid or skinned) dispatched from `gpu.rs`.
 pub(crate) struct NanitePackedShape<'a> {
     pub copies: &'a [usize],
+    pub grouped: bool,
     pub draw: &'a crate::pack::PackedDraw,
     pub object_id: u32,
     pub obj_index: Option<usize>,
@@ -446,6 +452,7 @@ pub(crate) struct NaniteWorldCompiler {
     growth_bytes: u64,
     prefetched_root_bytes: u64,
     frame_shapes: Vec<ShapeSubmission>,
+    fixed_copies: Vec<usize>,
     frame_skinned: Vec<SkinnedSubmission>,
     frame_cooked: Vec<CookedSubmission>,
     frame_cooked_map: FastMap<(usize, [u32; 16]), usize>,
@@ -485,6 +492,7 @@ impl Default for NaniteWorldCompiler {
             growth_bytes: u64::MAX,
             prefetched_root_bytes: 0,
             frame_shapes: Vec::new(),
+            fixed_copies: Vec::new(),
             frame_skinned: Vec::new(),
             frame_cooked: Vec::new(),
             frame_cooked_map: FastMap::default(),
@@ -759,6 +767,7 @@ impl NaniteWorldCompiler {
         self.precomputed.plants.clear();
         self.warmup.reset();
         self.frame_shapes.clear();
+        self.fixed_copies.clear();
         self.frame_skinned.clear();
         self.frame_cooked.clear();
         self.frame_cooked_map.clear();
@@ -869,6 +878,7 @@ impl NaniteWorldCompiler {
             self.evict_lru_to_target(low_water_mark);
         }
         self.frame_shapes.clear();
+        self.fixed_copies.clear();
         self.frame_skinned.clear();
         self.frame_cooked.clear();
         self.frame_cooked_map.clear();
@@ -1483,8 +1493,13 @@ impl NaniteWorldCompiler {
             },
         );
         if let Some(&source) = self.frame_shapes.get(first) {
-            self.frame_shapes.reserve(input.copies.len());
+            let start = self.fixed_copies.len();
+            self.fixed_copies.reserve(input.copies.len());
             for &index in input.copies {
+                if world.fixed_scenery.get(index).is_some_and(Option::is_some) {
+                    self.fixed_copies.push(index);
+                    continue;
+                }
                 let object = &world.objects[index];
                 let DrawKind::Mesh { pose, .. } = &object.kind else { continue };
                 self.frame_shapes.push(ShapeSubmission {
@@ -1492,6 +1507,14 @@ impl NaniteWorldCompiler {
                     tracked: input.opaque_batch_track && distant_rigid(object, input.eye, *material_flags),
                     ..source
                 });
+            }
+            let shape = &mut self.frame_shapes[first];
+            shape.copies = terrain::Copies {
+                start, end: self.fixed_copies.len(),
+                track: input.opaque_batch_track && !shape.viewmodel,
+            };
+            if input.grouped {
+                shape.leader = input.obj_index;
             }
         }
         true
@@ -1554,6 +1577,7 @@ impl NaniteWorldCompiler {
             if input.obj_index.and_then(|i| world.terrain_prototypes.get(i)).is_some_and(|&id| id != usize::MAX) {
                 let mat_idx = self.intern_frame_material(material);
                 self.frame_shapes.push(ShapeSubmission {
+                    copies: terrain::Copies::default(), leader: None,
                     cache_key: input.key, slice, model: input.model, object_id: input.object_id,
                     mat_idx, two_sided: input.two_sided, tracked: input.tracked, viewmodel,
                     grass_cover: input.grass_cover,
@@ -1644,6 +1668,7 @@ impl NaniteWorldCompiler {
         }
         let mat_idx = self.intern_frame_material(material);
         self.frame_shapes.push(ShapeSubmission {
+            copies: terrain::Copies::default(), leader: None,
             cache_key,
             slice,
             model: input.model,
@@ -1816,7 +1841,7 @@ impl NaniteWorldCompiler {
             .iter()
             .map(|p| p.tri_placements.len() + p.voxel_placements.len())
             .sum();
-        let cap = self.frame_shapes.len()
+        let cap = self.frame_shapes.len() + self.fixed_copies.len()
             + self.frame_skinned.len()
             + self.frame_cooked.len()
             + plant_inst_cap
@@ -1824,7 +1849,7 @@ impl NaniteWorldCompiler {
         let shape_cands: usize = self
             .frame_shapes
             .iter()
-            .map(|s| usize::try_from(s.slice.cluster_count).unwrap_or(0))
+            .map(|s| usize::try_from(s.slice.cluster_count).unwrap_or(0) * (1 + s.copies.end - s.copies.start))
             .sum();
         let skin_cands: usize = self
             .frame_skinned
@@ -1881,6 +1906,15 @@ impl NaniteWorldCompiler {
                 relative_z,
             )
             .with_material(sub.mat_idx, 0);
+            if let Some(bounds) = sub.leader.and_then(|i| world.fixed_scenery[i]) {
+                let mut local = bounds;
+                if relative_z != 0.0 {
+                    for (axis, origin) in eye.iter().enumerate() {
+                        local.center[axis] -= origin;
+                    }
+                }
+                xform = xform.with_terrain_bounds(local);
+            }
             if sub.grass_cover != 0 {
                 xform = xform.with_skin(sub.grass_cover, 0);
             }
@@ -1896,6 +1930,13 @@ impl NaniteWorldCompiler {
             }
             instances.push(xform);
             push_slice_candidates(candidates, inst_idx, sub.slice);
+            if sub.copies.start != sub.copies.end {
+                let tracked = sub.append_copies(world, &self.fixed_copies, eye, relative_z, instances, candidates);
+                if tracked != 0 {
+                    tracked_candidates = tracked_candidates.saturating_add(tracked);
+                    self.frame_tracked_keys.insert(sub.cache_key);
+                }
+            }
         }
 
         let mut dyn_sphere_dedup: FastMap<u64, u32> = FastMap::default();

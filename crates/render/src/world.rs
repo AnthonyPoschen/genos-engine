@@ -260,15 +260,16 @@ pub enum DrawKind {
         blend: f32,
     },
     Mesh {
-        vertices: Vec<[f32; 3]>,
+        /// Placements share the four corner arrays. Use Arc::make_mut for local edits.
+        vertices: std::sync::Arc<Vec<[f32; 3]>>,
         /// Object-space normals, one per vertex. Empty means a flat face normal.
-        normals: Vec<[f32; 3]>,
+        normals: std::sync::Arc<Vec<[f32; 3]>>,
         /// Texture coordinates, one per vertex. Empty means the vertex albedo.
-        texcoords: Vec<[f32; 2]>,
+        texcoords: std::sync::Arc<Vec<[f32; 2]>>,
         color: [f32; 3],
         /// Albedo of each vertex, one per vertex. Empty means `color` on
         /// every vertex. A textured surface ignores it.
-        colors: Vec<[f32; 3]>,
+        colors: std::sync::Arc<Vec<[f32; 3]>>,
         pose: [f32; 16],
         /// Emitted light (linear). Only GI draws it.
         emission: [f32; 3],
@@ -668,6 +669,8 @@ pub struct World {
     /// Meshes the GPU software tracer sees through their SDFs (GI).
     pub fields: Vec<crate::mesh_field::FieldInstance>,
     pub(crate) terrain_prototypes: Vec<usize>,
+    pub(crate) dormant: Option<std::sync::Arc<crate::pack::scenery::Dormant>>,
+    pub(crate) scenery: std::sync::OnceLock<std::sync::Arc<crate::pack::scenery::Index>>,
     pub(crate) fixed_scenery: Vec<Option<Bounds>>,
     pub(crate) scenery_revision: std::sync::Arc<()>,
     pub(crate) landscape: Vec<crate::landscape::Caster>,
@@ -837,17 +840,14 @@ impl World {
         }
         let eye = [camera.position.x, camera.position.y, camera.position.z];
         let mut clearance = camera.far;
-        for (index, object) in self.objects.iter().enumerate() {
-            let Bounds { center, half } = match self.fixed_scenery.get(index) {
-                Some(Some(bounds)) => *bounds,
-                _ if object.hidden => continue,
-                _ => object.bounds,
-            };
-            let gap = (0..3)
-                .map(|i| (center[i] - eye[i]).abs() - half[i])
-                .fold(0.0, f32::max);
-            clearance = clearance.min(gap);
+        for index in self.loose_objects(true) {
+            let object = &self.objects[index];
+            if object.hidden { continue; }
+            clearance = clearance.min(crate::pack::scenery::gap(object.bounds, eye));
             if clearance <= 2. * genos_scene::CAMERA_NEAR { break; }
+        }
+        if clearance > 2. * genos_scene::CAMERA_NEAR && !self.fixed_scenery.is_empty() {
+            clearance = self.scenery_index().clearance(self, eye, clearance);
         }
         // The corner ray reaches the empty box before the centre ray can.
         let corner = (1.0 + camera.view_tan.powi(2) * (1.0 + aspect.powi(2))).sqrt();
@@ -903,6 +903,8 @@ impl World {
             gltf_surface: None,
             landscape: Vec::new(),
             terrain_prototypes: Vec::new(),
+            dormant: None,
+            scenery: std::sync::OnceLock::new(),
             fixed_scenery: Vec::new(),
             scenery_revision: std::sync::Arc::default(),
             surfaces: Vec::new(),
@@ -1272,11 +1274,11 @@ mod tests {
                 half: [0.4, 0.4, 0.4],
             },
             kind: DrawKind::Mesh {
-                vertices: vec![[-0.2, 0.0, -0.2], [0.2, 0.0, -0.2], [0.0, 0.5, 0.2]],
-                normals: Vec::new(),
-                texcoords: Vec::new(),
+                vertices: vec![[-0.2, 0.0, -0.2], [0.2, 0.0, -0.2], [0.0, 0.5, 0.2]].into(),
+                normals: Default::default(),
+                texcoords: Default::default(),
                 color: [0.0, 1.0, 1.0],
-                colors: Vec::new(),
+                colors: Default::default(),
                 pose,
                 emission: [0.0; 3],
                 surface: None,

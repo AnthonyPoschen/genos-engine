@@ -149,11 +149,11 @@ fn world() -> World {
             half: [3.0, 3.0, 3.0],
         },
         kind: DrawKind::Mesh {
-            vertices,
-            normals: Vec::new(),
-            texcoords,
+            vertices: vertices.into(),
+            normals: Default::default(),
+            texcoords: texcoords.into(),
             color: [1.0, 1.0, 1.0],
-            colors: Vec::new(),
+            colors: Default::default(),
             pose: identity_pose(),
             emission: [0.0; 3],
             surface: Some(0),
@@ -189,11 +189,11 @@ fn stream_card(span: f32, place_z: f32, bounds_z: f32) -> Object {
                 [-half, y - half, place_z],
                 [half, y - half, place_z],
                 [-half, y + half, place_z],
-            ],
-            normals: Vec::new(),
-            texcoords: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+            ].into(),
+            normals: Default::default(),
+            texcoords: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]].into(),
             color: [1.0, 1.0, 1.0],
-            colors: Vec::new(),
+            colors: Default::default(),
             pose: identity_pose(),
             emission: [0.0; 3],
             surface: None,
@@ -260,7 +260,7 @@ fn place_card(object: &mut Object, span: f32, place_z: f32, bounds_z: f32) {
         [-half, y - half, place_z],
         [half, y - half, place_z],
         [-half, y + half, place_z],
-    ];
+    ].into();
 }
 
 fn flood_meter(renderer: &mut Renderer) {

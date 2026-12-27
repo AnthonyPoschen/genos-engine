@@ -103,9 +103,12 @@ with a clipped far plane and after restoring the default.
 
 For repeated landscape props, point each glTF node at the same mesh.
 Genos expands each rigid primitive once per import and shares its local
-shadow tree. Each placement keeps its own mutable CPU vertex arrays,
-bounds, visibility and transform. Large primitives split into world cells
-still need separate expansion at each pose.
+shadow tree. Each placement has independent bounds, visibility and pose.
+The mesh holds positions, normals, UVs and colours in shared `Arc<Vec<_>>`
+arrays. Edit an attribute with `Arc::make_mut` to detach only that array.
+Large primitives split into world cells still expand at each pose.
+Run `cargo test -p genos-render --lib repeated_terrain_uses_one_cpu_payload -- --nocapture`
+to measure the unique backing arrays for 10,000 placements.
 Run `cargo test -p genos-render --lib repeated_landscape_nodes -- --nocapture`
 to compare the Nanite geometry upload, live pool and colour atlas bytes
 for one and 100,000 placements of the textured quad. Instance records and
@@ -113,14 +116,23 @@ cluster candidates grow with the placement count.
 
 The terrain stream uses `World::terrain_parts` for scenery that keeps the
 same mesh and material across placements. Repeated primitives stay resident.
-A single Nanite view checks each placement against the frustum and packs
-the first visible draw of each primitive. Its copies share the draw's
-geometry and material, with a separate transform and scale for each.
-In the main perspective view Genos skips a repeated placement if the
-projected width and height of its bounding box are both below one pixel.
-This check includes depth variation across the box and height displacement.
-Shadow trees keep all placements. Near relief draws and views with zoom,
-reflections or wireframes pack the placements independently.
+The main Nanite view groups fixed terrain in 128 m cells and separates
+sizes by powers of two. The CPU rejects cells outside the view or too small
+for even their largest member to cover a pixel at the closest depth.
+Each surviving cell contributes runs of instance indices to one batch per
+primitive. Camera clearance uses the same cell bounds to skip distant groups.
+Run `cargo test -p genos-render --lib clustered_scenery` to check that the
+groups keep every visible placement and preserve the nearest distance.
+
+The GPU reads the cached transform and conservative bounds of each fixed
+copy. The rigid instance uses two spare skin words for three half extents
+and a pivot offset rounded upwards. Before requesting pages, the cluster
+kernel skips placements below one pixel in both dimensions. Remaining
+clusters go through frustum and depth tests. The CPU still handles nearby
+height refinement and packs zoom, reflections and wireframes separately.
+The shadow tree keeps offscreen placements. Run
+`cargo test -p genos-render --lib gpu_filters_subpixel` for the Vulkan check.
+
 During import, call `World::fix_terrain_placement` only for objects that
 will always keep the same pose, visibility and bounds. Damageable objects
 must stay live so that shadow and camera checks see movement.
@@ -1116,9 +1128,12 @@ can also need a new upload. Stage recurring equipment tiles before the
 first draw and use `AnimatedMesh::prepare_gpu` on a loader thread for
 replacement meshes. Check `atlas` again on the frame that installs them.
 
-`FIELD_US changed` counts changed placements. The renderer compares public
-poses each frame so direct edits remain visible. Only changed placements
-contribute new hashes. The dynamic tree contains only moving instances.
+`FIELD_US` reports total shadow casters in `casters`, pose checks in `checked`
+and changed placements in `changed`. The renderer checks only mutable poses
+after the first pass over a terrain stream. Replacing the stream checks
+every placement again, even when mesh IDs and caster counts match.
+Run `cargo test -p genos-render --lib shadow_checks_skip_fixed_poses`
+to check a moving object among 999 fixed copies across two streams.
 
 ## Test a smaller internal picture
 

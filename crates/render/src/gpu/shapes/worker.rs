@@ -85,10 +85,10 @@ fn prepared_mesh_keeps_corner_colors_normals_and_occlusion_mapping() {
     let mut worker = Worker::default();
     let triangle = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]];
     let kind = DrawKind::Mesh {
-        vertices: triangle.repeat(10),
-        normals: vec![[0., 0., 1.]; 30],
-        texcoords: vec![[0.5, 0.25]; 30],
-        colors: triangle.repeat(10),
+        vertices: triangle.repeat(10).into(),
+        normals: vec![[0., 0., 1.]; 30].into(),
+        texcoords: vec![[0.5, 0.25]; 30].into(),
+        colors: triangle.repeat(10).into(),
         color: [1.; 3],
         emission: [0.; 3],
         pose: crate::world::identity_pose(),
@@ -263,10 +263,10 @@ impl Visible<'_> {
 fn concurrent_visible_misses_preserve_their_own_corner_streams() {
     let triangle = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]];
     let kind = DrawKind::Mesh {
-        vertices: triangle.repeat(1600),
-        normals: vec![],
-        texcoords: vec![],
-        colors: vec![],
+        vertices: triangle.repeat(1600).into(),
+        normals: Default::default(),
+        texcoords: Default::default(),
+        colors: Default::default(),
         color: [1.; 3],
         emission: [0.; 3],
         pose: crate::world::identity_pose(),

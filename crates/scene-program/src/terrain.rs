@@ -214,10 +214,10 @@ fn vacant() -> Object {
             half: [0.0; 3],
         },
         kind: DrawKind::Mesh {
-            vertices: Vec::new(),
-            normals: Vec::new(),
-            texcoords: Vec::new(),
-            colors: Vec::new(),
+            vertices: Default::default(),
+            normals: Default::default(),
+            texcoords: Default::default(),
+            colors: Default::default(),
             color: [1.0; 3],
             pose: identity_pose(),
             emission: [0.0; 3],
@@ -372,6 +372,7 @@ impl Stream {
             Ok::<_, String>(())
         })?;
         obstacles.build();
+        damage.cache_fragments(world, fixed);
         let id = if let Some(detail) = detail {
             let path = &detail.path;
             let bytes = std::fs::read(dir.join(path)).map_err(|e| format!("{path}: {e}"))?;
@@ -439,7 +440,9 @@ impl Stream {
 
     pub(super) fn sync_damage(&mut self, world: &mut World, dt: f32) {
         let scenery = &mut world.objects[self.base - self.models..self.base];
-        self.damage.sync(&self.ground.obstacles, scenery, dt);
+        if self.damage.sync(&self.ground.obstacles, scenery, dt) {
+            self.damage.cache_fragments(world, self.base - self.models);
+        }
     }
 
     /// A topology edit rebuilds the fixed scene, changing the starting
@@ -457,6 +460,7 @@ impl Stream {
         self.base = new.objects.len() + self.models;
         let end = start + slot_start(self.slots.len(), self.near_slots);
         new.move_landscape_from(old, start - self.models..end);
+        self.damage.cache_fragments(new, self.base - self.models);
         self.foliage.rebind(new);
     }
 

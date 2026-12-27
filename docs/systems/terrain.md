@@ -211,6 +211,14 @@ sharing, the retention band, eviction, byte recovery and edits.
 
 ### Static scenery
 
+The damage controller registers hidden fragments with
+`World::set_dormant_fragments` after import, stream moves and visibility
+changes. The render and shadow passes can skip those fragments until the
+next damage revision. Moving pieces and exposed fragments keep their live
+poses. Check a hide and restore with
+`cargo test -p genos-render --lib shadow_checks_skip_fixed` and the
+scene transition with `cargo test -p genos-scene-program --lib terrain_damage`.
+
 Give a mesh **node** in a `terrain-model` file a name ending in `.solid`
 to block Walk and the vehicle preview. Split solid and passable faces into
 separate nodes when they share a material. The loader transforms triangles

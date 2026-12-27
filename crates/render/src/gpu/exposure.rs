@@ -30,6 +30,7 @@ impl Renderer {
         self.layers.push(ParentLayer {
             identity: self.world_identity,
             shape_keys: std::mem::take(&mut self.shape_keys),
+            pool_objects: std::mem::take(&mut self.pool_objects),
             scale: lighting.exposure_scale,
             ev100: lighting.last_ev100,
             look: lighting.hdr_look,
@@ -44,6 +45,7 @@ impl Renderer {
         self.expected_parent = Some(saved.identity);
         self.returning_from_preview = true;
         self.shape_keys = saved.shape_keys;
+        self.pool_objects = saved.pool_objects;
         self.reset_exposure();
         let lighting = &mut self.gpu.lighting;
         lighting.exposure_scale = saved.scale;

@@ -1689,11 +1689,11 @@ fn mesh_world(dir: &Path, sun: Option<&Sun>, sky: Option<[f32; 3]>, lamps: &[Lam
                 ],
             },
             kind: DrawKind::Mesh {
-                vertices: part.positions,
-                normals: part.normals,
-                texcoords: Vec::new(),
+                vertices: part.positions.into(),
+                normals: part.normals.into(),
+                texcoords: Default::default(),
                 color: mesh_view::MESH_COLOR,
-                colors: Vec::new(),
+                colors: Default::default(),
                 pose,
                 emission: [0.0; 3],
                 surface: None,
@@ -1965,20 +1965,20 @@ impl App {
             if let DrawKind::Mesh { color, colors, vertices, normals, texcoords, surface, .. } = &mut object.kind {
                 // The normals follow the pose, and go back with it.
                 match (posed_normals.get(index).cloned().flatten(), rest_normals.get(index)) {
-                    (Some(at), _) => *normals = at,
-                    (None, Some(at)) if at.len() == normals.len() => normals.clone_from(at),
+                    (Some(at), _) => *normals = at.into(),
+                    (None, Some(at)) if at.len() == normals.len() => std::sync::Arc::make_mut(normals).clone_from(at),
                     _ => {}
                 }
                 *color = shade;
-                *colors = per_vertex;
+                *colors = per_vertex.into();
                 // The surfaces are the ones `mesh_world` made.
                 let (drawn_with, uvs) = uvs.map_or((None, Vec::new()), |(at, uvs)| (Some(at), uvs));
                 *surface = drawn_with;
-                *texcoords = uvs;
+                *texcoords = uvs.into();
                 // The pose, or back to the rest positions.
                 match (posed.get(index).cloned().flatten(), rest.get(index)) {
-                    (Some(at), _) => *vertices = at,
-                    (None, Some(at)) if at.len() == vertices.len() => vertices.clone_from(at),
+                    (Some(at), _) => *vertices = at.into(),
+                    (None, Some(at)) if at.len() == vertices.len() => std::sync::Arc::make_mut(vertices).clone_from(at),
                     _ => {}
                 }
             }
@@ -2014,11 +2014,11 @@ impl App {
                     ],
                 },
                 kind: DrawKind::Mesh {
-                    vertices: positions,
-                    normals,
-                    texcoords,
+                    vertices: positions.into(),
+                    normals: normals.into(),
+                    texcoords: texcoords.into(),
                     color,
-                    colors,
+                    colors: colors.into(),
                     pose,
                     emission,
                     surface,

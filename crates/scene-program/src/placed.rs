@@ -353,11 +353,11 @@ fn drawing(soup: Soup, pose: [f32; 16], bounds: Bounds, surface: Option<usize>) 
         affects_light: false,
         bounds,
         kind: DrawKind::Mesh {
-            vertices: soup.positions,
-            normals: soup.normals,
-            texcoords: if surface.is_some() { soup.texcoords } else { Vec::new() },
+            vertices: soup.positions.into(),
+            normals: soup.normals.into(),
+            texcoords: (if surface.is_some() { soup.texcoords } else { Vec::new() }).into(),
             color: if surface.is_some() { [1.0; 3] } else { COLOR },
-            colors: if surface.is_some() { Vec::new() } else { soup.colors },
+            colors: (if surface.is_some() { Vec::new() } else { soup.colors }).into(),
             pose,
             emission: [0.0; 3],
             surface,
@@ -449,10 +449,10 @@ pub fn sync(world: &mut World, placed: &mut Vec<Placed>, documents: &dyn Documen
             if let Some(soup) = fresh {
                 next.vertices = u64::try_from(soup.positions.len()).unwrap_or(u64::MAX);
                 next.triangles = next.vertices / 3;
-                *vertices = soup.positions;
-                *normals = soup.normals;
-                *colors = if fresh_surface.is_some() { Vec::new() } else { soup.colors };
-                *texcoords = if fresh_surface.is_some() { soup.texcoords } else { Vec::new() };
+                *vertices = soup.positions.into();
+                *normals = soup.normals.into();
+                *colors = (if fresh_surface.is_some() { Vec::new() } else { soup.colors }).into();
+                *texcoords = (if fresh_surface.is_some() { soup.texcoords } else { Vec::new() }).into();
                 *color = if fresh_surface.is_some() { [1.0; 3] } else { COLOR };
                 *surface = fresh_surface;
             }

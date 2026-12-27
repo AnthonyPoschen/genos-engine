@@ -451,7 +451,7 @@ fn normal_cards(span_uv: f32) -> World {
     let y = Camera::new(0.0, 2.0, 0.0).position.y;
     let mut left = card::card(surface, -1.0, y, 0.0, 1.0, span_uv);
     if let genos_render::DrawKind::Mesh { texcoords, .. } = &mut left.kind {
-        for uv in texcoords {
+        for uv in std::sync::Arc::make_mut(texcoords) {
             uv[0] = span_uv - uv[0];
         }
     }
@@ -534,7 +534,7 @@ fn terrain_depth_separates_nearby_surfaces_far_from_the_origin() {
         if let genos_render::DrawKind::Mesh { vertices, color, surface, .. } = &mut panel.kind {
             *surface = None;
             *color = [shade; 3];
-            for p in vertices {
+            for p in std::sync::Arc::make_mut(vertices) {
                 let side = p[0] * span;
                 let distance = (p[1] + 1.0) * 8.0;
                 *p = [eye.x + side * cos + distance * sin, height, eye.z + side * sin - distance * cos];
@@ -572,7 +572,7 @@ fn terrain_depth_separates_nearby_surfaces_far_from_the_origin() {
             pose[14] = camera.position.z;
             *surface = None;
             *color = [shade; 3];
-            for p in vertices {
+            for p in std::sync::Arc::make_mut(vertices) {
                 p[2] += shade * p[0] * 0.001;
             }
         }
@@ -1311,8 +1311,8 @@ fn shape_growth_preserves_the_previous_draw() {
         if let genos_render::DrawKind::Mesh { vertices, texcoords, color, surface, .. } = &mut panel.kind {
             *surface = None;
             *color = rgb;
-            *vertices = vertices.repeat(copies);
-            texcoords.clear();
+            *vertices = vertices.repeat(copies).into();
+            std::sync::Arc::make_mut(texcoords).clear();
         }
         world.objects.push(panel);
         if copies == 320 {
@@ -1365,7 +1365,7 @@ fn river_bed_and_deck() -> World {
     } = &mut deck.kind
     {
         *surface = None;
-        for point in vertices {
+        for point in std::sync::Arc::make_mut(vertices) {
             *point = [point[0] * 5.0, 1.2, -point[1] * 0.8];
         }
     }

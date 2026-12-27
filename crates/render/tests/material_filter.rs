@@ -71,7 +71,7 @@ fn world() -> World {
         hidden: false,
         affects_light: false,
         bounds: Bounds { center: [0.0, 1.5, 0.0], half: [4.0, 4.0, 4.0] },
-        kind: DrawKind::Mesh { vertices, normals: Vec::new(), texcoords, color: [1.0, 1.0, 1.0], colors: Vec::new(), pose: identity_pose(), emission: [0.0; 3], surface: Some(0) },
+        kind: DrawKind::Mesh { vertices: vertices.into(), normals: Default::default(), texcoords: texcoords.into(), color: [1.0, 1.0, 1.0], colors: Default::default(), pose: identity_pose(), emission: [0.0; 3], surface: Some(0) },
     });
     world
 }

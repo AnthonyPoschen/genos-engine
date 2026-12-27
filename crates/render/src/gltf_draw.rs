@@ -393,6 +393,8 @@ impl World {
         let mode = if stream { Import::Stream } else { Import::Resident };
         let parts = self.import_parts(scene, &crate::world::identity_pose(), false, None, None, mode);
         if batch {
+            self.dormant = None;
+            self.scenery.take();
             self.scenery_revision = std::sync::Arc::default();
             self.fixed_scenery.resize(self.objects.len(), None);
             self.terrain_prototypes.resize(self.objects.len(), usize::MAX);
@@ -646,15 +648,15 @@ impl World {
                         affects_light: affects_light && surface.is_none_or(|i| self.surfaces[i].glass.is_none()),
                         bounds: mesh_bounds(&vertices, &pose, &mut scene_lo, &mut scene_hi),
                         kind: DrawKind::Mesh {
-                            vertices,
-                            normals,
-                            texcoords: if has_uv { texcoords } else { Vec::new() },
+                            vertices: vertices.into(),
+                            normals: normals.into(),
+                            texcoords: (if has_uv { texcoords } else { Vec::new() }).into(),
                             color: effective_color,
-                            colors: if fold_uniform {
+                            colors: (if fold_uniform {
                                 Vec::new()
                             } else {
                                 vertex_colors(primitive, &indices, draw_color)
-                            },
+                            }).into(),
                             pose,
                             emission: glow,
                             surface,
@@ -1696,6 +1698,29 @@ mod tests {
             assert_eq!(color[3], quantize_u8(sample.metallic));
             assert_eq!(n[3], quantize_u8(sample.roughness));
         }
+    }
+
+    #[test]
+    fn repeated_terrain_uses_one_cpu_payload() {
+        let mut scene = textured_quad(0., AlphaMode::Opaque);
+        scene.meshes[0].primitives[0].colors = vec![[0.; 3], [1.; 3], [0.; 3]];
+        scene.instances.resize(10_000, scene.instances[0].clone());
+        let mut world = empty_world();
+        let objects: Vec<_> = world.terrain_parts(&scene, true).collect();
+        assert_eq!(objects.len(), scene.instances.len());
+        let mut allocations = std::collections::HashMap::new();
+        for &(_, index) in &objects {
+            let DrawKind::Mesh { vertices, normals, texcoords, colors, .. } = &world.objects[index].kind else {
+                panic!("expected a terrain mesh")
+            };
+            for data in [vertices, normals, colors] {
+                allocations.insert(data.as_ptr().cast::<u8>(), std::mem::size_of_val(data.as_slice()));
+            }
+            allocations.insert(texcoords.as_ptr().cast::<u8>(), std::mem::size_of_val(texcoords.as_slice()));
+        }
+        let bytes = allocations.values().sum::<usize>();
+        eprintln!("terrain placements={} unique_corner_bytes={bytes}", objects.len());
+        assert_eq!(bytes, 3 * (3 + 3 + 2 + 3) * std::mem::size_of::<f32>());
     }
 
     #[test]

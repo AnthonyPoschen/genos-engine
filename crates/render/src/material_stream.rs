@@ -898,11 +898,11 @@ mod tests {
             if let DrawKind::SkinnedMesh { vertices, texcoords, pose, .. } = &copy.kind {
                 if i <= 8 {
                     copy.kind = DrawKind::Mesh {
-                        vertices: vertices.to_vec(),
-                        texcoords: texcoords.to_vec(),
+                        vertices: vertices.to_vec().into(),
+                        texcoords: texcoords.to_vec().into(),
                         pose: *pose,
-                        normals: Vec::new(),
-                        colors: Vec::new(),
+                        normals: Default::default(),
+                        colors: Default::default(),
                         color: [1.0; 3],
                         emission: [0.0; 3],
                         surface: Some(0),
@@ -1037,11 +1037,11 @@ mod tests {
             ..Surface::default()
         });
         let regional = DrawKind::Mesh {
-            vertices: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
-            texcoords: Vec::new(),
-            normals: Vec::new(),
+            vertices: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]].into(),
+            texcoords: Default::default(),
+            normals: Default::default(),
             color: [1.0; 3],
-            colors: Vec::new(),
+            colors: Default::default(),
             pose: identity_pose(),
             emission: [0.0; 3],
             surface: Some(0),
@@ -1096,11 +1096,11 @@ mod tests {
                 half: [0.5; 3],
             },
             kind: DrawKind::Mesh {
-                vertices: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
-                texcoords: vec![[0.0; 2], [1.0, 0.0], [0.0, 1.0]],
-                normals: Vec::new(),
+                vertices: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]].into(),
+                texcoords: vec![[0.0; 2], [1.0, 0.0], [0.0, 1.0]].into(),
+                normals: Default::default(),
                 color: [1.0; 3],
-                colors: Vec::new(),
+                colors: Default::default(),
                 pose: identity_pose(),
                 emission: [0.0; 3],
                 surface: Some(0),

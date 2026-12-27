@@ -89,6 +89,7 @@ use crate::world::{
 
 pub use genos_scene::{MAX_LAMPS, MAX_OCCLUDERS};
 mod admission;
+pub(crate) mod scenery;
 pub(crate) mod workers;
 /// Bytes of the resident scene block: the fixed fields, then the lamps, occluders and
 /// their grids (see [`scene_bytes`]).
@@ -522,7 +523,7 @@ pub fn pack_frame(
     eye: [f32; 3],
     memory: &mut FrameMemory,
 ) -> Pack {
-    pack_frame_with_lens(world, view_proj, eye, memory, None, None, None, PlantRaster::default()).0
+    pack_frame_with_lens(world, view_proj, eye, memory, None, None, PlantRaster::default()).0
 }
 
 /// Counts after culling. Each lens range is a prefix of the corresponding
@@ -550,13 +551,13 @@ pub(crate) struct PlantRaster<'a> {
 // For visible points |clip.xy / w| <= 1. A change in depth contributes
 // at most |delta w| to either numerator. Bound the full pixel extent at
 // the closest corner, including the perspective change across the box.
-struct PixelExtent {
-    axes: [[f32; 3]; 2],
+pub(crate) struct PixelExtent {
+    pub(crate) axes: [[f32; 3]; 2],
     depth: [f32; 4],
 }
 
 impl PixelExtent {
-    fn new(matrix: &[f32; 16], viewport: [u32; 2]) -> Option<Self> {
+    pub(crate) fn new(matrix: &[f32; 16], viewport: [u32; 2]) -> Option<Self> {
         if viewport.contains(&0) || matrix[15] == 1. && matrix[3] == 0. && matrix[7] == 0. && matrix[11] == 0. {
             return None;
         }
@@ -583,7 +584,6 @@ pub(crate) fn pack_frame_with_lens(
     memory: &mut FrameMemory,
     lens: Option<&[f32; 16]>,
     mask: Option<crate::scope::ScopeMask>,
-    mut scan: Option<&mut crate::landscape::Scan<'_>>,
     raster: PlantRaster<'_>,
 ) -> (Pack, Vec<CopyRanges>, crate::foliage::PlantCullStats) {
     use crate::foliage::{PlantCulling, PlantCullStats, spatial::View};
@@ -611,13 +611,17 @@ pub(crate) fn pack_frame_with_lens(
     };
     let mut shape_bytes = Vec::new();
     let mut occs = Vec::new();
-    let mut object_occluder: Vec<Option<u32>> = vec![None; world.objects.len()];
+    let mut object_occluder = std::collections::HashMap::new();
     let (fire, puffs) = particles::medium(world, eye);
     let mut panes = Vec::new();
     let planes = crate::world::frustum_planes(view_proj);
     let lens_planes = lens.map(crate::world::frustum_planes);
-    for (index, object) in world.objects.iter().enumerate() {
-        if let Some(scan) = &mut scan { scan.visit(index); }
+    let clustered = !prototypes.is_empty() && world.fixed_scenery.len() <= world.objects.len();
+    if clustered {
+        world.scenery_index().select(world, &planes, pixels.as_ref(), eye, &mut visible, &mut batches);
+    }
+    for index in world.loose_objects(clustered) {
+        let object = &world.objects[index];
         if let Some(&id) = prototypes.get(index).filter(|&&i| i != usize::MAX) {
             let bounds = match world.fixed_scenery[index] {
                 Some(bounds) => Some(bounds),
@@ -654,7 +658,7 @@ pub(crate) fn pack_frame_with_lens(
         }
         if object.affects_light && occs.len() < MAX_OCCLUDERS {
             if let Some(occ) = occluder(world, object) {
-                object_occluder[index] = Some(u32::try_from(occs.len()).unwrap_or(u32::MAX));
+                object_occluder.insert(index, u32::try_from(occs.len()).unwrap_or(u32::MAX));
                 occs.push(occ);
             }
         }
@@ -795,7 +799,7 @@ pub(crate) fn pack_frame_with_lens(
                     ranges.push(copies);
                 }
                 draw_object.push(object_index);
-                draw_occluder.push(object_occluder.get(object_index).copied().flatten());
+                draw_occluder.push(object_occluder.get(&object_index).copied());
                 draw_skin.push(skin_range);
                 objects.push(gpu_object(color));
             }
@@ -822,7 +826,7 @@ pub(crate) fn pack_frame_with_lens(
                     ranges.push(CopyRanges { lens: 1, ..CopyRanges::default() });
                 }
                 draw_object.push(index);
-                draw_occluder.push(object_occluder.get(index).copied().flatten());
+                draw_occluder.push(object_occluder.get(&index).copied());
                 draw_skin.push((0, 0));
                 objects.push(gpu_object(color));
             }

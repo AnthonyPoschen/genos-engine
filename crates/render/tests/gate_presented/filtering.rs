@@ -22,7 +22,7 @@ pub(super) fn normal_contrast() {
     let y = camera.position.y;
     let mut panel = card::card(surface, 0., y, -3., 6., 1.);
     if let genos_render::DrawKind::Mesh { texcoords, .. } = &mut panel.kind {
-        for uv in texcoords {
+        for uv in std::sync::Arc::make_mut(texcoords) {
             uv[1] *= 48.;
         }
     }

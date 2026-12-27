@@ -74,7 +74,9 @@ pub(crate) fn visible(
         return Vec::new();
     }
     let mut mirrors = Vec::new();
-    for object in &world.objects {
+    // Terrain batching excludes all mirror materials at import.
+    for index in world.loose_objects(true) {
+        let object = &world.objects[index];
         let DrawKind::Mesh {
             vertices,
             pose,
@@ -212,11 +214,11 @@ fn mirror_views_follow_projected_size() {
         affects_light: false,
         bounds: Bounds { center: [0., 1.5, 0.], half: [0.005; 3] },
         kind: DrawKind::Mesh {
-            vertices,
-            normals: vec![],
-            texcoords: vec![],
+            vertices: vertices.into(),
+            normals: Default::default(),
+            texcoords: Default::default(),
             color: [1.; 3],
-            colors: vec![],
+            colors: Default::default(),
             pose: crate::identity_pose(),
             emission: [0.; 3],
             surface: Some(0),
