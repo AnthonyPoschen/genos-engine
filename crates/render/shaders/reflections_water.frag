@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "reflections.glsl"
+#include "curvature.glsl"
 
 layout(location = 0) in vec3 v_pos;
 layout(location = 1) in vec3 v_albedo;
@@ -307,10 +308,16 @@ vec3 sampled_surface(vec2 uv, float depth) {
         foam = min(1.0, SURFACE_FOAM * detail.z + wake.z + crest_gain * crest * fade * white);
         unresolved = smoothstep(filter_start, filter_end, range);
     }
-    vec3 normal = normalize(v_normal + vec3(slope.x, 0.0, slope.y));
+    // Inverse transpose of the height displacement. Filtering unresolved
+    // ripples still leaves the tilt of the sea at the geometric horizon.
+    vec2 tilt = water.sun.w * v_pos.xz / max(1.0, PLANET_RADIUS_M - curve_drop(v_pos.xz));
+    vec3 sea_up = normalize(vec3(tilt.x, 1.0, tilt.y));
+    vec3 wave_normal = v_normal;
+    wave_normal.xz += tilt * v_normal.y;
+    vec3 normal = normalize(wave_normal + vec3(slope.x, 0.0, slope.y));
     bool below = water.lens.w > 0.0 ? lens_depth(v_pos * gl_FragCoord.w) > 0.0
                                       : water.surface.w > 0.0;
-    vec3 horizon = normalize(mix(normal, vec3(0.0, 1.0, 0.0), unresolved));
+    vec3 horizon = normalize(mix(normal, sea_up, unresolved));
     vec3 facing = below ? -normal : horizon;
     float ratio = below ? 1.0 / WATER_IOR : WATER_IOR;
     float fresnel = reflection_fresnel(ratio, max(0.0, dot(facing, -incident)));
@@ -327,7 +334,7 @@ vec3 sampled_surface(vec2 uv, float depth) {
         const float ripple_filter_near = 3.0;
         const float ripple_filter_far = 18.0;
         float roughness = smoothstep(ripple_filter_near, ripple_filter_far, range);
-        vec3 smooth_normal = normalize(mix(horizon, normalize(v_normal), roughness));
+        vec3 smooth_normal = normalize(mix(horizon, normalize(wave_normal), roughness));
         vec3 scene_ray = reflection_mirror_dir(incident, smooth_normal);
         environment = reflect_scene(uv, scene_ray, sky_reflection(reflected), range);
     }

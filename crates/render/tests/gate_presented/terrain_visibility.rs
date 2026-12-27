@@ -42,3 +42,30 @@ fn scenery_in_front_of_the_draw_list_cannot_expose_the_ocean_below_land() {
     assert!(clear > sea + 10000);
     assert!(crowded.abs_diff(clear) < 100);
 }
+
+#[test]
+fn a_50_km_target_drops_below_the_tangent_in_a_terrain_view() {
+    let (_gpu, mut owner) = open();
+    let mut world = card::empty_world();
+    world.terrain_horizon_m = 64_000.;
+    world.surfaces.push(genos_render::Surface::default());
+    world
+        .objects
+        .push(card::card(0, 0., 1000., -50_000., 200., 1.));
+    let mut camera = Camera::new(0., 0., 0.);
+    camera.position.y = 1000.;
+    camera.view_tan = 0.02;
+    camera.far = 64_000.;
+    owner.device.set_debug_view(DebugView {
+        mode: ViewMode::Albedo,
+        ..DebugView::default()
+    });
+    let frame = PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+    let bright = |y: usize| {
+        let i = (y * 320 + 160) * 4;
+        frame.pixels[i..i + 3].iter().all(|v| *v > 120)
+    };
+    let rows: Vec<_> = (0..180).filter(|&y| bright(y)).collect();
+    // The 196.2 m drop at this scale places the centre 17.7 px below the horizon.
+    assert!(bright(108) && !bright(90), "bright rows {rows:?}");
+}

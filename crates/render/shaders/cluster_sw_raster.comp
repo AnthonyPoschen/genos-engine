@@ -190,6 +190,8 @@ void main() {
                 : fma(coarse_y - local_pos.y, s_terrain_blend, local_pos.y);
         }
         vec3 world_pos = nanite_transform_point(s_inst, local_pos);
+        world_pos = nanite_projected_point(world_pos, shade_u.cam_pos_and_pad.xyz,
+            shade_u.world_origin_and_pad.w, shade_u.view_forward_and_ortho.w);
         s_world_pos[lane] = world_pos;
         if (s_is_masked) {
             s_uv[lane] = vec2(vert.pos_u.w, vert.normal_v.w);

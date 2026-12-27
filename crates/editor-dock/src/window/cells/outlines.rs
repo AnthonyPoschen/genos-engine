@@ -47,16 +47,7 @@ impl Editor {
         } else {
             focus.and_then(|g| ws.groups.get(g.parent.as_ref()?))
         };
-        let [x, z] = ws
-            .world_grid
-            .focus
-            .or_else(|| {
-                self.grid_point(picture.ray(genos_gizmo::Pixel::new(
-                    picture.width / 2.,
-                    picture.height / 2.,
-                )))
-            })
-            .unwrap_or([picture.eye.x, picture.eye.z]);
+        let [x, z] = self.grid_focus(picture);
         let spacing = spacing_m(f32::from(size));
         let [cx, cz] = genos_terrain::cell_at(x, z, spacing);
         let squares = grid.fine.entry(size).or_default();
@@ -87,6 +78,19 @@ impl Editor {
         annotated
     }
 
+    fn grid_focus(&self, picture: Picture) -> [f32; 2] {
+        self.workspace
+            .world_grid
+            .focus
+            .or_else(|| {
+                self.grid_point(picture.ray(genos_gizmo::Pixel::new(
+                    picture.width / 2.,
+                    picture.height / 2.,
+                )))
+            })
+            .unwrap_or([picture.eye.x, picture.eye.z])
+    }
+
     fn local_grid(&self, grid: &mut Marks, picture: Picture) -> Marks {
         let ws = &self.workspace;
         let mut annotated = Marks::default();
@@ -106,19 +110,13 @@ impl Editor {
             }
         }
         grid.detail.clone_from(&group.cells.detail);
-        // Aim at the view centre on the sea-level plane, or below the eye
-        // for a level or upward camera. Limit the cost of large regions.
-        let focus = if picture.forward.y < -0.01 {
-            picture.eye + picture.forward * (-picture.eye.y / picture.forward.y).max(0.)
-        } else {
-            picture.eye
-        };
+        let [fx, fz] = self.grid_focus(picture);
         let mut nearest: Vec<_> = group.cells.regional.iter().copied().collect();
         let spacing = spacing_m(group.cell_m);
         nearest.sort_by_cached_key(|cell| {
             let [x, z] = genos_terrain::cell_origin_m(*cell, spacing);
-            (x + group.cell_m * 0.5 - focus.x)
-                .hypot(z + group.cell_m * 0.5 - focus.z)
+            (x + group.cell_m * 0.5 - fx)
+                .hypot(z + group.cell_m * 0.5 - fz)
                 .to_bits()
         });
         for cell in nearest.into_iter().take(9) {
@@ -189,8 +187,7 @@ impl Editor {
             return Vec::new();
         };
         let picture = self.picture();
-        let eye_y = self.camera().eye().y;
-        let ground = |point: Vec3| height(Vec3::new(point.x, eye_y, point.z));
+        let ground = |point: Vec3| outline_height(picture, point, height);
         let mut strokes = Vec::new();
         let mut world = self.world_grid();
         let annotated = self.local_grid(&mut world, picture);
@@ -286,6 +283,27 @@ impl Editor {
         }
         strokes
     }
+}
+
+// Screen-space strokes lack depth testing. Past the sea tangent,
+// keep only samples above its sightline so peaks can rise over the horizon.
+fn outline_height(picture: Picture, p: Vec3, height: &dyn Fn(Vec3) -> Option<f32>) -> Option<f32> {
+    let eye = picture.eye;
+    if picture.parallel() {
+        return Some(height(Vec3::new(p.x, eye.y, p.z)).unwrap_or(0.));
+    }
+    let dx = p.x - eye.x;
+    let dz = p.z - eye.z;
+    let drop = super::drop_m(dx, dz);
+    let y = height(Vec3::new(p.x, eye.y, p.z)).unwrap_or(0.) - drop;
+    let r = super::RADIUS_M;
+    if eye.y > 0. && drop > eye.y / (1. + eye.y / r) {
+        let slope = (eye.y * (2. * r + eye.y)).sqrt() / r;
+        if y < eye.y - slope * (dx * dx + dz * dz).sqrt() {
+            return None;
+        }
+    }
+    Some(y)
 }
 
 fn levels(marks: &Marks) -> impl Iterator<Item = (Grid, &Indices)> {
@@ -431,14 +449,29 @@ impl Edge {
         steps: u16,
         height: &dyn Fn(Vec3) -> Option<f32>,
     ) {
+        // Large regional edges can straddle the camera. Sample the nearest
+        // ones more closely so the last visible segment reaches the viewport.
+        let steps = if !picture.parallel() && steps > 1 {
+            let gap =
+                |i: usize, p: f32| (p - p.clamp(from[i].min(to[i]), from[i].max(to[i]))).abs();
+            let span = (from[0] - to[0]).abs().max((from[1] - to[1]).abs());
+            if span > 256. && gap(0, picture.eye.x).max(gap(1, picture.eye.z)) < span {
+                steps.max(256)
+            } else {
+                steps
+            }
+        } else {
+            steps
+        };
         let mut prev: Option<[f32; 2]> = None;
         let mut shift = [0., 0.];
         for sample in 0..=steps {
             let along = f32::from(sample) / f32::from(steps);
             let x = from[0] + (to[0] - from[0]) * along;
             let z = from[1] + (to[1] - from[1]) * along;
-            let y = height(Vec3::new(x, 0., z)).unwrap_or(0.);
-            let Some(pixel) = picture.project(Vec3::new(x, y, z)) else {
+            let Some(pixel) =
+                height(Vec3::new(x, 0., z)).and_then(|y| picture.project(Vec3::new(x, y, z)))
+            else {
                 prev = None;
                 shift = [0., 0.];
                 continue;
@@ -482,8 +515,8 @@ fn unassigned(
     z: f32,
     height: &dyn Fn(Vec3) -> Option<f32>,
 ) {
-    let y = height(Vec3::new(x, 0., z)).unwrap_or(0.);
-    let Some(p) = picture.project(Vec3::new(x, y, z)) else {
+    let Some(p) = height(Vec3::new(x, 0., z)).and_then(|y| picture.project(Vec3::new(x, y, z)))
+    else {
         return;
     };
     if p.x < 0. || p.y < 0. || p.x > picture.width || p.y > picture.height {
@@ -508,7 +541,7 @@ fn focus_ground(picture: Picture, height: &dyn Fn(Vec3) -> Option<f32>) -> Optio
     ));
     let sample = |distance| {
         let p = ray.origin + ray.direction * distance;
-        let ground = height(Vec3::new(p.x, ray.origin.y, p.z))?;
+        let ground = super::curved_height(ray.origin, p, height)?;
         Some((p, p.y - ground))
     };
     let mut previous = None;

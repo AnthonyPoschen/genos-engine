@@ -568,7 +568,8 @@ void main() {
     // and shade directly from cluster/voxel metadata + NaniteMaterialDesc.
     if ((tri_id & NANITE_VOXEL_PRIM_FLAG) != 0u) {
         vec3 voxel_center = nanite_transform_point(inst, rec.bounds_center_radius.xyz);
-        vec3 voxel_from_eye = voxel_center - u.cam_pos_and_pad.xyz;
+        vec3 voxel_from_eye = nanite_projected_point(voxel_center, u.cam_pos_and_pad.xyz,
+            u.world_origin_and_pad.w, u.view_forward_and_ortho.w) - u.cam_pos_and_pad.xyz;
         float distance_m = (u.view_forward_and_ortho.w > 0.0)
             ? max(dot(voxel_from_eye, u.view_forward_and_ortho.xyz), 1.0e-6)
             : max(length(voxel_from_eye), 1.0e-6);
@@ -670,9 +671,14 @@ void main() {
     vec3 n1 = nanite_transform_normal(inst, ln1);
     vec3 n2 = nanite_transform_normal(inst, ln2);
 
-    vec4 c0 = u.view_proj * vec4(p0, 1.0);
-    vec4 c1 = u.view_proj * vec4(p1, 1.0);
-    vec4 c2 = u.view_proj * vec4(p2, 1.0);
+    // Resolve the same triangle as both visibility passes. Keep the original
+    // positions for world-space terrain sampling and material derivatives.
+    vec3 q0 = nanite_projected_point(p0, u.cam_pos_and_pad.xyz, u.world_origin_and_pad.w, u.view_forward_and_ortho.w);
+    vec3 q1 = nanite_projected_point(p1, u.cam_pos_and_pad.xyz, u.world_origin_and_pad.w, u.view_forward_and_ortho.w);
+    vec3 q2 = nanite_projected_point(p2, u.cam_pos_and_pad.xyz, u.world_origin_and_pad.w, u.view_forward_and_ortho.w);
+    vec4 c0 = u.view_proj * vec4(q0, 1.0);
+    vec4 c1 = u.view_proj * vec4(q1, 1.0);
+    vec4 c2 = u.view_proj * vec4(q2, 1.0);
 
     vec2 dims = vec2(float(u.viewport_and_bin.x), float(u.viewport_and_bin.y));
     vec2 center = vec2(float(px_x) + 0.5, float(px_y) + 0.5);
@@ -702,7 +708,7 @@ void main() {
     vec3 vertex_color = vc0 * bary.x + vc1 * bary.y + vc2 * bary.z;
 
     bool two_sided = ((low_flags & 128u) != 0u) || ((nanite_inst_flags(inst) & 1u) != 0u);
-    vec3 from_eye = world_pos - u.cam_pos_and_pad.xyz;
+    vec3 from_eye = q0 * bary.x + q1 * bary.y + q2 * bary.z - u.cam_pos_and_pad.xyz;
     vec3 to_eye = (u.view_forward_and_ortho.w > 0.0) ? -u.view_forward_and_ortho.xyz : -from_eye;
     vec3 face = cross(p1 - p0, p2 - p0);
     if (dot(face, to_eye) < 0.0) {

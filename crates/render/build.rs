@@ -394,6 +394,7 @@ fn rerun_shader_pieces() {
         "grass_cover.glsl",
         "grass_palette.glsl",
         "terrain_morph.glsl",
+        "curvature.glsl",
         "detail_height.glsl",
         "cone_gather.glsl",
         "cone_gather_layout.glsl",

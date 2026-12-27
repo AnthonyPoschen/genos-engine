@@ -10,6 +10,7 @@
 // Particle cards, fog cards and unlit quads are not in GI yet: they discard.
 #extension GL_GOOGLE_include_directive : require
 #extension GL_EXT_control_flow_attributes : require
+#include "curvature.glsl"
 layout(early_fragment_tests) in;
 
 layout(location = 0) in vec3 v_pos;
@@ -465,6 +466,7 @@ void main() {
     uint i = p.y * gbuf.header.x + p.x;
     // Along the pixel's ray: from the eye, or in a parallel view
     // (scene.view_up.w > 0) from the plane through the eye.
+    if (scene.relative_z != 0.) from_eye = curve_relative(from_eye);
     float dist = scene.view_up.w > 0.0
         ? max(dot(from_eye, scene.view_forward.xyz), 1.0e-6)
         : max(length(from_eye), 1.0e-6);

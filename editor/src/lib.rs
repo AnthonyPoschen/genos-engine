@@ -372,7 +372,7 @@ fn drive_opening(
             vehicle = Some(vehicle::Preview::open(&command, editor, live)?);
             continue;
         }
-        editor.drive_on_terrain(text, &|eye| live.terrain_height(eye))?;
+        editor.drive_on_terrain(text, &|eye| live.survey_height(eye))?;
         save_edits(editor, live);
         let actions = editor.take_ui_actions();
         if !actions.is_empty() {
@@ -864,7 +864,7 @@ fn step(
     }
     let picture = rig.editor.camera().picture(f32_of(renderer.width()), f32_of(renderer.height()));
     rig.brush.update(&mut rig.live, &mut pointer, picture, can_paint);
-    let height = |eye| rig.live.terrain_height(eye);
+    let height = |eye| rig.live.survey_height(eye);
     let takeover = rig.captures_mouse()
         || rig.preview.as_ref().is_some_and(|p| p.screen().is_some() || p.has_overlay());
     let result = if takeover {
@@ -1023,7 +1023,7 @@ fn paint_frame(
 ) -> Vec<ScreenRect> {
     editor.set_terrain_cells(live.terrain_cell_m());
     editor.set_terrain_bounds(live.terrain_bounds());
-    let paint = editor.paint_on_terrain(&|eye| live.terrain_height(eye));
+    let paint = editor.paint_on_terrain(&|eye| live.survey_height(eye));
     let mut overlay: Vec<ScreenRect> = paint
         .rects
         .iter()

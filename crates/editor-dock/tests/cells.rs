@@ -362,8 +362,10 @@ fn shared_edges_stay_on_grid_and_only_coincident_groups_shift() -> Result<(), St
     let pink = [1., 0.26, 0.53];
     e.drive(r#"{"do":"cells","group":"show","name":"Pair"}"#)?;
     let pair = lines(&mut e, cyan);
+    let eye = e.camera().eye();
+    let y = -genos_scene::curvature::drop_m(256. - eye.x, 128. - eye.z);
     let center = e
-        .project(Vec3::new(256., 0., 128.))
+        .project(Vec3::new(256., y, 128.))
         .expect("shared edge midpoint");
     let seam = pair
         .iter()

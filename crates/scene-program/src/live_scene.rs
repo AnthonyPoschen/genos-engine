@@ -349,6 +349,18 @@ impl LiveScene {
         stream.prepare([eye.x, eye.y, eye.z], world)
     }
 
+    /// Cached planet frame for the finest streamed cell at this location.
+    #[must_use]
+    pub fn terrain_frame(&self, p: Vec3) -> Option<genos_math::curvature::CellFrame> {
+        self.app.terrain.as_ref()?.frame_at(p)
+    }
+
+    /// Map selection can use the coarser landscape beyond collision residency.
+    #[must_use]
+    pub fn survey_height(&self, p: Vec3) -> Option<f32> {
+        self.app.terrain.as_ref()?.ground.survey_height(p, self.world().scene.water.sea_level())
+    }
+
     /// Height of the resident terrain, step or deck at this position.
     /// The eye or vehicle height selects the active floor and reachable decks.
     #[must_use]
@@ -1130,6 +1142,11 @@ mod terrain_tests {
         let mut live = LiveScene::open_catalog(&dir, "hills", genos_scene_lib::load_dir(&dir)?)?;
         let mut camera = Camera::new(0.0, 0.0, 0.0);
         live.opening_view(&mut camera)?;
+        live.poll_load(&mut camera)?;
+        let frame = live.terrain_frame(camera.position).ok_or("missing resident frame")?;
+        assert_eq!(frame.center, [37500., -37500.]);
+        assert_eq!(Some(frame), camera.physics.terrain_frame);
+        assert!(frame.down.x < 0. && frame.down.z > 0. && frame.down.y < -0.99);
         assert!(camera.far > 60_000.0, "survey horizon clipped at {} m", camera.far);
         let mut points = 0;
         let mut first = [f32::MAX; 3];

@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "water_data.glsl"
+#include "curvature.glsl"
 #include "ocean_motion.glsl"
 
 layout(location = 0) in vec3 in_pos;
@@ -48,6 +49,11 @@ void main() {
         v_normal = wave.normal;
         v_albedo = vec3(wave.velocity, water.sea.y + wave.height);
         v_uv = vec2(wave.compression, in_uv.y);
+    }
+    // Sample waves, banks and flow in map coordinates before projecting.
+    // The lens triangle and legacy reflector quads are not relative surfaces.
+    if (in_shade < 0.0 && water.sun.w > 0.0) {
+        v_pos = curve_relative(v_pos);
     }
     gl_Position = pc.view_proj * vec4(v_pos, 1.0);
     if (v_zoom != 0) {

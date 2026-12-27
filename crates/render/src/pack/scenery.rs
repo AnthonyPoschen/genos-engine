@@ -201,12 +201,13 @@ impl Index {
     ) {
         let mut selected = vec![Vec::new(); self.prototypes.len()];
         for cell in &self.cells {
-            if planes.iter().any(|p| fully_outside(*p, cell.bounds)) {
+            let projected = world.projected_bounds(cell.bounds, eye);
+            if planes.iter().any(|p| fully_outside(*p, projected)) {
                 continue;
             }
             if let Some(p) = pixels {
                 let closest = std::array::from_fn(|i| {
-                    cell.bounds.center[i] - cell.bounds.half[i].copysign(p.depth[i])
+                    projected.center[i] - projected.half[i].copysign(p.depth[i])
                 });
                 if p.subpixel(Bounds {
                     center: closest,
@@ -231,7 +232,8 @@ impl Index {
                     let Some(bounds) = world.fixed_scenery[i] else {
                         continue;
                     };
-                    if planes.iter().any(|p| fully_outside(*p, bounds))
+                    let projected = world.projected_bounds(bounds, eye);
+                    if planes.iter().any(|p| fully_outside(*p, projected))
                         || pixels.is_some_and(|p| p.subpixel(bounds))
                     {
                         continue;

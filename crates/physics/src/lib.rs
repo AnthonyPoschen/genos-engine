@@ -455,6 +455,8 @@ impl Body {
 pub struct World {
     pub bodies: Vec<Body>,
     pub gravity: Vec3,
+    /// Terrain bodies use map coordinates and radial altitude. None for flat or orbital worlds.
+    pub terrain_frame: Option<genos_math::curvature::CellFrame>,
     /// Cap on `min(speed * dt, margin)` for `MotionQuality::Speculative`. Default 0.25 m.
     pub speculative_margin: f32,
     /// Swept pairs past this count use the speculative margin for that step. Default 8.
@@ -497,6 +499,7 @@ impl PartialEq for World {
     fn eq(&self, other: &Self) -> bool {
         self.bodies == other.bodies
             && self.gravity == other.gravity
+            && self.terrain_frame == other.terrain_frame
             && self.water == other.water
             && self.water_seconds == other.water_seconds
             && self.buoyancy == other.buoyancy
@@ -510,6 +513,7 @@ impl World {
         Self {
             bodies: Vec::new(),
             gravity,
+            terrain_frame: None,
             speculative_margin: 0.25,
             swept_pair_cap: 8,
             breakables: Vec::new(),
@@ -668,7 +672,11 @@ fn apply_world_forces(world: &mut World, dt: f32) {
             continue;
         };
         body.normal_impulse = 0.0;
-        apply_forces(body, gravity, dt);
+        let acceleration = world.terrain_frame.map_or(gravity, |frame| {
+            frame.acceleration(body.position, body.velocity, gravity.y)
+                + Vec3::new(gravity.x, 0., gravity.z)
+        });
+        apply_forces(body, acceleration, dt);
         if body.motor {
             body.velocity.x = body.wish.x;
             body.velocity.z = body.wish.z;

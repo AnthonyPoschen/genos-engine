@@ -22,7 +22,9 @@ fn group(name: &str, regional: &str, detail: &str) -> Result<Editor, String> {
 }
 
 fn assert_edge(e: &mut Editor, x: f32, z: f32, expected: bool) -> Result<(), String> {
-    let [screen_x, screen_y] = e.project(Vec3::new(x, 0., z)).ok_or("missing test point")?;
+    let eye = e.camera().eye();
+    let y = -genos_scene::curvature::drop_m(x - eye.x, z - eye.z);
+    let [screen_x, screen_y] = e.project(Vec3::new(x, y, z)).ok_or("missing test point")?;
     let yellow = [1_f32, 0.78, 0.2].map(f32::to_bits);
     let cyan = [0.08_f32, 0.85, 1.].map(f32::to_bits);
     let mut edge = false;

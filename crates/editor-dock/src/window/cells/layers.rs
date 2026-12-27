@@ -130,8 +130,6 @@ impl Editor {
         };
         let view = &ws.world_grid;
         let cells = &view.in_view;
-        // Distant outlines use the zero-height plane outside the resident
-        // collision tiles. Use that same reference, explicitly labeled.
         let aim = view.focus.or_else(|| {
             let picture = self.picture();
             self.grid_point(picture.ray(super::Pixel::new(picture.width / 2., picture.height / 2.)))
@@ -156,6 +154,14 @@ impl Editor {
                         "grid_plane"
                     }),
                 ),
+                (
+                    "drop_m",
+                    float(f64::from(super::drop_m(
+                        x - self.picture().eye.x,
+                        z - self.picture().eye.z,
+                    ))),
+                ),
+                ("down_planet_xyz", cell_down(regional, width)),
                 ("xz_m", array([x, z].map(|v| float(f64::from(v))).to_vec())),
                 ("cell", pair(regional)),
                 ("detail_cell", pair(detail)),
@@ -210,6 +216,7 @@ impl Editor {
             .copied()
             .collect();
         object([
+            ("curvature_radius_m", float(f64::from(super::RADIUS_M))),
             ("center", center),
             ("in_view", marked_json(Some(width), cells)),
             ("ungrouped", indices(&unassigned)),
@@ -219,4 +226,14 @@ impl Editor {
 }
 fn pair(cell: [i32; 2]) -> Value {
     array(cell.map(|v| int(i64::from(v))).to_vec())
+}
+
+fn cell_down(cell: [i32; 2], width: f32) -> Value {
+    let [x, z] = genos_terrain::cell_origin_m(cell, spacing_m(width));
+    let down = genos_scene::curvature::down(x + width * 0.5, z + width * 0.5);
+    array(
+        [down.x, down.y, down.z]
+            .map(|v| float(f64::from(v)))
+            .to_vec(),
+    )
 }

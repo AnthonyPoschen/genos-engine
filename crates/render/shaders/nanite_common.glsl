@@ -6,6 +6,16 @@
 #ifndef NANITE_COMMON_GLSL
 #define NANITE_COMMON_GLSL
 
+#include "curvature.glsl"
+
+// Stay in the frame's rebased space. A scope or monitor can use another eye.
+vec3 nanite_projected_point(vec3 p, vec3 eye, float relative_z, float ortho) {
+    if (relative_z != 0.0 && ortho <= 0.0) {
+        p.y -= curve_drop(p.xz - eye.xz);
+    }
+    return p;
+}
+
 const uint NANITE_INVALID_ID = 0xFFFFFFFFu;
 const uint NANITE_VOXEL_PRIM_FLAG = 0x80u;
 const uint NANITE_INST_FLAG_TWO_SIDED = 1u;

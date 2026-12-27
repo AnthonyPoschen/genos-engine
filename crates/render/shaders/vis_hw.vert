@@ -42,6 +42,20 @@ layout(std430, binding = 5) readonly buffer SkinTransforms {
     NaniteSkinTransform items[];
 } nanite_skin_transforms;
 
+layout(std140, binding = 6) uniform ShadeUniforms {
+    mat4 view_proj;
+    vec4 cam_pos_and_pad;
+    uvec4 viewport_and_bin;
+    uvec4 mesh_and_atlas;
+    ivec4 atlas_grids;
+    vec4 view_forward_and_ortho;
+    uvec4 atlas_bases;
+    vec4 world_origin_and_pad;
+    vec4 scope_portal_a;
+    vec4 scope_portal_b;
+    vec4 scope_portal_c;
+} shade_u;
+
 layout(std430, binding = 7) readonly buffer Clusters {
     GpuClusterRecord clusters[];
 };
@@ -87,6 +101,8 @@ void main() {
         }
     }
     vec3 world_pos = nanite_transform_point(inst, local_pos);
+    world_pos = nanite_projected_point(world_pos, shade_u.cam_pos_and_pad.xyz,
+        shade_u.world_origin_and_pad.w, shade_u.view_forward_and_ortho.w);
     gl_Position = pc.view_proj * vec4(world_pos, 1.0);
     out_cluster_slot = vis_slot;
     out_is_viewmodel = ((flags & NANITE_INST_FLAG_VIEWMODEL) != 0u) ? 1u : 0u;

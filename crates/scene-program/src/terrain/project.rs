@@ -72,13 +72,14 @@ impl ProjectTerrain {
         camera.far = self.stream.view_m();
         let p = camera.position;
         self.stream.update([p.x, p.y, p.z], &mut self.world)?;
+        camera.physics.terrain_frame = self.stream.frame_at(p);
         Ok(&mut self.world)
     }
 
     /// Height of the resident terrain at this position.
     #[must_use]
     pub fn height(&self, eye: genos_scene::Vec3) -> Option<f32> {
-        self.stream.ground.height([eye.x, eye.y, eye.z])
+        self.stream.ground.survey_height(eye, self.world.scene.water.sea_level())
     }
 
     /// Regional pack origins and sizes in cells, independent of streamed tiles.

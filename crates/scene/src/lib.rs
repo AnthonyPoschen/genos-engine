@@ -4,6 +4,7 @@
 //! Positions and directions use `genos-math`.
 
 mod animation;
+pub use genos_math::curvature;
 pub mod ik;
 pub mod suspended;
 pub mod limits;

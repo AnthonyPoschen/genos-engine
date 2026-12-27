@@ -39,7 +39,7 @@ layout(std140, binding = 0) uniform ClusterCullUniforms {
     vec4 viewport_and_lod;     // x = H, y = tan(fov/2), z = lod_error_px, w = sw_raster_tri_px
     uvec4 counts_and_hiz;      // x = clusters_per_mesh (0 = read Candidates), y = hiz_w, z = hiz_h, w = max_requests
     vec4 scale_and_capacities; // x = global_scale, y = scope_ppd, z = max_hw_draws, w = max_sw_clusters
-    uvec4 inst_and_residency;  // x = instance_count, y = total_work, z = group_residency_offset, w = flags (bit0=zoomed, bit1=ortho)
+    uvec4 inst_and_residency;  // x = instance_count, y = total_work, z = group_residency_offset, w = flags (bit0=zoomed, bit1=ortho, bit2=curved)
     vec4 pixel_axes[2];        // projected AABB diameter per unit half extent, pivot allowance
 } u;
 
@@ -139,7 +139,19 @@ bool subpixel_terrain(GpuInstanceTransform inst) {
     return max(dot(bounds, u.pixel_axes[0]), dot(bounds, u.pixel_axes[1])) < depth;
 }
 
+// The largest height difference within the sphere is bounded by the
+// difference in drop between the centre and the farthest horizontal point.
+void project_sphere(inout vec3 center, inout float radius, vec3 eye) {
+    if ((u.inst_and_residency.w & 4u) != 0u) {
+        vec2 delta = center.xz - eye.xz;
+        float drop = curve_drop(delta);
+        radius += curve_drop(vec2(length(delta) + radius, 0.0)) - drop;
+        center.y -= drop;
+    }
+}
+
 bool sphere_in_frustum(vec3 center, float radius) {
+    project_sphere(center, radius, u.cam_pos_and_near.xyz);
     for (int i = 0; i < 6; ++i) {
         vec4 p = u.frustum_planes[i];
         if (dot(p.xyz, center) + p.w + radius < 0.0) {
@@ -150,6 +162,7 @@ bool sphere_in_frustum(vec3 center, float radius) {
 }
 
 bool hiz_occluded_with(vec3 center, float radius, mat4 vp, vec3 cam_pos, bool require_in_screen) {
+    project_sphere(center, radius, cam_pos);
     float near_plane = u.cam_pos_and_near.w;
     vec3 to_center = center - cam_pos;
     float dist = length(to_center);
@@ -362,8 +375,11 @@ void main() {
                 }
 
                 if (draw_cluster && u.prev_cam_and_far.w > 0.0 && ((u.inst_and_residency.w & 2u) == 0u)) {
-                    float dist_far = length(center - u.cam_pos_and_near.xyz);
-                    if (dist_far - radius > u.prev_cam_and_far.w) {
+                    vec3 far_center = center;
+                    float far_radius = radius;
+                    project_sphere(far_center, far_radius, u.cam_pos_and_near.xyz);
+                    float dist_far = length(far_center - u.cam_pos_and_near.xyz);
+                    if (dist_far - far_radius > u.prev_cam_and_far.w) {
                         draw_cluster = false;
                     }
                 }
@@ -378,7 +394,10 @@ void main() {
                         if (rec.cone_axis_cutoff.w < 0.9999 && apex_len > 1e-5
                             && dot(rec.cone_axis_cutoff.xyz, rec.cone_axis_cutoff.xyz) > 1e-12) {
                             vec3 world_axis = nanite_transform_normal(inst, rec.cone_axis_cutoff.xyz);
-                            if (dot(to_apex / apex_len, world_axis) >= rec.cone_axis_cutoff.w) {
+                            // The flat normal cone needs angular slack for the changing tangent.
+                            float slack = (u.inst_and_residency.w & 4u) != 0u
+                                ? 2.0 * (apex_len + radius) / PLANET_RADIUS_M : 0.0;
+                            if (dot(to_apex / apex_len, world_axis) >= rec.cone_axis_cutoff.w + slack) {
                                 draw_cluster = false;
                             }
                         }

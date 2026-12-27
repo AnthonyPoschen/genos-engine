@@ -8,6 +8,48 @@ A scene can display several heightfields. The editor streams the ground near the
 
 A terrain cell contains 256 intervals on each horizontal axis. Each cell stores its own copy of the shared edge. The editor can read any cell with one seek. The scene controls the distance between samples. Height values stay in meters.
 
+## Curvature and gravity
+
+Terrain scenes use a radius of 6,371,000 m. The planet centre lies that
+far below the map origin. Heights measure radial altitude. Keep X and Z
+in map metres for asset placement, cell indices and terrain sampling.
+Packing, saved groups and collision samples use the original coordinates.
+
+Each stream slot caches a `CellFrame` with its map centre and inward unit
+vector in planet axes. `LiveScene::terrain_frame(position)` returns the
+finest resident frame for that point, including inset cells. Use
+`down_at(x,z)` for the direction at a particular point. Cell-centre
+directions differ across a boundary but the corrected directions agree.
+
+The terrain camera assigns this frame to its Genos physics world. A game
+with a separate `genos_physics::World` can assign its own `terrain_frame`
+from the stream. In map coordinates radial gravity acts along negative Y.
+The integrator accounts for the changing tangent when moving horizontally.
+Applying the planet-space gravity vector directly to map X/Z would make
+stationary objects slide. The configured gravity strength stays constant.
+Flat worlds retain the default `None`. Custom movement, ballistics and
+AI sight tests outside that integrator need their own integration.
+
+The perspective renderer approximates the local patch with a sphere
+tangent below the observer. It lowers each vertex by
+`d² / (R + sqrt(R² - d²))`, where d is horizontal distance from the eye.
+This avoids subtracting two large, nearly equal floats at short range.
+At 50 km the drop is 196.2 m. The same projection drives terrain, scenery,
+water, cell outlines and map picking. Zooming out never changes cell IDs.
+This local projection is intended for regional terrain, not global travel.
+
+The editor retains the distant mesh's regular height samples while its
+slot is resident. Near the camera it uses detailed heights. Over the ocean
+it uses mean sea level from above and the bed from below. Outside resident
+coverage it estimates the surface at sea level. The distant grid is an
+approximation near terrain seams. The sampling cache does not extend
+physics collision residency.
+
+Run `cargo test --locked -p genos-render --test gate_presented a_50_km_target`
+for the rendered drop, `cargo test --locked -p genos-editor-dock --test world_grid`
+for picking and `cargo test --locked -p genos-physics --test terrain_frame`
+for motion across a boundary.
+
 ## Game use
 
 ### Pack and inspect a grid

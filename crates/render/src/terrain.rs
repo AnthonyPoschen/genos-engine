@@ -46,6 +46,41 @@ impl TerrainVertex {
     }
 }
 
+// Very large authored triangles otherwise form chords through the sea.
+// Bisect the longest edge so adjacent faces agree without a topology cache.
+// 512 m limits chord error to about 5 mm. Bound growth on malformed assets.
+fn emit_triangle(triangle: [GpuVertex; 3], depth: u8, out: &mut Vec<GpuVertex>) {
+    let mut longest = 512. * 512.;
+    let mut split = None;
+    if depth < 12 {
+        for i in 0..3 {
+            let a = triangle[i].pos;
+            let b = triangle[(i + 1) % 3].pos;
+            let squared = (a[0] - b[0]).powi(2) + (a[2] - b[2]).powi(2);
+            if squared > longest {
+                longest = squared;
+                split = Some(i);
+            }
+        }
+    }
+    let Some(i) = split else {
+        out.extend(triangle);
+        return;
+    };
+    let (a, b, c) = (triangle[i], triangle[(i + 1) % 3], triangle[(i + 2) % 3]);
+    let mid = GpuVertex {
+        pos: std::array::from_fn(|j| a.pos[j].midpoint(b.pos[j])),
+        albedo: std::array::from_fn(|j| a.albedo[j].midpoint(b.albedo[j])),
+        normal: std::array::from_fn(|j| a.normal[j].midpoint(b.normal[j])),
+        uv: std::array::from_fn(|j| a.uv[j].midpoint(b.uv[j])),
+        joints: std::array::from_fn(|j| a.joints[j].midpoint(b.joints[j])),
+        weights: std::array::from_fn(|j| a.weights[j].midpoint(b.weights[j])),
+        shade: a.shade.midpoint(b.shade),
+    };
+    emit_triangle([a, mid, c], depth + 1, out);
+    emit_triangle([mid, b, c], depth + 1, out);
+}
+
 #[derive(Clone, Debug)]
 pub struct TerrainPatch {
     regional: bool,
@@ -56,7 +91,13 @@ pub struct TerrainPatch {
 impl TerrainPatch {
     #[must_use]
     pub fn new(vertices: Vec<TerrainVertex>) -> Self {
-        let corners = vertices.into_iter().map(|v| v.0).collect();
+        let mut corners = Vec::with_capacity(vertices.len());
+        let mut source = vertices.into_iter().map(|v| v.0);
+        while let Some(a) = source.next() {
+            let Some(b) = source.next() else { corners.push(a); break };
+            let Some(c) = source.next() else { corners.extend([a, b]); break };
+            emit_triangle([a, b, c], 0, &mut corners);
+        }
         Self::packed(PackedVertices::new(corners), false)
     }
 

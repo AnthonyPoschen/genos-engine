@@ -1079,7 +1079,8 @@ impl Gpu {
                 f32::from_bits(self.scope_portal[11]),
             ];
 
-            let cull_flags = u32::from(zoomed) | (u32::from(is_ortho) << 1);
+            let curved = relative_z != 0.0 && !is_ortho;
+            let cull_flags = u32::from(zoomed) | (u32::from(is_ortho) << 1) | (u32::from(curved) << 2);
             let cull_ubo = ClusterCullUniforms {
                 view_proj: raw_vp,
                 prev_view_proj: prev_vp_adj,
@@ -1111,7 +1112,7 @@ impl Gpu {
             let voxel_ubo = VoxelRasterUniforms {
                 view_proj: raw_vp,
                 viewport_and_count: [width, height, voxel_count, bone_count],
-                projection_params: [tan_half_fov, near_plane, 1.0, 0.0],
+                projection_params: [tan_half_fov, if curved { relative_z } else { 0.0 }, cam_pos[0], cam_pos[2]],
             };
             let shade_ubo = ShadeUniforms {
                 view_proj: raw_vp,

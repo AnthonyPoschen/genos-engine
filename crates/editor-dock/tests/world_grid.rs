@@ -79,3 +79,78 @@ fn notes_show_the_local_grid_and_annotated_cells_without_the_world_grid() -> Res
     assert_eq!(paint(&mut editor), (true, true));
     std::fs::remove_dir_all(root).map_err(|e| e.to_string())
 }
+
+#[test]
+fn distant_cells_match_horizon_clicks_and_agent_focus() -> Result<(), String> {
+    // A flat sea would intersect the same ray about 14 km too early.
+    let pitch = -((500.0_f32 + 196.205) / 50_000.).atan();
+    for resident in [true, false] {
+        let mut e = Editor::workspace();
+        e.open_demo();
+        e.set_viewport([1280., 720.]);
+        e.set_terrain_cells(Some(5120.));
+        e.set_terrain_bounds([([0, -24], [1, 24])]);
+        let set_view = |e: &mut Editor, angle: f32| {
+            let eye = Vec3::new(2560., 500., 0.);
+            let forward = Vec3::new(0., angle.sin(), -angle.cos());
+            e.set_camera(eye + forward * 80., 0., angle, 80.);
+        };
+        set_view(&mut e, pitch);
+        e.drive(r#"{"do":"cells","show_grid":true}"#)?;
+        let terrain = |_: Vec3| resident.then_some(0.);
+        let paint = e.paint_on_terrain(&terrain);
+        let plus = paint
+            .strokes
+            .iter()
+            .filter(|s| s.color.map(f32::to_bits) == [1.0_f32, 0.42, 0.04].map(f32::to_bits))
+            .count();
+        // 16 cell centres within the 79.8 km horizon.
+        assert_eq!(plus, 32);
+        let click = |e: &mut Editor| -> Result<(), String> {
+            for down in [true, false] {
+                e.input_on_terrain(
+                    &genos_editor_dock::EditorInput {
+                        x: 640.,
+                        y: 360.,
+                        buttons: [down, false, false],
+                        ..Default::default()
+                    },
+                    &terrain,
+                )?;
+            }
+            Ok(())
+        };
+        click(&mut e)?;
+        let live = e.agent_context(&genos_json::object([]))?;
+        let marks = live.get("marked_cells").ok_or("marks")?;
+        assert_eq!(marks.get("cells"), Some(&genos_json::parse("[[0,-10]]")?));
+        let center = marks
+            .get("view")
+            .and_then(|v| v.get("center"))
+            .ok_or("focus")?;
+        assert_eq!(center.get("cell"), Some(&genos_json::parse("[0,-10]")?));
+        let down = center
+            .get("down_planet_xyz")
+            .and_then(genos_json::Value::as_array)
+            .ok_or("down")?;
+        assert!((down[2].as_f64().ok_or("down z")? - 48_640. / 6_371_000.).abs() < 1e-7);
+        let drop = center
+            .get("drop_m")
+            .and_then(genos_json::Value::as_f64)
+            .ok_or("drop")?;
+        assert!((drop - 196.2).abs() < 0.2);
+        e.drive(r#"{"do":"cells","clear":true}"#)?;
+        set_view(&mut e, -0.005);
+        let _ = e.paint_on_terrain(&terrain);
+        click(&mut e)?;
+        assert!(!e.has_marked_cells());
+        let live = e.agent_context(&genos_json::object([]))?;
+        assert_eq!(
+            live.get("marked_cells")
+                .and_then(|v| v.get("view"))
+                .and_then(|v| v.get("center")),
+            Some(&genos_json::Value::Null)
+        );
+    }
+    Ok(())
+}

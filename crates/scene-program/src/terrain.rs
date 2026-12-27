@@ -7,6 +7,7 @@ mod project;
 pub use project::ProjectTerrain;
 mod refinement;
 mod scenery;
+mod survey;
 pub use scenery::SceneryStats;
 mod tessellation;
 use super::Show;
@@ -62,6 +63,7 @@ type Tiles = BTreeMap<(usize, Cell), Arc<Grid>>;
 #[derive(Default)]
 struct Batch {
     tiles: Tiles,
+    survey: BTreeMap<(usize, Cell), survey::Survey>,
     draws: Vec<(Key, Vec<Object>)>,
 }
 const PATCH: u16 = 64;
@@ -98,6 +100,7 @@ pub(super) struct Ground {
     sources: Arc<Vec<Source>>,
     spacing_m: f32,
     tiles: Tiles,
+    survey: BTreeMap<(usize, Cell), survey::Survey>,
 }
 
 pub(super) struct Stream {
@@ -111,6 +114,8 @@ pub(super) struct Stream {
     models: usize,
     surface: TerrainSurface,
     slots: Vec<Option<Key>>,
+    // The corresponding slot owns this frame until the streamed cell is replaced.
+    frames: Vec<genos_math::curvature::CellFrame>,
     near_slots: usize,
     eye: [f32; 3],
     pending: Option<Job>,
@@ -228,12 +233,13 @@ fn vacant() -> Object {
 }
 
 impl super::App {
-    pub(super) fn stream_terrain(&mut self, camera: &genos_scene::Camera) -> Result<(), String> {
+    pub(super) fn stream_terrain(&mut self, camera: &mut genos_scene::Camera) -> Result<(), String> {
         if let (Some(stream), Show::Still(world)) = (&mut self.terrain, &mut self.show) {
             stream.update(
                 [camera.position.x, camera.position.y, camera.position.z],
                 world,
             )?;
+            camera.physics.terrain_frame = stream.frame_at(camera.position);
         }
         Ok(())
     }
@@ -257,6 +263,17 @@ fn load_model(dir: &Path, path: &str) -> Result<(genos_load::GltfScene, genos_lo
 }
 
 impl Stream {
+    pub(super) fn frame_at(&self, p: genos_scene::Vec3) -> Option<genos_math::curvature::CellFrame> {
+        for (source, s) in self.ground.sources.iter().enumerate().rev() {
+            if !s.spec.active_y.contains(&p.y) { continue; }
+            let cell = cell_at([p.x, p.z], s.spacing(self.ground.spacing_m));
+            if let Some(i) = self.slots.iter().position(|k| k.is_some_and(|k| k.source == source && k.cell == cell)) {
+                return Some(self.frames[i]);
+            }
+        }
+        None
+    }
+
     pub(super) fn scenery_stats(&self) -> Option<SceneryStats> {
         self.scenery.as_ref().map(|stream| stream.stats)
     }
@@ -409,6 +426,7 @@ impl Stream {
                 sources: Arc::new(sources),
                 spacing_m,
                 tiles: Tiles::new(),
+                survey: BTreeMap::new(),
             },
             foliage: Foliage::default(),
             damage,
@@ -419,6 +437,7 @@ impl Stream {
             models: world.objects.len() - fixed,
             surface,
             slots: vec![None; slots],
+            frames: vec![genos_math::curvature::CellFrame::new([0., 0.]); slots],
             near_slots,
             eye,
             pending: None,
@@ -511,6 +530,9 @@ impl Stream {
                 let start = self.base + slot_start(i, self.near_slots);
                 world.objects[start..self.base + slot_start(i + 1, self.near_slots)]
                     .fill_with(vacant);
+                if let Some(old) = *slot {
+                    self.ground.survey.remove(&(old.source, old.cell));
+                }
                 evicted += 1;
                 *slot = None;
             }
@@ -532,6 +554,11 @@ impl Stream {
                 unreachable!("each cell in the terrain window has a slot")
             };
             self.slots[i] = Some(key);
+            let spacing = self.ground.sources[key.source].spacing(self.ground.spacing_m);
+            let origin = genos_terrain::cell_origin_m(key.cell, spacing);
+            self.frames[i] = genos_math::curvature::CellFrame::new(
+                origin.map(|v| v + genos_terrain::cell_m(spacing) * 0.5),
+            );
             let start = self.base + slot_start(i, self.near_slots);
             for (target, patch) in world.objects
                 [start..self.base + slot_start(i + 1, self.near_slots)]
@@ -542,6 +569,7 @@ impl Stream {
             }
         }
         let mut changed: Vec<_> = batch.tiles.keys().copied().collect();
+        self.ground.survey.extend(batch.survey);
         self.ground.tiles.extend(batch.tiles);
         self.ground.tiles.retain(|&(source, cell), _| {
             let keep = self.slots[..self.near_slots]
@@ -741,6 +769,7 @@ fn load(
             retained[&(key.source, key.cell)].as_ref()
         } else {
             distant = Grid::load(&sources[key.source], key.cell, &retained)?;
+            batch.survey.insert((key.source, key.cell), survey::Survey::sample(&distant, key.step));
             &distant
         };
         let sides = neighbours(&retained, key.source, key.cell);

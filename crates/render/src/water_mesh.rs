@@ -57,8 +57,10 @@ impl WaterMotion {
     }
 }
 
-// water_data.glsl. Each axis has at most 25 + 9 * 14 entries before deduplication.
-const AXIS_CAP: usize = 152;
+// Cover up to 360 km without changing the near-wave spacing. The single-ocean
+// upload has 25 nodes, 14 per outer level and up to 3 lens nodes (water_data.glsl).
+const AXIS_LEVELS: usize = 17;
+const AXIS_CAP: usize = 25 + (AXIS_LEVELS - 1) * 14 + 3;
 const WAVE_CAP: usize = 8;
 pub(crate) const OCEAN_BLOCKS: usize = 2 + WAVE_CAP * 2 + AXIS_CAP / 2;
 
@@ -116,6 +118,7 @@ impl WaterLight {
                 }
             }
         }
+        light.sun[3] = f32::from(u8::from(world.terrain_horizon_m > 0.));
         light
     }
 }
@@ -200,6 +203,7 @@ impl MeshInput {
 
     pub(crate) fn append(&self, vertices: &mut Vec<GpuVertex>) -> WaterDraw {
         let grid = Grid {
+            curved: self.light.sun[3] > 0.,
             sides: self.sides,
             water: &self.water,
             seconds: self.seconds,
@@ -304,7 +308,7 @@ fn axis(eye: f64, far: f32, lens: f32, moving: bool) -> Vec<f64> {
         }
         step = 8.;
     }
-    for level in 0..10 {
+    for level in 0..AXIS_LEVELS {
         let inner = if moving && level == 0 { 7 } else { 6 };
         let center = (eye / step).round() * step;
         for index in -12..=12 {
@@ -331,6 +335,7 @@ fn axis(eye: f64, far: f32, lens: f32, moving: bool) -> Vec<f64> {
 }
 
 struct Grid<'a> {
+    curved: bool,
     sides: Option<[[f32; 4]; 4]>,
     water: &'a Water,
     seconds: f32,
@@ -443,6 +448,7 @@ impl Grid<'_> {
         let mut outside = 0;
         if let (Some(planes), Some((_, vertex))) = (&self.sides, hit) {
             let [x, y, z] = vertex.pos;
+            let y = if self.curved { y - genos_scene::curvature::drop_m(x, z) } else { y };
             for (i, &[a, b, c, _]) in planes.iter().enumerate() {
                 let terms = [a * x, b * y, c * z];
                 let tolerance = 1e-5 * (1. + terms[0].abs() + terms[1].abs() + terms[2].abs());
@@ -578,6 +584,24 @@ mod tests {
         // Even a long view needs a node at a submerged camera's exact XZ.
         assert!(axis(0.123, camera.far, 0.05, true).contains(&0.123));
         Ok(())
+    }
+
+    #[test]
+    fn far_water_spans_the_atlas_view_with_the_sea_horizon_inside_the_grid() {
+        // A 100 m observer sees sea out to about 35.7 km. The apparent
+        // highest water must be at the horizon, well before the mesh edge.
+        let eye = -104_731.25;
+        for moving in [false, true] {
+            let nodes = axis(eye, 66_560., 0.05, moving);
+            assert!(moving || nodes.len() <= AXIS_CAP);
+            assert!(nodes[0] <= eye - 66_560.);
+            assert!(nodes[nodes.len() - 1] >= eye + 66_560.);
+            let slope = |x: f32| -(100. + genos_scene::curvature::drop_m(x, 0.)) / x;
+            let distance = nodes.iter().map(|x| f32_from_f64(x - eye))
+                .filter(|&x| x > 0.)
+                .max_by(|a, b| slope(*a).total_cmp(&slope(*b))).unwrap_or_default();
+            assert!((32_000.0..40_000.0).contains(&distance));
+        }
     }
 
     #[test]

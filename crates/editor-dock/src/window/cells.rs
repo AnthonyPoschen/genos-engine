@@ -1,7 +1,10 @@
 use super::{workspace::CellTask, Editor};
 use genos_gizmo::{Pixel, Ray};
 use genos_json::{array, float, int, object, Value};
-use genos_scene::Vec3;
+use genos_scene::{
+    curvature::{drop_m, RADIUS_M},
+    Vec3,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 const MARK_LIMIT: usize = 4096;
@@ -203,6 +206,30 @@ fn marked_json(cell_m: Option<f32>, marked: &Marks) -> Value {
         }
     }
     result
+}
+
+fn curved_height(eye: Vec3, p: Vec3, height: &dyn Fn(Vec3) -> Option<f32>) -> Option<f32> {
+    let y = height(Vec3::new(p.x, eye.y, p.z))?;
+    Some(y - drop_m(p.x - eye.x, p.z - eye.z))
+}
+
+// Intersect the visible side of the sea-level sphere. Use the conjugate
+// form of the near root to retain precision when standing near sea level.
+fn sea_crossing(ray: Ray) -> Option<Vec3> {
+    if ray.origin.y < 0. || ray.direction.y >= 0. {
+        return None;
+    }
+    let direction = ray.direction.normalize();
+    let altitude = f64::from(ray.origin.y);
+    let radius = f64::from(RADIUS_M);
+    let b = -(radius + altitude) * f64::from(direction.y);
+    let c = altitude * (2. * radius + altitude);
+    let discriminant = b * b - c;
+    if discriminant < 0. {
+        return None;
+    }
+    let distance = crate::window::px(c / (b + discriminant.sqrt())).ok()?;
+    (distance <= HIT_M).then(|| ray.origin + direction * distance)
 }
 
 fn hit(ray: Ray, height: &dyn Fn(Vec3) -> Option<f32>) -> Option<Vec3> {
@@ -655,14 +682,7 @@ impl Editor {
     }
 
     fn grid_point(&self, ray: Ray) -> Option<[f32; 2]> {
-        if ray.direction.y >= -0.001 {
-            return None;
-        }
-        let distance = -ray.origin.y / ray.direction.y;
-        if !(0.0..=HIT_M).contains(&distance) {
-            return None;
-        }
-        let p = ray.origin + ray.direction * distance;
+        let p = sea_crossing(ray)?;
         let cell = genos_terrain::cell_at(p.x, p.z, spacing_m(self.workspace.cell_m?));
         self.workspace
             .world_grid
@@ -680,8 +700,7 @@ impl Editor {
             return;
         }
         let ray = self.picture().ray(Pixel::new(x, y));
-        let eye_y = ray.origin.y;
-        let ground = |point: Vec3| height(Vec3::new(point.x, eye_y, point.z));
+        let ground = |point: Vec3| curved_height(ray.origin, point, height);
         let result = if let Some(point) = hit(ray, &ground) {
             self.mark_world(point.x, point.z)
         } else if let Some([x, z]) = self.grid_point(ray).filter(|_| {

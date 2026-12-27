@@ -496,6 +496,20 @@ pub(crate) fn translation(x: f32, y: f32, z: f32) -> [f32; 16] {
 }
 
 impl World {
+    // Enclose the entire curved box, including any interior height maximum.
+    fn projected_bounds(&self, mut b: crate::Bounds, eye: [f32; 3]) -> crate::Bounds {
+        if self.terrain_horizon_m > 0. {
+            let x = (b.center[0] - eye[0]).abs();
+            let z = (b.center[2] - eye[2]).abs();
+            let [a, _, c] = b.half;
+            let low = genos_math::curvature::drop_m(x + a, z + c);
+            let high = genos_math::curvature::drop_m((x - a).max(0.), (z - c).max(0.));
+            b.center[1] -= low.midpoint(high);
+            b.half[1] += (low - high) * 0.5;
+        }
+        b
+    }
+
     /// True when a visible object has at least one candidate in the main frustum.
     /// A plant batch can span the camera even with every placement outside.
     #[must_use]
@@ -504,7 +518,14 @@ impl World {
     }
 
     fn object_in_frustum(&self, object: &crate::world::Object, planes: &[[f32; 4]; 6]) -> bool {
-        let visible = |bounds| planes.iter().all(|plane| !crate::world::fully_outside(*plane, bounds));
+        self.projected_in_frustum(object, planes, None)
+    }
+
+    fn projected_in_frustum(&self, object: &crate::world::Object, planes: &[[f32; 4]; 6], eye: Option<[f32;3]>) -> bool {
+        let visible = |bounds| {
+            let b = eye.map_or(bounds, |e| self.projected_bounds(bounds, e));
+            planes.iter().all(|plane| !crate::world::fully_outside(*plane, b))
+        };
         if object.hidden || !visible(relief::bounds(self, object)) {
             return false;
         }
@@ -616,6 +637,7 @@ pub(crate) fn pack_frame_with_lens(
     let mut panes = Vec::new();
     let planes = crate::world::frustum_planes(view_proj);
     let lens_planes = lens.map(crate::world::frustum_planes);
+    let curved = (view_proj[3] != 0. || view_proj[7] != 0. || view_proj[11] != 0.).then_some(eye);
     let clustered = !prototypes.is_empty() && world.fixed_scenery.len() <= world.objects.len();
     if clustered {
         world.scenery_index().select(world, &planes, pixels.as_ref(), eye, &mut visible, &mut batches);
@@ -630,8 +652,9 @@ pub(crate) fn pack_frame_with_lens(
                 None => Some(relief::bounds(world, object)),
             };
             if let Some(bounds) = bounds {
-                if pixels.as_ref().is_some_and(|p| p.subpixel(bounds))
-                    || planes.iter().any(|p| crate::world::fully_outside(*p, bounds))
+                let projected = curved.map_or(bounds, |e| world.projected_bounds(bounds, e));
+                if pixels.as_ref().is_some_and(|p| p.subpixel(projected))
+                    || planes.iter().any(|p| crate::world::fully_outside(*p, projected))
                 {
                     continue;
                 }
@@ -648,7 +671,7 @@ pub(crate) fn pack_frame_with_lens(
             if let Some((glass, roughness)) = world.surfaces.get(*slot)
                 .and_then(|s| s.glass.map(|g| (g, s.roughness)))
             {
-                if !object.hidden && (remote || world.object_in_frustum(object, &planes)) {
+                if !object.hidden && (remote || world.projected_in_frustum(object, &planes, curved)) {
                     let [x, y, z] = object.bounds.center;
                     let depth = view_proj[2] * x + view_proj[6] * y + view_proj[10] * z;
                     panes.push((depth, vertices, pose, *color, glass, roughness));
@@ -668,7 +691,7 @@ pub(crate) fn pack_frame_with_lens(
         if object.hidden {
             continue;
         }
-        if !remote && !world.object_in_frustum(object, &planes) {
+        if !remote && !world.projected_in_frustum(object, &planes, curved) {
             if world.reflectors.is_empty() && raster.mirrors.is_empty() {
                 continue;
             }

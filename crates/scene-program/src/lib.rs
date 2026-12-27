@@ -1138,7 +1138,7 @@ fn run() -> Result<i32, String> {
         }));
         let loading = app.loading();
         if !loading {
-            app.stream_terrain(&camera)?;
+            app.stream_terrain(&mut camera)?;
             app.advance(dt, [(dt, &[][..])]);
         }
         // A mesh scene is looked at, not walked through: the pointer orbits
@@ -1462,7 +1462,7 @@ fn check_all(app: &mut App, opts: &Options, log: &mut std::fs::File) -> Result<(
         let mut pixels = None;
         for frame in 0..4 {
             let _ = window.pump();
-            app.stream_terrain(&camera)?;
+            app.stream_terrain(&mut camera)?;
             app.advance(STEP, [(STEP, &[][..])]);
             let read = frame == 3;
             renderer.set_particle_dt(STEP);
