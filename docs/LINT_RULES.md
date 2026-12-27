@@ -8,6 +8,15 @@ Counts below are unique source locations from `cargo clippy --workspace --all-ta
 
 `crates/render/src/lighting_gpu.rs`, `lighting_dispatch.rs`, and `aa_gpu.rs` are `include!`d into `gpu.rs`. Their expects are on `gpu.rs`, because an inner attribute in an included file is not at the top of the module.
 
+## Repository tools
+
+Run `cargo test -p genos-tools --test toolchain` in a checkout. The test
+checks the Git index for Python sources, bytecode and package manifests.
+It also looks for common interpreter and installer commands in tracked
+shell scripts, Makefiles and YAML workflows. For example, adding a build
+step that calls an interpreter on a fixture fails this test. It does not
+inspect local debug output or dependencies installed on the host.
+
 ## Workspace clippy
 
 `Cargo.toml` sets `[workspace.lints.clippy]`. `pedantic` is `warn` at priority `-1`, so an explicit deny on one of its lints wins. `[workspace.lints.rust] warnings = "deny"` makes that warning fail `cargo clippy`. The lint script also passes `-- -D warnings`.
