@@ -13,7 +13,7 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 serde = { version = "1", features = ["derive"] }
 num-traits = "0.2"
 tempfile = "3"
-clap = { version = "4", features = ["derive"] }
+clap = { version = "4", features = ["derive", "env"] }
 genos-meshkernel = { path = "../../crates/meshkernel" }
 genos-json = { path = "../../crates/json" }
 genos-workbench = { path = "../../crates/workbench" }

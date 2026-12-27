@@ -1,0 +1,1 @@
+[{"name":"head_turn","bones":["neck_1","neck_2","head"],"flex":[0.45,0.2,0.35],"side":[0.49,0.33,0.18],"twist":[0.3,0.4,0.3]},{"name":"torso_turn","bones":["spine_1","spine_2","chest"],"flex":[0.45,0.25,0.3],"side":[0.27,0.33,0.4],"twist":[0.12,0.25,0.63]}]
