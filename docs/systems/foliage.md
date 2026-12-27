@@ -293,7 +293,7 @@ skin, rotational following and strand self-collision remain future work.
 
 | Argument | Effect |
 | --- | --- |
-| `--catalogue` | Print the [regional profiles](flora-inventory.md#regional-profiles), weights, heights and proxy IDs as JSON and exit. |
+| `--catalogue` | Export the [model catalogue](flora-inventory.md#how-the-engine-stores-a-model), base inputs, revisions, current evidence, profiles, weights and heights as JSON and exit. |
 | `--biome ID` | Register 10,000 sites headlessly and report [instance counts and vertex bytes](flora-generation.md#choose-plants-by-biome). Unknown IDs fail. |
 | `--flight` | Fly the [survey route](#flight-over-a-painted-landscape). Use `--steps` for ticks per leg from 1 to 100,000. Default 16, or 600 with `--play`. Accepts paint, wind, dump and output options. |
 | `--scene meadow` or `--scene bare` | Start painted or empty. Meadow is the default. |

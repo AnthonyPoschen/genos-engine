@@ -3,38 +3,8 @@ use genos_math::f32_from_f64;
 use genos_mcp::json::{array, bool, encode, float, int, object, string, Value};
 use genos_scene::{EngineSettings, Vec3};
 
-#[must_use]
-pub fn catalogue() -> Value {
-    use genos_foliage::{biome::BIOMES, catalogue::RECIPES};
-
-    let profiles = BIOMES
-        .iter()
-        .map(|profile| {
-            let candidates = profile
-                .candidates()
-                .iter()
-                .map(|plant| {
-                    object([
-                        ("wcvp_id", int(plant.wcvp_id.into())),
-                        ("name", string(plant.name)),
-                        ("weight", int(plant.weight.into())),
-                        ("height_m", float(plant.height_m.into())),
-                        ("kind", string(RECIPES[plant.variants().start].kind.name())),
-                        ("proxy_ids", array(plant.variants().map(count).collect())),
-                    ])
-                })
-                .collect();
-            object([
-                ("id", string(profile.id)),
-                ("candidates", array(candidates)),
-            ])
-        })
-        .collect();
-    object([
-        ("recipes", count(RECIPES.len())),
-        ("biomes", array(profiles)),
-    ])
-}
+mod catalogue;
+pub use catalogue::catalogue;
 
 #[must_use]
 pub fn count(n: usize) -> Value {

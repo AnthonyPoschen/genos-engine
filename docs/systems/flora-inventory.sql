@@ -27,17 +27,6 @@ CREATE TABLE flora.distribution AS
 CREATE INDEX flora.by_area ON distribution(code,id);
 CREATE INDEX flora.by_species ON distribution(id);
 
-CREATE TABLE flora.profiles (
- biome TEXT, id INTEGER, name TEXT, kind TEXT, proxy_ids TEXT,
- weight INTEGER, height_m REAL, PRIMARY KEY (biome, id)
-);
-INSERT INTO flora.profiles
- SELECT b.value ->> 'id', p.value ->> 'wcvp_id', p.value ->> 'name',
-        p.value ->> 'kind', p.value -> 'proxy_ids', p.value ->> 'weight', p.value ->> 'height_m'
- FROM json_each(CAST(readfile('catalogue.json') AS TEXT), '$.biomes') b,
-      json_each(b.value, '$.candidates') p;
-CREATE INDEX flora.by_candidate ON profiles(id);
-CREATE VIEW flora.coverage AS
- SELECT s.*, CASE WHEN EXISTS (SELECT 1 FROM profiles p WHERE p.id=s.id)
-                  THEN 'generic proxy' ELSE 'missing' END AS model
- FROM species s;
+DETACH flora;
+.open flora.sqlite
+.read flora-coverage.sql

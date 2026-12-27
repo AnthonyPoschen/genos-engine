@@ -1,0 +1,18 @@
+biome	id	name	source	note
+western-shortgrass-prairie	399418	Bouteloua curtipendula	https://cnhp.colostate.edu/projects/ecological-systems-of-colorado/details/?elementID=365156	Colorado Natural Heritage Program lists this grass in shortgrass prairie.
+western-shortgrass-prairie	399448	Bouteloua hirsuta	https://cnhp.colostate.edu/projects/ecological-systems-of-colorado/details/?elementID=365156	Colorado Natural Heritage Program lists this grass in shortgrass prairie.
+eastern-tallgrass-prairie	430831	Panicum virgatum	https://museum.state.il.us/muslink/nat_amer/post/htmls/ic_plants.html	Illinois mesic prairie supports switchgrass alongside big bluestem and Indian grass.
+humid-pampas	431483	Paspalum dilatatum	https://noticias.agro.uba.ar/interes-general-news/logran-secuenciar-el-genoma-de-una-pastura-nativa-de-argentina	The University of Buenos Aires identifies this grass as native to natural Humid Pampas grasslands.
+kazakh-steppe	445292	Stipa lessingiana	https://ksu.edu.kz/images/page/ksu/nauka-i-innovacii/24_27_04_2017_bras.pdf#page=119	The survey lists this species with Stipa korshinskyi on southern chernozem soils in Kazakhstan.
+kazakh-steppe	2799506	Eryngium planum	https://ksu.edu.kz/images/page/ksu/nauka-i-innovacii/24_27_04_2017_bras.pdf#page=119	The survey lists this species with Stipa korshinskyi on southern chernozem soils in Kazakhstan.
+central-veld	446468	Themeda triandra	https://wiredspace.wits.ac.za/server/api/core/bitstreams/da62b74e-cfc7-49b4-96cb-b3622b0d68d0/content#page=26	This grass is a dominant species of the central inland plateau.
+western-veld	412919	Eragrostis obtusa	https://wiredspace.wits.ac.za/server/api/core/bitstreams/da62b74e-cfc7-49b4-96cb-b3622b0d68d0/content#page=26	The dry western region lists this grass as a dominant alongside Eragrostis lehmanniana.
+western-veld	445979	Stipagrostis obtusa	https://wiredspace.wits.ac.za/server/api/core/bitstreams/da62b74e-cfc7-49b4-96cb-b3622b0d68d0/content#page=26	The dry western region lists this grass as a dominant alongside Eragrostis lehmanniana.
+nz-short-tussock	435605	Poa colensoi	https://www.environmentguide.org.nz/issues/biodiversity/new-zealands-biodiversity/grasslands/	Blue tussock can dominate short tussock grassland in New Zealand.
+nz-short-tussock	263218	Schoenus caespitans	https://www.nzpcn.org.nz/flora/species/schoenus-caespitans/	The NZ Plant Conservation Network records this sedge in short tussock and silver tussock grasslands.
+boorowa-grassy-woodland	428175	Panicum effusum	https://www.environment.nsw.gov.au/resources/nature/sbsnssscopeboorowa.pdf#page=14	Hairy panic is common in the kangaroo grass and redleg grass community.
+boorowa-grassy-woodland	72568	Eucalyptus bridgesiana	https://www.environment.nsw.gov.au/resources/nature/sbsnssscopeboorowa.pdf#page=14	Apple box is one of the occasional woodland trees above kangaroo grass and redleg grass.
+southern-rockies-ponderosa	2962482	Purshia tridentata	https://www.nrel.colostate.edu/projects/LandCenter/vft-s/Field_trip/Ponderosa_pine.html	Colorado State University lists this species with ponderosa pine on warm dry sites.
+southern-rockies-ponderosa	230459	Carex rossii	https://www.nrel.colostate.edu/projects/LandCenter/vft-s/Field_trip/Ponderosa_pine.html	Colorado State University lists this species with ponderosa pine on warm dry sites.
+mojave-scrub	3122298	Encelia farinosa	https://data.usgs.gov/usnvc-explorer/unitDetails/833231	USNVC lists this species as a possible associate of creosote bush and white bursage in Mojave-Sonoran scrub.
+mojave-scrub	2393456	Opuntia basilaris	https://data.usgs.gov/usnvc-explorer/unitDetails/833231	USNVC lists this species as a possible associate of creosote bush and white bursage in Mojave-Sonoran scrub.

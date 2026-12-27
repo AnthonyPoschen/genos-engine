@@ -73,7 +73,7 @@ A server can omit cosmetic geometry and wind. The [foliage system](foliage.md) h
 Use [BiomeFlora](../../crates/foliage/src/biome.rs) to choose a species for each suitable site.
 The [regional profiles](flora-inventory.md#regional-profiles) describe which plants can appear together.
 Each candidate lists its WCVP ID, nominal height in metres, selection weight and 3–10 reusable recipe IDs.
-These placeholders share generic shapes across regions. The game supplies the site, spacing and orientation.
+A [dedicated model](flora-inventory.md#how-the-engine-stores-a-model) overrides the generic shapes across all regions. The game supplies the site, spacing and orientation.
 
 ```rust
 use genos_foliage::{biome::{BiomeFlora, Planting}, procedural::Detail};

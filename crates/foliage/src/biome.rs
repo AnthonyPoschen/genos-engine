@@ -1,6 +1,10 @@
 //! Regional candidates use bounded sets of generic shapes until a species has
 //! verified geometry. See docs/systems/flora-inventory.md for sources and gaps.
-use crate::{catalogue::RECIPES, grass::mix, procedural::Plant};
+use crate::{
+    catalogue::{self, RECIPES, SPECIES},
+    grass::mix,
+    procedural::{Plant, PlantRecipe},
+};
 use std::{collections::BTreeMap, ops::Range};
 
 #[derive(Debug)]
@@ -10,12 +14,19 @@ pub struct Candidate {
     pub weight: u32,
     pub height_m: f32,
     variants: Range<usize>,
+    bases: &'static [PlantRecipe],
 }
 
 impl Candidate {
     #[must_use]
     pub fn variants(&self) -> Range<usize> {
         self.variants.clone()
+    }
+
+    #[must_use]
+    pub fn base(&self, site_key: u32) -> (usize, &'static PlantRecipe) {
+        let id = self.variant(site_key);
+        (id, &self.bases[id - self.variants.start])
     }
 
     #[must_use]
@@ -59,7 +70,7 @@ impl BiomeFlora {
 /// Collect all resident sites together. A site holds a transform or game data,
 /// never a copy of the generated geometry.
 pub struct Planting<T> {
-    batches: BTreeMap<usize, Vec<T>>,
+    batches: BTreeMap<usize, (&'static PlantRecipe, Vec<T>)>,
 }
 
 impl<T> Default for Planting<T> {
@@ -72,20 +83,22 @@ impl<T> Default for Planting<T> {
 
 impl<T> Planting<T> {
     pub fn place(&mut self, plant: &Candidate, site_key: u32, site: T) {
+        let (id, recipe) = plant.base(site_key);
         self.batches
-            .entry(plant.variant(site_key))
-            .or_default()
+            .entry(id)
+            .or_insert_with(|| (recipe, Vec::new()))
+            .1
             .push(site);
     }
 
     pub fn into_batches(self) -> impl ExactSizeIterator<Item = (usize, Plant, Vec<T>)> {
         self.batches
             .into_iter()
-            .map(|(id, sites)| (id, RECIPES[id].generate(), sites))
+            .map(|(id, (recipe, sites))| (id, recipe.generate(), sites))
     }
 }
 
-const fn proxy(
+const fn candidate(
     wcvp_id: u32,
     name: &'static str,
     weight: u32,
@@ -96,7 +109,24 @@ const fn proxy(
     let count = variants.end - variants.start;
     assert!(count >= 3 && count <= 10);
     assert!(weight > 0 && height_m > 0. && height_m.is_finite());
+    let mut index = 0;
+    while index < SPECIES.len() {
+        let model = &SPECIES[index];
+        if model.wcvp_id == wcvp_id {
+            let start = catalogue::species_start(index);
+            return Candidate {
+                wcvp_id,
+                name: model.name,
+                weight,
+                height_m,
+                variants: start..start + model.bases.len(),
+                bases: model.bases,
+            };
+        }
+        index += 1;
+    }
     Candidate {
+        bases: RECIPES.split_at(variants.start).1.split_at(count).0,
         wcvp_id,
         name,
         weight,
@@ -120,68 +150,74 @@ pub static BIOMES: &[BiomeFlora] = &[
     profile(
         "western-shortgrass-prairie",
         &[
-            proxy(399_423, "Bouteloua dactyloides", 45, 0.18, 50..53),
-            proxy(399_440, "Bouteloua gracilis", 55, 0.35, 53..56),
+            candidate(399_423, "Bouteloua dactyloides", 45, 0.18, 50..53),
+            candidate(399_440, "Bouteloua gracilis", 55, 0.35, 53..56),
         ],
     ),
     profile(
         "eastern-tallgrass-prairie",
         &[
-            proxy(392_462, "Andropogon gerardi", 60, 1.9, 50..53),
-            proxy(443_203, "Sorghastrum nutans", 40, 1.6, 53..56),
+            candidate(392_462, "Andropogon gerardi", 60, 1.9, 50..53),
+            candidate(443_203, "Sorghastrum nutans", 40, 1.6, 53..56),
         ],
     ),
     profile(
         "humid-pampas",
         &[
-            proxy(405_805, "Cortaderia selloana", 25, 2.6, 50..53),
-            proxy(425_596, "Nassella trichotoma", 75, 0.55, 53..56),
+            candidate(405_805, "Cortaderia selloana", 25, 2.6, 50..53),
+            candidate(425_596, "Nassella trichotoma", 75, 0.55, 53..56),
         ],
     ),
     profile(
         "kazakh-steppe",
         &[
-            proxy(445_237, "Stipa krylovii", 50, 0.4, 50..53),
-            proxy(445_233, "Stipa korshinskyi", 50, 0.55, 53..56),
+            candidate(445_237, "Stipa krylovii", 50, 0.4, 50..53),
+            candidate(445_233, "Stipa korshinskyi", 50, 0.55, 53..56),
         ],
     ),
     profile(
         "central-veld",
-        &[proxy(412_439, "Eragrostis curvula", 100, 0.6, 50..56)],
+        &[candidate(412_439, "Eragrostis curvula", 100, 0.6, 50..56)],
     ),
     profile(
         "western-veld",
-        &[proxy(412_737, "Eragrostis lehmanniana", 100, 0.5, 50..56)],
+        &[candidate(
+            412_737,
+            "Eragrostis lehmanniana",
+            100,
+            0.5,
+            50..56,
+        )],
     ),
     profile(
         "nz-short-tussock",
         &[
-            proxy(435_595, "Poa cita", 50, 0.75, 50..53),
-            proxy(415_779, "Festuca novae-zelandiae", 50, 0.65, 53..56),
+            candidate(435_595, "Poa cita", 50, 0.75, 50..53),
+            candidate(415_779, "Festuca novae-zelandiae", 50, 0.65, 53..56),
         ],
     ),
     profile(
         "boorowa-grassy-woodland",
         &[
-            proxy(73_363, "Eucalyptus melliodora", 2, 17., 12..16),
-            proxy(72_538, "Eucalyptus blakelyi", 2, 14., 16..20),
-            proxy(446_468, "Themeda triandra", 56, 0.8, 50..53),
-            proxy(399_348, "Bothriochloa macra", 40, 0.5, 53..56),
+            candidate(73_363, "Eucalyptus melliodora", 2, 17., 12..16),
+            candidate(72_538, "Eucalyptus blakelyi", 2, 14., 16..20),
+            candidate(446_468, "Themeda triandra", 56, 0.8, 50..53),
+            candidate(399_348, "Bothriochloa macra", 40, 0.5, 53..56),
         ],
     ),
     profile(
         "southern-rockies-ponderosa",
         &[
-            proxy(379_995, "Pinus scopulorum", 8, 19., 0..8),
-            proxy(172_843, "Quercus gambelii", 12, 2.5, 20..26),
-            proxy(425_169, "Muhlenbergia montana", 80, 0.5, 50..56),
+            candidate(379_995, "Pinus scopulorum", 8, 19., 0..8),
+            candidate(172_843, "Quercus gambelii", 12, 2.5, 20..26),
+            candidate(425_169, "Muhlenbergia montana", 80, 0.5, 50..56),
         ],
     ),
     profile(
         "mojave-scrub",
         &[
-            proxy(2_497_190, "Larrea tridentata", 55, 1.7, 26..31),
-            proxy(3_119_493, "Ambrosia dumosa", 45, 0.55, 31..36),
+            candidate(2_497_190, "Larrea tridentata", 55, 1.7, 26..31),
+            candidate(3_119_493, "Ambrosia dumosa", 45, 0.55, 31..36),
         ],
     ),
 ];

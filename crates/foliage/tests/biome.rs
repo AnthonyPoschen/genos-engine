@@ -1,6 +1,6 @@
 use genos_foliage::{
     biome::{BiomeFlora, Planting, BIOMES},
-    catalogue::RECIPES,
+    catalogue::recipe,
     procedural::PlantKind,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -34,7 +34,7 @@ fn regional_grasses_stay_local_when_cells_load_in_reverse() -> Result<(), String
         let batches = planting.into_batches();
         assert_eq!(batches.len(), 6);
         for (id, _, keys) in batches {
-            assert_eq!(RECIPES[id].kind, PlantKind::Grass);
+            assert_eq!(recipe(id).map(|r| r.kind), Some(PlantKind::Grass));
             for key in keys {
                 assert!(sites.insert(key, id).is_none());
             }
@@ -59,8 +59,10 @@ fn every_species_reuses_a_bounded_set_of_one_plant_kind() {
             }
             let used: BTreeSet<_> = (0..10_000).map(|key| species.variant(key)).collect();
             assert_eq!(used, variants.clone().collect());
-            let kind = RECIPES[variants.start].kind;
-            assert!(used.iter().all(|&id| RECIPES[id].kind == kind));
+            let kind = species.base(0).1.kind;
+            assert!(used
+                .iter()
+                .all(|&id| recipe(id).is_some_and(|r| r.kind == kind)));
         }
     }
 }

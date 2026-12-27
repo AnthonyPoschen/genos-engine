@@ -11,7 +11,7 @@ use genos_scene::EngineSettings;
 use std::{path::PathBuf, process::ExitCode};
 
 const HELP: &str = "genos-foliage-view   Step a tree and a painted field at 60 Hz.
-  --catalogue             Print the regional species and shared recipe IDs as JSON
+  --catalogue             Print species, model coverage and versioned recipes as JSON
   --biome ID              Measure instancing for 10,000 sites and exit (see --catalogue)
   --flight                Cross a 16 km grassland at nine heights. --steps sets
                           ticks per leg, --play draws every tick, --screenshot

@@ -35,46 +35,104 @@ The extract keeps selected fields and links each distribution record to the acce
 The categories overlap. A species can grow as a tree or shrub.
 The inventory omits synonyms, infraspecific ranks and nonvascular plants such as mosses.
 It includes 21 species without distribution records. Some records specify only a continent or region.
-No species has a verified model yet. Keep species with a generic substitute on the missing list.
+The first export has 21 generic species and 365,792 missing species.
+The game loads only its compiled catalogue. SQLite holds a searchable snapshot for authors.
 
-### Rebuild and search
+## Query coverage
+
+Run the [query tool](../../scripts/flora-coverage.py) from the repository root after the [first build](#build-or-refresh-the-inventory).
+
+```sh
+python3 scripts/flora-coverage.py --biome nz-short-tussock --region NZS --family Poaceae
+python3 scripts/flora-coverage.py --family Poaceae --model missing --limit 0
+python3 scripts/flora-coverage.py --name 'Poa cita' --recipes
+```
+
+The first query finds two generic grasses and one missing grass, *Poa colensoi*, in the initial inventory.
+Counts cover every match. The tool prints up to 25 species in name order by default.
+
+| Argument | Selection |
+|---|---|
+| Optional positional database path | Defaults to `./genos-debug/foliage/flora.sqlite`. The tool opens it read-only. |
+| `--biome ID` | Regional profile members plus [survey records](flora-survey.tsv). `enabled` indicates whether the game selects the species in this profile. |
+| `--region NAME` | Exact area code, area, region or continent from `areas`. A species counts once across multiple areas. |
+| `--all-ranges` | Include introduced, extinct and doubtful records with `--region`. The default excludes all three. |
+| `--family NAME`, `--name NAME`, `--climate NAME` | Filter by family, scientific name or Kew climate. Climate is broader than a site-specific biome. |
+| `--model STATE` | Restrict the result to one state below. |
+| `--limit N` | Show at most N species. Zero prints only totals. |
+| `--recipes` | Return the generator inputs for each displayed species. A missing species has an empty list. |
+
+Filters combine by intersection. A region limits the species range. It cannot establish the presence of the biome there.
+A biome search covers only known members. Most species still need habitat research.
+For example, the catalogue supplies a generic model for *Themeda triandra* in Boorowa.
+The central veld survey also lists it, but that profile does not generate it.
+
+## How the engine stores a model
+
+| State | Requirement |
+|---|---|
+| `missing` | No generic assignment or dedicated recipe for this WCVP ID. |
+| `generic` | A runtime candidate uses existing shared shapes. |
+| `procedural` | A species has its own set of recipes. Review is absent or outdated. |
+| `verified` | The dedicated model has a nonblank evidence reference matching both current revisions. |
+
+[PlantRecipe::generate](../../crates/foliage/src/procedural.rs) runs the Rust algorithm for a generator kind.
+A [SpeciesModel](../../crates/foliage/src/catalogue.rs) links a WCVP ID and scientific name to a revision and 3–10 base recipes.
+Each base stores the generator kind, a 32-bit seed, a branch or blade count, spread, lift and two bend components.
+The [biome](../../crates/foliage/src/biome.rs) supplies placement weight and height separately.
+Games call `catalogue::coverage(wcvp_id)` and `catalogue::recipe(id)`. Unknown IDs return `Missing` and `None`, respectively.
+
+Append a dedicated entry to `SPECIES`. Keep entries in order because each reserves ten IDs after the 56 original slots.
+The new bases replace the generic pool in every profile that selects that species.
+The [batch generator](flora-generation.md#choose-plants-by-biome) generates only occupied bases.
+No mesh, executable script or per-placement algorithm goes into SQLite.
+
+Increment `SpeciesModel.revision` when its recipe inputs change. Increment `GENERATOR_REVISION` when shared code changes the generated shape.
+After [review](#add-one-species), record the current revisions and the evidence path in `Verification`.
+A revision mismatch returns the model to `procedural`. A reviewer must assess the evidence. The query checks only its reference and revisions.
+
+## Build or refresh the inventory
 
 Download the pipe-delimited `wcvp.zip` from [Kew](https://sftp.kew.org/pub/data-repositories/WCVP/).
-Use v16 for these counts. The latest release can change.
+Use SQLite 3.47 or newer and Python 3. Use v16 for these counts. The latest release can change.
 The v16 archive has SHA-256 `d32ea2b3a85e489b14e83bcc9eae7274532e1d113753f7be290d4b2dfde573fa`.
 From the repository root, run the following commands with the archive in the current directory.
 
 ```sh
-query="$PWD/docs/systems/flora-inventory.sql"
+root=$PWD
 work=$(mktemp -d)
+cp docs/systems/flora-{inventory.sql,coverage.sql,survey.tsv} "$work/"
 cargo run -q -p genos-foliage-view -- --catalogue > "$work/catalogue.json"
 unzip wcvp.zip '*.csv' -d "$work"
 cd "$work"
 sed -i 's/\r$//' wcvp*.csv
-sqlite3 '' < "$query"
-sqlite3 flora.sqlite
+sqlite3 '' < flora-inventory.sql
+cd "$root"
+mkdir -p genos-debug/foliage
+cp "$work/flora.sqlite" genos-debug/foliage/
 ```
 
-For example, find grasses in the South Island of New Zealand.
-Exclude introduced, locally extinct and doubtful records.
+For an existing v16 database, refresh only coverage after a catalogue, verification or survey change.
+The transaction preserves the previous snapshot if an ID, name or recipe link fails validation.
 
-```sql
-SELECT id, name, form, climate, model
-FROM coverage JOIN distribution USING (id)
-WHERE code = 'NZS' AND family = 'Poaceae'
-  AND introduced = 0 AND extinct = 0 AND doubtful = 0
-ORDER BY name;
+```sh
+work=$(mktemp -d)
+cp docs/systems/flora-survey.tsv "$work/"
+cargo run -q -p genos-foliage-view -- --catalogue > "$work/catalogue.json"
+root=$PWD
+(cd "$work" && sqlite3 "$root/genos-debug/foliage/flora.sqlite" < "$root/docs/systems/flora-coverage.sql")
+python3 -m unittest scripts.tests.test_flora_coverage
 ```
 
-Check for mismatches after a catalogue change. The first query should return zero rows.
-The second counts all species that still need dedicated models.
+SQLite also exposes `coverage` per species, `biome_coverage` per membership, `region_coverage` per distribution and `species_recipes` per variant.
 
 ```sql
-SELECT p.biome, p.name, s.name AS accepted
-FROM profiles p LEFT JOIN species s USING (id)
-WHERE s.id IS NULL OR p.name <> s.name;
-
 SELECT model, count(*) FROM coverage GROUP BY model;
+SELECT name, model, enabled FROM biome_coverage WHERE biome='central-veld';
+SELECT DISTINCT name, id FROM region_coverage
+WHERE code='NZS' AND family='Poaceae' AND model='missing'
+  AND introduced=0 AND extinct=0 AND doubtful=0;
+SELECT * FROM species_recipes WHERE name='Poa cita';
 ```
 
 Look up other codes in `areas`. Use `species.id` for joins within this release.
