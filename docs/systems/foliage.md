@@ -278,7 +278,7 @@ regions. Altitude alone never removes paint on the active terrain floor.
 
 Open a terrain scene with `terrain-grass`, `terrain-tree` and `terrain-wind`.
 The [terrain record](terrain.md#paint-grass-and-place-trees) gives a complete
-example, the six `scene.foliage_*` commands and the `LiveScene` calls.
+example, the `scene.foliage_*` commands and the `LiveScene` calls.
 
 For hair, fur or fibres construct a `strand::Batch` with four corners in
 00, 10, 01, 11 order, a rest direction, a guide length and a list of
@@ -293,6 +293,8 @@ skin, rotational following and strand self-collision remain future work.
 
 | Argument | Effect |
 | --- | --- |
+| `--catalogue` | Print the [regional profiles](flora-inventory.md#regional-profiles), weights, heights and proxy IDs as JSON and exit. |
+| `--biome ID` | Register 10,000 sites headlessly and report [instance counts and vertex bytes](flora-generation.md#choose-plants-by-biome). Unknown IDs fail. |
 | `--flight` | Fly the [survey route](#flight-over-a-painted-landscape). Use `--steps` for ticks per leg from 1 to 100,000. Default 16, or 600 with `--play`. Accepts paint, wind, dump and output options. |
 | `--scene meadow` or `--scene bare` | Start painted or empty. Meadow is the default. |
 | `--view tree`, `--view grass`, `--view paint` | Start at the tree, near the blades or overhead. |
@@ -313,6 +315,10 @@ skin, rotational following and strand self-collision remain future work.
 | `-h`, `--help` | Print usage. |
 
 ## Probes and checks
+
+Use `scene.foliage_catalogue` for the same data as `--catalogue`.
+Check the recipe IDs when two species look alike. Check weights when a plant appears too often.
+Run `genos-foliage-view --biome mojave-scrub` to check that 10,000 shrubs share ten meshes.
 
 Use `scene.foliage_stats` with `{"dump":true}` to read segment endpoints,
 parents, damage, point impulse and chassis energy thresholds (`break_j`),

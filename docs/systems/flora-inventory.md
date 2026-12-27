@@ -47,6 +47,7 @@ From the repository root, run the following commands with the archive in the cur
 ```sh
 query="$PWD/docs/systems/flora-inventory.sql"
 work=$(mktemp -d)
+cargo run -q -p genos-foliage-view -- --catalogue > "$work/catalogue.json"
 unzip wcvp.zip '*.csv' -d "$work"
 cd "$work"
 sed -i 's/\r$//' wcvp*.csv
@@ -58,15 +59,43 @@ For example, find grasses in the South Island of New Zealand.
 Exclude introduced, locally extinct and doubtful records.
 
 ```sql
-SELECT id, name, form, climate
-FROM species JOIN distribution USING (id)
+SELECT id, name, form, climate, model
+FROM coverage JOIN distribution USING (id)
 WHERE code = 'NZS' AND family = 'Poaceae'
   AND introduced = 0 AND extinct = 0 AND doubtful = 0
 ORDER BY name;
 ```
 
+Check for mismatches after a catalogue change. The first query should return zero rows.
+The second counts all species that still need dedicated models.
+
+```sql
+SELECT p.biome, p.name, s.name AS accepted
+FROM profiles p LEFT JOIN species s USING (id)
+WHERE s.id IS NULL OR p.name <> s.name;
+
+SELECT model, count(*) FROM coverage GROUP BY model;
+```
+
 Look up other codes in `areas`. Use `species.id` for joins within this release.
 Recheck names and IDs before upgrading the source. Shared ranges alone cannot establish that two species grow together.
+
+## Regional profiles
+
+The [runtime catalogue](../../crates/foliage/src/biome.rs) uses 21 species as candidates for ten profiles.
+Run `genos-foliage-view --catalogue` for the exact membership, heights, weights and shared recipe IDs.
+The weights model the chance of selection per eligible site. They do not measure ground cover.
+Heights and weights are game defaults. The profiles give examples of regional vegetation and omit many local species.
+
+| Profile | Regional evidence and limits |
+|---|---|
+| `western-shortgrass-prairie`, `eastern-tallgrass-prairie` | [Earth@Home](https://evolution.earthathome.org/grasses/temperate-grasslands/) distinguishes short western grasses from taller eastern grasses. |
+| `humid-pampas`, `kazakh-steppe` | The same survey describes Pampas and steppe grasses. Range overlap in eastern Argentina or Kazakhstan needs local confirmation. |
+| `central-veld`, `western-veld` | The survey places the two lovegrasses in different rainfall zones. Each profile currently has one species. |
+| `nz-short-tussock` | The survey records silver and hard tussock together on dry ground. |
+| `boorowa-grassy-woodland` | [NSW vegetation survey](https://www.environment.nsw.gov.au/resources/nature/sbsnssscopeboorowa.pdf#page=14) describes kangaroo grass, redleg grass and occasional eucalypts. |
+| `southern-rockies-ponderosa` | [US National Vegetation Classification](https://data.usgs.gov/usnvc-explorer/unitDetails/1225588) and [Colorado State University](https://www.nrel.colostate.edu/projects/LandCenter/vft-s/Field_trip/Ponderosa_pine.html) describe pine, Gambel oak and mountain muhly. WCVP v16 treats *Pinus ponderosa* var. *scopulorum* as *Pinus scopulorum*. The fir recipe approximates a conifer. |
+| `mojave-scrub` | The [US desert scrub alliance](https://data.usgs.gov/usnvc-explorer/unitDetails/899401) groups creosote bush with white bursage. |
 
 ## Regional candidates
 

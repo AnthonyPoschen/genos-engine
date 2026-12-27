@@ -1,3 +1,4 @@
+mod biome;
 mod field;
 mod flight;
 mod view;
@@ -10,6 +11,8 @@ use genos_scene::EngineSettings;
 use std::{path::PathBuf, process::ExitCode};
 
 const HELP: &str = "genos-foliage-view   Step a tree and a painted field at 60 Hz.
+  --catalogue             Print the regional species and shared recipe IDs as JSON
+  --biome ID              Measure instancing for 10,000 sites and exit (see --catalogue)
   --flight                Cross a 16 km grassland at nine heights. --steps sets
                           ticks per leg, --play draws every tick, --screenshot
                           saves each waypoint and metrics to <out>/foliage.
@@ -43,8 +46,17 @@ enum Mode {
 }
 
 #[derive(Default)]
+enum Workload {
+    #[default]
+    Field,
+    Flight,
+    Catalogue,
+    Biome(String),
+}
+
+#[derive(Default)]
 struct Options {
-    flight: bool,
+    workload: Workload,
     scene: String,
     view: String,
     load: Option<PathBuf>,
@@ -87,7 +99,14 @@ impl Options {
             };
             match arg.as_str() {
                 "-h" | "--help" => return Ok(None),
-                "--flight" => options.flight = true,
+                "--catalogue" | "--biome" | "--flight"
+                    if !matches!(options.workload, Workload::Field) =>
+                {
+                    return Err("select only one of --catalogue, --biome or --flight".into());
+                }
+                "--catalogue" => options.workload = Workload::Catalogue,
+                "--biome" => options.workload = Workload::Biome(value()?),
+                "--flight" => options.workload = Workload::Flight,
                 "--scene" => options.scene = value()?,
                 "--view" => options.view = value()?,
                 "--load-paint" => options.load = Some(value()?.into()),
@@ -160,8 +179,17 @@ fn run() -> Result<(), String> {
         println!("{HELP}");
         return Ok(());
     };
-    if options.flight {
-        return flight::run(&options);
+    match &options.workload {
+        Workload::Catalogue => {
+            println!("{}", encode(&genos_debug::foliage::catalogue()));
+            return Ok(());
+        }
+        Workload::Biome(id) => {
+            println!("{}", encode(&biome::measure(id, 10_000)?));
+            return Ok(());
+        }
+        Workload::Flight => return flight::run(&options),
+        Workload::Field => {}
     }
     let mut trial = Trial::new(&options)?;
     if options.mode != Mode::Play {

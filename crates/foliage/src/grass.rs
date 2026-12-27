@@ -252,7 +252,7 @@ impl Stroke {
     }
 }
 
-fn mix(mut value: u32) -> u32 {
+pub(crate) fn mix(mut value: u32) -> u32 {
     value = (value ^ (value >> 16)).wrapping_mul(0x7feb_352d);
     value = (value ^ (value >> 15)).wrapping_mul(0x846c_a68b);
     value ^ (value >> 16)

@@ -1,6 +1,7 @@
 use super::{ridge::ground, shrubs::bush, Layout};
 use genos_foliage::catalogue::{GRASSES, RECIPES, SHRUBS, TREES};
 use genos_foliage::grass::{Grass, Stroke};
+use genos_foliage::procedural::PlantKind;
 use genos_json::{array, object};
 use genos_math::Vec3;
 use genos_render::foliage::{Plant, PlantLods, PlantMesh};
@@ -209,7 +210,6 @@ pub(super) fn add_batches(
         let mut extra = [0; 4];
         let (index, triangles, lod) = if screen {
             let plant = recipe.generate();
-            use genos_foliage::procedural::PlantKind;
             let pixels = match recipe.kind {
                 PlantKind::Fir | PlantKind::Broadleaf => [900., 132., 52.],
                 PlantKind::Shrub => [360., 95., 32.],

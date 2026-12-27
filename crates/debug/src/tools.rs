@@ -1181,6 +1181,10 @@ impl Tools {
     fn run(&mut self, name: &str, args: &Args, ctx: &mut Ctx) -> Result<Step, String> {
         let ui_default = ctx.host.scene().debug.ui;
         let reply = |v: Value| Ok(Step::Reply(v));
+        let scene_command = |ctx: &mut Ctx| {
+            let aspect = ctx.renderer.width() as f32 / ctx.renderer.height().max(1) as f32;
+            ctx.host.scene_command(name, args.0, ctx.camera, aspect)
+        };
         if let Some(step) = heat::dispatch(name, args, ctx)? {
             return Ok(step);
         }
@@ -2087,8 +2091,7 @@ impl Tools {
                 reply(obj(groups))
             }
             "mesh_context" => {
-                let aspect = ctx.renderer.width() as f32 / ctx.renderer.height().max(1) as f32;
-                let packet = match ctx.host.scene_command(name, args.0, ctx.camera, aspect) {
+                let packet = match scene_command(ctx) {
                     Some(result) => result?,
                     None => return Err(format!("{name} needs a mesh scene; load one with load_scene")),
                 };
@@ -2101,13 +2104,12 @@ impl Tools {
                 self.attach_next = Some(packet);
                 Ok(step)
             }
+            "foliage_catalogue" => reply(crate::foliage::catalogue()),
             n if n.starts_with("foliage_") => {
-                let aspect = ctx.renderer.width() as f32 / ctx.renderer.height().max(1) as f32;
-                reply(ctx.host.scene_command(name, args.0, ctx.camera, aspect).ok_or("open genos-foliage-view")??)
+                reply(scene_command(ctx).ok_or("open genos-foliage-view")??)
             }
             n if n.starts_with("mesh_") || n.starts_with("editor_a") => {
-                let aspect = ctx.renderer.width() as f32 / ctx.renderer.height().max(1) as f32;
-                match ctx.host.scene_command(name, args.0, ctx.camera, aspect) {
+                match scene_command(ctx) {
                     Some(result) => {
                         let value = result?;
                         // The host runs it off the frame thread and answers by ticket.
