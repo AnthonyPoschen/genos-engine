@@ -6,6 +6,9 @@ use std::{
     path::Path,
     process::{Command, Output},
 };
+// Serialize fork/exec with writes of temporary executables. A concurrent fork
+// can inherit a writable descriptor until exec and cause Linux ETXTBSY.
+static HOOK_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
 const HOOK: &str = "scripts/hooks/pre-push";
 const LINT: &str = "scripts/lint.sh";
 const INSTALL: &str = "scripts/install-git-hooks.sh";
@@ -43,6 +46,7 @@ fn repo() -> Result<tempfile::TempDir> {
 }
 #[test]
 fn real_hook_propagates_failure() -> Result<()> {
+    let _lock = HOOK_TEST.lock().map_err(|_| "hook test panicked")?;
     let tmp = repo()?;
     let d = tmp.path();
     let code = fs::read_to_string(d.join(HOOK))?;
@@ -62,6 +66,7 @@ fn real_hook_propagates_failure() -> Result<()> {
 }
 #[test]
 fn install_twice_preserves_hooks_and_stops_on_failure() -> Result<()> {
+    let _lock = HOOK_TEST.lock().map_err(|_| "hook test panicked")?;
     for existing in [false, true] {
         let tmp = repo()?;
         let d = tmp.path();
@@ -100,6 +105,7 @@ fn install_twice_preserves_hooks_and_stops_on_failure() -> Result<()> {
 }
 #[test]
 fn custom_hooks_and_self_install() -> Result<()> {
+    let _lock = HOOK_TEST.lock().map_err(|_| "hook test panicked")?;
     for dir in ["scripts/hooks", "custom"] {
         let tmp = repo()?;
         let d = tmp.path();
@@ -126,6 +132,7 @@ fn custom_hooks_and_self_install() -> Result<()> {
 }
 #[test]
 fn binary_original_and_dispatch_links() -> Result<()> {
+    let _lock = HOOK_TEST.lock().map_err(|_| "hook test panicked")?;
     for (dispatch, existing, binary) in [
         (false, false, true),
         (true, false, true),
