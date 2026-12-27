@@ -809,6 +809,10 @@ a strip boundary. If the strips still exceed the limit, Genos tries the next
 smaller mip. Cooked block textures use the finest existing mip that fits.
 A cooked chain with no usable mip returns an error before upload.
 
+[Terrain texture residency](terrain.md#texture-residency) can move the CPU
+source into file-backed storage. The upload chain shares that source when
+the material keys and dimensions match. The device image stays in place.
+
 Compare `source`, `size` and `max_image_2d` in the `texture_stream` lines from
 `render.get_material_stats`. For example, a 4096 × 34284 colour atlas fits
 in 8192 × 17142 on a device with a limit of 32768. A zero hole count alone

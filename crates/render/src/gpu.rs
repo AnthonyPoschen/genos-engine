@@ -6915,6 +6915,9 @@ impl Gpu {
         self.preview_materials = depth != 0;
         let previous = self.material_depth;
         if self.materials_current(world) {
+            for stream in self.stream_sources.iter_mut().filter(|s| s.sampled) {
+                stream.chain.refresh_source(if stream.color { &world.color_atlas } else { &world.normal_atlas });
+            }
             // A child borrowing identical images does not need a saved copy.
             if previous > depth {
                 self.trim_materials(depth);

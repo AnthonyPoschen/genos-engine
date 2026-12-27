@@ -80,7 +80,7 @@ pub struct MaterialAtlas {
     pub height: u32,
     /// Row-major RGBA8, length `width * height * 4`. Top to bottom.
     /// Empty when [`Self::block_format`] is a block format.
-    pub rgba: std::sync::Arc<Vec<u8>>,
+    pub rgba: crate::AtlasPixels,
     pub key: u64,
     /// `VkFormat`. 0 is RGBA8 in `rgba`. 146 is BC7 sRGB, 141 is BC5.
     pub block_format: u32,
@@ -772,7 +772,7 @@ impl AtlasMark {
         let old = usize::try_from(self.width).unwrap_or(0) * 4;
         let stride = usize::try_from(a.width).unwrap_or(0) * 4;
         let rows = usize::try_from(self.height).unwrap_or(0);
-        let rgba = std::sync::Arc::make_mut(&mut a.rgba);
+        let rgba = a.rgba.make_mut();
         if old != stride {
             for y in 1..rows {
                 rgba.copy_within(y * stride..y * stride + old, y * old);

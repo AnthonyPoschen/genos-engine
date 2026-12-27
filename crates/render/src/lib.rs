@@ -1,4 +1,6 @@
 mod aa;
+mod atlas_pixels;
+pub use atlas_pixels::{AtlasPixels, TextureStream};
 mod budget;
 mod cache_probe;
 mod cascade;

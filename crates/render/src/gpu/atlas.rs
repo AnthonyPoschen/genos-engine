@@ -374,6 +374,16 @@ pub(super) struct UploadChain {
 }
 
 impl UploadChain {
+    pub(super) fn refresh_source(&mut self, atlas: &crate::MaterialAtlas) {
+        if self.format != 37 || atlas.block_format != 0 { return; }
+        for level in &mut self.levels {
+            let source = &mut level.source;
+            if source.width != atlas.width || source.height != atlas.height || source.rgba.len() != atlas.rgba.len()
+                || source.rgba.as_ptr() == atlas.rgba.as_ptr() { break; }
+            source.rgba = atlas.rgba.clone();
+        }
+    }
+
     fn rgba(source: MipLevel, grid: [u32; 2]) -> Self {
         let width = source.width.div_ceil(grid[1]) * grid[0];
         let height = source.height.div_ceil(grid[0]) * grid[1];
@@ -523,7 +533,7 @@ mod tests {
             for (level, expected) in chain.levels.iter().zip(reference.levels) {
                 assert_eq!(uploaded(level), *expected.rgba);
                 if level.bytes() > 4 << 20 {
-                    assert!(std::sync::Arc::ptr_eq(&level.source.rgba, &atlas.rgba));
+                    assert!(std::ptr::eq(level.source.rgba.as_slice(), atlas.rgba.as_slice()));
                     assert_eq!(uploaded(level), *expected.rgba);
                 }
             }
@@ -566,7 +576,7 @@ mod tests {
         let atlas = MaterialAtlas::from_rgba(512, 2049, pixels);
         let (_, chain) = Layout::prepare(&atlas, 2048).unwrap().unwrap();
         let base = &chain.levels[0];
-        assert!(std::sync::Arc::ptr_eq(&base.source.rgba, &atlas.rgba));
+        assert!(std::ptr::eq(base.source.rgba.as_slice(), atlas.rgba.as_slice()));
         let staged = uploaded(base);
         assert_eq!(&staged[1024 * 4096..], [vec![87; 2048], vec![0; 2048]].concat());
     }

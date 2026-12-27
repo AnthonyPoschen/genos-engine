@@ -185,6 +185,30 @@ A teleport can show distant meshes briefly. The camera determines detail for all
 Run `cargo test -p genos-scene-program crossing_back` to check eviction,
 stale reads, restoration of corner attributes and the retention band.
 
+### Texture residency
+
+On 64-bit Linux, `terrain-stream-cells` also controls the CPU copies of
+RGBA colour and normal atlases of at least 16 MiB. A worker writes a private
+temporary file per atlas after eight updates with unchanged material keys.
+Keep space for the full atlas bytes and allow for overlapping copies during
+a material change. If the filesystem lacks anonymous temporary files or the
+write fails, the renderer keeps the owned bytes. Other platforms keep them too.
+
+The worker prefetches rows two cells before the detail radius. It releases
+them four cells outside that radius. It groups rows in 64 KiB pages. Any
+nearby terrain draw can keep a shared page warm. Terrain detail stays warm.
+Extra game textures added after terrain import have no terrain bounds. The
+worker can release their CPU pages after upload. The original bytes remain
+readable on demand. Atlas edits can require a full copy, and a cold read can
+wait for storage. GPU mip selection and texture resolution stay unchanged.
+
+Check `texture_stream target` in the log for the requested CPU bytes and
+the changes in each direction. The target counts whole pages. The OS can
+reclaim or read additional pages. Compare process RSS at the same camera
+after upload and include mapped files. Heap totals alone omit mapped data.
+Run `cargo test -p genos-render shared_pages_follow_nearest_use` to check
+sharing, the retention band, eviction, byte recovery and edits.
+
 ### Static scenery
 
 Give a mesh **node** in a `terrain-model` file a name ending in `.solid`

@@ -105,6 +105,7 @@ pub(super) struct Stream {
     pub(super) foliage: Foliage,
     damage: Damage,
     scenery: Option<scenery::Residency>,
+    textures: Option<genos_render::TextureStream>,
     base: usize,
     models: usize,
     surface: TerrainSurface,
@@ -401,6 +402,7 @@ impl Stream {
             foliage: Foliage::default(),
             damage,
             scenery: scenery_cells.map(|cells| scenery::Residency::open(world, fixed, eye, cells)).transpose()?,
+            textures: scenery_cells.and_then(|cells| genos_render::TextureStream::open(world, fixed, cells)),
             base: world.objects.len(),
             models: world.objects.len() - fixed,
             surface,
@@ -599,6 +601,7 @@ impl Stream {
     }
 
     pub(super) fn update(&mut self, eye: [f32; 3], world: &mut World) -> Result<(), String> {
+        if let Some(textures) = &mut self.textures { textures.update(world, eye); }
         if let Some(scenery) = &mut self.scenery {
             scenery.update(eye, &mut world.objects[self.base - self.models..self.base])?;
         }

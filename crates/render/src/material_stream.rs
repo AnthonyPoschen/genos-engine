@@ -9,7 +9,6 @@ mod projected;
 pub(crate) use projected::DemandCache;
 
 use std::collections::HashMap;
-use std::sync::Arc;
 
 use genos_load::{Derivatives, TextureView};
 use genos_scene::Camera;
@@ -21,7 +20,7 @@ use crate::world::{in_view, transform_pose, Bounds, DrawKind, World};
 pub struct MipLevel {
     pub width: u32,
     pub height: u32,
-    pub rgba: Arc<Vec<u8>>,
+    pub rgba: crate::AtlasPixels,
 }
 
 /// Box-filtered chain down to 1×1.
@@ -46,7 +45,7 @@ pub fn mip_chain(width: u32, height: u32, rgba: &[u8]) -> Option<Chain> {
     Some(rgba_chain(width, height, rgba[..texels].to_vec().into()))
 }
 
-pub(crate) fn rgba_chain(width: u32, height: u32, rgba: Arc<Vec<u8>>) -> Chain {
+pub(crate) fn rgba_chain(width: u32, height: u32, rgba: crate::AtlasPixels) -> Chain {
     let mut levels = Vec::new();
     let mut level = MipLevel { width, height, rgba };
     loop {

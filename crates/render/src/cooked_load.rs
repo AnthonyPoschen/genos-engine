@@ -374,7 +374,7 @@ impl BlockShelf {
         let mut atlas = MaterialAtlas {
             width: self.width,
             height: self.height,
-            rgba: std::sync::Arc::default(),
+            rgba: crate::AtlasPixels::default(),
             key: 0,
             block_format: self.format,
             block_mips: mips,
