@@ -24,12 +24,15 @@ Use a raw grid of `(256 × NX + 1)` columns and `(256 × NZ + 1)` rows. X increa
 Run this example in an empty directory. It creates two adjacent cells with a level surface at 12 m.
 
 ```sh
-python3 - <<'PY'
-from pathlib import Path
-Path("grid.r16").write_bytes(bytes(2 * 513 * 257))
-row = bytes([165, 136, 89]) * 257 + bytes([111, 133, 79]) * 256
-Path("grid.rgb").write_bytes(row * 257)
-PY
+rustc -o make-grid - <<'RS'
+fn main() -> std::io::Result<()> {
+    std::fs::write("grid.r16", vec![0; 2 * 513 * 257])?;
+    let mut row = [165_u8, 136, 89].repeat(257);
+    row.extend([111, 133, 79].repeat(256));
+    std::fs::write("grid.rgb", row.repeat(257))
+}
+RS
+./make-grid
 genos-terrain-view pack grid.r16 plain.terrain --cells 2 1 --origin -1 0 \
   --height-m 12 120 --albedo grid.rgb
 genos-terrain-view metrics plain.terrain

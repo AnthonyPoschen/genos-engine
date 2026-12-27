@@ -86,7 +86,7 @@ layout(std430, set = 0, binding = 11) buffer CacheStats {
     uint diag[64];
     // S78S change counters (GENOS_LIGHTING_SC_TRACE, chg[31] the enable word the
     // host sets): which writers changed what, and by how much. lightingchg lines,
-    // perf/chg.py; the slots are listed at LIGHTING_CHG_*.
+    // read by chg. See LIGHTING_CHG_* for slots.
     uint chg[32];
     // S78X dense fallback (lightingatrous lines). Fraction is millionths of the
     // filtered texels, the fullest of levels 1-5. Mode is 1 (work list), 2

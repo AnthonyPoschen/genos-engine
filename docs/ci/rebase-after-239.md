@@ -73,7 +73,6 @@ after the lighting-v3 work is queued or idle:
 
 - Do not edit several lighting branches at once; one writer per branch.
 - Do not force-push a reviewed tip without a note on the PR.
-- After each rebase, confirm `.github/workflows/lint.yml` has the
-  semgrep venv (`python3 -m venv` and `semgrep==1.184.0`) and that the
-  quit path from #253 is in the tree if the branch still runs quit-gap.
+- After each rebase, check that the lint workflow runs the Rust source
+  rules and still covers the quit path from #253.
 - Leave #219 unmerged (existing hold). This plan does not touch it.

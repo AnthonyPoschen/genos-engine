@@ -8,7 +8,7 @@ directory trusted. Restart after installing or removing a library.
 ## FSR Native AA
 
 Use [FidelityFX SDK v1.1.4](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/tree/v1.1.4)
-with clang++, Python 3, glslangValidator, SPIR-V Tools, Vulkan headers and
+with clang++, rustc, glslangValidator, SPIR-V Tools, Vulkan headers and
 the Vulkan loader. The last argument defaults to /usr/include.
 
 ```sh

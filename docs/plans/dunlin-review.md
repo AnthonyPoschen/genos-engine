@@ -260,7 +260,7 @@ to expose them. Keep that body as a regression input.
 
 | Task | What worked | What needs an independent check |
 |---|---|---|
-| Start a shape | Native primitives, lofts, sweeps and humanoid templates make quick studies. Dunlin builds measured cross sections in Python, then uses the native store to save them. | Inspect the attached surface. A template can be clean before fitting. |
+| Start a shape | Native primitives, lofts, sweeps and humanoid templates make quick studies. Dunlin builds measured cross sections from Rust patterns, then uses the native store to save them. | Inspect the attached surface. A template can be clean before fitting. |
 | Edit a native document | `mesh.doc_command` and local `mesh_do` share a store. Use selections, symmetry, cuts and shrinkwrap for local corrections. Multiresolution sculpting can refine a cage after the loops are in place. | A checkpoint can leave region marks behind. Recheck them. Port durable changes back to the generator before rebuilding. |
 | Edit a workbench asset | Keep the workbench project, its recipes and `genos-meshcheck` together. Import to a native document for native tools. | The workbench and native command sets differ. A successful conversion needs a fresh check on the result. |
 | Dress the body | For swaps, keep clothing outside the skin hierarchy and fit it using slots. Fit each mounting panel to the actual triangles beneath it. | Putting a coat under the body made a one-island skin check report two. A rigid panel could clear the skin while hovering on one edge. |

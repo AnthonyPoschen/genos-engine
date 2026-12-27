@@ -467,21 +467,24 @@ Departures (rubric row 4; to join the README deviation list with the implementin
 
 ## Appendix A: coverage model
 
-```python
-import math
-H=1440; a=2*math.tan(math.radians(30))/H; h=1.7       # pixel angle, eye height
-for r in [2,4,6,10,20,40,80]:
-    wall=0.0625/(a*a*r*r)                              # pixels on a 25 cm wall cell
-    floor=0.0625*h/(a*a*r**3) if r>h else float('nan') # grazing floor cell
-    print(r, wall/64, floor/64)                        # paths per frame, one pick per 8x8 tile
+```rust
+fn main() {
+    let pixel_angle = 2.0 * 30_f64.to_radians().tan() / 1440.0;
+    let eye_height = 1.7;
+    for r in [2., 4., 6., 10., 20., 40., 80.] {
+        let wall = 0.0625 / (pixel_angle * r).powi(2);
+        let floor = wall * eye_height / r;
+        // One path per 8 × 8 tile.
+        println!("{r} {} {}", wall / 64.0, floor / 64.0);
+    }
+}
 ```
 
 ## Appendix B: sharing weight model
 
-```python
-# origin at 0, normal +y, uniform-hemisphere direction (as the cache traces), hit at distance t on a random surface;
-# receiver 0.125..0.354 m away on the same plane (adjacent texel .. cell diagonal).
-# w = (cos_theta_n/cos_theta_o) * (cos_phi_n/cos_phi_o) * (t**2/d_n**2)
-```
+The origin is at zero with normal +Y. Trace a uniform hemisphere direction to
+a random surface at distance `t`. The receiver sits on the same plane,
+0.125 to 0.354 m away. Its weight is
+`w = (cos_theta_n / cos_theta_o) * (cos_phi_n / cos_phi_o) * (t² / d_n²)`.
 
 Full script: 400,000 samples per row, seed 7, cosines clamped at 0.05 at the origin and hit; the table in 7.2 is its output. It is a model of the geometry term only; it does not model visibility, which is why section 14 tests leaks separately.
