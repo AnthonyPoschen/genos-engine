@@ -11,3 +11,4 @@ pub mod template;
 pub mod skin;
 pub mod poses;
 pub mod neck;
+pub mod author;
