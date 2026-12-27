@@ -67,17 +67,12 @@ require_trusted_worktree() {
   fi
   root=$(git rev-parse --show-toplevel) || fail "cannot find the worktree"
   cd "$root"
-  script=$root/scripts/lint-baseline-growth.py
-  if [ ! -f "$script" ]; then
-    fail "trusted checkout has no gate script"
-  fi
-  python3 -c 'import os, sys
-root, path = sys.argv[1:]
-root = os.path.realpath(root)
-real = os.path.realpath(path)
-if os.path.commonpath([root, real]) != root:
-    raise SystemExit(1)
-' "$root" "$script" || fail "gate script resolves outside the worktree"
+  for script in "$root/scripts/ci-tools.sh" "$root/scripts/ci-tools/growth.rs" "$root/scripts/ci-tools/main.rs" \
+    "$root/scripts/ci-tools/"*.rs "$root/scripts/ci-tools/growth/"*.rs \
+    "$root/scripts/rust-tools/src/baseline.rs" "$root/crates/json/src/lib.rs"; do
+    [[ -f "$script" ]] || fail "trusted checkout has no gate script"
+    [[ "$(realpath "$script")" == "$root/"* ]] || fail "gate script resolves outside the worktree"
+  done
   if [ ! -f "$root/scripts/lint-baseline-growth-ci.sh" ]; then
     fail "trusted checkout has no fetch guard"
   fi

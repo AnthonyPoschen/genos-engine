@@ -74,7 +74,7 @@ One real bug found while turning the lints on: `crates/ui/src/profile.rs` comput
 | `std::thread::sleep` | 2026-10-14 | A fixed sleep wastes time when the event is early and flakes when it is late. | `std::thread::sleep(Duration::from_millis(4000))` |
 | `ash::Entry`, `ash::Instance`, `ash::Device` | 2026-10-14 | ADR 0007. The renderer loads `libvulkan` itself. | `fn open() -> ash::Device { unimplemented!() }` |
 
-`lint/fail/` is not a workspace member, so those examples are not compiled with the workspace. `lint/fixture/fail` is its own package. `scripts/lint-clippy-fixture.py` expects clippy to reject `std::env::var`, `std::env::var_os`, and `std::thread::sleep` there, and expects `lint/fixture/pass` to stay clean. The 24 `set_var` sites are still the backlog for that method.
+`lint/fail/` is not a workspace member, so those examples are not compiled with the workspace. `lint/fixture/fail` is its own package. `scripts/rust-tools/src/bin/lint-clippy-fixture.rs` expects clippy to reject `std::env::var`, `std::env::var_os`, and `std::thread::sleep` there, and expects `lint/fixture/pass` to stay clean. The 24 `set_var` sites are still the backlog for that method.
 
 `std::env::var` and `std::env::var_os` are denied in every crate. Existing reads carry a function `#[allow(clippy::disallowed_methods, reason = "...")]`. A new read in a function that does not already have that allow fails. Build scripts are allowed at the file: Cargo passes `OUT_DIR` and the target triple. `GENOS_MCP_PORT` stays allowed on `listen_port` because the discovery directory is the primary path and that variable is the documented override. Keep reads of `HOME`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR` and `WAYLAND_DISPLAY` in the functions that discover OS paths and displays.
 
@@ -162,7 +162,7 @@ Other allowed sleeps, same rule, shorter: `crates/audio/src/device.rs` (5 ms at 
 
 `cast_possible_truncation`, `cast_possible_wrap`, and `cast_sign_loss` are `warn` (added 2026-10-14). `as_conversions` stays deny. A lossy `as` truncates, wraps, or drops the sign. Use `From` or `TryFrom`.
 
-`scripts/lint-clippy.py` runs `cargo clippy --workspace --all-targets -- -D warnings` and `--force-warn` on these three, so the existing `expect` lines do not hide them from the ceiling. `lint/lossy-cast-baseline.txt` is the per-file count of unique lines. A line that trips more than one of the three counts once. A file above its count fails. A file with no row starts at zero, so the first lossy cast there fails. `genos-math` is the crate already at zero.
+`scripts/rust-tools/src/bin/lint-clippy.rs` runs `cargo clippy --workspace --all-targets -- -D warnings` and `--force-warn` on these three, so the existing `expect` lines do not hide them from the ceiling. `lint/lossy-cast-baseline.txt` is the per-file count of unique lines. A line that trips more than one of the three counts once. A file above its count fails. A file with no row starts at zero, so the first lossy cast there fails. `genos-math` is the crate already at zero.
 
 Measured 2026-10-14: **560** unique lines. Per lint, before collapsing a line that trips two: truncation 443, sign loss 196, wrap 77.
 
@@ -206,7 +206,7 @@ Delete the casts, then lower that file's count in `lint/lossy-cast-baseline.txt`
 
 ## Shader constants
 
-`scripts/lint-shader-constants.py`, added 2026-10-14. In `*.glsl`, `*.comp`, `*.vert`, and `*.frag`, a fractional literal that is not exactly `0` or `1` must sit on a `const` or `#define` line. `0.0`, `1.0`, and `-1.0` stay allowed. Integers stay allowed. `lint/fail/shader_magic.comp` is the bad example. `lint/pass/shader_named.glsl` is the shape that stays clean.
+`scripts/rust-tools/src/bin/lint-shader-constants.rs`, added 2026-10-14. In `*.glsl`, `*.comp`, `*.vert`, and `*.frag`, a fractional literal that is not exactly `0` or `1` must sit on a `const` or `#define` line. `0.0`, `1.0`, and `-1.0` stay allowed. Integers stay allowed. `lint/fail/shader_magic.comp` is the bad example. `lint/pass/shader_named.glsl` is the shape that stays clean.
 
 `lint/shader-magic-baseline.txt` is the per-file count. A higher count fails. Measured 2026-10-14, after merging gi-v2: **891** literals, 26 files.
 
@@ -290,7 +290,7 @@ Raising `compose-spirv-ceiling`, or any other recorded size, is the baseline-gro
 
 The label `baseline-growth-approved` is on the repository. It is not a standing permission to raise a ceiling. This change does not edit `lint/lossy-cast-baseline.txt` or `lint/shader-magic-baseline.txt`.
 
-`scripts/lint-baseline-growth.py` compares those two files, `lint/max-file-size.txt`, and any other `lint/*baseline*.txt`, at the pull request head with the same paths at the merge-base of the event's `pull_request.base.sha` and `pull_request.head.sha`. The base SHA is the pull request's base, including a base that is not `master`. An added entry is a path whose last-wins count went up. That includes a new path that replaces a renamed one, and a git rename of the baseline file itself (`git diff -M20%`). A rewrite below that similarity is a new file, so every entry on it is an addition. A lower count, a deleted path, a reorder, or a duplicate line that does not change the last-wins count passes with no label. A new path whose count is `0` does not raise the ceiling the linters enforce (`missing` is already `0`), so it is not an addition.
+`scripts/ci-tools.sh baseline-growth` compares those two files, `lint/max-file-size.txt`, and any other `lint/*baseline*.txt`, at the pull request head with the same paths at the merge-base of the event's `pull_request.base.sha` and `pull_request.head.sha`. The base SHA is the pull request's base, including a base that is not `master`. An added entry is a path whose last-wins count went up. That includes a new path that replaces a renamed one, and a git rename of the baseline file itself (`git diff -M20%`). A rewrite below that similarity is a new file, so every entry on it is an addition. A lower count, a deleted path, a reorder, or a duplicate line that does not change the last-wins count passes with no label. A new path whose count is `0` does not raise the ceiling the linters enforce (`missing` is already `0`), so it is not an addition.
 
 When an entry is added, the gate requires all of these:
 
@@ -298,9 +298,21 @@ When an entry is added, the gate requires all of these:
 2. The line immediately above that entry is `# owner: <who> — <why>`. `<who>` and `<why>` are non-empty. The dash is U+2014 EM DASH. One comment covers the one entry on the next line. A blank line, a second entry, or a hyphen does not count. The check requires the why to be non-empty. It does not grade the sentence.
 3. Every commit in the pull request range that raises a ceiling touches only baseline files (`lint/*baseline*.txt` and `lint/max-file-size.txt`). A commit that lowers a count may change the code that removed the violation. `lint/max-file-size.txt` is named without `baseline` so a gate from before this pattern does not treat the introducing snapshot as growth. Once this script is on the default branch, a later raise of that file is growth.
 
-The workflow `.github/workflows/baseline-growth.yml` reads labels with `GET /repos/{owner}/{repo}/pulls/{n}` using `contents: read` and `pull-requests: read`. For `pull_request_target`, `github.sha` is the default-branch commit, and that is the checkout. A stacked base can predate the gate script, so the job does not check out `pull_request.base.sha`. It fetches that SHA, the base branch, and `refs/pull/<n>/head` from `origin` and reads baseline text with `git show`. The fetched head must match the event head. The worktree stays on `github.sha`. It does not check out the head, it does not fetch a URL from the event, and it does not run the pull request's code. A trusted checkout with no gate script fails closed; the job does not skip the gate. `opened`, `synchronize`, `reopened`, `labeled`, `unlabeled`, and `edited` run the job, so a label change or a body edit retriggers it. Re-running the job from the Actions tab is the manual trigger. The script does not read the pull request body as the why. An API error, a missing token, a bad SHA, a bad ref, or unrelated histories fail the job closed.
+The workflow `.github/workflows/baseline-growth.yml` reads labels with `GET /repos/{owner}/{repo}/pulls/{n}` using `contents: read` and `pull-requests: read`. For `pull_request_target`, `github.sha` is the default-branch commit, and that is the checkout. A stacked base can predate the gate script, so the job does not check out `pull_request.base.sha`. It fetches that SHA, the base branch, and `refs/pull/<n>/head` from `origin` and reads baseline text with `git cat-file blob`. The fetched head must match the event head. The worktree stays on `github.sha`. It does not check out the head, it does not fetch a URL from the event, and it does not run the pull request's code. A trusted checkout with no gate script fails closed; the job does not skip the gate. `opened`, `synchronize`, `reopened`, `labeled`, `unlabeled`, and `edited` run the job, so a label change or a body edit retriggers it. Re-running the job from the Actions tab is the manual trigger. The script does not read the pull request body as the why. An API error, a missing token, a bad SHA, a bad ref, or unrelated histories fail the job closed.
 
-`scripts/lint-clippy.py` and `scripts/lint-shader-constants.py` skip blank lines and lines that start with `#`, then take the last word as the count. The owner line is a `#` comment, so those ceilings stay the same. A note on the entry's own line breaks that parse. This gate rejects that shape.
+To compare two local commits, run
+`scripts/ci-tools.sh baseline-growth --base-sha BASE --head-sha HEAD --labels LIST`.
+Use full commit IDs. Set `--cwd DIR` to inspect a different repository.
+The comma-separated `--labels` list bypasses the API. Omit it and supply
+`--repo OWNER/NAME --pull N` to fetch labels with `curl`. The command uses
+`GITHUB_TOKEN` or `GH_TOKEN`. The repository defaults to `GITHUB_REPOSITORY`.
+Use `--api-base URL` to override `GITHUB_API_URL`, which defaults to
+`https://api.github.com`. Run `scripts/ci-tools.sh baseline-growth --self-test`
+for the local regression suite. Set `GENOS_BASELINE_GROWTH_LIVE_STACK=1` only
+to add the live check against pull request 175.
+
+
+`scripts/rust-tools/src/bin/lint-clippy.rs` and `scripts/rust-tools/src/bin/lint-shader-constants.rs` skip blank lines and lines that start with `#`, then take the last word as the count. The owner line is a `#` comment, so those ceilings stay the same. A note on the entry's own line breaks that parse. This gate rejects that shape.
 
 `./scripts/lint.sh` runs the growth gate's `--self-test` only. The label check and the baseline-only commit check run in the workflow, where the pull request metadata and the commit range exist. The file-size check itself runs in `lint.sh` on every push. The workflow file is active once it is on the default branch. This draft does not change branch protection, so GitHub will not require the check until that is a separate decision.
 
@@ -323,7 +335,7 @@ winit = "0.30"
 
 ## Environment registry
 
-`lint/env_mirrors.toml`, checked by `scripts/lint-env-mirrors.py`. Added 2026-10-14.
+`lint/env_mirrors.toml`, checked by `scripts/rust-tools/src/bin/lint-env-mirrors.rs`. Added 2026-10-14.
 
 A `GENOS_*` or `OCC_*` string in Rust must be listed. Kinds:
 

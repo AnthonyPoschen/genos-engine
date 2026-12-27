@@ -747,7 +747,7 @@ Radiance cascade, radiance field, v1 world probe, tier, notice band, prominence 
 
 ### Retired terms
 
-`scripts/check-terms.py` fails a diff that adds one of these outside the glossary, RENAMES.md, an alias shim (a line saying deprecated or alias), or a history note (retired, removed, gone). When a RENAMES.md entry lands, add its old name here.
+`scripts/rust-tools/src/bin/check-terms.rs` fails a diff that adds one of these outside the glossary, RENAMES.md, an alias shim (a line saying deprecated or alias), or a history note (retired, removed, gone). When a RENAMES.md entry lands, add its old name here.
 
 - `residency_mb`
 - `material-residency-mb`

@@ -66,8 +66,8 @@ restir-ref:
 # docs/systems/*/plan.md: a References section, and local links that resolve.
 # docs/systems/core-networking/plan.md is allowlisted until that plan lands.
 lint-docs:
-	python3 scripts/lint-plan-docs.py --self-test
-	python3 scripts/lint-plan-docs.py
+	cargo run -q -p genos-tools --bin lint-plan-docs -- --self-test
+	cargo run -q -p genos-tools --bin lint-plan-docs --
 
 # Clippy, cargo-deny, semgrep, and the env-mirror registry.
 lint:

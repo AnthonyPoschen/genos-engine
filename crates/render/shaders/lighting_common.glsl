@@ -329,7 +329,7 @@ uint lighting_hash(uint v) {
 
 // The one key for an integer cell (S86): each coordinate goes through the hash
 // in turn, then the salt. Never XOR per-axis products (x * p1 ^ y * p2 ^ ...):
-// sign-mirrored cells share that key exactly (scripts/lint-shader-hashes.py).
+// sign-mirrored cells share that key exactly (scripts/rust-tools/src/bin/lint-shader-hashes.rs).
 uint hash_cell3(ivec3 c, uint salt) {
     return lighting_hash(uint(c.x) ^ lighting_hash(uint(c.y) ^ lighting_hash(uint(c.z) ^ lighting_hash(salt))));
 }

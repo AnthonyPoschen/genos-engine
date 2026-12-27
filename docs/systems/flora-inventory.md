@@ -40,12 +40,12 @@ The game loads only its compiled catalogue. SQLite holds a searchable snapshot f
 
 ## Query coverage
 
-Run the [query tool](../../scripts/flora-coverage.py) from the repository root after the [first build](#build-or-refresh-the-inventory).
+Run the [query tool](../../scripts/rust-tools/src/bin/flora-coverage.rs) from the repository root after the [first build](#build-or-refresh-the-inventory).
 
 ```sh
-python3 scripts/flora-coverage.py --biome nz-short-tussock --region NZS --family Poaceae
-python3 scripts/flora-coverage.py --family Poaceae --model missing --limit 0
-python3 scripts/flora-coverage.py --name 'Poa cita' --recipes
+cargo run -q -p genos-tools --bin flora-coverage -- --biome nz-short-tussock --region NZS --family Poaceae
+cargo run -q -p genos-tools --bin flora-coverage -- --family Poaceae --model missing --limit 0
+cargo run -q -p genos-tools --bin flora-coverage -- --name 'Poa cita' --recipes
 ```
 
 The first query finds two generic grasses and one missing grass, *Poa colensoi*, in the initial inventory.
@@ -94,7 +94,7 @@ A revision mismatch returns the model to `procedural`. A reviewer must assess th
 ## Build or refresh the inventory
 
 Download the pipe-delimited `wcvp.zip` from [Kew](https://sftp.kew.org/pub/data-repositories/WCVP/).
-Use SQLite 3.47 or newer and Python 3. Use v16 for these counts. The latest release can change.
+Use SQLite 3.47 or newer and Cargo. Use v16 for these counts. The latest release can change.
 The v16 archive has SHA-256 `d32ea2b3a85e489b14e83bcc9eae7274532e1d113753f7be290d4b2dfde573fa`.
 From the repository root, run the following commands with the archive in the current directory.
 
@@ -121,7 +121,7 @@ cp docs/systems/flora-survey.tsv "$work/"
 cargo run -q -p genos-foliage-view -- --catalogue > "$work/catalogue.json"
 root=$PWD
 (cd "$work" && sqlite3 "$root/genos-debug/foliage/flora.sqlite" < "$root/docs/systems/flora-coverage.sql")
-python3 -m unittest scripts.tests.test_flora_coverage
+cargo test -p genos-tools --test flora_coverage
 ```
 
 SQLite also exposes `coverage` per species, `biome_coverage` per membership, `region_coverage` per distribution and `species_recipes` per variant.
