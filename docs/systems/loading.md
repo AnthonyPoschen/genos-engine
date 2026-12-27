@@ -212,3 +212,8 @@ The regular `load_gltf_file` API keeps its process-wide registry.
 For one model, run `genos-cook --sidecar FILE`. Test background updates with
 `cargo test --locked -p genos-editor --lib autocook`. Test release selection,
 cache reuse and repair with `cargo test --locked -p genos-package`.
+
+## Regenerate glTF test fixtures
+
+Run `cargo run -p genos-load --example make_gltf` to write the cube, quad and triangle fixtures under `./genos-debug/fixtures`.
+Use `--out crates/load/fixtures` to replace the checked-in copies. The quad embeds the existing gradient JPEG.
