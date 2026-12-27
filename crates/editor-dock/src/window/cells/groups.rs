@@ -10,6 +10,8 @@ use std::{
 pub(in crate::window) struct Group {
     pub cell_m: f32,
     pub cells: Marks,
+    pub description: String,
+    pub elevation_m: Option<[i32; 2]>,
 }
 
 pub(in crate::window) type Groups = BTreeMap<String, Group>;
@@ -21,6 +23,13 @@ pub(in crate::window) fn describe(groups: &Groups) -> Value {
             .map(|(name, g)| {
                 object([
                     ("name", string(name)),
+                    ("description", string(&g.description)),
+                    (
+                        "elevation_m",
+                        g.elevation_m.map_or(Value::Null, |pair| {
+                            array(pair.map(|n| genos_json::int(i64::from(n))).to_vec())
+                        }),
+                    ),
                     ("marks", marked_json(Some(g.cell_m), &g.cells)),
                 ])
             })
@@ -33,6 +42,24 @@ fn valid_name(name: &str) -> bool {
         && name.trim() == name
         && name.chars().count() <= 48
         && !name.chars().any(char::is_control)
+}
+
+impl Group {
+    pub fn set_description(&mut self, text: &str) -> Result<(), String> {
+        if text.chars().count() > 160 || text.chars().any(char::is_control) {
+            return Err("Use up to 160 characters on one line".into());
+        }
+        self.description = text.into();
+        Ok(())
+    }
+
+    pub fn set_elevation(&mut self, range: Option<[i32; 2]>) -> Result<(), String> {
+        if range.is_some_and(|[low, high]| low > high) {
+            return Err("Minimum elevation exceeds maximum".into());
+        }
+        self.elevation_m = range;
+        Ok(())
+    }
 }
 
 fn decode(text: &str) -> Result<Groups, String> {
@@ -74,7 +101,22 @@ fn decode(text: &str) -> Result<Groups, String> {
         {
             return Err(invalid.into());
         }
-        groups.insert(name.to_owned(), Group { cell_m, cells });
+        let mut group = Group {
+            cell_m,
+            cells,
+            description: String::new(),
+            elevation_m: None,
+        };
+        if let Some(text) = row.get("description") {
+            group.set_description(text.as_str().ok_or(invalid)?)?;
+        }
+        if let Some(range) = row.get("elevation_m").filter(|v| !v.is_null()) {
+            if range.as_array().is_none_or(|a| a.len() != 2) {
+                return Err(invalid.into());
+            }
+            group.set_elevation(Some(cell_pair(range)?))?;
+        }
+        groups.insert(name.to_owned(), group);
     }
     Ok(groups)
 }
@@ -101,8 +143,29 @@ pub(super) fn save(
     let mut next = previous.clone();
     match action {
         "save" if previous.contains_key(name) => return Err("Group already exists".into()),
-        "update" | "delete" if !previous.contains_key(name) => {
+        "update" | "delete" | "description" | "elevation" if !previous.contains_key(name) => {
             return Err("Unknown cell group".into())
+        }
+        "description" | "elevation" => {
+            let saved = next.get_mut(name).ok_or("Unknown cell group")?;
+            let text = rename.ok_or("Missing group detail")?;
+            if action == "description" {
+                saved.set_description(text)?;
+            } else {
+                let mut values = text.split_whitespace();
+                let mut metre = || values.next().and_then(|s| s.parse::<i32>().ok());
+                let range = if text.is_empty() {
+                    None
+                } else {
+                    let error = "Enter two whole metres, e.g. -50 1200";
+                    let pair = [metre().ok_or(error)?, metre().ok_or(error)?];
+                    if values.next().is_some() {
+                        return Err(error.into());
+                    }
+                    Some(pair)
+                };
+                saved.set_elevation(range)?;
+            }
         }
         "rename" => {
             let new = rename.filter(|n| valid_name(n)).ok_or("Enter a new name")?;

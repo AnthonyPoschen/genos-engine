@@ -4,9 +4,9 @@ use genos_json::{array, float, int, object, Value};
 use genos_scene::Vec3;
 use std::collections::BTreeSet;
 
-const MARK_LIMIT: usize = 64;
-const HIT_M: f32 = 80_000.;
-const HIT_STEPS: u16 = 8192;
+const MARK_LIMIT: usize = 4096;
+const HIT_M: f32 = 400_000.;
+const HIT_STEPS: u16 = 40960;
 const EDGE_SAMPLES: u16 = 8;
 const MARK: [f32; 3] = [1.0, 0.78, 0.2];
 
@@ -48,6 +48,23 @@ impl Marks {
     pub fn clear(&mut self) {
         *self = Self::default();
     }
+    pub fn includes_mark(&self, selection: &Self, width: f32) -> bool {
+        if selection.len() != 1 {
+            return false;
+        }
+        if let Some(cell) = selection.detail.first() {
+            return self.detail.contains(cell) || covered(*cell, &self.regional, width);
+        }
+        selection
+            .regional
+            .first()
+            .is_some_and(|c| self.regional.contains(c))
+            || self
+                .detail
+                .iter()
+                .any(|c| covered(*c, &selection.regional, width))
+    }
+
     fn toggle(&mut self, cell: [i32; 2], width: f32, detail: bool) -> Result<(), String> {
         let mut next = self.clone();
         if detail {
@@ -128,6 +145,7 @@ impl Editor {
         let next = cell_m.filter(|metres| metres.is_finite() && *metres > 0.);
         if self.workspace.cell_m != next {
             self.clear_marks();
+            self.workspace.visible_groups.clear();
             self.workspace.grid = Grid::Regional;
         }
         self.workspace.cell_m = next;
@@ -176,6 +194,30 @@ impl Editor {
                     .as_ref()
                     .map_or(Value::Null, genos_json::string),
             ));
+            fields.push((
+                "visible_groups".into(),
+                array(
+                    self.workspace
+                        .visible_groups
+                        .keys()
+                        .map(genos_json::string)
+                        .collect(),
+                ),
+            ));
+            fields.push((
+                "cell_groups".into(),
+                array(
+                    self.workspace
+                        .groups
+                        .iter()
+                        .filter(|(_, g)| {
+                            Some(g.cell_m) == self.workspace.cell_m
+                                && g.cells.includes_mark(&self.workspace.marked, g.cell_m)
+                        })
+                        .map(|(name, _)| genos_json::string(name))
+                        .collect(),
+                ),
+            ));
             fields.push(("groups".into(), groups::describe(&self.workspace.groups)));
             fields.push((
                 "grid".into(),
@@ -214,6 +256,12 @@ impl Editor {
             self.workspace.group_error = Some(error);
             groups::Groups::new()
         });
+        self.workspace.visible_groups.retain(|n, _| {
+            self.workspace
+                .groups
+                .get(n)
+                .is_some_and(|g| Some(g.cell_m) == self.workspace.cell_m)
+        });
         if self
             .workspace
             .active_group
@@ -245,7 +293,7 @@ impl Editor {
             return Err(error.clone());
         }
         let name = name.trim();
-        if action == "update"
+        if matches!(action, "update" | "description" | "elevation")
             && self
                 .workspace
                 .groups
@@ -254,7 +302,7 @@ impl Editor {
         {
             return Err("Terrain cell size changed".into());
         }
-        if action == "recall" {
+        if matches!(action, "recall" | "show" | "hide") {
             let g = self
                 .workspace
                 .groups
@@ -263,9 +311,38 @@ impl Editor {
             if Some(g.cell_m) != self.workspace.cell_m {
                 return Err("Terrain cell size changed".into());
             }
-            self.workspace.marked = g.cells.clone();
+            match action {
+                "show" => {
+                    let visible = &mut self.workspace.visible_groups;
+                    let slot = (0..visible.len())
+                        .find(|i| !visible.values().any(|v| v == i))
+                        .unwrap_or(visible.len());
+                    visible.entry(name.into()).or_insert(slot);
+                    return Ok(());
+                }
+                "hide" => {
+                    self.workspace.visible_groups.remove(name);
+                    return Ok(());
+                }
+                _ => {
+                    self.workspace.marked = g.cells.clone();
+                    if self.cells_open() && self.workspace.marked.len() == 1 {
+                        self.workspace.scroll = 0;
+                    }
+                }
+            }
         } else {
+            let previous = if action == "save" {
+                self.workspace
+                    .active_group
+                    .as_ref()
+                    .and_then(|n| self.workspace.groups.get(n))
+            } else {
+                self.workspace.groups.get(name)
+            };
             let group = Group {
+                description: previous.map_or_else(String::new, |g| g.description.clone()),
+                elevation_m: previous.and_then(|g| g.elevation_m),
                 cell_m,
                 cells: self.workspace.marked.clone(),
             };
@@ -279,14 +356,22 @@ impl Editor {
             )?;
         }
         if action == "delete" {
+            self.workspace.visible_groups.remove(name);
             if self.workspace.active_group.as_deref() == Some(name) {
                 self.workspace.active_group = None;
             }
         } else if action == "rename" {
+            if let Some(slot) = self.workspace.visible_groups.remove(name) {
+                if let Some(new) = rename {
+                    self.workspace
+                        .visible_groups
+                        .insert(new.trim().into(), slot);
+                }
+            }
             if self.workspace.active_group.as_deref() == Some(name) {
                 self.workspace.active_group = rename.map(|n| n.trim().to_owned());
             }
-        } else {
+        } else if matches!(action, "save" | "update" | "recall") {
             self.workspace.active_group = Some(name.to_owned());
         }
         self.workspace.group_input = None;
@@ -356,26 +441,52 @@ impl Editor {
         let width = self.workspace.cell_m.ok_or("no terrain cells")?;
         self.workspace
             .marked
-            .toggle(cell, width, self.workspace.grid == Grid::Detail)
+            .toggle(cell, width, self.workspace.grid == Grid::Detail)?;
+        if self.cells_open() && self.workspace.marked.len() == 1 {
+            self.workspace.scroll = 0;
+        }
+        Ok(())
     }
 
     pub(super) fn cell_strokes(&self, height: &dyn Fn(Vec3) -> Option<f32>) -> Vec<Stroke> {
         let Some(cell_m) = self.workspace.cell_m else {
             return Vec::new();
         };
-        if self.workspace.marked.is_empty() {
+        if self.workspace.marked.is_empty() && self.workspace.visible_groups.is_empty() {
             return Vec::new();
         }
         let picture = self.picture();
         let eye_y = self.camera().eye().y;
         let ground = |point: Vec3| height(Vec3::new(point.x, eye_y, point.z));
-        let spacing = spacing_m(cell_m);
         let mut strokes = Vec::new();
-        for cell in &self.workspace.marked.regional {
-            outline(&mut strokes, picture, *cell, spacing, cell_m, &ground);
-        }
-        for cell in &self.workspace.marked.detail {
-            outline(&mut strokes, picture, *cell, 1., DETAIL_M, &ground);
+        let mut draw = |marks: &Marks, style: Outline| {
+            for cell in &marks.regional {
+                outline(&mut strokes, picture, *cell, cell_m, &ground, style);
+            }
+            for cell in &marks.detail {
+                outline(&mut strokes, picture, *cell, DETAIL_M, &ground, style);
+            }
+        };
+        draw(
+            &self.workspace.marked,
+            Outline {
+                color: MARK,
+                inset: 0.,
+            },
+        );
+        for (i, (name, slot)) in self.workspace.visible_groups.iter().enumerate() {
+            if let Some(group) = self.workspace.groups.get(name) {
+                let count = self.workspace.visible_groups.len();
+                let inset =
+                    (crate::widgets::px(i) + 1.) * (0.44 / crate::widgets::px(count)).min(0.065);
+                draw(
+                    &group.cells,
+                    Outline {
+                        color: group_color(*slot),
+                        inset,
+                    },
+                );
+            }
         }
         strokes
     }
@@ -407,15 +518,37 @@ fn xz_pair(value: &Value) -> Result<[f32; 2], String> {
     Ok([read(0)?, read(1)?])
 }
 
+pub(super) fn group_color(i: usize) -> [f32; 3] {
+    const PALETTE: [[f32; 3]; 8] = [
+        [0.08, 0.85, 1.],
+        [1., 0.26, 0.53],
+        [0.47, 1., 0.15],
+        [0.75, 0.45, 1.],
+        [1., 0.55, 0.12],
+        [0.2, 1., 0.68],
+        [1., 0.9, 1.],
+        [0.15, 0.42, 1.],
+    ];
+    PALETTE[i % PALETTE.len()]
+}
+
+#[derive(Clone, Copy)]
+struct Outline {
+    color: [f32; 3],
+    inset: f32,
+}
+
 fn outline(
     strokes: &mut Vec<Stroke>,
     picture: Picture,
     cell: [i32; 2],
-    spacing_m: f32,
     cell_m: f32,
     height: &dyn Fn(Vec3) -> Option<f32>,
+    style: Outline,
 ) {
-    let [x0, z0] = genos_terrain::cell_origin_m(cell, spacing_m);
+    let [x0, z0] = genos_terrain::cell_origin_m(cell, spacing_m(cell_m));
+    let margin = cell_m * style.inset;
+    let (x0, z0, cell_m) = (x0 + margin, z0 + margin, cell_m - 2. * margin);
     let corners = [
         [x0, z0],
         [x0 + cell_m, z0],
@@ -425,9 +558,14 @@ fn outline(
     for edge in 0..4 {
         let from = corners[edge];
         let to = corners[(edge + 1) % 4];
-        let mut prev = None;
-        for sample in 0..=EDGE_SAMPLES {
-            let along = f32::from(sample) / f32::from(EDGE_SAMPLES);
+        let mut prev: Option<[f32; 2]> = None;
+        let steps = if picture.parallel_half > cell_m * 8. {
+            1
+        } else {
+            EDGE_SAMPLES
+        };
+        for sample in 0..=steps {
+            let along = f32::from(sample) / f32::from(steps);
             let world_x = from[0] + (to[0] - from[0]) * along;
             let world_z = from[1] + (to[1] - from[1]) * along;
             let ground_y = height(Vec3::new(world_x, 0., world_z)).unwrap_or(0.);
@@ -436,11 +574,19 @@ fn outline(
                 continue;
             };
             if let Some(from) = prev {
+                if (from[0] < -2. && pixel.x < -2.)
+                    || (from[1] < -2. && pixel.y < -2.)
+                    || (from[0] > picture.width + 2. && pixel.x > picture.width + 2.)
+                    || (from[1] > picture.height + 2. && pixel.y > picture.height + 2.)
+                {
+                    prev = Some([pixel.x, pixel.y]);
+                    continue;
+                }
                 strokes.push(Stroke {
                     a: from,
                     b: [pixel.x, pixel.y],
                     width: 2.0,
-                    color: MARK,
+                    color: style.color,
                 });
             }
             prev = Some([pixel.x, pixel.y]);

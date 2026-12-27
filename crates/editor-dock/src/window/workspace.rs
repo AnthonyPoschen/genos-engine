@@ -95,6 +95,7 @@ pub(super) struct Workspace {
     pub(super) grid: Grid,
     pub(super) active_group: Option<String>,
     pub(super) groups: Groups,
+    pub(super) visible_groups: std::collections::BTreeMap<String, usize>,
     pub(super) group_error: Option<String>,
     pub(super) group_input: Option<cell_panel::NameEdit>,
     pub(super) confirm_delete: Option<String>,
@@ -178,6 +179,7 @@ impl Workspace {
         }
         self.clear_draft();
         self.marked.clear();
+        self.visible_groups.clear();
         self.grid = Grid::Regional;
         self.active_group = None;
         self.reset_navigation();

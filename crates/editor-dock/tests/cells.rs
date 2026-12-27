@@ -231,3 +231,100 @@ fn stale_editor_cannot_overwrite_another_sessions_groups() -> Result<(), String>
     assert!(!second.has_marked_cells());
     std::fs::remove_dir_all(root).map_err(|e| e.to_string())
 }
+
+#[test]
+fn overlapping_groups_can_be_shown_and_edited_without_changing_the_marks() -> Result<(), String> {
+    let root = std::env::temp_dir().join(format!("genos-overlay-{}", std::process::id()));
+    let dir = root.join(".genos/cell-groups");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let grid = (-23..24)
+        .flat_map(|z| (-23..24).map(move |x| format!("[{x},{z}]")))
+        .collect::<Vec<_>>()
+        .join(",");
+    std::fs::write(dir.join("room.json"),format!(r#"[{{"name":"Region","marks":{{"cells":[{grid}],"detail_cells":[],"cell_m":5120,"detail_cell_m":256}}}}]"#)).map_err(|e|e.to_string())?;
+    let open = || {
+        let mut e = demo();
+        e.set_assets_root(&root);
+        e.set_terrain_cells(Some(5120.));
+        e
+    };
+    let mut e = open();
+    e.drive(r#"{"do":"cells","group":"recall","name":"Region"}"#)?;
+    assert_eq!(marked(&mut e).len(), 47 * 47);
+    e.drive(r#"{"do":"cells","clear":true,"grid":"detail","mark":[0,0]}"#)?;
+    e.drive(r#"{"do":"cells","group":"save","name":"Biome"}"#)?;
+    e.drive(r#"{"do":"cells","group":"description","name":"Biome","to":"Open woodland"}"#)?;
+    e.drive(r#"{"do":"cells","group":"elevation","name":"Biome","to":"-1 1200"}"#)?;
+    assert!(e
+        .drive(r#"{"do":"cells","group":"elevation","name":"Biome","to":"2500 5"}"#)
+        .is_err());
+    e.drive(r#"{"do":"cells","mark":[1,0]}"#)?;
+    e.drive(r#"{"do":"cells","group":"update","name":"Biome"}"#)?;
+    let mut e = open();
+    e.drive(r#"{"do":"cells","grid":"detail","mark":[0,0]}"#)?;
+    let live = context(&mut e);
+    let data = live.get("marked_cells").expect("live cell context");
+    assert_eq!(
+        data.get("cell_groups"),
+        Some(&genos_json::parse(r#"["Biome","Region"]"#)?)
+    );
+    let biome = &data
+        .get("groups")
+        .and_then(Value::as_array)
+        .expect("saved groups")[0];
+    assert_eq!(
+        biome.get("description").and_then(Value::as_str),
+        Some("Open woodland")
+    );
+    assert_eq!(
+        biome.get("elevation_m"),
+        Some(&genos_json::parse("[-1,1200]")?)
+    );
+    e.drive(r#"{"do":"cells","clear":true}"#)?;
+    e.set_camera(Vec3::new(128., 12000., 128.), 0., -1.5, 80.);
+    let colors = |e: &mut Editor| {
+        e.paint_on_terrain(&|_| Some(0.))
+            .strokes
+            .iter()
+            .map(|s| s.color.map(f32::to_bits))
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let baseline = colors(&mut e);
+    e.drive(r#"{"do":"cells","group":"show","name":"Biome"}"#)?;
+    assert_eq!(colors(&mut e).difference(&baseline).count(), 1);
+    e.drive(r#"{"do":"cells","group":"show","name":"Region"}"#)?;
+    assert_eq!(colors(&mut e).difference(&baseline).count(), 2);
+    e.drive(r#"{"do":"cells","group":"hide","name":"Biome"}"#)?;
+    assert_eq!(colors(&mut e).difference(&baseline).count(), 1);
+    e.drive(r#"{"do":"cells","group":"hide","name":"Region"}"#)?;
+    assert_eq!(colors(&mut e), baseline);
+    assert!(!e.has_marked_cells());
+    std::fs::remove_dir_all(root).map_err(|e| e.to_string())
+}
+
+#[test]
+fn a_single_mark_brings_matching_groups_to_the_top_of_the_scrollable_list() -> Result<(), String> {
+    let root = std::env::temp_dir().join(format!("genos-first-match-{}", std::process::id()));
+    let mut e = demo();
+    e.set_assets_root(&root);
+    e.set_terrain_cells(Some(5120.));
+    e.drive(r#"{"do":"cells"}"#)?;
+    for index in 0..10 {
+        e.drive(&format!(
+            r#"{{"do":"cells","clear":true,"mark":[{index},0]}}"#
+        ))?;
+        e.drive(&format!(
+            r#"{{"do":"cells","group":"save","name":"Group {index}"}}"#
+        ))?;
+    }
+    e.drive(r#"{"do":"cells","clear":true,"mark":[9,0]}"#)?;
+    click(&mut e, 110., 248., &|_| Some(0.));
+    assert_eq!(
+        context(&mut e)
+            .get("marked_cells")
+            .and_then(|c| c.get("active_group"))
+            .and_then(Value::as_str),
+        Some("Group 9")
+    );
+    std::fs::remove_dir_all(root).map_err(|e| e.to_string())
+}

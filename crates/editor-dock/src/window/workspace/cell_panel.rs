@@ -16,6 +16,9 @@ pub(super) enum CellAction {
     Update,
     Cancel,
     Save,
+    Visibility(String),
+    Description,
+    Elevation,
     Recall(String),
     Confirm(String),
     Delete(String),
@@ -24,6 +27,7 @@ pub(super) enum CellAction {
 pub(in crate::window) struct NameEdit {
     text: String,
     original: Option<String>,
+    action: &'static str,
 }
 
 impl Editor {
@@ -43,7 +47,36 @@ impl Editor {
                     .filter(|_| matches!(action, Rename));
                 self.workspace.group_input = Some(NameEdit {
                     text: original.clone().unwrap_or_default(),
+                    action: if original.is_some() { "rename" } else { "save" },
                     original,
+                });
+                Ok(())
+            }
+            CellAction::Visibility(name) => {
+                let show = !self.workspace.visible_groups.contains_key(&name);
+                self.group_action(if show { "show" } else { "hide" }, &name, None)
+            }
+            CellAction::Description | CellAction::Elevation => {
+                let Some(name) = self.workspace.active_group.clone() else {
+                    return;
+                };
+                let Some(group) = self.workspace.groups.get(&name) else {
+                    return;
+                };
+                let (action, text) = if matches!(action, CellAction::Description) {
+                    ("description", group.description.clone())
+                } else {
+                    (
+                        "elevation",
+                        group
+                            .elevation_m
+                            .map_or_else(String::new, |[a, b]| format!("{a} {b}")),
+                    )
+                };
+                self.workspace.group_input = Some(NameEdit {
+                    action,
+                    text,
+                    original: Some(name),
                 });
                 Ok(())
             }
@@ -78,17 +111,20 @@ impl Editor {
         let Some(edit) = &self.workspace.group_input else {
             return Ok(());
         };
-        let name = edit.text.trim().to_owned();
+        let mut name = edit.text.trim().to_owned();
         if let Some(old) = edit.original.clone() {
-            self.group_action("rename", &old, Some(&name))?;
+            let action = edit.action;
+            self.group_action(action, &old, Some(&name))?;
+            if action != "rename" {
+                name = old;
+            }
         } else {
             self.group_action("save", &name, None)?;
         }
         self.workspace.scroll = self
-            .workspace
-            .groups
-            .keys()
-            .position(|n| n == &name)
+            .group_rows()
+            .iter()
+            .position(|(n, _, _)| **n == name)
             .unwrap_or(0)
             .min(self.scroll_limit());
         self.notify("Group saved");
@@ -100,7 +136,14 @@ impl Editor {
             return;
         };
         if let EditorKey::Char(c) = key {
-            if !c.is_control() && edit.text.chars().count() < 48 {
+            if !c.is_control()
+                && edit.text.chars().count()
+                    < if edit.action == "description" {
+                        160
+                    } else {
+                        48
+                    }
+            {
                 edit.text.push(c);
             }
         } else if key == EditorKey::Backspace {
@@ -111,8 +154,9 @@ impl Editor {
     }
 
     pub(super) fn group_capacity(&self) -> usize {
+        let details = self.details_height();
         (1..=7)
-            .take_while(|n| px(*n) * 38. + 200. < self.viewport[1] - TOP)
+            .take_while(|n| px(*n) * 38. + 200. + details < self.viewport[1] - TOP)
             .count()
             .max(1)
     }
@@ -122,13 +166,13 @@ impl Editor {
         let ws = &self.workspace;
         let groups = &ws.groups;
         let rows = groups.len().min(self.group_capacity());
-        let w = self.panel_width("cells").min(340.);
+        let w = self.panel_width("cells").min(400.);
         let h = if ws.cell_m.is_none() {
             46.
         } else if ws.group_error.is_some() {
             136.
         } else {
-            142. + if rows > 0 { 32. + px(rows) * 38. } else { 0. }
+            142. + self.details_height() + if rows > 0 { 32. + px(rows) * 38. } else { 0. }
         };
         let area = self.beside_ask(self.place_panel("cells", rect(GAP, TOP, w, h)));
         ui.panel(area);
@@ -184,7 +228,79 @@ impl Editor {
         if rows == 0 {
             return;
         }
-        self.draw_group_rows(ui, x, top, width, rows);
+        if let Some(group) = ws.active_group.as_ref().and_then(|name| groups.get(name)) {
+            let description = rect(x, top + 42., width, self.details_height() - 42.);
+            let bg = if ui.hot(description) {
+                super::draw::HOT
+            } else {
+                SOFT
+            };
+            ui.round(description, 7., bg);
+            for (i, line) in self.description_lines().iter().enumerate() {
+                ui.text(
+                    rect(x + 8., description.y + 5. + 22. * px(i), width - 16., 22.),
+                    line,
+                    TEXT,
+                    bg,
+                );
+            }
+            ui.hits
+                .push((description, Act::Cell(CellAction::Description)));
+            let label = group.elevation_m.map_or_else(
+                || "Set elevation range (m)".into(),
+                |[a, b]| format!("Elevation   {a} to {b} m"),
+            );
+            ui.button(
+                rect(x, top + self.details_height() + 5., width, 32.),
+                &label,
+                Act::Cell(CellAction::Elevation),
+                SOFT,
+            );
+        }
+        self.draw_group_rows(ui, x, top + self.details_height(), width, rows);
+    }
+
+    fn description_lines(&self) -> Vec<&str> {
+        let ws = &self.workspace;
+        let Some(group) = ws.active_group.as_ref().and_then(|n| ws.groups.get(n)) else {
+            return vec![];
+        };
+        let description = ws
+            .group_input
+            .as_ref()
+            .filter(|edit| edit.action == "description")
+            .map_or(group.description.as_str(), |edit| edit.text.as_str());
+        if description.is_empty() {
+            return vec!["Add description"];
+        }
+        ws.font.lines(
+            description,
+            (self.panel_width("cells").min(400.) - 41.).max(1.),
+        )
+    }
+
+    fn details_height(&self) -> f32 {
+        match self.description_lines().len() {
+            0 => 0.,
+            n => 52. + px(n) * 22.,
+        }
+    }
+
+    fn group_rows(&self) -> Vec<(&String, &super::super::cells::groups::Group, bool)> {
+        let ws = &self.workspace;
+        let mut rows: Vec<_> = ws
+            .groups
+            .iter()
+            .map(|(name, group)| {
+                let matches = Some(group.cell_m) == ws.cell_m
+                    && group.cells.includes_mark(&ws.marked, group.cell_m);
+                (name, group, matches)
+            })
+            .collect();
+        if ws.marked.len() == 1 {
+            rows.sort_by_key(|row| !row.2);
+        }
+        rows
     }
 
     fn draw_group_rows(&self, ui: &mut Frame, x: f32, top: f32, width: f32, rows: usize) {
@@ -192,7 +308,22 @@ impl Editor {
         let ws = &self.workspace;
         let groups = &ws.groups;
         let start = ws.scroll.min(groups.len() - rows);
-        let title = if rows < groups.len() {
+        let single = ws
+            .marked
+            .regional
+            .first()
+            .or_else(|| ws.marked.detail.first())
+            .filter(|_| ws.marked.len() == 1);
+        let title = if let Some([ix, iz]) = single {
+            format!(
+                "+ includes [{}, {}]   {}-{} of {}   Scroll",
+                ix,
+                iz,
+                start + 1,
+                start + rows,
+                groups.len()
+            )
+        } else if rows < groups.len() {
             format!(
                 "Groups   {}-{} of {}   Scroll",
                 start + 1,
@@ -203,7 +334,13 @@ impl Editor {
             "Groups".into()
         };
         ui.text(rect(x, top + 43., width, 30.), &title, MUTED, BG);
-        for (i, (name, group)) in groups.iter().skip(start).take(rows).enumerate() {
+        for (i, (name, group, matches)) in self
+            .group_rows()
+            .into_iter()
+            .skip(start)
+            .take(rows)
+            .enumerate()
+        {
             let row = top + 75. + px(i) * 38.;
             let selected = ws.active_group.as_ref() == Some(name);
             let confirm = ws.confirm_delete.as_ref() == Some(name);
@@ -213,9 +350,26 @@ impl Editor {
             } else {
                 ""
             };
-            let label = format!("{dirty}{name}  ({})", group.cells.len());
+            let membership = if matches { "+ " } else { "" };
+            let label = format!("{membership}{dirty}{name}  ({})", group.cells.len());
+            let visible = ws.visible_groups.get(name).copied();
+            let sx = x + width - remove - 76.;
             ui.button(
-                rect(x, row, width - remove - 6., 33.),
+                rect(sx, row, 70., 33.),
+                if visible.is_some() { "Hide" } else { "Show" },
+                Act::Cell(CellAction::Visibility(name.clone())),
+                SOFT,
+            );
+            if let Some(i) = visible {
+                ui.round(
+                    rect(sx + 4., row + 4., 5., 25.),
+                    2.,
+                    super::draw::Color::Rgb(super::super::cells::group_color(i)),
+                );
+            }
+
+            ui.button(
+                rect(x, row, width - remove - 82., 33.),
                 &label,
                 Act::Cell(Recall(name.clone())),
                 if selected { MINT } else { SOFT },
@@ -243,7 +397,12 @@ impl Editor {
             let field = rect(x, top, width - 128., 36.);
             ui.round(field, 6., SOFT);
             let shown = if edit.text.is_empty() {
-                "Group name".into()
+                match edit.action {
+                    "elevation" => "Min max (m), e.g. -5 800",
+                    "description" => "Description",
+                    _ => "Group name",
+                }
+                .into()
             } else {
                 format!("{}|", ui.font.tail(&edit.text, field.w - 19.))
             };
@@ -253,7 +412,7 @@ impl Editor {
                 if edit.text.is_empty() { MUTED } else { TEXT },
                 SOFT,
             );
-            let label = if edit.original.is_some() {
+            let label = if edit.action == "rename" {
                 "Rename"
             } else {
                 "Save"
