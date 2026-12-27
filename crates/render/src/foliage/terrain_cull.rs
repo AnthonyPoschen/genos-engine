@@ -442,6 +442,8 @@ mod tests {
                 None,
                 None,
                 crate::pack::PlantRaster {
+                    batch_terrain: false,
+                    viewport: [0; 2],
                     mirrors: &[],
                     opaque,
                     remote: false,

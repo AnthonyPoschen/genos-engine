@@ -101,6 +101,32 @@ Run `cargo test -p genos-render --test gate_presented landscape_props_block_the_
 to compare presented sunlight with and without a caster, at two ranges,
 with a clipped far plane and after restoring the default.
 
+For repeated landscape props, point each glTF node at the same mesh.
+Genos expands each rigid primitive once per import and shares its local
+shadow tree. Each placement keeps its own mutable CPU vertex arrays,
+bounds, visibility and transform. Large primitives split into world cells
+still need separate expansion at each pose.
+Run `cargo test -p genos-render --lib repeated_landscape_nodes -- --nocapture`
+to compare the Nanite geometry upload, live pool and colour atlas bytes
+for one and 100,000 placements of the textured quad. Instance records and
+cluster candidates grow with the placement count.
+
+The terrain stream uses `World::terrain_parts` for scenery that keeps the
+same mesh and material across placements. Repeated primitives stay resident.
+A single Nanite view checks each placement against the frustum and packs
+the first visible draw of each primitive. Its copies share the draw's
+geometry and material, with a separate transform and scale for each.
+In the main perspective view Genos skips a repeated placement if the
+projected width and height of its bounding box are both below one pixel.
+This check includes depth variation across the box and height displacement.
+Shadow trees keep all placements. Near relief draws and views with zoom,
+reflections or wireframes pack the placements independently.
+During import, call `World::fix_terrain_placement` only for objects that
+will always keep the same pose, visibility and bounds. Damageable objects
+must stay live so that shadow and camera checks see movement.
+Run `cargo test -p genos-render --lib cooked_terrain_keeps_visible_transforms`
+to check scene reload, hidden objects, scale, alpha masking and zoom.
+
 Landscape objects with identical local triangle trees share one GPU copy,
 even when their transforms or tints differ. Genos compares the encoded
 words before sharing a tree. The mesh field reserves up to 12.5% for

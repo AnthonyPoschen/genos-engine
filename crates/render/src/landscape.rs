@@ -238,6 +238,16 @@ impl World {
         })
     }
 
+    /// Mark a visible repeated terrain draw as fixed until the stream is replaced.
+    /// Call during import only, after excluding all moving and damageable objects.
+    pub fn fix_terrain_placement(&mut self, index: usize) {
+        if self.terrain_prototypes.get(index).is_some_and(|&id| id != usize::MAX)
+            && !self.objects[index].hidden
+        {
+            self.fixed_scenery[index] = Some(crate::pack::relief::bounds(self, &self.objects[index]));
+        }
+    }
+
     /// Move a terrain stream's draws, sun casters and material tables together.
     pub fn move_landscape_from(&mut self, old: &mut Self, range: std::ops::Range<usize>) {
         std::mem::swap(&mut self.surfaces, &mut old.surfaces);
@@ -245,6 +255,39 @@ impl World {
         std::mem::swap(&mut self.normal_atlas, &mut old.normal_atlas);
         std::mem::swap(&mut self.occlusion, &mut old.occlusion);
         let start = self.objects.len();
+        if !old.cooked_dags.is_empty() {
+            for (index, dag) in std::mem::take(&mut old.cooked_dags) {
+                if range.contains(&index) {
+                    self.attach_cooked_dag(start + (index - range.start), dag);
+                } else {
+                    let offset = if index >= range.end { range.len() } else { 0 };
+                    old.attach_cooked_dag(index - offset, dag);
+                }
+            }
+        }
+        if !old.terrain_prototypes.is_empty() {
+            self.scenery_revision = Arc::default();
+            old.scenery_revision = Arc::default();
+            old.fixed_scenery.resize(old.objects.len(), None);
+            self.fixed_scenery.resize(start, None);
+            self.fixed_scenery.extend(old.fixed_scenery.drain(range.clone()));
+            old.terrain_prototypes.resize(old.objects.len(), usize::MAX);
+            self.terrain_prototypes.resize(start, usize::MAX);
+            for id in old.terrain_prototypes.drain(range.clone()) {
+                self.terrain_prototypes.push(if range.contains(&id) {
+                    start + (id - range.start)
+                } else {
+                    usize::MAX
+                });
+            }
+            for id in &mut old.terrain_prototypes {
+                if range.contains(id) {
+                    *id = usize::MAX;
+                } else if *id != usize::MAX && *id >= range.end {
+                    *id -= range.len();
+                }
+            }
+        }
         old.landscape.retain_mut(|caster| {
             if range.contains(&caster.object) {
                 let mut moved = caster.clone();
@@ -601,4 +644,174 @@ fn cached_landscape_keys_follow_live_edits_and_visibility() {
     assert_eq!(sync(&world, 1), original);
     world.landscape[0].detail = true;
     assert_ne!(sync(&world, 1), original);
+}
+
+#[test]
+fn repeated_landscape_nodes_share_geometry_and_texture() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::nanite_world::{NanitePackedShape, NaniteWorldCompiler};
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../load/fixtures/quad.glb");
+    let mut scene = genos_load::load_gltf_file(path)?;
+    scene.meshes[0].primitives.truncate(1);
+    let mut baseline = None;
+    for count in [1_usize, 100_000] {
+        scene.instances.resize(count, scene.instances[0].clone());
+        let mut offset = 0.;
+        for node in &mut scene.instances {
+            node.transform[12] = offset;
+            offset += 1.;
+        }
+        let mut world = World::from_scene(genos_scene::Scene::empty(genos_scene::Floor {
+            position: genos_math::Vec3::ZERO,
+            half_x: 1.,
+            half_z: 1.,
+            color: [0.; 3],
+        }));
+        world.objects.clear();
+        let start = std::time::Instant::now();
+        let objects: Vec<_> = world.terrain_parts(&scene, true).collect();
+        let elapsed = start.elapsed();
+        let mut memory = crate::FrameMemory::default();
+        let mut compiler = NaniteWorldCompiler::default();
+        compiler.begin_frame();
+        memory.begin_frame();
+        let mut camera = genos_scene::Camera::new(0., 0., 0.);
+        camera.parallel_half = 110_000.;
+        let matrix = genos_scene::view_proj(&camera, 1.);
+        let (pack, _, _) = crate::pack::pack_frame_with_lens(
+            &world, &matrix, [0.; 3], &mut memory, None, None, None,
+            crate::pack::PlantRaster { batch_terrain: true, ..Default::default() },
+        );
+        assert_eq!(pack.draws.len(), 1);
+        let index = pack.draw_object[0];
+        assert!(compiler.push_packed_shape(&world, &NanitePackedShape {
+            draw: &pack.draws[0],
+            copies: pack.copies.get(&index).map_or(&[], Vec::as_slice),
+            object_id: 0, obj_index: Some(index), skin_base: 0, skin_count: 0,
+            opaque_batch_track: false, eye: [0.; 3],
+        }));
+        let frame = compiler.finish_frame(&world, [0.; 3], 0., 0., [0., 0., -1.], None);
+        assert_eq!(frame.instances.len(), count);
+        assert_eq!(frame.candidates.len(), count);
+        for (x, (instance, candidate)) in (0_u32..).zip(frame.instances.iter().zip(&frame.candidates)) {
+            let node = &scene.instances[usize::try_from(x)?];
+            assert_eq!(instance.col3[0].to_bits(), node.transform[12].to_bits());
+            assert_eq!(*candidate, [x, frame.candidates[0][1]]);
+        }
+        let uploads = frame.pool_delta.ok_or("no geometry upload")?;
+        let geometry = std::mem::size_of_val(&uploads.vertices[..])
+            + std::mem::size_of_val(&uploads.indices[..])
+            + std::mem::size_of_val(&uploads.clusters[..]);
+        let texture = world.color_atlas.rgba.len();
+        eprintln!("{count} placements, import {elapsed:?}, GPU geometry upload {geometry} B, pool {} B, atlas {texture} B", compiler.pool_live_bytes());
+        assert!(geometry > 0 && texture > 0);
+        let usage = (geometry, compiler.pool_live_bytes(), texture);
+        assert_eq!(usage, *baseline.get_or_insert(usage));
+        assert_eq!(world.landscape.len(), count);
+        for (part, &(_, index)) in world.landscape.iter().zip(&objects) {
+            assert_eq!(part.object, index);
+            assert!(Arc::ptr_eq(&world.landscape[0].triangles, &part.triangles));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn cooked_terrain_keeps_visible_transforms_when_the_scene_reloads() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::nanite_world::{NanitePackedShape, NaniteWorldCompiler};
+    use crate::pack::{pack_frame_with_lens, PlantRaster};
+
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../load/fixtures/quad.glb");
+    let mut scene = genos_load::load_gltf_file(path)?;
+    scene.meshes[0].primitives.truncate(1);
+    scene.materials[0].alpha_mode = genos_load::AlphaMode::Mask(0.4);
+    let dag = Arc::new(genos_cook::build_primitive_cluster_dag(
+        &scene.meshes[0].primitives[0], genos_load::LIMITS_128_128,
+    ));
+    scene.instances.resize(4, scene.instances[0].clone());
+    for (node, x) in scene.instances.iter_mut().zip([0., 1., 2., 200.]) {
+        node.transform[12] = x;
+    }
+    scene.instances[2].transform[5] = 3.;
+    let mut world = World::from_scene(genos_scene::Scene::empty(genos_scene::Floor {
+        position: genos_math::Vec3::ZERO, half_x: 1., half_z: 1., color: [0.; 3],
+    }));
+    world.objects[0].hidden = true;
+    let mut old = world.clone();
+    old.objects.clear();
+    for (_, index) in old.terrain_parts(&scene, true).collect::<Vec<_>>() {
+        old.attach_cooked_dag(index, dag.clone());
+        if index != 0 { old.fix_terrain_placement(index); }
+    }
+    old.objects[0].hidden = true;
+    world.move_landscape_from(&mut old, 0..4);
+    assert!(world.cooked_dag(2).is_some_and(|active| Arc::ptr_eq(&dag, active)));
+    let mut camera = genos_scene::Camera::new(0., 0., 0.);
+    camera.parallel_half = 10.;
+    let matrix = genos_scene::view_proj(&camera, 1.);
+    let mut memory = crate::FrameMemory::default();
+    memory.begin_frame();
+    let (pack, _, _) = pack_frame_with_lens(
+        &world, &matrix, [0.; 3], &mut memory, None, None, None,
+        PlantRaster { batch_terrain: true, ..Default::default() },
+    );
+    assert_eq!(pack.draw_object, [2]);
+    let mut compiler = NaniteWorldCompiler::default();
+    compiler.begin_frame();
+    assert!(compiler.push_packed_shape(&world, &NanitePackedShape {
+        draw: &pack.draws[0], copies: &pack.copies[&2], object_id: 0, obj_index: Some(2),
+        skin_base: 0, skin_count: 0, opaque_batch_track: false, eye: [0.; 3],
+    }));
+    let frame = compiler.finish_frame(&world, [0.; 3], 0., 0., [0., 0., -1.], None);
+    assert_eq!(frame.instances.len(), 2);
+    assert_eq!(frame.instances[0].max_scale().to_bits(), 1_f32.to_bits());
+    assert_eq!(frame.instances[1].max_scale().to_bits(), 3_f32.to_bits());
+    assert_eq!(frame.instances[1].col3[0].to_bits(), 2_f32.to_bits());
+    assert_eq!(frame.instances[0].meta[0], frame.instances[1].meta[0]);
+    let material = &frame.materials[usize::try_from(frame.instances[0].meta[0])?];
+    assert_eq!(material.base_color_factor[3].to_bits(), 0.4_f32.to_bits());
+    assert!(material.color_atlas_rect[2] > 0.);
+    assert_eq!(compiler.uncooked_builds(), 0);
+    memory.finish_frame();
+    world.objects[1].hidden = false;
+    memory.begin_frame();
+    let (zoom, _, _) = pack_frame_with_lens(
+        &world, &matrix, [0.; 3], &mut memory, Some(&matrix), None, None, PlantRaster::default(),
+    );
+    assert_eq!(zoom.draw_object, [1, 2, 3]);
+    Ok(())
+}
+
+#[test]
+fn only_the_main_view_skips_subpixel_terrain() -> Result<(), genos_load::LoadError> {
+    use crate::pack::{pack_frame_with_lens, PlantRaster};
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../load/fixtures/quad.glb");
+    let mut scene = genos_load::load_gltf_file(path)?;
+    scene.meshes[0].primitives.truncate(1);
+    scene.instances.resize(2, scene.instances[0].clone());
+    scene.instances[1].transform[14] = -2_000.;
+    let mut world = World::from_scene(genos_scene::Scene::empty(genos_scene::Floor {
+        position: genos_math::Vec3::ZERO, half_x: 1., half_z: 1., color: [0.; 3],
+    }));
+    world.objects.clear();
+    for (_, index) in world.terrain_parts(&scene, true).collect::<Vec<_>>() {
+        world.fix_terrain_placement(index);
+    }
+    let camera = genos_scene::Camera::new(0., 0., 0.);
+    let matrix = genos_scene::view_proj(&camera, 1.);
+    let visible = |extent, zoom: bool| {
+        let mut memory = crate::FrameMemory::default();
+        memory.begin_frame();
+        let raster = PlantRaster {
+            batch_terrain: !zoom, viewport: [extent; 2], ..Default::default()
+        };
+        let (pack, _, _) = pack_frame_with_lens(
+            &world, &matrix, [0.; 3], &mut memory, zoom.then_some(&matrix), None, None, raster,
+        );
+        pack.draw_object.len() + pack.copies.values().map(Vec::len).sum::<usize>()
+    };
+    assert_eq!(visible(256, false), 1);
+    assert_eq!(visible(8192, false), 2);
+    assert_eq!(visible(256, true), 2);
+    assert_eq!(world.landscape.len(), 2);
+    Ok(())
 }

@@ -174,6 +174,9 @@ impl World {
     /// Geometry with corner-indexed charts or ordered surfaces must keep its topology.
     #[must_use]
     pub fn can_stream_landscape(&self, index: usize) -> bool {
+        if self.terrain_prototypes.get(index).is_some_and(|&i| i != usize::MAX) {
+            return false;
+        }
         let kind = &self.objects[index].kind;
         let DrawKind::Mesh { surface, .. } = kind else { return false };
         self.mesh_occlusion(kind).is_none() && surface.is_none_or(|id| {
@@ -373,15 +376,47 @@ impl World {
     pub fn landscape_parts(
         &mut self, scene: &GltfScene, stream: bool,
     ) -> impl Iterator<Item = (usize, usize)> {
+        self.place_landscape(scene, stream, false)
+    }
+
+    /// Import terrain scenery whose placements may move or hide but keep
+    /// the same geometry and material. Streamable objects stay independent.
+    pub fn terrain_parts(
+        &mut self, scene: &GltfScene, stream: bool,
+    ) -> impl Iterator<Item = (usize, usize)> {
+        self.place_landscape(scene, stream, true)
+    }
+
+    fn place_landscape(
+        &mut self, scene: &GltfScene, stream: bool, batch: bool,
+    ) -> impl Iterator<Item = (usize, usize)> {
         let mode = if stream { Import::Stream } else { Import::Resident };
         let parts = self.import_parts(scene, &crate::world::identity_pose(), false, None, None, mode);
+        if batch {
+            self.scenery_revision = std::sync::Arc::default();
+            self.fixed_scenery.resize(self.objects.len(), None);
+            self.terrain_prototypes.resize(self.objects.len(), usize::MAX);
+            for part in &parts {
+                let Some(source) = part.source else { continue };
+                let prototype = parts[source].object;
+                let object = &self.objects[prototype];
+                let DrawKind::Mesh { surface, .. } = object.kind else { continue };
+                if !crate::nanite_world::object_is_nanite_eligible(self, object)
+                    || surface.is_some_and(|slot| self.surfaces[slot].mirror)
+                {
+                    continue;
+                }
+                self.terrain_prototypes[prototype] = prototype;
+                self.terrain_prototypes[part.object] = prototype;
+            }
+        }
         // Only use a collision sibling when it supplies opaque geometry
         // in the same placement. Unpaired meshes remain full casters.
         let first = self.landscape.len();
         let mut names = Vec::new();
         let mut casters = Vec::with_capacity(parts.len());
         casters.resize_with(parts.len(), || None);
-        let triangles = parts.iter().map(|part| part.triangles).sum::<usize>();
+        let triangles = parts.iter().filter(|part| part.source.is_none()).map(|part| part.triangles).sum::<usize>();
         let workers = std::thread::available_parallelism()
             .map_or(1, std::num::NonZero::get)
             .min(8)
@@ -394,7 +429,9 @@ impl World {
         std::thread::scope(|scope| {
             let build = |(inputs, outputs): (&[GltfPart], &mut [Option<crate::landscape::Caster>])| {
                 for (part, output) in inputs.iter().zip(outputs) {
-                    *output = world.landscape_caster(part.object);
+                    if part.source.is_none() {
+                        *output = world.landscape_caster(part.object);
+                    }
                 }
             };
             let mut batches = parts.chunks(batch).zip(casters.chunks_mut(batch));
@@ -406,8 +443,9 @@ impl World {
                 build(group);
             }
         });
-        for (part, caster) in parts.iter().zip(casters) {
-            if let Some(caster) = caster {
+        for (index, part) in parts.iter().enumerate() {
+            if let Some(mut caster) = casters[part.source.unwrap_or(index)].clone() {
+                caster.object = part.object;
                 self.landscape.push(caster);
                 let node = &scene.instances[part.instance];
                 names.push((node.node_name.as_deref(), node.transform.map(f32::to_bits)));
@@ -458,7 +496,8 @@ impl World {
         let mut ready = HashMap::new();
         let mut surfaces = HashMap::new();
         let mut occlusion_rects = HashMap::new();
-        let mut added = Vec::new();
+        let mut added = Vec::<GltfPart>::new();
+        let mut prototypes = HashMap::<(usize, usize), usize>::new();
         let (mut scene_lo, mut scene_hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
         for (instance_index, instance) in scene.instances.iter().enumerate() {
             let pose = mul(place, &instance.transform);
@@ -467,6 +506,28 @@ impl World {
             };
             for (part, primitive) in mesh.primitives.iter().enumerate() {
                 if primitive.indices.is_empty() { continue; }
+                let reusable = max_extent.is_none() && instance.skin.is_none();
+                if reusable {
+                    if let Some(&source) = prototypes.get(&(instance.mesh, part)) {
+                        let original = &added[source];
+                        let mut object = self.objects[original.object].clone();
+                        let DrawKind::Mesh { pose: model, vertices, .. } = &mut object.kind else {
+                            unreachable!("glTF landscape primitive")
+                        };
+                        *model = pose;
+                        object.bounds = mesh_bounds(vertices, &pose, &mut scene_lo, &mut scene_hi);
+                        let index = self.objects.len();
+                        self.objects.push(object);
+                        if let Some(dag) = self.cooked_dag(original.object).cloned() {
+                            self.attach_cooked_dag(index, dag);
+                        }
+                        added.push(GltfPart {
+                            instance: instance_index, object: index, source: Some(source), pose,
+                            ..*original
+                        });
+                        continue;
+                    }
+                }
                 let material = primitive.material.and_then(|m| scene.materials.get(m));
                 let surface = primitive.material.and_then(|index| {
                     let m = scene.materials.get(index)?;
@@ -566,18 +627,13 @@ impl World {
                 for indices in chunks {
                     let (vertices, normals, texcoords) = expand(primitive, &indices);
                     if vertices.is_empty() { continue; }
-                    let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
-                    for v in &vertices {
-                        let p = transform_pose(&pose, *v);
-                        for a in 0..3 {
-                            lo[a] = lo[a].min(p[a]);
-                            hi[a] = hi[a].max(p[a]);
-                            scene_lo[a] = scene_lo[a].min(p[a]);
-                            scene_hi[a] = scene_hi[a].max(p[a]);
-                        }
+                    // Spatial chunks depend on the node's world transform.
+                    if reusable && matches!(indices, std::borrow::Cow::Borrowed(_)) {
+                        prototypes.insert((instance.mesh, part), added.len());
                     }
                     let obj_index = self.objects.len();
                     added.push(GltfPart {
+                        source: None,
                         instance: instance_index,
                         object: obj_index,
                         pose,
@@ -588,10 +644,7 @@ impl World {
                     self.objects.push(Object {
                         hidden: false,
                         affects_light: affects_light && surface.is_none_or(|i| self.surfaces[i].glass.is_none()),
-                        bounds: Bounds {
-                            center: std::array::from_fn(|a| 0.5 * (lo[a] + hi[a])),
-                            half: std::array::from_fn(|a| (0.5 * (hi[a] - lo[a])).max(1.0e-3)),
-                        },
+                        bounds: mesh_bounds(&vertices, &pose, &mut scene_lo, &mut scene_hi),
                         kind: DrawKind::Mesh {
                             vertices,
                             normals,
@@ -633,6 +686,25 @@ impl World {
             normal_shelf.commit(&mut self.normal_atlas);
         }
         added
+    }
+}
+
+fn mesh_bounds(
+    vertices: &[[f32; 3]], pose: &[f32; 16], scene_lo: &mut [f32; 3], scene_hi: &mut [f32; 3],
+) -> Bounds {
+    let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+    for v in vertices {
+        let p = transform_pose(pose, *v);
+        for a in 0..3 {
+            lo[a] = lo[a].min(p[a]);
+            hi[a] = hi[a].max(p[a]);
+            scene_lo[a] = scene_lo[a].min(p[a]);
+            scene_hi[a] = scene_hi[a].max(p[a]);
+        }
+    }
+    Bounds {
+        center: std::array::from_fn(|a| 0.5 * (lo[a] + hi[a])),
+        half: std::array::from_fn(|a| (0.5 * (hi[a] - lo[a])).max(1.0e-3)),
     }
 }
 
@@ -1183,6 +1255,7 @@ pub(crate) fn quantize_u8(s: f32) -> u8 {
 
 /// One primitive draw of one glTF instance.
 struct GltfPart {
+    source: Option<usize>,
     instance: usize,
     object: usize,
     pose: [f32; 16],

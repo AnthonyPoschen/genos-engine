@@ -76,7 +76,7 @@ mod scene;
 pub use scene::scene_bytes;
 pub(crate) use scene::encode_scene;
 mod lamps;
-mod relief;
+pub(crate) mod relief;
 use lamps::lamps_of;
 
 use genos_scene::{Shape, Vec3};
@@ -199,6 +199,7 @@ impl GpuOcc {
 }
 
 pub struct Pack {
+    pub(crate) copies: std::collections::HashMap<usize, Vec<usize>>,
     /// Visible thin panes, back to front. These never enter the opaque depth pass.
     pub glass: Vec<GpuVertex>,
     pub objects: Vec<GpuObject>,
@@ -539,9 +540,40 @@ pub(crate) struct CopyRanges {
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct PlantRaster<'a> {
+    pub batch_terrain: bool,
+    pub viewport: [u32; 2],
     pub mirrors: &'a [crate::mesh_mirror::MeshMirror],
     pub opaque: bool,
     pub remote: bool,
+}
+
+// For visible points |clip.xy / w| <= 1. A change in depth contributes
+// at most |delta w| to either numerator. Bound the full pixel extent at
+// the closest corner, including the perspective change across the box.
+struct PixelExtent {
+    axes: [[f32; 3]; 2],
+    depth: [f32; 4],
+}
+
+impl PixelExtent {
+    fn new(matrix: &[f32; 16], viewport: [u32; 2]) -> Option<Self> {
+        if viewport.contains(&0) || matrix[15] == 1. && matrix[3] == 0. && matrix[7] == 0. && matrix[11] == 0. {
+            return None;
+        }
+        let depth: [f32; 4] = std::array::from_fn(|i| matrix[4 * i + 3]);
+        let axes = std::array::from_fn(|axis| std::array::from_fn(|i| {
+            (matrix[4 * i + axis].abs() + depth[i].abs()) * viewport[axis] as f32 + depth[i].abs()
+        }));
+        Some(Self { axes, depth })
+    }
+
+    fn subpixel(&self, bounds: crate::Bounds) -> bool {
+        let [x, y, z] = bounds.center;
+        let [a, b, c, d] = self.depth;
+        let depth = x * a + y * b + z * c + d;
+        let [hx, hy, hz] = bounds.half;
+        self.axes.iter().all(|[i, j, k]| i * hx + j * hy + k * hz < depth)
+    }
 }
 
 pub(crate) fn pack_frame_with_lens(
@@ -568,6 +600,15 @@ pub(crate) fn pack_frame_with_lens(
     let split = lens.is_some() || !world.plant_branches.is_empty();
     memory.clear_frames();
     let mut visible = Vec::new();
+    let pixels = PixelExtent::new(view_proj, raster.viewport);
+    let mut batches = std::collections::HashMap::<usize, (usize, Vec<usize>)>::new();
+    let prototypes = if raster.batch_terrain && !world.fields.iter().filter_map(|field| field.object)
+        .any(|i| world.terrain_prototypes.get(i).is_some_and(|&id| id != usize::MAX))
+    {
+        &world.terrain_prototypes[..]
+    } else {
+        &[]
+    };
     let mut shape_bytes = Vec::new();
     let mut occs = Vec::new();
     let mut object_occluder: Vec<Option<u32>> = vec![None; world.objects.len()];
@@ -577,6 +618,26 @@ pub(crate) fn pack_frame_with_lens(
     let lens_planes = lens.map(crate::world::frustum_planes);
     for (index, object) in world.objects.iter().enumerate() {
         if let Some(scan) = &mut scan { scan.visit(index); }
+        if let Some(&id) = prototypes.get(index).filter(|&&i| i != usize::MAX) {
+            let bounds = match world.fixed_scenery[index] {
+                Some(bounds) => Some(bounds),
+                None if object.hidden => continue,
+                None if object.affects_light => None,
+                None => Some(relief::bounds(world, object)),
+            };
+            if let Some(bounds) = bounds {
+                if pixels.as_ref().is_some_and(|p| p.subpixel(bounds))
+                    || planes.iter().any(|p| crate::world::fully_outside(*p, bounds))
+                {
+                    continue;
+                }
+                if relief::outside_refinement(bounds, eye) {
+                    let (leader, copies) = batches.entry(id).or_insert_with(|| (index, Vec::new()));
+                    if *leader == index { visible.push(index); } else { copies.push(index); }
+                    continue;
+                }
+            }
+        }
         let remote = raster.remote && !particle_cards(object)
             && lens_planes.as_ref().is_some_and(|vp| world.object_in_frustum(object, vp));
         if let DrawKind::Mesh { surface: Some(slot), vertices, color, pose, .. } = &object.kind {
@@ -788,6 +849,7 @@ pub(crate) fn pack_frame_with_lens(
         }
     }
     let pack = Pack {
+        copies: batches.into_values().collect(),
         glass,
         grid,
         objects,

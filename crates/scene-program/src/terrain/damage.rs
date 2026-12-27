@@ -106,7 +106,7 @@ impl Damage {
         obstacles: &Obstacles,
         stream: bool,
     ) {
-        for (instance, index) in world.landscape_parts(model, stream) {
+        for (instance, index) in world.terrain_parts(model, stream) {
             let name = model.instances[instance]
                 .node_name
                 .as_deref()
@@ -143,6 +143,7 @@ impl Damage {
                 .as_deref()
                 .and_then(Stage::parse)
             else {
+                world.fix_terrain_placement(index);
                 continue;
             };
             let object = &mut world.objects[index];

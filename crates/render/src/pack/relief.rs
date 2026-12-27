@@ -25,6 +25,10 @@ pub(crate) fn bounds(world: &World, object: &Object) -> crate::Bounds {
     bounds
 }
 
+pub(super) fn outside_refinement(bounds: crate::Bounds, eye: [f32; 3]) -> bool {
+    (0..3).any(|i| (bounds.center[i] - eye[i]).abs() > bounds.half[i] + RADIUS + CELL * 0.5)
+}
+
 pub(super) fn refine(
     world: &World,
     object: &Object,

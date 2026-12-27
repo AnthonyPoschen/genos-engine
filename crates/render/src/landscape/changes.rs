@@ -20,6 +20,7 @@ fn combined(fields: u64, geometry: u64, placements: u64) -> (u64, u64) {
 #[derive(Default)]
 pub(super) struct Changes {
     layout: Vec<(u64, bool)>,
+    scenery_revision: std::sync::Arc<()>,
     poses: Vec<Pose>,
     placements: u64,
     pending: Vec<(usize, Pose)>,
@@ -74,6 +75,7 @@ impl Changes {
     }
 
     pub(super) fn reset(&mut self, scene: Landscape<'_>) {
+        self.scenery_revision = scene.world.scenery_revision.clone();
         self.layout = scene.parts.iter().map(|p| (p.key, p.detail)).collect();
         self.poses = self.pending.iter().map(|(_, pose)| *pose).collect();
         self.placements = self.next;
@@ -93,6 +95,7 @@ pub(crate) struct Scan<'a> {
     scene: Landscape<'a>,
     changes: &'a mut Changes,
     index: usize,
+    fixed: bool,
 }
 
 pub(crate) struct Prepared(u64);
@@ -111,7 +114,8 @@ impl super::InstanceTrees {
         }
         changes.pending.clear();
         changes.next = changes.placements;
-        Some(Scan { scene, changes, index: 0 })
+        let fixed = std::sync::Arc::ptr_eq(&changes.scenery_revision, &scene.world.scenery_revision);
+        Some(Scan { scene, changes, index: 0, fixed })
     }
 }
 
@@ -120,6 +124,10 @@ impl Scan<'_> {
     pub(crate) fn visit(&mut self, object: usize) {
         let Some(part) = self.scene.parts.get(self.index) else { return };
         if part.object != object || self.changes.layout[self.index] != (part.key, part.detail) {
+            return;
+        }
+        if self.fixed && self.scene.world.fixed_scenery.get(object).is_some_and(Option::is_some) {
+            self.index += 1;
             return;
         }
         let pose = self.scene.pose(part).map(|p| p.map(f32::to_bits));

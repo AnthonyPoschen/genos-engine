@@ -667,6 +667,9 @@ pub struct World {
     pub reflection_sky: [f32; 3],
     /// Meshes the GPU software tracer sees through their SDFs (GI).
     pub fields: Vec<crate::mesh_field::FieldInstance>,
+    pub(crate) terrain_prototypes: Vec<usize>,
+    pub(crate) fixed_scenery: Vec<Option<Bounds>>,
+    pub(crate) scenery_revision: std::sync::Arc<()>,
     pub(crate) landscape: Vec<crate::landscape::Caster>,
     /// glTF triangles the CPU reference tracer sees ([`World::keep_gltf_surface`]).
     /// None traces the analytic scene alone.
@@ -834,12 +837,17 @@ impl World {
         }
         let eye = [camera.position.x, camera.position.y, camera.position.z];
         let mut clearance = camera.far;
-        for object in self.objects.iter().filter(|o| !o.hidden) {
-            let Bounds { center, half } = object.bounds;
+        for (index, object) in self.objects.iter().enumerate() {
+            let Bounds { center, half } = match self.fixed_scenery.get(index) {
+                Some(Some(bounds)) => *bounds,
+                _ if object.hidden => continue,
+                _ => object.bounds,
+            };
             let gap = (0..3)
                 .map(|i| (center[i] - eye[i]).abs() - half[i])
                 .fold(0.0, f32::max);
             clearance = clearance.min(gap);
+            if clearance <= 2. * genos_scene::CAMERA_NEAR { break; }
         }
         // The corner ray reaches the empty box before the centre ray can.
         let corner = (1.0 + camera.view_tan.powi(2) * (1.0 + aspect.powi(2))).sqrt();
@@ -894,6 +902,9 @@ impl World {
             fields: Vec::new(),
             gltf_surface: None,
             landscape: Vec::new(),
+            terrain_prototypes: Vec::new(),
+            fixed_scenery: Vec::new(),
+            scenery_revision: std::sync::Arc::default(),
             surfaces: Vec::new(),
             occlusion: std::collections::HashMap::new(),
             color_atlas: MaterialAtlas::empty(),

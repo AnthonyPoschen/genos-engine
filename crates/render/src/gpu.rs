@@ -1341,7 +1341,13 @@ impl Renderer {
         let single_view = world.reflectors.is_empty() && mirrors.is_empty();
         let opaque = !wireframe && camera.parallel_half <= 0. && self.gpu.lighting_active() && single_view;
         let mask = native.filter(|_| opaque);
-        let raster = pack::PlantRaster { opaque, remote: monitor.is_some(), mirrors: &mirrors };
+        let nanite_rigid = self.gpu.lighting_active()
+            && monitor.is_none()
+            && !wireframe
+            && self.gpu.nanite_caps.atomic_int64_buffer
+            && (world.projectors.is_empty() || !crate::gate::guard(crate::gate::PROJECTORS));
+        let batch_terrain = nanite_rigid && single_view && zoom.is_none();
+        let raster = pack::PlantRaster { batch_terrain, viewport: [self.width, self.height], opaque, remote: monitor.is_some(), mirrors: &mirrors };
         checkpoint("setup");
         let mut scan = self.gpu.instance_trees.scan(crate::landscape::Landscape::new(world));
         let (pack, ranges, stats) = pack::pack_frame_with_lens(world, &matrix, eye, &mut self.memory, zoom.as_ref(), mask, scan.as_mut(), raster);
@@ -1411,11 +1417,6 @@ impl Renderer {
         let mut misses = 0;
         let mut build_us = 0;
         let mut largest = (0, 0);
-        let nanite_rigid = self.gpu.lighting_active()
-            && monitor.is_none()
-            && !wireframe
-            && self.gpu.nanite_caps.atomic_int64_buffer
-            && (world.projectors.is_empty() || !crate::gate::guard(crate::gate::PROJECTORS));
         let mut ready = self.prepare_visible(world, &pack.draws, nanite_rigid && single_view);
         if let Some(unconsumed) = self.gpu.nanite_frame.take() {
             let recycled = self.nanite_world.reclaim_unconsumed_frame(unconsumed);
@@ -1512,6 +1513,7 @@ impl Renderer {
                         && self.nanite_world.push_packed_shape(
                             world,
                             &crate::nanite_world::NanitePackedShape {
+                                copies: obj.and_then(|i| pack.copies.get(&i)).map_or(&[], Vec::as_slice),
                                 draw: item,
                                 object_id,
                                 obj_index: obj,

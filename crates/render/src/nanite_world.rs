@@ -232,6 +232,7 @@ struct CachedExplicit {
     sw_raster_tri_px: f32,
 }
 
+#[derive(Clone, Copy)]
 struct ShapeSubmission {
     cache_key: u64,
     slice: PoolSlice,
@@ -319,6 +320,7 @@ pub(crate) struct NaniteRigidInput<'a> {
 
 /// Inputs for one `PackedDraw::Shape` (rigid or skinned) dispatched from `gpu.rs`.
 pub(crate) struct NanitePackedShape<'a> {
+    pub copies: &'a [usize],
     pub draw: &'a crate::pack::PackedDraw,
     pub object_id: u32,
     pub obj_index: Option<usize>,
@@ -1454,6 +1456,7 @@ impl NaniteWorldCompiler {
         }
         let tracked = input.opaque_batch_track
             && object.is_some_and(|o| distant_rigid(o, input.eye, *material_flags));
+        let first = self.frame_shapes.len();
         self.push_rigid_shape(
             world,
             &NaniteRigidInput {
@@ -1479,6 +1482,18 @@ impl NaniteWorldCompiler {
                 source,
             },
         );
+        if let Some(&source) = self.frame_shapes.get(first) {
+            self.frame_shapes.reserve(input.copies.len());
+            for &index in input.copies {
+                let object = &world.objects[index];
+                let DrawKind::Mesh { pose, .. } = &object.kind else { continue };
+                self.frame_shapes.push(ShapeSubmission {
+                    model: *pose,
+                    tracked: input.opaque_batch_track && distant_rigid(object, input.eye, *material_flags),
+                    ..source
+                });
+            }
+        }
         true
     }
 
@@ -1532,6 +1547,17 @@ impl NaniteWorldCompiler {
                 &mut self.pool_groups_len,
             );
             if slice.cluster_count == 0 {
+                return;
+            }
+            // A terrain batch owns one primitive DAG. Its instances need
+            // one material each, independent of coincident node transforms.
+            if input.obj_index.and_then(|i| world.terrain_prototypes.get(i)).is_some_and(|&id| id != usize::MAX) {
+                let mat_idx = self.intern_frame_material(material);
+                self.frame_shapes.push(ShapeSubmission {
+                    cache_key: input.key, slice, model: input.model, object_id: input.object_id,
+                    mat_idx, two_sided: input.two_sided, tracked: input.tracked, viewmodel,
+                    grass_cover: input.grass_cover,
+                });
                 return;
             }
             let slot = self.frame_cooked.len();
