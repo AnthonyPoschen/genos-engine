@@ -12,6 +12,8 @@ This work covers procedural vegetation and the viewer's optic. General virtual g
 
 [Experiment history and results](geometry/flora-progress.md) · [Viewer options and counters](geometry.md) · [Interactive foliage and wind](foliage.md)
 
+The [world inventory](flora-inventory.md) lists missing forms, regional candidates and the steps to verify one species.
+
 ## Inspect the forest
 
 Use Linux with Wayland, Vulkan and the soldier and M4 Git LFS assets.

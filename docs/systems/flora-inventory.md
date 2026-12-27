@@ -1,0 +1,128 @@
+# Flora inventory and gaps
+
+The [botanical valley](flora-generation.md) has **56 recipes, 4 plant forms and 0 verified species**.
+The [catalogue](../../crates/foliage/src/catalogue.rs) varies the seed within each form.
+A seed changes one specimen. A regional mix changes which specimens grow together.
+Neither establishes a species identity.
+
+| [Generator](../../crates/foliage/src/procedural.rs) | Original slots | What the shape provides | What a new seed cannot supply |
+|---|---|---|---|
+| Fir | 0–11 (12) | Boughs, sprays and needles | Distinct needle bundles, cones or deciduous needle cycles |
+| Broadleaf | 12–19 (8) | A trunk, forks and leaves | Palm fronds, buttresses or exposed prop roots |
+| Shrub | 20–49 (30) | Several stems from one base | Creeping mats, fleshy pads or woody cones |
+| Grass | 50–55 (6) | A tuft of blades with optional seed heads | Runners between tufts, branching bamboo stems or distinct head structures |
+
+[Painted grass](../../crates/foliage/src/grass/meadow.rs) has its own `meadow::Species` values.
+`Fescue`, `Ryegrass` and `WildOat` supply the brush and terrain. They add no valley slots.
+
+## Worldwide inventory
+
+The [inventory query](flora-inventory.sql) builds a research database outside the engine.
+It selects accepted names at species rank from Govaerts R (ed.), 2026.
+[World Checklist of Vascular Plants, v16](https://doi.org/10.34885/egs6-cp24), Royal Botanic Gardens, Kew, 4 June 2026, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).
+The extract keeps selected fields and links each distribution record to the accepted species ID.
+
+| Filter | Count |
+|---|---:|
+| Accepted vascular species, including 7,700 flagged hybrids | 365,813 |
+| Grass family (Poaceae), including bamboo | 12,484 |
+| Growth form contains `tree` | 58,155 |
+| Growth form contains `shrub`, including subshrubs | 92,715 |
+| Growth form contains both terms | 19,006 |
+| Missing growth form | 86,732 |
+| Distribution records | 1,364,592 |
+
+The categories overlap. A species can grow as a tree or shrub.
+The inventory omits synonyms, infraspecific ranks and nonvascular plants such as mosses.
+It includes 21 species without distribution records. Some records specify only a continent or region.
+No species has a verified model yet. Keep species with a generic substitute on the missing list.
+
+### Rebuild and search
+
+Download the pipe-delimited `wcvp.zip` from [Kew](https://sftp.kew.org/pub/data-repositories/WCVP/).
+Use v16 for these counts. The latest release can change.
+The v16 archive has SHA-256 `d32ea2b3a85e489b14e83bcc9eae7274532e1d113753f7be290d4b2dfde573fa`.
+From the repository root, run the following commands with the archive in the current directory.
+
+```sh
+query="$PWD/docs/systems/flora-inventory.sql"
+work=$(mktemp -d)
+unzip wcvp.zip '*.csv' -d "$work"
+cd "$work"
+sed -i 's/\r$//' wcvp*.csv
+sqlite3 '' < "$query"
+sqlite3 flora.sqlite
+```
+
+For example, find grasses in the South Island of New Zealand.
+Exclude introduced, locally extinct and doubtful records.
+
+```sql
+SELECT id, name, form, climate
+FROM species JOIN distribution USING (id)
+WHERE code = 'NZS' AND family = 'Poaceae'
+  AND introduced = 0 AND extinct = 0 AND doubtful = 0
+ORDER BY name;
+```
+
+Look up other codes in `areas`. Use `species.id` for joins within this release.
+Recheck names and IDs before upgrading the source. Shared ranges alone cannot establish that two species grow together.
+
+## Regional candidates
+
+The [IUCN Global Ecosystem Typology](https://global-ecosystems.org/page/typology) groups habitats by ecological function.
+[Kew's Plants of the World Online](https://powo.science.kew.org/) records vascular plant names, synonyms and distributions.
+A habitat can contain many species. A species can occur in several habitats.
+
+These examples span all continents. Each row proposes a visual check for a future species model.
+The list is a sample. It gives no local abundance estimates.
+
+### Grasses
+
+[Earth@Home's temperate grasslands survey](https://evolution.earthathome.org/grasses/temperate-grasslands/) provides the regional examples from the Pampas through New Zealand.
+The heights describe mature plants in that survey. Seed heads can extend above the nominal height of a grass placement.
+
+| Region | Candidate | What to check |
+|---|---|---|
+| [North American prairie](https://www.nps.gov/alfl/learn/nature/grasses.htm) | Big bluestem, *Andropogon gerardi* | Separate purple branches at the tip of the stalk |
+| South American Pampas | *Cortaderia selloana* | Tall plumes above a clump that reaches 2.4–3.7 m overall |
+| Eurasian steppe | *Stipa krylovii* | A branched flower head on a plant 30–50 cm tall |
+| South African veld | *Eragrostis curvula* | Purple-red flowers on tall stems |
+| Temperate Australia | *Rytidosperma tenuius* | Red to purple flower heads in spring |
+| New Zealand short tussock grassland | *Poa cita* | Brown summer flower heads above a silver tuft |
+| [Southern African savanna](https://pza.sanbi.org/themeda-triandra) and [Australia](https://plantnet.rbgsyd.nsw.gov.au/cgi-bin/NSWfl.pl?lvl=sp&name=Themeda~triandra&page=nswfl) | *Themeda triandra* | Drooping clusters and a shift from green to red with age |
+| [Western Antarctic Peninsula](https://legacy.bas.ac.uk/about_antarctica/wildlife/plants/index.php) | *Deschampsia antarctica* | Patches on ice-free ground without trees or shrubs |
+
+### Trees and shrubs
+
+| Habitat | Candidate | What to check |
+|---|---|---|
+| [North American boreal forest](https://plants.sc.egov.usda.gov/plant-profile/PIMA/characteristics) | Black spruce, *Picea mariana* | A single stem and dense winter foliage |
+| [Australian highlands](https://www.anbg.gov.au/gnp/interns-2003/eucalyptus-pauciflora.html) | Snow gum, *Eucalyptus pauciflora* | A crooked trunk with smooth patches of gray, cream and green bark |
+| [Singapore peat swamp](https://heritagetrees.nparks.gov.sg/heritagetrees/ht-2016-280/) | Kempas, *Koompassia malaccensis* | Tall plank buttresses below a clear trunk and high crown |
+| [Florida tidal channels](https://www.nps.gov/ever/learn/nature/mangroves.htm) | Red mangrove, *Rhizophora mangle* | Gaps between stilt roots at the waterline |
+| [Southwestern US desert](https://www.nps.gov/jotr/learn/nature/creosote.htm) | Creosote bush, *Larrea tridentata* | Space between stems and gaps between shrubs on dry ground |
+| [South African fynbos](https://plantzafrica.com/plantklm/leucadendroneucalypt.html) | *Leucadendron eucalyptifolium* | Woody cones and yellow winter or spring foliage |
+
+### Forms still outside the 4 generators
+
+- **Grasslands and wetlands** need separate checks for broadleaf herbs, sedges, rushes and floating plants.
+- **Forests** need climbers, plants that grow on branches, ferns, palms and bamboo.
+- **Drylands** need rosettes, columnar succulents and jointed pads.
+- **Tundra and alpine ground** need low woody mats, cushion plants and moss cover.
+
+## Add one species
+
+1. Choose a site, habitat and season. Find a regional flora or field survey for that site.
+2. Resolve the scientific name in Kew. Save the record URL, source spelling, access date and native or introduced status.
+3. Record measured height, spread, stem pattern, leaf shape, flower or cone structure and seasonal color. Mark unknown traits explicitly.
+4. Choose the nearest generator. Record which traits need new geometry, material changes or placement rules.
+5. Compare several fixed seeds with scaled field references. Check the diagnostic trait close up and the silhouette at each detail level.
+6. Compare [nursery and cover captures](flora-generation.md#inspect-the-forest) at identical density, camera, wind and zoom. Save the settings, images and triangle counts.
+7. Record the recipe revision and evidence beside the species. Keep the model provisional until the diagnostic checks pass.
+8. Check local spacing and companion species against field plots before you claim that a mix represents the site.
+
+For example, the prairie source spells big bluestem *Andropogon gerardii*.
+[Kew accepts *Andropogon gerardi*](https://powo.science.kew.org/taxon/30435428-2).
+Count the plant once. The original grass generator ties head presence to hue and drops heads after the finest level.
+A taller tuft alone cannot reproduce the forked head. Check that fork first, then measure the change in cover at distance.
