@@ -205,7 +205,13 @@ Add a file named after the scene, such as `plain.flora.json`, beside it in `GENO
 {"meshes":["plants/sword-fern.glb"],"labels":{"plants/sword-fern.glb":"Sword fern 01"}}
 ```
 
-Supply rigid, untextured GLBs relative to the scene. One plant can include multiple rigid parts. Painted trees are decorative instances. Keep dense brushes on small, inexpensive bundles. The [foliage guide](foliage.md) covers mesh construction and distribution.
+Supply rigid, untextured GLBs relative to the scene. One plant can include multiple rigid parts. Keep dense brushes on small, inexpensive bundles. The [foliage guide](foliage.md) covers mesh construction and distribution.
+
+List interactive species in the optional `trees` array in the same scene palette. Use the exact GLB path from `meshes`. For example, `{"meshes":["plants/almond.glb"],"trees":["plants/almond.glb"]}` enables trunk and branch physics for that mesh. The editor sets a tree-sized scale when adding it to a short brush. Check the height readout before applying.
+
+Trees use a jittered 7 m grid at full density. Each tree keeps the same root, yaw, height and species as the camera moves. Mix weights and density can leave small zones empty. The renderer instances standing trees within 1,024 m on resident ground. Walking in the editor checks wood and stumps while letting the camera push through leaf sprays. Within 128 m, the same tree simulation as `terrain-tree` handles wind, contact, swept vehicle impacts and breaks. The streaming centre updates after 16 m of travel. A damaged tree follows its own skeleton and keeps its damage across streaming. Snapshots capture this state. Saving the paint file writes planting instructions only. The scene palette must travel with that file.
+
+Use `foliage_stats` to inspect the current `painted_trees` count. The resident painted trees follow the authored tree indices. Query again after traveling or editing before targeting an index with `foliage_hit`. The regression test `cargo test -p genos-scene-program --lib painted_tree` checks wind, a swept vehicle strike, erasure, snapshots and a direct hit after reopening a scene.
 
 A stroke can include `"polygon":[[10,10],[20,10],[20,18],[10,18]]` in map XZ metres. Use 3–256 vertices without self-intersections or a repeated closing point. Each mix entry accepts an optional multiplier range, for example `{"mesh":"plants/sword-fern.glb","weight":3,"scale":[1.2,1.8]}`. The default is `[1,1]`.
 

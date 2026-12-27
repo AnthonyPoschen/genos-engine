@@ -81,3 +81,92 @@ fn triangular_eraser_respects_diagonal_and_rejected_edits_change_nothing() -> Re
     }
     Ok(())
 }
+
+#[test]
+fn painted_trees_keep_their_roots_and_sizes_across_streaming_and_replay() -> Result<(), String> {
+    let zone = genos_json::parse(
+        r#"{"strokes":[{
+        "center":[0,0],"radius":1,"length":[1,1],"density":225,"width":0.02,"seed":123,
+        "polygon":[[-70,-70],[70,-70],[70,0],[0,0],[0,70],[-70,70]],
+        "mix":[{"mesh":"tree.glb","weight":3,"scale":[7,8]},
+               {"mesh":"tree.glb","weight":1,"scale":[3,4]}]
+    }]}"#,
+    )?;
+    let ids = || vec!["tree.glb".to_owned()];
+    let mut grass = Grass::terrain_from_json_with_trees(&zone, Vec3::ZERO, ids(), flat)?;
+    let original = grass.painted_trees([0., 0.], 100.);
+    assert_eq!(original.len(), 300);
+    assert!(original
+        .iter()
+        .all(|tree| tree.root.x <= 0. || tree.root.z <= 0.));
+    assert!(original
+        .iter()
+        .all(|tree| (3. ..=4.).contains(&tree.height) || (7. ..=8.).contains(&tree.height)));
+    let tall = original.iter().filter(|tree| tree.height >= 7.).count();
+    assert!((190..260).contains(&tall));
+    assert!(grass.clumps().next().is_none());
+    assert_eq!(grass.guide_count(), 0);
+    grass.follow(Vec3::new(10_000., 10., -220.), flat)?;
+    let local = grass.painted_trees([-35., -35.], 30.);
+    let expected: Vec<_> = original
+        .iter()
+        .filter(|tree| (tree.root.x + 35.).hypot(tree.root.z + 35.) <= 30.)
+        .cloned()
+        .collect();
+    assert_eq!(local, expected);
+    let restored = Grass::terrain_from_json_with_trees(&grass.to_json(), Vec3::ZERO, ids(), flat)?;
+    assert_eq!(restored.painted_trees([0., 0.], 100.), original);
+    Ok(())
+}
+
+#[test]
+fn mixed_tree_and_fern_strokes_follow_density_and_latest_paint() -> Result<(), String> {
+    let mut grass = Grass::terrain(Vec3::ZERO);
+    grass.set_tree_meshes(vec!["tree.glb".into()]);
+    let stroke = genos_foliage::grass::Stroke {
+        center: [0., 0.],
+        radius: 70.,
+        density: 225,
+        length: [1., 1.],
+        width: 0.01,
+        seed: 13,
+    };
+    let mix = vec![("tree.glb".to_owned(), 1), ("fern.glb".to_owned(), 1)];
+    grass.apply_mix(stroke, mix.clone(), flat)?;
+    let original = grass.painted_trees([0., 0.], 100.);
+    assert!((120..200).contains(&original.len()));
+    assert!(original
+        .iter()
+        .all(|tree| tree.mesh.as_deref() == Some("tree.glb")));
+    assert!(grass.clumps().next().is_some());
+    assert!(grass
+        .clumps()
+        .all(|c| c.mesh.as_deref() == Some("fern.glb")));
+    grass.apply_mix(
+        genos_foliage::grass::Stroke {
+            density: 60,
+            ..stroke
+        },
+        mix,
+        flat,
+    )?;
+    let sparse = grass.painted_trees([0., 0.], 100.);
+    assert!((20..65).contains(&sparse.len()));
+    assert!(sparse.iter().all(|tree| original.contains(tree)));
+    grass.apply(
+        genos_foliage::grass::Stroke {
+            density: 0,
+            radius: 50.,
+            ..stroke
+        },
+        flat,
+    )?;
+    let remaining = grass.painted_trees([0., 0.], 100.);
+    assert!(!remaining.is_empty());
+    assert!(remaining
+        .iter()
+        .all(|tree| tree.root.x.hypot(tree.root.z) > 50.));
+    grass.apply(stroke, flat)?;
+    assert!(grass.painted_trees([0., 0.], 100.).is_empty());
+    Ok(())
+}

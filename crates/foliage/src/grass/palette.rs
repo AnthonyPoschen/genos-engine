@@ -73,6 +73,10 @@ impl Palette {
         Ok(Self { entries, total })
     }
 
+    pub(super) fn meshes(&self) -> impl Iterator<Item = &str> {
+        self.entries.iter().map(|(id, _, _)| id.as_ref())
+    }
+
     pub(super) fn pick(&self, hash: u32) -> Option<(Arc<str>, f32)> {
         // Scale the entire 32-bit range so even large weights are reachable.
         let mut pick = (u128::from(hash) * u128::from(self.total)) >> 32;

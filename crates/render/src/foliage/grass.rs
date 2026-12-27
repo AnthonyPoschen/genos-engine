@@ -1,5 +1,5 @@
 //! Landscape and painted grass share the plant placement and wind path.
-use super::{BoneDualQuat, Plant, PlantMesh, Vec3, World, plants, xyz};
+use super::{plants, xyz, BoneDualQuat, Plant, PlantMesh, Vec3, World};
 use genos_foliage::grass::Grass;
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -223,6 +223,41 @@ impl GrassDraw {
                 });
             }
         }
+        self.upload(world, &groups, true);
+        self.sync(world, grass);
+    }
+
+    /// Normalized source for a tree that leaves the instance batch after impact.
+    #[must_use]
+    pub fn normalized_mesh(&self, id: &str) -> Option<PlantMesh> {
+        let source = self.imports.get(self.ids.get(id)?.checked_sub(VARIANTS)?)?;
+        Some(PlantMesh {
+            vertices: source.vertices.to_vec(),
+            normals: source.normals.to_vec(),
+            colors: source.colors.to_vec(),
+        })
+    }
+
+    /// Share upright models across all standing trees. Never apply the grass fade.
+    pub fn replant_trees<'a>(
+        &mut self,
+        world: &mut World,
+        trees: impl Iterator<Item = &'a genos_foliage::grass::Clump>,
+    ) {
+        let mut groups = vec![Vec::new(); self.slots.len()];
+        for tree in trees {
+            if let Some(&index) = tree.mesh.as_deref().and_then(|id| self.ids.get(id)) {
+                groups[index].push(Plant {
+                    root: tree.root,
+                    height: tree.height,
+                    yaw: tree.yaw,
+                });
+            }
+        }
+        self.upload(world, &groups, false);
+    }
+
+    fn upload(&mut self, world: &mut World, groups: &[Vec<Plant>], grass: bool) {
         for (variant, (group, slots)) in groups.iter().zip(&mut self.slots).enumerate() {
             let batches = group.chunks(usize::from(u16::MAX));
             slots.active = batches.len();
@@ -253,13 +288,12 @@ impl GrassDraw {
                 else {
                     unreachable!("grass is an instanced mesh");
                 };
-                world.plants.get_mut(&slot).expect("planted batch").grass = true;
+                world.plants.get_mut(&slot).expect("planted batch").grass = grass;
             }
             for &object in &slots.objects[slots.active..] {
                 world.objects[object].hidden = true;
             }
         }
-        self.sync(world, grass);
     }
 
     pub fn sync(&mut self, world: &mut World, grass: &Grass) {
@@ -284,7 +318,7 @@ impl GrassDraw {
 mod tests {
     use super::*;
     use crate::{budget::FrameMemory, identity_pose, pack::pack_frame};
-    use genos_foliage::{Wind, grass::Stroke};
+    use genos_foliage::{grass::Stroke, Wind};
     use genos_scene::{Floor, Scene};
 
     #[test]
@@ -299,14 +333,28 @@ mod tests {
                 roots.push([(a[0] + b[0]) * 0.5, (a[2] + b[2]) * 0.5]);
             }
             let distance = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
-            let radius = roots.iter().map(|&p| distance(p, [0.; 2])).fold(0., f32::max);
+            let radius = roots
+                .iter()
+                .map(|&p| distance(p, [0.; 2]))
+                .fold(0., f32::max);
             // At least two separated crowns must each carry a fan of leaves.
             // Keep the actual number of crowns and leaves species-specific.
-            let fans: Vec<_> = roots.iter().copied().filter(|&p| {
-                roots.iter().filter(|&&q| distance(p, q) < radius * 0.15).count() >= 2
-            }).collect();
-            assert!(fans.iter().any(|&p| fans.iter().any(|&q| distance(p, q) > radius)),
-                    "variant {variant} lost its grouped roots");
+            let fans: Vec<_> = roots
+                .iter()
+                .copied()
+                .filter(|&p| {
+                    roots
+                        .iter()
+                        .filter(|&&q| distance(p, q) < radius * 0.15)
+                        .count()
+                        >= 2
+                })
+                .collect();
+            assert!(
+                fans.iter()
+                    .any(|&p| fans.iter().any(|&q| distance(p, q) > radius)),
+                "variant {variant} lost its grouped roots"
+            );
         }
     }
 

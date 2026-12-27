@@ -1,3 +1,4 @@
+mod forest;
 use super::Ground;
 use genos_debug::foliage::{count, read_vec, stats, update_wind};
 use genos_foliage::{
@@ -26,6 +27,7 @@ struct TreeState {
 }
 
 struct Snapshot {
+    painted: forest::Poses,
     grass: Grass,
     trees: Vec<Option<Tree>>,
     wind: Wind,
@@ -53,6 +55,7 @@ impl Planted {
 
 #[derive(Default)]
 pub(crate) struct Foliage {
+    forest: forest::Forest,
     floor: f32,
     eye: [f32; 3],
     on_floor: bool,
@@ -73,30 +76,29 @@ impl Foliage {
     pub(super) fn load(
         &mut self,
         dir: &Path,
+        name: &str,
         spec: &TerrainFoliage,
         eye: [f32; 3],
         ground: &Ground,
         world: &mut World,
     ) -> Result<(), String> {
         self.scene_dir = dir.to_owned();
+        self.forest.configure(&dir.join(format!("{name}.flora.json")))?;
         self.paint_file = spec.grass.as_ref().map(|path| dir.join(path));
         self.floor = eye[1];
         self.eye = eye;
         self.on_floor = true;
         self.grass = Grass::terrain(Vec3::new(eye[0], eye[1], eye[2]));
+        self.grass.set_tree_meshes(self.forest.ids.clone());
         self.wind = spec.wind.unwrap_or_default();
         if let Some(path) = &spec.grass {
-            let text = std::fs::read_to_string(dir.join(path))
-                .map_err(|e| format!("terrain-grass {path}: {e}"))?;
+            let text =
+                std::fs::read_to_string(dir.join(path)).map_err(|e| format!("terrain-grass {path}: {e}"))?;
             genos_json::parse(&text)
                 .and_then(|json| self.restore(ground, world, &json))
                 .map_err(|e| format!("terrain-grass {path}: {e}"))?;
         }
-        self.trees = spec
-            .trees
-            .iter()
-            .map(|&spec| Planted { spec, state: None })
-            .collect();
+        self.trees = spec.trees.iter().map(|&spec| Planted { spec, state: None }).collect();
         self.project_trees(ground, world);
         Ok(())
     }
@@ -123,25 +125,35 @@ impl Foliage {
         world: &mut World,
         changed: &[(usize, super::Cell)],
     ) -> Result<(), String> {
-        let regions: Vec<_> = changed.iter().map(|&(source, cell)| {
-            let spacing = ground.sources[source].spacing(ground.spacing_m);
-            let lo = genos_terrain::cell_origin_m(cell, spacing);
-            (lo, lo.map(|v| v + genos_terrain::cell_m(spacing)))
-        }).collect();
+        let regions: Vec<_> = changed
+            .iter()
+            .map(|&(source, cell)| {
+                let spacing = ground.sources[source].spacing(ground.spacing_m);
+                let lo = genos_terrain::cell_origin_m(cell, spacing);
+                (lo, lo.map(|v| v + genos_terrain::cell_m(spacing)))
+            })
+            .collect();
         let before = self.grass.clump_revision();
-        if !self.grass.strokes().is_empty() && self.grass.reproject_changed(
-            |x, z| ground.height([x, self.floor, z]),
-            |min, max| regions.iter().any(|(lo, hi)| {
-                min[0] <= hi[0] && min[1] <= hi[1] && max[0] >= lo[0] && max[1] >= lo[1]
-            }),
-        )? && self.grass.clump_revision() != before {
+        if !self.grass.strokes().is_empty()
+            && self.grass.reproject_changed(
+                |x, z| ground.height([x, self.floor, z]),
+                |min, max| {
+                    regions
+                        .iter()
+                        .any(|(lo, hi)| min[0] <= hi[0] && min[1] <= hi[1] && max[0] >= lo[0] && max[1] >= lo[1])
+                },
+            )?
+            && self.grass.clump_revision() != before
+        {
             self.bind_grass(world);
         }
         self.project_trees(ground, world);
+        self.project_forest(world, ground, true);
         Ok(())
     }
 
     pub(super) fn rebind(&mut self, world: &mut World) {
+        self.forest.rebind(world);
         self.draw.reset_slots();
         self.replant(world);
         self.spare.clear();
@@ -152,13 +164,9 @@ impl Foliage {
         }
     }
 
-    pub(super) fn follow(
-        &mut self,
-        eye: [f32; 3],
-        ground: &Ground,
-        world: &mut World,
-    ) -> Result<(), String> {
+    pub(super) fn follow(&mut self, eye: [f32; 3], ground: &Ground, world: &mut World) -> Result<(), String> {
         self.eye = eye;
+        self.project_forest(world, ground, false);
         let on_floor = ground
             .sources
             .iter()
@@ -173,11 +181,22 @@ impl Foliage {
             .grass
             .follow(Vec3::new(self.eye[0], self.eye[1], self.eye[2]), |x, z| {
                 ground.height([x, self.floor, z])
-            })? && self.grass.clump_revision() != before
+            })?
+            && self.grass.clump_revision() != before
         {
             self.bind_grass(world);
         }
         Ok(())
+    }
+
+    fn project_forest(&mut self, world: &mut World, ground: &Ground, force: bool) {
+        self.forest.follow(
+            world,
+            &self.grass,
+            ground,
+            [self.eye[0], self.floor, self.eye[2]],
+            force,
+        );
     }
 
     fn set_cover(&self, world: &mut World) {
@@ -200,7 +219,12 @@ impl Foliage {
 
     fn ensure_meshes<'a>(&mut self, ids: impl Iterator<Item = &'a str>) -> Result<(), String> {
         for id in ids {
-            if !self.draw.has_mesh(id) {
+            if self.forest.ids.iter().any(|tree| tree == id) {
+                if !self.forest.has(id) {
+                    let mesh = super::imported_plants::brush_mesh(&self.scene_dir, id)?;
+                    self.forest.register(id, mesh)?;
+                }
+            } else if !self.draw.has_mesh(id) {
                 super::imported_plants::brush_mesh(&self.scene_dir, id)
                     .and_then(|mesh| self.draw.register_mesh(id, mesh))
                     .map_err(|e| format!("grass mesh {id}: {e}"))?;
@@ -218,37 +242,32 @@ impl Foliage {
             .map_err(|e| format!("terrain-grass {}: {e}", path.display()))
     }
 
-    pub(crate) fn restore(
-        &mut self,
-        ground: &Ground,
-        world: &mut World,
-        json: &Value,
-    ) -> Result<(), String> {
-        let grass = Grass::terrain_from_json(
+    pub(crate) fn restore(&mut self, ground: &Ground, world: &mut World, json: &Value) -> Result<(), String> {
+        let grass = Grass::terrain_from_json_with_trees(
             json,
             Vec3::new(self.eye[0], self.eye[1], self.eye[2]),
+            self.forest.ids.clone(),
             |x, z| ground.height([x, self.floor, z]),
         )?;
         self.ensure_meshes(grass.mesh_ids())?;
         self.grass = grass;
         self.replant(world);
+        self.project_forest(world, ground, true);
         Ok(())
     }
 
-    pub(crate) fn paint_json(
-        &mut self,
-        ground: &Ground,
-        world: &mut World,
-        value: &Value,
-    ) -> Result<(), String> {
+    pub(crate) fn paint_json(&mut self, ground: &Ground, world: &mut World, value: &Value) -> Result<(), String> {
         if value.get("polygon").is_none() {
             let [x, z] = Stroke::from_json(value)?.center;
-            ground.height([x, self.floor, z]).ok_or("grass brush needs resident terrain")?;
+            ground
+                .height([x, self.floor, z])
+                .ok_or("grass brush needs resident terrain")?;
         }
         let mix = parse_mix(value)?;
         self.ensure_meshes(mix.iter().map(|(id, _)| id.as_str()))?;
         self.grass.apply_json(value, |x, z| ground.height([x, self.floor, z]))?;
         self.replant(world);
+        self.project_forest(world, ground, true);
         Ok(())
     }
 
@@ -268,6 +287,7 @@ impl Foliage {
         self.grass
             .apply_ground(stroke, mix, litter, |x, z| ground.height([x, self.floor, z]))?;
         self.replant(world);
+        self.project_forest(world, ground, true);
         Ok(())
     }
 
@@ -290,21 +310,26 @@ impl Foliage {
     }
 
     pub(crate) fn tree(&self, id: usize) -> Option<&Tree> {
+        if let Some(i) = id.checked_sub(self.trees.len()) {
+            return self.forest.trees().nth(i);
+        }
         let state = self.trees.get(id)?.state.as_ref()?;
         state.draw.as_ref().map(|_| &state.tree)
     }
 
     pub(crate) fn trees(&self) -> impl Iterator<Item = &Tree> {
-        self.resident.iter().filter_map(|&(id, _)| self.tree(id))
+        self.resident
+            .iter()
+            .filter_map(|&(id, _)| self.tree(id))
+            .chain(self.forest.trees())
     }
 
-    pub(crate) fn hit(
-        &mut self,
-        world: &mut World,
-        id: usize,
-        point: Vec3,
-        impulse: Vec3,
-    ) -> Option<usize> {
+    pub(crate) fn hit(&mut self, world: &mut World, id: usize, point: Vec3, impulse: Vec3) -> Option<usize> {
+        if let Some(i) = id.checked_sub(self.trees.len()) {
+            let joint = self.forest.trees_mut().nth(i)?.hit(point, impulse)?;
+            self.forest.sync(world, false);
+            return Some(joint);
+        }
         let state = self.trees.get_mut(id)?.state.as_mut()?;
         let draw = state.draw.as_mut()?;
         let index = state.tree.hit(point, impulse)?;
@@ -318,14 +343,11 @@ impl Foliage {
             .filter_map(|tree| tree.state.as_mut())
             .filter(|state| state.draw.is_some())
             .map(|state| &mut state.tree)
+            .chain(self.forest.trees_mut())
             .collect()
     }
 
-    pub(crate) fn step<'a>(
-        &mut self,
-        world: &mut World,
-        steps: impl IntoIterator<Item = (f32, &'a [Contact])>,
-    ) {
+    pub(crate) fn step<'a>(&mut self, world: &mut World, steps: impl IntoIterator<Item = (f32, &'a [Contact])>) {
         self.advance(world, steps, true);
     }
 
@@ -359,18 +381,22 @@ impl Foliage {
                 let load = if touch_trees { contacts } else { &[] };
                 state.tree.step(dt, self.time_s, &self.wind, load);
             }
+            for tree in self.forest.trees_mut() {
+                tree.step(dt, self.time_s, &self.wind, if touch_trees { contacts } else { &[] });
+            }
             let trees = self
                 .trees
                 .iter()
                 .filter_map(|p| p.state.as_ref())
                 .filter(|s| s.draw.is_some())
-                .map(|s| &s.tree);
-            self.grass
-                .step_with_trees(dt, self.time_s, &self.wind, contacts, trees);
+                .map(|s| &s.tree)
+                .chain(self.forest.trees());
+            self.grass.step_with_trees(dt, self.time_s, &self.wind, contacts, trees);
             self.time_s += dt;
             advanced = true;
         }
         if advanced {
+            self.forest.sync(world, false);
             self.draw.sync(world, &self.grass);
             // Grass can skip physics on empty ground. Keep imported trees
             // moving on the scene clock even when grass.air() is stale.
@@ -392,6 +418,7 @@ impl Foliage {
             ground.height([x, self.floor, z])
         })?;
         self.grass = grass;
+        self.forest.restore(world, saved.painted.clone());
         self.wind = saved.wind;
         self.time_s = saved.time_s;
         for (plant, original) in self.trees.iter_mut().zip(&saved.trees) {
@@ -403,6 +430,7 @@ impl Foliage {
             }
         }
         self.replant(world);
+        self.project_forest(world, ground, true);
         self.project_trees(ground, world);
         Ok(())
     }
@@ -419,10 +447,14 @@ impl Foliage {
             }
             fields.extend([
                 ("resident_clumps".into(), count(clumps)),
-                ("clump_variants".into(), count(variants.iter().filter(|&&used| used).count())),
+                (
+                    "clump_variants".into(),
+                    count(variants.iter().filter(|&&used| used).count()),
+                ),
                 ("tree".into(), count(index)),
                 ("resident".into(), bool(tree.is_some())),
-                ("trees".into(), count(self.trees.len())),
+                ("trees".into(), count(self.trees.len() + self.forest.trees().count())),
+                ("painted_trees".into(), count(self.forest.trees().count())),
                 ("time_s".into(), float(self.time_s.into())),
                 ("step_us".into(), float(self.step_us)),
             ]);
@@ -451,16 +483,12 @@ impl Foliage {
             "foliage_hit" => {
                 let point = read_vec(args, "point")?;
                 let impulse = read_vec(args, "impulse")?;
-                let joint = self
-                    .hit(world, tree, point, impulse)
-                    .ok_or("missed attached tree")?;
-                return Ok(object([
-                    ("joint", count(joint)),
-                    ("state", self.report(tree, false)),
-                ]));
+                let joint = self.hit(world, tree, point, impulse).ok_or("missed attached tree")?;
+                return Ok(object([("joint", count(joint)), ("state", self.report(tree, false))]));
             }
             "foliage_snapshot" => {
                 self.snapshot = Some(Box::new(Snapshot {
+                    painted: self.forest.snapshot(),
                     grass: self.grass.clone(),
                     trees: self
                         .trees
@@ -474,9 +502,6 @@ impl Foliage {
             "foliage_restore" => self.restore_snapshot(ground, world)?,
             _ => return Err(format!("unknown command {name}")),
         }
-        Ok(self.report(
-            tree,
-            args.get("dump").and_then(Value::as_bool).unwrap_or(false),
-        ))
+        Ok(self.report(tree, args.get("dump").and_then(Value::as_bool).unwrap_or(false)))
     }
 }

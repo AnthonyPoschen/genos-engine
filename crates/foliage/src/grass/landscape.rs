@@ -78,6 +78,21 @@ impl Grass {
         Self::terrain(eye).read_paint(value, ground)
     }
 
+    /// Load a terrain brush history and route designated meshes to tree physics.
+    ///
+    /// # Errors
+    /// Refuses invalid paint or ground data.
+    pub fn terrain_from_json_with_trees(
+        value: &Value,
+        eye: Vec3,
+        ids: Vec<String>,
+        ground: impl Fn(f32, f32) -> Option<f32>,
+    ) -> Result<Self, String> {
+        let mut field = Self::terrain(eye);
+        field.set_tree_meshes(ids);
+        field.read_paint(value, ground)
+    }
+
     fn read_paint(
         mut self,
         value: &Value,
@@ -244,9 +259,10 @@ impl Grass {
                         // Restore brush order across grid levels before applying erasers.
                         ids.sort_unstable();
                         paint.clear();
+                        let polygons = &self.polygons;
                         paint.extend(ids.iter().map(|&id| super::zone::Area {
-                            stroke: self.strokes[id],
-                            polygon: self.polygons.get(&id).map(Vec::as_slice),
+                            stroke: self.ground_cover(id),
+                            polygon: polygons.get(&id).map(Vec::as_slice),
                         }));
                         if paint.is_empty() {
                             continue;

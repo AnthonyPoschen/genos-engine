@@ -867,6 +867,7 @@ fn step(
     let height = |eye| rig.live.survey_height(eye);
     let takeover = rig.captures_mouse()
         || rig.preview.as_ref().is_some_and(|p| p.screen().is_some() || p.has_overlay());
+    let before_walk = rig.editor.camera().eye();
     let result = if takeover {
         Ok(())
     } else if (scripted.is_none() || rig.motion.is_some()) && frame.focused {
@@ -876,6 +877,9 @@ fn step(
     };
     if let Err(err) = result {
         eprintln!("genos-editor: {err}");
+    }
+    if !takeover {
+        rig.editor.constrain_walk(before_walk, |a, b| rig.live.tree_walk_fraction(a, b));
     }
     let active = if takeover { frame.focused } else { preview_input && rig.editor.viewport_keys() };
     let screen = preview::ScreenInput {

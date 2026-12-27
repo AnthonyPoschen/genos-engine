@@ -112,3 +112,90 @@ fn mixed_grass_survives_save_and_reopen() -> Result<(), Box<dyn std::error::Erro
     fs::remove_dir_all(base)?;
     Ok(())
 }
+
+#[test]
+fn painted_tree_participates_in_wind_vehicle_collision_and_replay(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use genos_foliage::tree::SweepBox;
+    use genos_math::{Mat4, Vec3};
+    let dir = std::env::temp_dir().join(format!("genos-brush-tree-{}", std::process::id()));
+    fs::create_dir_all(&dir)?;
+    let raw = dir.join("flat.r16");
+    let packed = dir.join("flat.terrain");
+    fs::write(&raw, vec![0; 257 * 257 * 2])?;
+    if packed.exists() {
+        fs::remove_file(&packed)?;
+    }
+    genos_terrain::pack(&raw, &packed, [0, 0], [1, 1], [0., 24.])?;
+    fs::write(dir.join("tree.glb"), blade_glb())?;
+    fs::write(
+        dir.join("grove.flora.json"),
+        r#"{"meshes":["tree.glb"],"trees":["tree.glb"]}"#,
+    )?;
+    fs::write(dir.join("grove.scene"),"name grove\nkind terrain\nterrain flat.terrain\ncheckpoint hill 32 2 32 yaw 0\ncheck hill mean 1\nterrain-wind 8 0 0 0 11\nterrain-grass paint.json\n")?;
+    fs::write(dir.join("paint.json"), r#"{"strokes":[]}"#)?;
+    let open = || LiveScene::open_game(&dir, std::path::Path::new("grove.scene"), &dir);
+    let mut live = open()?;
+    let stamp = Stroke {
+        center: [32., 32.],
+        radius: 12.,
+        seed: 33,
+        length: [3., 3.],
+        width: 0.02,
+        density: 225,
+    };
+    live.paint_grass_mix(stamp, vec![("tree.glb".into(), 1)])?;
+    let roots = |live: &LiveScene| {
+        live.terrain_trees()
+            .map(|t| t.segments()[0].start)
+            .collect::<Vec<_>>()
+    };
+    let expected = roots(&live);
+    assert!(expected.len() > 1);
+    assert!(live.terrain_grass().unwrap().clumps().next().is_none());
+    live.save_grass()?;
+    let mut live = open()?;
+    assert_eq!(roots(&live), expected);
+    let root = expected[0];
+    let eye = root + Vec3::Y * genos_scene::CAMERA_HEIGHT;
+    let fraction = live.tree_walk_fraction(eye - Vec3::Z, eye + Vec3::Z);
+    assert!(fraction > 0. && fraction < 0.5, "fraction {fraction}");
+    assert_eq!(live.tree_walk_fraction(eye - Vec3::Z * 0.45, eye - Vec3::Z), 1.);
+    let tip = live.terrain_tree(0).unwrap().segments()[3].end;
+    live.advance(0.25);
+    assert!(live.terrain_tree(0).unwrap().segments()[3].end.x > tip.x);
+    let command = |live: &mut LiveScene, name| {
+        live.host()
+            .scene_command(name, &genos_json::object([]), &mut Camera::opening(), 1.)
+            .unwrap()
+    };
+    command(&mut live, "foliage_snapshot")?;
+    let hull = |z| {
+        SweepBox::new(
+            Mat4::from_translation(root + Vec3::new(0., 0.5, z)),
+            Vec3::ZERO,
+            Vec3::new(0.85, 0.2, 2.),
+        )
+    };
+    live.with_terrain_physics(|_, trees| {
+        let impact = trees[0].sweep(hull(-8.), hull(8.)).unwrap();
+        assert!(trees[0].resolve(impact, Vec3::Z * 10., 3000.).broken);
+    });
+    live.advance(0.25);
+    assert!(live.terrain_tree(0).unwrap().segments()[0].broken);
+    assert!(live.terrain_tree(0).unwrap().segments()[3].detached);
+    live.paint_grass(Stroke {
+        density: 0,
+        ..stamp
+    })?;
+    assert!(roots(&live).is_empty());
+    command(&mut live, "foliage_restore")?;
+    assert_eq!(roots(&live), expected);
+    assert!(!live.terrain_tree(0).unwrap().segments()[0].broken);
+    assert_eq!(
+        live.hit_tree(0, root + Vec3::Y * 0.5, Vec3::X * 500.),
+        Some(0)
+    );
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}

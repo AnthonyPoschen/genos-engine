@@ -283,22 +283,46 @@ cargo run --release -p genos-foliage-view -- --flight --steps 16 --screenshot --
 main sets of fixed world tiles and an extra layer for short lawns. On a move across a 16 m boundary, Genos keeps
 overlapping tiles and fills the new ones. Editing paint or terrain refreshes
 the affected tiles. An unchanged placement revision skips rebinding.
-The square ranges below start at the centre of the current 16 m tile.
-Each range uses eight mesh variants. The near range has another eight
-variants for short grass when the maximum height falls below 0.35 m.
-A short lawn uses the terrain texture beyond the near range.
+The camera position updates on a 2 m grid in all three axes. Each bundle
+has a fixed world position and its own entry and exit distances. The
+overlapping ranges thin gradually with distance and altitude. A square
+tile boundary must never cut through visible grass.
 
-On short lawns, 4 m tiles add up to 256 extra clumps each, bringing the
-total to about 18 clumps per square metre close to the player. This layer
-tracks a 2 m grid and thins gradually from 10 to 20 m. Each root has a
-fixed world position and removal distance. It shares the lawn meshes and
-adds no CPU contact guides.
-
-| Tile side | Maximum clumps per tile | Distance | Minimum brush upper length |
+| Tile side | Maximum bundles per tile | Enters | Thins to zero |
 | --- | ---: | ---: | ---: |
-| 16 m | 512 | 0–80 m | Any |
-| 64 m | 384 | 80–352 m | 0.35 m |
-| 512 m | 512 | 352–2,560 m | 0.70 m |
+| 4 m lawn infill | 256 | Close up | 10–20 m |
+| 16 m near | 512 | Close up | 45–144 m |
+| 64 m middle | 384 | 52–128 m | 176–640 m |
+| 256 m distant | 128 | 260–560 m | 640–2,048 m for bundles under 0.35 m high, otherwise 640–4,096 m |
+
+Each main band has eight shared meshes. Short grass has eight additional
+near meshes shared with the infill. The farthest placements can be smaller
+than a pixel. Ground colour carries the field beyond the visible geometry.
+Run `cargo test -p genos-foliage --test grass_flight -- --nocapture` to
+check counts and repeatability across altitude changes.
+
+### What Nanite can simplify
+
+The renderer shares each species mesh. [Plant submission](../../crates/render/src/nanite_world.rs)
+still creates an [80-byte transform](../../crates/render/src/nanite_vis.rs)
+per submitted instance and an 8-byte candidate for every cluster in its
+slice. At two bundles per square metre, submitting an entire square
+kilometre of near grass would need 160 MB of transforms per frame before
+cluster candidates. This example assumes all two million placements pass culling.
+
+Trees can switch to a crown voxel when one is available. Grass bypasses
+that switch because the voxel fills the gaps between blades. Painted
+shrubs currently share the grass placement bands. Painted trees stream
+separately from a 1,024 m search around the viewer.
+
+For horizon coverage, the next step is to store cover and canopy summaries
+per terrain tile. Choose the representation from projected pixel size in
+each main or magnified view. Keep bundles where blades are resolved, draw
+groups of shrubs and tree crowns where their silhouettes are resolved,
+then blend the remaining cover into the terrain material. Use the same
+paint order and species weights at each scale. Invalidate only edited
+tiles and their parent summaries. Keep physical tree identities independent
+of render detail. This tile hierarchy is a proposal.
 
 The [simulation grids](../../crates/foliage/src/grass/landscape.rs)
 track distance in three dimensions. The 1 m and 4 m grids update local

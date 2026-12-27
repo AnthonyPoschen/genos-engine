@@ -537,6 +537,26 @@ impl LiveScene {
         Ok(false)
     }
 
+    /// Fraction of a walk step clear of wood. Match the standing
+    /// hull used by terrain scenery and leave room to move away from contact.
+    #[must_use]
+    pub fn tree_walk_fraction(&self, start: Vec3, end: Vec3) -> f32 {
+        use genos_foliage::tree::SweepBox;
+        let hull = |eye| SweepBox::new(
+            genos_math::Mat4::from_translation(eye - Vec3::Y * genos_scene::CAMERA_HEIGHT),
+            Vec3::Y * 1.04,
+            Vec3::new(0.3, 0.8, 0.3),
+        );
+        let delta = end - start;
+        let a = hull(start);
+        let b = hull(end);
+        self.terrain_trees()
+            .filter_map(|tree| tree.sweep_walker(a, b))
+            .filter(|hit| delta.dot(hit.normal) < 0.)
+            .map(|hit| (hit.time - 0.01 / delta.length().max(0.01)).max(0.))
+            .fold(1., f32::min)
+    }
+
     /// Resolve each swept chassis against the resident trees while sampling
     /// ground at the same simulation tick. Finish with `advance_with_wheels`.
     pub fn with_terrain_physics(

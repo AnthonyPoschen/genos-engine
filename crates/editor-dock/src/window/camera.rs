@@ -422,6 +422,24 @@ impl Editor {
         self.pointer_drag()
     }
 
+    /// Shorten a walk step against moving obstacles after resolving static scenery.
+    /// The callback receives eye positions and returns the permitted fraction.
+    pub fn constrain_walk(&mut self, before: Vec3, allowed: impl FnOnce(Vec3, Vec3) -> f32) {
+        if !self.live.cam.walking() {
+            return;
+        }
+        let eye = self.live.camera.eye();
+        if eye.x == before.x && eye.z == before.z {
+            return;
+        }
+        let fraction = allowed(before, eye);
+        if fraction < 1. {
+            self.live.camera.target += (before - eye) * (1. - fraction.max(0.));
+            self.live.cam.remainder = Vec3::ZERO;
+            self.live.cam.blocked = true;
+        }
+    }
+
     /// Set the camera directly. Yaw and pitch are the look direction in radians.
     pub fn set_camera(&mut self, target: Vec3, yaw: f32, pitch: f32, distance: f32) {
         self.free_camera();

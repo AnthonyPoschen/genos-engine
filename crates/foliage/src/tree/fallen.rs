@@ -16,6 +16,10 @@ pub(super) struct Fallen {
 }
 
 impl Fallen {
+    pub(super) fn contains(&self, index: usize) -> bool {
+        self.parts.iter().any(|p| p.index == index)
+    }
+
     pub(super) fn sever(
         segments: &mut [Segment],
         root: usize,

@@ -225,7 +225,7 @@ fn visible_grass_keeps_its_roots_while_tiles_stream_and_erase() -> Result<(), St
     assert!(field.clumps().any(|c| c.variant / 8 == 1 && c.root.x > 200.));
     assert!(field.clumps().any(|c| c.variant / 8 == 2 && c.root.x > 2000.));
     let revision = field.clump_revision();
-    field.follow(Vec3::X * 14., flat)?;
+    field.follow(Vec3::X * 1.4, flat)?;
     assert_eq!(field.clump_revision(), revision);
     field.follow(Vec3::X * 19., flat)?;
     assert_eq!(local(&field), before);

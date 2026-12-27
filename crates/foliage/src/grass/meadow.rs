@@ -12,7 +12,7 @@ pub enum Species {
 
 // A slice of terrain_noise in gbuffer.frag. Use the same lattice for the
 // colour of the distant meadow so a dry stand stays dry during the approach.
-fn noise(x: f32, z: f32) -> f32 {
+pub(super) fn noise(x: f32, z: f32) -> f32 {
     let cell = |v: f32| floor_i32(v.into()).cast_unsigned();
     let stride = 0x9e37_79b9;
     let key = cell(x).wrapping_add(cell(z).wrapping_mul(stride));
@@ -28,7 +28,7 @@ fn noise(x: f32, z: f32) -> f32 {
     (a + (row(key.wrapping_add(stride)) - a) * fade(z)) * 2. - 1.
 }
 
-fn random(key: u32) -> f32 {
+pub(super) fn random(key: u32) -> f32 {
     f32::from_bits(1.0_f32.to_bits() | (mix(key) >> 9)) - 1.
 }
 

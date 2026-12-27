@@ -498,7 +498,7 @@ impl Stream {
         stream.install(&wanted, initial, world)?;
         stream
             .foliage
-            .load(dir, foliage, eye, &stream.ground, world)?;
+            .load(dir, &entry.name, foliage, eye, &stream.ground, world)?;
         stream.blend(eye, world);
         Ok(Some(stream))
     }

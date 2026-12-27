@@ -63,6 +63,21 @@ impl Tree {
     /// caller may compare this against other obstacles before committing it.
     #[must_use]
     pub fn sweep(&self, start: SweepBox, end: SweepBox) -> Option<Impact> {
+        self.sweep_where(start, end, |s| !s.detached && !s.is_stump())
+    }
+
+    /// Pedestrians can push past leaf sprays, but solid wood and stumps block them.
+    #[must_use]
+    pub fn sweep_walker(&self, start: SweepBox, end: SweepBox) -> Option<Impact> {
+        self.sweep_where(start, end, |s| !s.leaf)
+    }
+
+    fn sweep_where(
+        &self,
+        start: SweepBox,
+        end: SweepBox,
+        solid: impl Fn(&Segment) -> bool,
+    ) -> Option<Impact> {
         let delta = end.center - start.center;
         let reach = start.radius().max(end.radius()) + delta.length();
         // The longest root to leaf path, including its radius, is below 1.5 H.
@@ -72,7 +87,7 @@ impl Tree {
         self.segments
             .iter()
             .enumerate()
-            .filter(|(_, s)| !s.detached && !s.is_stump())
+            .filter(|(_, s)| solid(s))
             .filter(|(_, s)| {
                 (s.closest_point(start.center) - start.center).length_squared()
                     <= (s.radius + reach).powi(2)

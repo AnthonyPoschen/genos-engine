@@ -14,23 +14,69 @@ pub struct Clump {
 }
 
 const TILE: f32 = 16.;
-// Tile size, radius in tiles, instance budget and minimum brush length.
-// Short mown grass blends into the terrain texture beyond the near tier.
+// Every streamed square encloses its tier's largest visibility sphere.
+// Its border must never determine where a visible tuft disappears.
 const MOWN: f32 = 0.35;
 const INFILL: u8 = 3;
 const FOCUS_STEP: f32 = 2.;
-const LEVELS: [(f32, i16, u32, f32); 4] = [
-    (TILE, 5, 512, 0.),
-    (64., 6, 384, 0.35),
-    (512., 5, 512, 0.7),
-    (4., 5, 256, 0.),
+const LEVELS: [(f32, i16, u32); 4] = [
+    (TILE, 9, 512),
+    (64., 10, 384),
+    (256., 16, 128),
+    (4., 5, 256),
 ];
+
+// Two independent world-space ranks stagger entry and exit. Adjacent tiers
+// overlap, so a whole ring never swaps to a coarser mesh in a single frame.
+fn visible(eye: Vec3, tier: u8, tuft: &Clump) -> bool {
+    let d2 = (eye - tuft.root).length_squared();
+    let hash = mix(tuft.root.x.to_bits() ^ mix(tuft.root.z.to_bits()));
+    let rank = |bits: u32| f32::from_bits(1_f32.to_bits() | (bits >> 9)) - 1.;
+    // Use the earliest of two uniform retirement distances.
+    // Survival then declines quadratically, without a sudden
+    // mass of departures at the start of the fade.
+    let t = rank(hash);
+    let end_rank = t.min(rank(hash.rotate_left(16)));
+    // Keep irregular stands in the middle distance. Interpolate the habitat
+    // field across tile seams, and stagger each root's transition into a gap.
+    if tier == 1 && d2 > 128. * 128. && tuft.height >= MOWN {
+        let habitat = super::meadow::noise(tuft.root.x / 32., tuft.root.z / 32.);
+        let removal = 128. + 64. * rank(mix(hash ^ 0xc028_7a21));
+        if d2 > removal * removal && habitat < -0.08 && rank(mix(hash ^ 0x6527_8391)) > 0.16 {
+            return false;
+        }
+    }
+    let (inner, outer) = match tier {
+        INFILL => (0., 10. + 10. * t),
+        0 => (0., 45. + 99. * end_rank),
+        1 => (
+            52. + 76. * rank(mix(hash)),
+            176. + 464. * if tuft.height >= 0.7 { t } else { end_rank },
+        ),
+        _ => {
+            // Large fans overlap under perspective on the opposite slope.
+            // Thin the broadest tufts earlier while keeping scattered ridge cover.
+            let end = if tuft.height < MOWN {
+                2048.
+            } else if tuft.height >= 0.7 && rank(mix(hash ^ 0x9cab_3811)) < 0.41 {
+                1650.
+            } else {
+                4096.
+            };
+            (
+                260. + 300. * rank(mix(hash)),
+                640. + (end - 640.) * end_rank,
+            )
+        }
+    };
+    d2 >= inner * inner && d2 < outer * outer
+}
+
 type Key = [i32; 2];
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct Tiles {
-    center: Option<Key>,
-    close: Option<Key>,
+    close: Option<[i32; 3]>,
     revision: u64,
     entries: BTreeMap<(u8, Key), Arc<[Clump]>>,
 }
@@ -48,45 +94,30 @@ impl Grass {
     }
 
     pub fn clumps(&self) -> impl Iterator<Item = Clump> + '_ {
-        let [x, z] = self
-            .tiles
-            .center
-            .unwrap_or_default()
-            .map(|v| genos_math::f32_from_f64(f64::from(v) * f64::from(TILE)) + TILE * 0.5);
-        let [cx, cz] = self
+        let [x, y, z] = self
             .tiles
             .close
             .unwrap_or_default()
             .map(|v| genos_math::f32_from_f64((f64::from(v) + 0.5) * f64::from(FOCUS_STEP)));
+        let eye = Vec3::new(x, y, z);
         self.tiles
             .entries
             .iter()
             .flat_map(|(&(tier, _), tile)| tile.iter().map(move |tuft| (tier, tuft)))
-            .filter(move |(tier, c)| {
-                let d = (x - c.root.x).abs().max((z - c.root.z).abs());
-                // Retreat to scattered small stands on the way to the horizon.
-                // A world-space rank keeps clumps stable when the view turns.
-                let rank = || {
-                    let key = mix(c.root.x.to_bits() ^ mix(c.root.z.to_bits()));
-                    f32::from(key.to_le_bytes()[0]) / 256.
-                };
-                if *tier == INFILL {
-                    // Retain dense turf at the feet. Each bundle has its own
-                    // stable removal distance, feathering the outer ten metres.
-                    let radius = 10. + 10. * rank();
-                    return (cx - c.root.x).powi(2) + (cz - c.root.z).powi(2) < radius * radius;
-                }
-                match c.variant / 8 {
-                    0 | 3 => d < 80.,
-                    1 => {
-                        let cell = |v: f32| floor_i32(f64::from(v / 32.)).cast_unsigned();
-                        let patch = mix(cell(c.root.x) ^ mix(cell(c.root.z)));
-                        (80. ..352.).contains(&d) && (d < 160. || patch % 5 >= 2 || rank() < 0.22)
-                    }
-                    _ => (352. ..2560.).contains(&d) && rank() < (900. / d).powi(2).max(0.19),
-                }
-            })
+            .filter(move |(tier, c)| visible(eye, *tier, c))
             .map(|(_, c)| c.clone())
+    }
+
+    fn ground_mesh(
+        &self,
+        palette: Option<&super::palette::Palette>,
+        hash: u32,
+    ) -> Option<(Option<Arc<str>>, f32)> {
+        match palette.and_then(|p| p.pick(mix(hash))) {
+            Some((mesh, _)) if self.is_tree_mesh(&mesh) => None,
+            Some((mesh, scale)) => Some((Some(mesh), scale)),
+            None => Some((None, 1.)),
+        }
     }
 
     pub(super) fn refresh_clumps(
@@ -96,14 +127,13 @@ impl Grass {
         edit: Option<Stroke>,
         dirty: Option<&dyn Fn([f32; 2], [f32; 2]) -> bool>,
     ) -> bool {
-        let center = [eye.x, eye.z].map(|v| floor_i32(f64::from(v / TILE)));
-        let close = [eye.x, eye.z].map(|v| floor_i32(f64::from(v / FOCUS_STEP)));
+        let close = [eye.x, eye.y, eye.z].map(|v| floor_i32(f64::from(v / FOCUS_STEP)));
         if self.tiles.close == Some(close) && edit.is_none() && dirty.is_none() {
             return false;
         }
         let mut changed = false;
         let mut next = BTreeMap::new();
-        for (tier, (size, radius, cap, min_length)) in (0_u8..).zip(LEVELS) {
+        for (tier, (size, radius, cap)) in (0_u8..).zip(LEVELS) {
             let center = [eye.x, eye.z].map(|v| floor_i32(f64::from(v / size)));
             for i in -radius..=radius {
                 for j in -radius..=radius {
@@ -132,8 +162,8 @@ impl Grass {
                     ids.sort_unstable();
                     let mut tile = Vec::new();
                     for (slot, &id) in ids.iter().enumerate().rev() {
-                        let stroke = self.strokes[id];
-                        if stroke.length[1] < min_length || stroke.density == 0 {
+                        let stroke = self.ground_cover(id);
+                        if stroke.density == 0 {
                             continue;
                         }
                         if tier == INFILL && stroke.length[1] >= MOWN {
@@ -158,9 +188,9 @@ impl Grass {
                             };
                             root.y = y;
                             let hash = mix(root.x.to_bits() ^ mix(root.z.to_bits()) ^ stroke.seed);
-                            let (mesh, scale) = palette
-                                .and_then(|p| p.pick(mix(hash)))
-                                .map_or((None, 1.), |(mesh, scale)| (Some(mesh), scale));
+                            let Some((mesh, scale)) = self.ground_mesh(palette, hash) else {
+                                continue;
+                            };
                             tile.push(Clump {
                                 root,
                                 mesh,
@@ -168,14 +198,18 @@ impl Grass {
                                 yaw: f32::from(u16::try_from(hash >> 16).unwrap_or_default())
                                     * std::f32::consts::TAU
                                     / 65536.,
-                                variant: (if stroke.length[1] < MOWN { 3 } else { tier }) * 8
+                                variant: (if tier == 0 && stroke.length[1] < MOWN {
+                                    3
+                                } else {
+                                    tier
+                                }) * 8
                                     + hash.to_le_bytes()[0] % 8,
                             });
-                            if tile.len() == cap as usize {
+                            if tile.len() == usize::try_from(cap).unwrap_or(usize::MAX) {
                                 break;
                             }
                         }
-                        if tile.len() == cap as usize {
+                        if tile.len() == usize::try_from(cap).unwrap_or(usize::MAX) {
                             break;
                         }
                     }
@@ -184,16 +218,11 @@ impl Grass {
                 }
             }
         }
-        changed |= self.tiles.center != Some(center) && next.values().any(|tile| !tile.is_empty());
-        changed |= self.tiles.close != Some(close)
-            && next
-                .iter()
-                .any(|(&(tier, _), tile)| tier == INFILL && !tile.is_empty());
+        changed |= self.tiles.close != Some(close) && next.values().any(|tile| !tile.is_empty());
         changed |= self.tiles.entries.values().any(|old| !old.is_empty());
         if changed {
             self.tiles.revision = self.tiles.revision.wrapping_add(1);
         }
-        self.tiles.center = Some(center);
         self.tiles.close = Some(close);
         self.tiles.entries = next;
         changed

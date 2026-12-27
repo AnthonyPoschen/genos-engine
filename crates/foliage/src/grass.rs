@@ -2,6 +2,7 @@
 
 mod clumps;
 pub use clumps::Clump;
+mod forest;
 mod index;
 mod landscape;
 pub mod meadow;
@@ -37,6 +38,7 @@ pub struct Grass {
     strokes: Vec<Stroke>,
     polygons: BTreeMap<usize, Vec<[f32; 2]>>,
     mixes: BTreeMap<usize, palette::Palette>,
+    tree_meshes: std::collections::BTreeSet<String>,
     litter: std::collections::BTreeSet<usize>,
     paint: index::Paint,
     tiles: clumps::Tiles,

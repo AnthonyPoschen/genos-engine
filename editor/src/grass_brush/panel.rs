@@ -340,14 +340,34 @@ impl Brush {
             }
             Action::Choose(i) => {
                 let id = self.panel.library[i].clone();
+                let tree = |id: &str| {
+                    live.terrain_grass()
+                        .is_some_and(|grass| grass.is_tree_mesh(id))
+                };
+                let scale = if tree(&id) {
+                    let base = self.draft.stroke.length[1];
+                    if self.mode == Mode::Paint && self.draft.plants.is_empty() {
+                        self.draft.stroke.radius = self.draft.stroke.radius.max(10.);
+                    }
+                    if base < 3. {
+                        [(7. / base).min(35.), (9. / base).min(40.)]
+                    } else {
+                        [0.85, 1.2]
+                    }
+                } else {
+                    [0.85, 1.2]
+                };
                 if self.panel.replace && focus < self.draft.plants.len() {
+                    if tree(&self.draft.plants[focus].id) != tree(&id) {
+                        self.draft.plants[focus].scale = scale;
+                    }
                     self.draft.plants[focus].id = id;
                 } else {
                     self.panel.focus = self.draft.plants.len();
                     self.draft.plants.push(Plant {
                         id,
                         weight: 1,
-                        scale: [0.85, 1.2],
+                        scale,
                     });
                 }
                 self.panel.browse = false;
