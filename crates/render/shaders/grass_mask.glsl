@@ -8,7 +8,7 @@ float polygon_inset(vec2 point, uint start, uint end) {
         vec2 a = edge.xy - point;
         vec2 b = edge.zw - point;
         vec2 d = b - a;
-        vec2 p = a - d * clamp(dot(a, d) / max(dot(d,d), 1e-20), 0., 1.);
+        vec2 p = a + d * clamp(-dot(a, d) / max(dot(d,d), 1e-20), 0., 1.);
         nearest = min(nearest, dot(p,p));
         if ((a.y > 0.) != (b.y > 0.) && ((a.x * d.y > a.y * d.x) == (d.y > 0.))) {
             inside = !inside;

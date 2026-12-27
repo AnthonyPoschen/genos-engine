@@ -2201,6 +2201,22 @@ fn grass_polygon_paints_the_arms_and_leaves_the_notch_bare() {
     };
     let painted = probe(&field, "paint");
     assert!(painted[..3].iter().all(|n| *n > 500) && painted[3] < 100);
+    // Reversing an edge must not project its material fade into the interior.
+    let mut reverse = Grass::terrain(camera.position);
+    reverse
+        .apply_zone(
+            paint,
+            vec![],
+            false,
+            vec![],
+            zone.iter().copied().rev().collect(),
+            |_, _| None,
+        )
+        .expect("reverse L");
+    let reversed = probe(&reverse, "reverse");
+    for (a, b) in painted.into_iter().zip(reversed) {
+        assert!(a.abs_diff(b) <= 2);
+    }
     // A triangle with the same bounding circle cuts most of the upper bar
     // and a smaller sliver from the lower arm. The notch must stay bare.
     let eraser = vec![zone[1], zone[4], zone[0]];
