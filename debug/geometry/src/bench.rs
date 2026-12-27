@@ -320,11 +320,12 @@ fn record_plants(trial: &Trial, fields: &mut Value) {
             .iter()
             .filter_map(|s| {
                 let i = s.variant?;
+                let recipe = genos_foliage::catalogue::RECIPES[i];
                 let n = s.instances();
                 Some(object([
                     ("id", count(i)),
-                    ("kind", string(super::flora::kind(i))),
-                    ("seed", int(i64::from(super::flora::recipe(i).seed))),
+                    ("kind", string(recipe.kind.name())),
+                    ("seed", int(i64::from(recipe.seed))),
                     ("instances", count(n)),
                     ("triangles", count(s.stored_triangles())),
                     ("alternate_triangles", array(s.extra.map(count).to_vec())),

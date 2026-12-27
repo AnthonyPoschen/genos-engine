@@ -14,6 +14,18 @@ pub enum PlantKind {
     Grass,
 }
 
+impl PlantKind {
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            PlantKind::Fir => "fir",
+            PlantKind::Broadleaf => "broadleaf",
+            PlantKind::Shrub => "shrub",
+            PlantKind::Grass => "grass",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Detail {
     Source,

@@ -43,7 +43,9 @@ Use separate `--out` directories for comparisons. Repeating a view in the same d
 ## Generate a shape once
 
 The [recipe generator](../../crates/foliage/src/procedural.rs) builds a plant in local coordinates with a nominal height of one.
-The [valley palette](../../debug/geometry/src/flora.rs) selects a kind and a 32-bit seed per slot.
+Games and the viewer share the [engine catalogue](../../crates/foliage/src/catalogue.rs).
+Use `genos_foliage::catalogue::RECIPES.get(id)` for a saved slot or iterate over `&RECIPES[GRASSES]` for grass.
+Each recipe has a stable kind and seed. Copy it to adjust growth before calling `generate()`.
 
 | Slots | Kind | Default primary count | Shape |
 |---|---|---:|---|
