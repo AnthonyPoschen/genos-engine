@@ -68,7 +68,8 @@ Run `GENOS_SCENES="$PWD" genos-editor --scene terrain-example`. The first checkp
 | `terrain-inset PATH` | Replaces one patch in the preceding terrain source with a finer square. It inherits the source's floor and vertical offset. |
 | `terrain-spacing METERS` | Sets one positive horizontal spacing for the whole scene. The default is 1 m. |
 | `terrain-detail PATH [span-mm=N]` | Supplies one shared detail texture. The shader combines triplanar samples at several scales with world-space noise. |
-| `terrain-model PATH` | Adds a resident glTF model in world meters. Repeat for more models. Models stay visible across floor changes. |
+| `terrain-model PATH` | Adds a glTF model in world meters. Repeat for more models. Models stay visible across floor changes. |
+| `terrain-stream-cells N` | Stream dense scenery around the camera. N is the full-detail radius in 256 m world cells. Omit to keep all models resident. |
 | `terrain-vehicle CHECKPOINT JSON` | Park one editor vehicle at the checkpoint's position and yaw, independently of the opening camera. |
 | `terrain-grass PATH` | Loads a [grass brush history](#paint-grass-and-place-trees) relative to the scene. |
 | `terrain-tree X Z HEIGHT SEED` | Plants a tree at X and Z. Use meters, a height of at least 0.1 m and an unsigned 32-bit seed. Repeat for more trees. |
@@ -155,6 +156,34 @@ For two-way contact, use `with_terrain_physics` to sweep the chassis against res
 Then call `advance_with_wheels` to step the wind and loose wood. Wheel samples bend the grass without striking the tree twice.
 Run `cargo test -p genos-scene-program terrain_foliage` to check paint replay, floor changes, tree damage, snapshots and scene edits.
 Run `cargo test -p genos-editor --bin genos-editor terrain_foliage` to check bumper impacts between the wheels, sliding and reversing.
+
+### Scenery residency
+
+Use `terrain-stream-cells 10` for a 2,560 m detail radius.
+The engine measures horizontal distance to the nearest point on each draw's bounds.
+It requests detail two world cells early and retains it for two more on departure.
+Terrain sample spacing does not change these distances.
+
+During import, the renderer splits large compatible primitives on the 256 m grid.
+It reuses matching texture tiles across models. Dense rigid draws get a distant
+mesh when welding to a half-metre grid removes at least half their triangles.
+Glass, mirrors, separate occlusion charts and transformed meshes can stay resident.
+Collision, damage state, texture atlases and shadow trees stay available at every distance.
+
+The loader builds a temporary file of full-detail corner arrays once per open scene.
+The host needs writable temporary storage and enough space for those arrays.
+All source models still pass through the loader at startup.
+The worker reads up to four requests ahead and releases evicted arrays.
+A camera update polls completed requests and keeps the previous mesh until a replacement arrives.
+Each direction has a 4 MiB target per update, with the last draw installed whole.
+For replay setup, `LiveScene::prepare_terrain` waits for the selected draws.
+
+Check the opening `scenery` log for total and unloaded detail bytes.
+After each pump, `LiveScene::scenery_stats` reports detail traffic, queue depth,
+unready draws inside the radius and time on the frame thread.
+A teleport can show distant meshes briefly. The camera determines detail for all views.
+Run `cargo test -p genos-scene-program crossing_back` to check eviction,
+stale reads, restoration of corner attributes and the retention band.
 
 ### Static scenery
 
@@ -362,7 +391,7 @@ A 2 × 2 inset starts at stride 4 and a single cell starts at stride 2. Both use
 
 Between 70% and 95% of a level's entry distance, the [renderer](renderer.md#terrain-transitions) blends height, normal and linear colour into the next surface. The outermost level blends into the regional triangles. Triangle fans retain every sample along internal cell edges. The outside edge uses the exact parent segments. Extra vertices along those segments can expose sky pixels when the rasteriser rounds projected coordinates. Parent shading fades into the inset over one regional interval. The worker reuses resident samples across level changes. A complete square replaces its parent in one frame and returns it the same way.
 
-Grade the regional grid from the detailed samples under buildings and roads. A mismatch can bury a building when the camera climbs. A model placed with `terrain-model` stays resident across these changes. Walk mode calls `LiveScene::terrain_height` on the finest installed source triangles at the eye's horizontal position. The eye's elevation selects the active floor. Outside the loaded ground the query returns `None`.
+Grade the regional grid from the detailed samples under buildings and roads. A mismatch can bury a building when the camera climbs. Placed models follow the separate [scenery policy](#scenery-residency). Walk mode calls `LiveScene::terrain_height` on the finest installed source triangles at the eye's horizontal position. The eye's elevation selects the active floor. Outside the loaded ground the query returns `None`.
 
 ### Check a descent
 

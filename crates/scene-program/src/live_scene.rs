@@ -334,6 +334,12 @@ impl LiveScene {
         }
     }
 
+    /// Detail residency after the latest terrain update, for opted-in scenes.
+    #[must_use]
+    pub fn scenery_stats(&self) -> Option<super::SceneryStats> {
+        self.app.terrain.as_ref()?.scenery_stats()
+    }
+
     /// Finish streaming the start of a fixed-tick replay before sampling its first wheel.
     ///
     /// # Errors

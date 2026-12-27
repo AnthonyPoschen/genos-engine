@@ -6,6 +6,8 @@ mod inset;
 mod project;
 pub use project::ProjectTerrain;
 mod refinement;
+mod scenery;
+pub use scenery::SceneryStats;
 mod tessellation;
 use super::Show;
 use damage::Damage;
@@ -102,6 +104,7 @@ pub(super) struct Stream {
     pub(super) ground: Ground,
     pub(super) foliage: Foliage,
     damage: Damage,
+    scenery: Option<scenery::Residency>,
     base: usize,
     models: usize,
     surface: TerrainSurface,
@@ -244,14 +247,18 @@ impl super::App {
     }
 }
 
-fn load_model(dir: &Path, path: &str) -> Result<genos_load::GltfScene, String> {
-    let mut model = genos_load::load_gltf_file(dir.join(path))
+fn load_model(dir: &Path, path: &str) -> Result<(genos_load::GltfScene, genos_load::SidecarLease), String> {
+    let (mut model, lease) = genos_load::load_gltf_file_scoped(dir.join(path))
         .map_err(|e| format!("terrain model {path}: {e}"))?;
     genos_terrain::collision::prepare_model(&mut model)?;
-    Ok(model)
+    Ok((model, lease))
 }
 
 impl Stream {
+    pub(super) fn scenery_stats(&self) -> Option<SceneryStats> {
+        self.scenery.as_ref().map(|stream| stream.stats)
+    }
+
     pub(super) fn view_m(&self) -> f32 {
         VIEW_SAMPLES * self.ground.spacing_m
     }
@@ -270,6 +277,7 @@ impl Stream {
             spacing_m,
             detail,
             models,
+            scenery_cells,
             foliage,
             ..
         } = &entry.kind
@@ -354,11 +362,11 @@ impl Stream {
                 }
             });
             for (path, model) in ready {
-                let model = model?;
+                let (model, lease) = model?;
                 obstacles
                     .add_model(&model)
                     .map_err(|err| format!("terrain model {path}: {err}"))?;
-                damage.add_model(world, &model, fixed, &obstacles);
+                lease.with_dags(|| damage.add_model(world, &model, fixed, &obstacles, scenery_cells.is_some()));
             }
             Ok::<_, String>(())
         })?;
@@ -392,6 +400,7 @@ impl Stream {
             },
             foliage: Foliage::default(),
             damage,
+            scenery: scenery_cells.map(|cells| scenery::Residency::open(world, fixed, eye, cells)).transpose()?,
             base: world.objects.len(),
             models: world.objects.len() - fixed,
             surface,
@@ -590,6 +599,9 @@ impl Stream {
     }
 
     pub(super) fn update(&mut self, eye: [f32; 3], world: &mut World) -> Result<(), String> {
+        if let Some(scenery) = &mut self.scenery {
+            scenery.update(eye, &mut world.objects[self.base - self.models..self.base])?;
+        }
         self.advance(eye, world)?;
         self.foliage.follow(eye, &self.ground, world)?;
         self.blend(eye, world);
@@ -597,6 +609,9 @@ impl Stream {
     }
 
     pub(super) fn prepare(&mut self, eye: [f32; 3], world: &mut World) -> Result<(), String> {
+        if let Some(scenery) = &mut self.scenery {
+            scenery.prepare(eye, &mut world.objects[self.base - self.models..self.base])?;
+        }
         loop {
             self.update(eye, world)?;
             let Some(job) = self.pending.take() else { return Ok(()) };

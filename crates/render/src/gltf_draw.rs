@@ -164,7 +164,23 @@ impl SurfaceBatch<'_> {
     }
 }
 
+enum Import {
+    Resident,
+    ShareTiles,
+    Stream,
+}
+
 impl World {
+    /// Geometry with corner-indexed charts or ordered surfaces must keep its topology.
+    #[must_use]
+    pub fn can_stream_landscape(&self, index: usize) -> bool {
+        let kind = &self.objects[index].kind;
+        let DrawKind::Mesh { surface, .. } = kind else { return false };
+        self.mesh_occlusion(kind).is_none() && surface.is_none_or(|id| {
+            !self.surfaces[id].mirror && self.surfaces[id].glass.is_none()
+        })
+    }
+
     /// Append a set of materials, hashing each changed atlas once at the
     /// end. The rectangles and indices match individual additions. Returns
     /// the closure's result. Completed additions remain on early return.
@@ -226,7 +242,7 @@ impl World {
         place: &[f32; 16],
         affects_light: bool,
     ) -> impl Iterator<Item = (usize, usize)> {
-        self.import_parts(scene, place, affects_light, None, Some(80.0), true)
+        self.import_parts(scene, place, affects_light, None, Some(80.0), Import::ShareTiles)
             .into_iter()
             .map(|part| (part.instance, part.object))
     }
@@ -350,7 +366,15 @@ impl World {
         &mut self,
         scene: &GltfScene,
     ) -> impl Iterator<Item = (usize, usize)> {
-        let parts = self.import_parts(scene, &crate::world::identity_pose(), false, None, None, false);
+        self.landscape_parts(scene, false)
+    }
+
+    /// Keep large draws independently replaceable when the terrain streams detail.
+    pub fn landscape_parts(
+        &mut self, scene: &GltfScene, stream: bool,
+    ) -> impl Iterator<Item = (usize, usize)> {
+        let mode = if stream { Import::Stream } else { Import::Resident };
+        let parts = self.import_parts(scene, &crate::world::identity_pose(), false, None, None, mode);
         // Only use a collision sibling when it supplies opaque geometry
         // in the same placement. Unpaired meshes remain full casters.
         let first = self.landscape.len();
@@ -406,7 +430,7 @@ impl World {
         affects_light: bool,
         cooked: Option<&[genos_load::CookedImage]>,
     ) -> Vec<GltfPart> {
-        self.import_parts(scene, place, affects_light, cooked, Some(80.0), false)
+        self.import_parts(scene, place, affects_light, cooked, Some(80.0), Import::Resident)
     }
 
     fn import_parts(
@@ -416,11 +440,11 @@ impl World {
         affects_light: bool,
         cooked: Option<&[genos_load::CookedImage]>,
         max_extent: Option<f32>,
-        share_tiles: bool,
+        mode: Import,
     ) -> Vec<GltfPart> {
         let mut color_shelf = Shelf::from_atlas(&mut self.color_atlas);
         let mut normal_shelf = Shelf::from_atlas(&mut self.normal_atlas);
-        if share_tiles {
+        if matches!(mode, Import::ShareTiles | Import::Stream) {
             color_shelf.tiles.extend(self.surfaces.iter().map(|s| s.color));
             normal_shelf.tiles.extend(self.surfaces.iter().map(|s| s.normal));
             normal_shelf.tiles.extend(self.occlusion.values().map(|map| map.rect.map(u32::from)));
@@ -536,7 +560,7 @@ impl World {
                     ),
                     _ => (draw_color, false),
                 };
-                let split_spatial = spatial && sidecar_dag.is_none();
+                let split_spatial = spatial && (sidecar_dag.is_none() || matches!(mode, Import::Stream));
                 let chunks = draw_indices(primitive, &pose, split_spatial);
                 let attach_dag = sidecar_dag.filter(|_| chunks.len() == 1);
                 for indices in chunks {

@@ -130,6 +130,7 @@ pub enum Kind {
         spacing_m: f32,
         detail: Option<TerrainDetail>,
         models: Vec<String>,
+        scenery_cells: Option<u16>,
         vehicle: Option<TerrainVehicle>,
         foliage: TerrainFoliage,
         sun: Option<Sun>,
@@ -328,6 +329,7 @@ pub fn parse_str(text: &str) -> Result<Entry, String> {
     let mut gltf = None;
     let mut terrains = Vec::new();
     let mut terrain_spacing = None;
+    let mut scenery_cells = None;
     let mut detail = None;
     let mut terrain_models = Vec::new();
     let mut vehicle = None;
@@ -401,6 +403,13 @@ pub fn parse_str(text: &str) -> Result<Entry, String> {
                     format!("line {}: terrain-inset needs a preceding terrain or terrain-level", number + 1)
                 })?;
                 source.insets.push(join(&rest));
+            }
+            "terrain-stream-cells" => {
+                let cells = rest.first().and_then(|s| s.parse::<u16>().ok());
+                if scenery_cells.is_some() || rest.len() != 1 || cells.is_none_or(|n| n == 0) {
+                    return Err(format!("line {}: specify terrain-stream-cells once as a positive integer", number + 1));
+                }
+                scenery_cells = cells;
             }
             "terrain-spacing" => {
                 let spacing = at(0)?;
@@ -488,7 +497,7 @@ pub fn parse_str(text: &str) -> Result<Entry, String> {
 
     let name = name.ok_or("scene has no name")?;
     if kind.as_deref() != Some("terrain")
-        && (!terrains.is_empty() || detail.is_some() || !terrain_models.is_empty() || terrain_spacing.is_some()
+        && (!terrains.is_empty() || detail.is_some() || !terrain_models.is_empty() || terrain_spacing.is_some() || scenery_cells.is_some()
             || vehicle.is_some() || foliage != TerrainFoliage::default())
     {
         return Err("terrain settings need kind terrain".into());
@@ -501,7 +510,7 @@ pub fn parse_str(text: &str) -> Result<Entry, String> {
     let kind = match kind.as_deref() {
         Some("terrain") if terrains.is_empty() => return Err("terrain scene needs a terrain path".into()),
         Some("terrain") => Kind::Terrain {
-            sources: terrains, spacing_m: terrain_spacing.unwrap_or(1.0), detail, models: terrain_models, vehicle, foliage, sun, sky, lamps,
+            sources: terrains, spacing_m: terrain_spacing.unwrap_or(1.0), detail, models: terrain_models, scenery_cells, vehicle, foliage, sun, sky, lamps,
         },
         Some("stress") => Kind::Stress(StressSpec {
             scale,
@@ -1011,10 +1020,11 @@ mod tests {
 #[test]
 fn terrain_sources_are_repeatable_and_require_a_terrain_scene() -> Result<(), String> {
     let base = "name valley\ncheckpoint hill 0 8 0 yaw 0\ncheck hill mean 5\n";
-    let text = format!("{base}kind terrain\nterrain west.terrain\nterrain ../east.terrain\nterrain-inset road surface.terrain\nterrain-detail gravel.png");
-    let Kind::Terrain { sources, detail, .. } = parse_str(&text)?.kind else {
+    let text = format!("{base}kind terrain\nterrain west.terrain\nterrain ../east.terrain\nterrain-inset road surface.terrain\nterrain-detail gravel.png\nterrain-stream-cells 10");
+    let Kind::Terrain { sources, detail, scenery_cells, .. } = parse_str(&text)?.kind else {
         return Err("expected terrain".into());
     };
+    assert_eq!(scenery_cells, Some(10));
     assert_eq!(sources[0].path, "west.terrain");
     assert_eq!(sources[1].path, "../east.terrain");
     assert_eq!(sources[0].insets, Vec::<String>::new());
@@ -1023,6 +1033,9 @@ fn terrain_sources_are_repeatable_and_require_a_terrain_scene() -> Result<(), St
     assert_eq!(detail, Some(TerrainDetail { path: "gravel.png".into(), span_mm: 16 }));
     for invalid in [
         "kind terrain\nterrain-inset a\nterrain b",
+        "kind terrain\nterrain a\nterrain-stream-cells 0",
+        "kind terrain\nterrain a\nterrain-stream-cells 10\nterrain-stream-cells 12",
+        "kind gltf\ngltf a\nterrain-stream-cells 10",
         "kind terrain\nterrain a\nterrain-vehicle missing {}",
         "kind terrain\nterrain a\nterrain-vehicle hill {}\nterrain-vehicle hill {}",
         "kind gltf\ngltf a\nterrain-vehicle hill {}",

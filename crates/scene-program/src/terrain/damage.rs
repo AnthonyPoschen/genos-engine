@@ -104,8 +104,9 @@ impl Damage {
         model: &genos_load::GltfScene,
         first: usize,
         obstacles: &Obstacles,
+        stream: bool,
     ) {
-        for (instance, index) in world.add_landscape_instances(model) {
+        for (instance, index) in world.landscape_parts(model, stream) {
             let name = model.instances[instance]
                 .node_name
                 .as_deref()
