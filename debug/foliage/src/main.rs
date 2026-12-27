@@ -1,4 +1,5 @@
 mod biome;
+mod export;
 mod field;
 mod flight;
 mod view;
@@ -11,6 +12,7 @@ use genos_scene::EngineSettings;
 use std::{path::PathBuf, process::ExitCode};
 
 const HELP: &str = "genos-foliage-view   Step a tree and a painted field at 60 Hz.
+  --export-plant ID       Export unit-height triangles as JSON. Optional --seed N
   --catalogue             Print species, model coverage and versioned recipes as JSON
   --biome ID              Measure instancing for 10,000 sites and exit (see --catalogue)
   --flight                Cross a 16 km grassland at nine heights. --steps sets
@@ -51,12 +53,14 @@ enum Workload {
     Field,
     Flight,
     Catalogue,
+    Export(usize),
     Biome(String),
 }
 
 #[derive(Default)]
 struct Options {
     workload: Workload,
+    seed: Option<u32>,
     scene: String,
     view: String,
     load: Option<PathBuf>,
@@ -99,11 +103,19 @@ impl Options {
             };
             match arg.as_str() {
                 "-h" | "--help" => return Ok(None),
-                "--catalogue" | "--biome" | "--flight"
+                "--export-plant" | "--catalogue" | "--biome" | "--flight"
                     if !matches!(options.workload, Workload::Field) =>
                 {
-                    return Err("select only one of --catalogue, --biome or --flight".into());
+                    return Err(
+                        "select only one of --export-plant, --catalogue, --biome or --flight"
+                            .into(),
+                    );
                 }
+                "--export-plant" => {
+                    options.workload =
+                        Workload::Export(value()?.parse().map_err(|_| "invalid recipe id")?);
+                }
+                "--seed" => options.seed = Some(value()?.parse().map_err(|_| "invalid seed")?),
                 "--catalogue" => options.workload = Workload::Catalogue,
                 "--biome" => options.workload = Workload::Biome(value()?),
                 "--flight" => options.workload = Workload::Flight,
@@ -179,7 +191,11 @@ fn run() -> Result<(), String> {
         println!("{HELP}");
         return Ok(());
     };
+    if options.seed.is_some() && !matches!(options.workload, Workload::Export(_)) {
+        return Err("--seed requires --export-plant".into());
+    }
     match &options.workload {
+        Workload::Export(id) => return export::plant(*id, options.seed),
         Workload::Catalogue => {
             println!("{}", encode(&genos_debug::foliage::catalogue()));
             return Ok(());

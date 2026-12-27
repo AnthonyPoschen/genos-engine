@@ -97,3 +97,35 @@ fn meadow_dump_accounts_for_each_root_by_species() -> Result<(), String> {
     assert!(totals.iter().all(|&count| count > 0));
     Ok(())
 }
+
+#[test]
+fn a_saved_specimen_can_be_reused_with_a_custom_seed() -> Result<(), String> {
+    let args = ["--export-plant", "86", "--seed", "398"];
+    let sample = run(&args)?;
+    assert_eq!(
+        sample.get("name").and_then(Value::as_str),
+        Some("Zoysia matrella")
+    );
+    assert_eq!(sample.get("seed").and_then(Value::as_u64), Some(398));
+    assert_eq!(sample, run(&args)?);
+    assert_ne!(
+        sample.get("triangles"),
+        run(&["--export-plant", "86"])?.get("triangles")
+    );
+    assert!(sample
+        .get("solid")
+        .and_then(Value::as_array)
+        .is_some_and(<[_]>::is_empty));
+    let almond = run(&["--export-plant", "56"])?;
+    let triangles = almond
+        .get("triangles")
+        .and_then(Value::as_array)
+        .ok_or("missing triangles")?;
+    let trunk = almond
+        .get("solid")
+        .and_then(Value::as_array)
+        .ok_or("missing trunk")?;
+    assert!(!trunk.is_empty() && trunk.len() < triangles.len());
+    assert!(run(&["--export-plant", "65"]).is_err());
+    Ok(())
+}

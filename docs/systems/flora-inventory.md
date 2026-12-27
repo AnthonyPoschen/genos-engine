@@ -15,6 +15,26 @@ Neither establishes a species identity.
 [Painted grass](../../crates/foliage/src/grass/meadow.rs) has its own `meadow::Species` values.
 `Fescue`, `Ryegrass` and `WildOat` supply the brush and terrain. They add no valley slots.
 
+## Reuse a garden specimen
+
+The [garden generator](../../crates/foliage/src/procedural/garden.rs) adds twelve recipes to the 56 valley defaults. They are provisional. The Thailand records in WCVP v16 list all four species as native. The links below use the accepted names and identifiers from the local inventory checked on 28 December 2026. Placement heights are design examples. Measurements, seasonality and field comparison remain open.
+
+| Species | Recipe IDs | Example height | Silhouette to review |
+| --- | --- | --- | --- |
+| [Terminalia catappa](https://powo.science.kew.org/taxon/171034-1) | 56–58 | 11 m | [Tiered almond crown](https://www.nparks.gov.sg/florafaunaweb/flora/3/1/3181), broad leaves on lateral forks |
+| [Ixora coccinea](https://powo.science.kew.org/taxon/753844-1) | 66–68 | 1.2 m | [Red flowers](https://ask.ifas.ufl.edu/publication/fp291) in clusters on a rounded shrub |
+| [Crinum asiaticum](https://powo.science.kew.org/taxon/63796-1) | 76–78 | 1 m | [White lily](https://www.nparks.gov.sg/florafaunaweb/flora/1/8/1881) above arching leaves |
+| [Zoysia matrella](https://powo.science.kew.org/taxon/1214917-2) | 86–88 | 0.15 m | [Manila grass](https://www.nparks.gov.sg/florafaunaweb/flora/2/5/2576) with a low spread of blade fans |
+
+Build with `cargo build --release -p genos-foliage-view`. Try each recipe with its default seed, then vary the seed to explore more shapes.
+
+```sh
+target/release/genos-foliage-view --export-plant 56 > almond.json
+target/release/genos-foliage-view --export-plant 56 --seed 410 > almond-410.json
+```
+
+Save the recipe ID and seed with each choice. The JSON also gives the name and a triangle array. Each triangle holds an sRGB byte triplet followed by three XYZ points. The root is at the origin. Scale all three axes by the desired height in metres. Use both sides of leaves. The `solid` array lists zero-based triangle indices for the almond trunk. The other garden plants have no collision surface. Share one mesh for all placements of the same specimen. Rebuild after a generator revision changes.
+
 ## Worldwide inventory
 
 The [inventory query](flora-inventory.sql) builds a research database outside the engine.

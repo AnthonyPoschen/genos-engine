@@ -2,6 +2,8 @@
 //! plant once per palette entry. All placements and cameras use that plant.
 mod deciduous;
 mod fir;
+mod garden;
+pub use garden::Habit;
 
 use genos_math::Vec3;
 use std::f32::consts::TAU;
@@ -77,6 +79,7 @@ impl Growth {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlantRecipe {
     pub kind: PlantKind,
+    pub habit: Option<Habit>,
     pub seed: u32,
     pub growth: Growth,
 }
@@ -93,6 +96,7 @@ impl PlantRecipe {
         Self {
             kind,
             seed,
+            habit: None,
             growth: Growth {
                 branches,
                 spread: 1.,
@@ -105,14 +109,18 @@ impl PlantRecipe {
     #[must_use]
     pub fn generate(self) -> Plant {
         let growth = self.growth.bounded();
-        let shape = match self.kind {
-            PlantKind::Fir => Shape::Fir(fir::grow(self.seed, growth)),
-            PlantKind::Broadleaf | PlantKind::Shrub => Shape::Crown(deciduous::grow(
-                self.seed,
-                self.kind == PlantKind::Shrub,
-                growth,
-            )),
-            PlantKind::Grass => Shape::Grass(self.seed, growth),
+        let shape = if let Some(habit) = self.habit {
+            Shape::Garden(habit, self.seed, growth)
+        } else {
+            match self.kind {
+                PlantKind::Fir => Shape::Fir(fir::grow(self.seed, growth)),
+                PlantKind::Broadleaf | PlantKind::Shrub => Shape::Crown(deciduous::grow(
+                    self.seed,
+                    self.kind == PlantKind::Shrub,
+                    growth,
+                )),
+                PlantKind::Grass => Shape::Grass(self.seed, growth),
+            }
         };
         Plant {
             kind: self.kind,
@@ -129,6 +137,7 @@ pub struct Plant {
 }
 
 enum Shape {
+    Garden(Habit, u32, Growth),
     Fir(fir::Fir),
     Crown(deciduous::Crown),
     Grass(u32, Growth),
@@ -160,7 +169,7 @@ impl Plant {
         let count = match &self.shape {
             Shape::Fir(fir) => fir.branch_count(),
             Shape::Crown(crown) => crown.branch_count(),
-            Shape::Grass(..) => return None,
+            Shape::Garden(..) | Shape::Grass(..) => return None,
         };
         if count < 4 {
             return None;
@@ -176,6 +185,10 @@ impl Plant {
 
     fn emit(&self, parts: &mut Branches, detail: Detail) {
         match &self.shape {
+            Shape::Garden(habit, seed, growth) => {
+                habit.emit(&mut parts.common, *seed, *growth, detail);
+                return;
+            }
             Shape::Fir(fir) => fir.emit(parts, detail),
             Shape::Crown(crown) => crown.emit(parts, detail),
             Shape::Grass(seed, growth) => {

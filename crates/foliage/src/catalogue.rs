@@ -1,5 +1,5 @@
 //! Stable recipe IDs shared by games and the botanical benchmark.
-use crate::procedural::{PlantKind, PlantRecipe};
+use crate::procedural::{Habit, PlantKind, PlantRecipe};
 use std::ops::Range;
 
 pub const FIRS: Range<usize> = 0..12;
@@ -30,7 +30,7 @@ pub static RECIPES: [PlantRecipe; GRASSES.end] = {
 };
 
 /// Bump when a generator changes the mesh for unchanged recipe inputs.
-pub const GENERATOR_REVISION: u32 = 1;
+pub const GENERATOR_REVISION: u32 = 2;
 
 #[derive(Debug)]
 pub struct Verification {
@@ -49,7 +49,46 @@ pub struct SpeciesModel {
 }
 
 /// Append only. Each entry reserves ten consecutive IDs after the valley slots.
-pub static SPECIES: &[SpeciesModel] = checked(&[]);
+pub static SPECIES: &[SpeciesModel] = checked(&[
+    SpeciesModel {
+        wcvp_id: 2_431_102,
+        name: "Terminalia catappa",
+        revision: 1,
+        bases: &bases(Habit::Almond, PlantKind::Broadleaf, 2_431_102),
+        verification: None,
+    },
+    SpeciesModel {
+        wcvp_id: 103_356,
+        name: "Ixora coccinea",
+        revision: 1,
+        bases: &bases(Habit::Ixora, PlantKind::Shrub, 103_356),
+        verification: None,
+    },
+    SpeciesModel {
+        wcvp_id: 303_325,
+        name: "Crinum asiaticum",
+        revision: 1,
+        bases: &bases(Habit::Crinum, PlantKind::Shrub, 303_325),
+        verification: None,
+    },
+    SpeciesModel {
+        wcvp_id: 450_653,
+        name: "Zoysia matrella",
+        revision: 1,
+        bases: &bases(Habit::Zoysia, PlantKind::Grass, 450_653),
+        verification: None,
+    },
+]);
+const fn bases(habit: Habit, kind: PlantKind, seed: u32) -> [PlantRecipe; 3] {
+    let mut recipes = [PlantRecipe::new(kind, seed); 3];
+    let mut i = 0;
+    while i < 3 {
+        recipes[i].habit = Some(habit);
+        recipes[i].seed = seed.wrapping_add([0, 0xabcd_5678, 0x369f_eac9][i]);
+        i += 1;
+    }
+    recipes
+}
 
 const fn checked(models: &'static [SpeciesModel]) -> &'static [SpeciesModel] {
     let mut i = 0;
