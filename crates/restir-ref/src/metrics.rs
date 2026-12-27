@@ -2,7 +2,7 @@
 //!
 //! `ref_err_near` is `sum(w |live-ref|) / sum(w ref)` in Rec. 709 luminance,
 //! `w = 1 / max(distance, 0.5 m)` from the scene camera. `grid_worst` is the
-//! checkerboard score from `scripts/lighting/grid_metric.py` (tile 1) on the
+//! checkerboard score from `cargo run -q -p genos-lighting-tools --bin grid_metric --` (tile 1) on the
 //! frame sequence. A step under 0.002 is skipped, so a still picture scores 0.
 //! `frames_to_ref` is the first 1-based frame whose error stays within 1.1×
 //! the last frame. These grade the multi-seed mean of the unoccluded gate

@@ -60,6 +60,6 @@ label=flag_off
 if [[ "$quarters" == "on" ]]; then
   label="bounded_quarters_${budget:-0}"
 fi
-python3 "$root/scripts/lighting/fill_curve.py" score "$out" \
+cargo run -q --manifest-path "$root/tools/lighting/Cargo.toml" --bin fill_curve -- score "$out" \
   --reference "$root/docs/systems/lighting/experiments/img/hall-path-reference.png" \
   --label "$label" --log "$out/run.log" --json "$out/curve.json"

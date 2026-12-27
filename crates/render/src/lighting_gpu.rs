@@ -462,7 +462,7 @@ pub(crate) struct Lighting {
     /// S78S debug dump (GENOS_LIGHTING_DUMP=N, GENOS_LIGHTING_DUMP_DIR): the raw
     /// cache, cache keys, work, G-buffer and output buffers copied at frames N and
     /// N + 1 (one readback set each), written to disk a few frames later. Never
-    /// on in the normal loop; perf/dump.py splits them into per-component files.
+    /// on in the normal loop; cargo run -q -p genos-lighting-tools --bin dump -- splits them into per-component files.
     dump: Vec<(u64, Vec<(&'static str, Buffer)>)>,
     world_light: u64,
     world_young: bool,

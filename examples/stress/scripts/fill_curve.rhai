@@ -2,7 +2,7 @@
 // Anthony's pose, High, cleared cache (a fresh process). Sun frozen, boxes
 // and the other lamps still, dynamic 0, day fraction 0.12.
 //
-// Captures the presented frame and the depth view. scripts/lighting/fill_curve.py
+// Captures the presented frame and the depth view. cargo run -q -p genos-lighting-tools --bin fill_curve --
 // scores them against the path reference and reads lightingsc from stderr.
 //
 // MARK lines name the picture. The engine frame is status().frame at the call.

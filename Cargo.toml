@@ -3,6 +3,8 @@ resolver = "2"
 members = [
     "scripts/rust-package",
     "scripts/rust-tools",
+    "scripts/verdict",
+    "tools/lighting",
     "crates/input",
     "crates/math",
     "crates/fog-ref",

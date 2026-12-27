@@ -893,7 +893,7 @@ Previously each new material copied and hashed all prior rows. On a release CPU 
 
 The atlas upload runs on the graphics queue. Before an upload replaces a mip, it waits for fragment sampling and transfer reads of the previous atlas. The staging barrier covers the logical buffer with `VK_WHOLE_SIZE`. Driver allocation padding can extend past that buffer.
 
-For a validation check, open a scene with a 4096 × 512 RGBA atlas and a full mip chain. Run 140 frames with `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation`. Pass the log to `scripts/vk-validation-gate.py`. An earlier run reported an invalid read stage (02819) and a staging range four bytes past the buffer (01189).
+For a validation check, open a scene with a 4096 × 512 RGBA atlas and a full mip chain. Run 140 frames with `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation`. Pass the log to `cargo run -q -p genos-lighting-tools --bin vk-validation-gate --`. An earlier run reported an invalid read stage (02819) and a staging range four bytes past the buffer (01189).
 
 ## Texture detail per frame
 
@@ -1043,11 +1043,11 @@ Run `cargo test -p genos-render --test gate_presented surfacing_splits_the_view_
 
 Run `cargo test -p genos-render --test gate_presented water_flows_below_a_dry_deck -- --nocapture` on a compositor. The check compares the presented deck, bank, river, submerged view and ocean. With `--features knockout` and `GENOS_KNOCKOUT=water_clock`, both motion counts fall to zero and the check fails.
 
-Run that check and `cargo test -p genos-render --test reflections_frame` with `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation`. Check the logs with `scripts/vk-validation-gate.py`. The old composite pass used incompatible dependencies on the scene framebuffer (00904). It also omitted a shader stage in each push (01796). The composite now uses the scene pass that keeps depth and pushes both stages.
+Run that check and `cargo test -p genos-render --test reflections_frame` with `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation`. Check the logs with `cargo run -q -p genos-lighting-tools --bin vk-validation-gate --`. The old composite pass used incompatible dependencies on the scene framebuffer (00904). It also omitted a shader stage in each push (01796). The composite now uses the scene pass that keeps depth and pushes both stages.
 
-On Fallback, the mirror and portal composite binds the shared reflection images even when the view budget is zero. Transition both images before the first composite after creation or resize. Waiting for the water pass caused Vulkan error 09600 on the colour and depth images at each size. `scripts/vk-validation-gate.py` runs `swapchain_recreate` under the validation layer to catch this. The six successful presents alone did not catch the layout errors.
+On Fallback, the mirror and portal composite binds the shared reflection images even when the view budget is zero. Transition both images before the first composite after creation or resize. Waiting for the water pass caused Vulkan error 09600 on the colour and depth images at each size. `cargo run -q -p genos-lighting-tools --bin vk-validation-gate --` runs `swapchain_recreate` under the validation layer to catch this. The six successful presents alone did not catch the layout errors.
 
-Also capture the editor with an overlay above water. Run `genos-editor --headless --scene water --frames 6` with the same validation layer. Check the log with `scripts/vk-validation-gate.py <log>`. The overlay used to inherit the water descriptor set (08600). It now binds the raster set before drawing the controls.
+Also capture the editor with an overlay above water. Run `genos-editor --headless --scene water --frames 6` with the same validation layer. Check the log with `cargo run -q -p genos-lighting-tools --bin vk-validation-gate -- <log>`. The overlay used to inherit the water descriptor set (08600). It now binds the raster set before drawing the controls.
 
 ### Water colour
 

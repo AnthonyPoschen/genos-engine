@@ -126,7 +126,7 @@ The `diag[64]` slots are printed by `trace_sc` (`lighting_gpu.rs` 1133). Slots 4
 
 For d6: per-lamp "moved this frame" is `ckeys.key[LIGHTING_SHADOW_EPOCH_AT + 8u*li]` compared with a copy taken at the start of `lighting_shadow_epochs()`. Add that copy in the free word `at + 6u` (words `at + 6`, `at + 7` of each 8-word lamp block are unused today; see 3256-3275).
 
-Also run the existing S78S change counters (`GENOS_LIGHTING_SC_TRACE=1`, `perf/chg.py`). `CHG_KEPT_TDL_REUSE / CHECK / LAMPS` (slots 6-8) already give the direct-light source split of the kept hits.
+Also run the existing S78S change counters (`GENOS_LIGHTING_SC_TRACE=1`, `cargo run -q -p genos-lighting-tools --bin chg --`). `CHG_KEPT_TDL_REUSE / CHECK / LAMPS` (slots 6-8) already give the direct-light source split of the kept hits.
 
 ### 0.3 Divergence test (debug only; decides whether item A is the lever)
 

@@ -17,7 +17,6 @@ const FULL: &[&str] = &[
     "rust-toolchain.toml",
     ".gitattributes",
     "tools/lighting/src/bin/vk-validation-gate.rs",
-    "scripts/vk-validation-gate.py",
 ];
 const LINT: &[&str] = &[
     "scripts/lint.sh",

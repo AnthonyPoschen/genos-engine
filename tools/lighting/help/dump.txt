@@ -1,0 +1,24 @@
+S78S lighting dump decoder.
+
+dump DIR N   -> splits DIR/f{N}_*.bin (and f{N+1}) into one file per component
+and channel under DIR/out/, plus N vs N+1 diff heatmaps:
+
+  sc_{fine,coarse}_f{F}.csv        every live surface-cache / world-cache slot:
+                                   position, normal, size, value, sets, last use,
+                                   sun share, estimator variance, TDL direct
+  sc_{fine,coarse}_{chan}_f{F}.png slot atlases (1024 x 1024, slot = y*1024+x),
+                                   chan in value, sets, variance, tdl_direct,
+                                   last_used_age, dirty_stamp_age
+  sc_{fine,coarse}_flip_xz.png     top-down (x, z) heatmap of slots whose value
+                                   moved > 5 % from N to N+1 (log count)
+  sc_{fine,coarse}_flips.csv       those slots with both frames' fields
+  sc_{fine,coarse}_delta_atlas.png per-slot |delta| / value atlas (N -> N+1)
+  probe_irradiance_f{F}.png        probes' filtered SH DC (rgb, tone-mapped)
+  probe_changed_mask.png           probes with any kept-hit light changed N->N+1
+  probe_changed_count.png          how many of their kept hits changed
+  probe_own_strata_f{F}.png        strata read from the probe itself (8 = all)
+  kept_sources_f{F}.csv            per probe: own strata, fills, kept-hit misses
+  pixel_direct_f{F}.png            per-pixel direct light (G-buffer w)
+  pixel_direct_delta.png           its N -> N+1 change heatmap
+
+  --out DIR    select the output directory (default DIR/out)

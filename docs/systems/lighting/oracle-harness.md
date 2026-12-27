@@ -68,7 +68,7 @@ the trace pauses time, so it adds no settling.
   in the band.
 * `ref_err`: the same without the weight.
 * `grid_worst`, `grid_longest_run`: the PR #94 checkerboard metric
-  (`scripts/lighting/grid_metric.py`, copied unchanged).
+  (`cargo run -q -p genos-lighting-tools --bin grid_metric --`, copied unchanged).
 * `grid_excess_worst`, `grid_excess_frame`, `grid_excess_longest_run`: for each
   frame step that has a reference at both ends, the live grid score minus the
   reference's grid score for the same step, clamped at 0. Real shadow motion
@@ -115,7 +115,7 @@ number is unchanged and `grid_worst` stays reported.
   `sum(|live - ref|) / (sum(ref) + 1e-6)` on that same shoulder luma of
   `f*-live.png` and `f*-reference.png`. The mean of those frames, rounded to
   4 decimals, is the gate. `proxy_abs_mean` in
-  `scripts/lighting/slant_mid_split.py` is the mean absolute luma.
+  `cargo run -q -p genos-lighting-tools --bin slant_mid_split --` is the mean absolute luma.
   `compare_linear` grades the path tracer's float radiance and is a separate
   grade. Most pixels in that half are the ground plane around the box. That
   figure is a pixel count. The split script recomputes the gate and attributes
@@ -125,13 +125,13 @@ number is unchanged and `grid_worst` stays reported.
 * `lighting_ms_p50_lavapipe`: lavapipe timing, only useful run against run on
   the same machine.
 
-`python3 scripts/lighting/oracle_metrics.py --self-test` runs in `scripts/lint.sh`.
+`cargo run -q -p genos-lighting-tools --bin oracle_metrics -- --self-test` runs in `scripts/lint.sh`.
 
 ## Specular scenarios (stage S0)
 
 `SPEC=1 make lighting-oracle` also runs `examples/stress/scripts/lighting_oracle_spec.rhai`:
 `gloss-sweep`, `gloss-edge`, `gloss-offscreen`, `gloss-switch` and `gloss-band`, as set out in
-`specular-v3-design.md`. `oracle_metrics.py` scores them with `spec_err_near` (near error over
+`specular-v3-design.md`. `cargo run -q -p genos-lighting-tools --bin oracle_metrics --` scores them with `spec_err_near` (near error over
 pixels whose reference light is at least 20% specular, per roughness row on `gloss-sweep`),
 `spec_pop`, `frames_to_ref` on `gloss-switch`, and `spec_ms`. The engine hooks it uses:
 `object(#{index, roughness, metallic})` (0 to 1; unknown `object` fields are an error), which

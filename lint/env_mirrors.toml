@@ -1856,3 +1856,83 @@ detail = "--out"
 name = "GENOS_UI_OUT"
 kind = "mirror"
 detail = "--out"
+
+[[var]]
+name = "GENOS_GPU_INTEGRITY_RELEASE"
+kind = "test"
+detail = "Use the release profile for the Vulkan validation gate on memory-limited CI runners."
+
+[[var]]
+name = "GENOS_VERDICT_OUT"
+kind = "mirror"
+detail = "genos-verdict --out"
+
+[[var]]
+name = "GENOS_VERDICT_DISPLAY"
+kind = "mirror"
+detail = "genos-verdict --display"
+
+[[var]]
+name = "GENOS_VERDICT_SHA"
+kind = "mirror"
+detail = "genos-verdict --sha"
+
+[[var]]
+name = "GENOS_VERDICT_CACHE_DIR"
+kind = "mirror"
+detail = "genos-verdict --cache-dir"
+
+[[var]]
+name = "GENOS_VERDICT_BASE"
+kind = "mirror"
+detail = "genos-verdict --base"
+
+[[var]]
+name = "GENOS_VERDICT_HEAD"
+kind = "mirror"
+detail = "genos-verdict --head"
+
+[[var]]
+name = "GENOS_VERDICT_SCENE"
+kind = "mirror"
+detail = "genos-verdict --scene"
+
+[[var]]
+name = "GENOS_VERDICT_CHECKPOINT"
+kind = "mirror"
+detail = "genos-verdict --checkpoint"
+
+[[var]]
+name = "GENOS_VERDICT_NOISE_FLOOR"
+kind = "mirror"
+detail = "genos-verdict --noise-floor"
+
+[[var]]
+name = "GENOS_VERDICT_GPU_BUSY_PERCENT"
+kind = "mirror"
+detail = "genos-verdict --gpu-busy-percent"
+
+[[var]]
+name = "GENOS_VERDICT_PR_STATE"
+kind = "mirror"
+detail = "genos-verdict --state"
+
+[[var]]
+name = "GENOS_VERDICT_4070_REFERENCE"
+kind = "mirror"
+detail = "genos-verdict --reference"
+
+[[var]]
+name = "GENOS_VERDICT_REPO"
+kind = "mirror"
+detail = "genos-verdict --repo"
+
+[[var]]
+name = "GENOS_VERDICT_SETTLE_FRAMES"
+kind = "mirror"
+detail = "genos-verdict --settle-frames"
+
+[[var]]
+name = "GENOS_CHECKPOINT"
+kind = "mirror"
+detail = "Older genos-lighting binaries mirror --checkpoint"

@@ -8,7 +8,7 @@
 # the random lamp path instead of the exact sum (about 30 min on lavapipe).
 # Writes OUT/metrics.json (compact, one object) and prints it.
 # ORACLE_REF_EVERY_FRAME="sun-x100 ..." traces those scenarios on every frame, so
-# oracle_metrics.py can report grid_excess. ORACLE_ONLY="sun-x100 ..." runs only
+# oracle_metrics can report grid_excess. ORACLE_ONLY="sun-x100 ..." runs only
 # those scenarios (quick and full profiles).
 # GENOS_STRESS_BIN overrides the binary (default target/release/genos-stress).
 # SPEC=1 also runs the specular scenarios (lighting_oracle_spec.rhai, stage S0).
@@ -55,4 +55,4 @@ done
 done
 mkdir -p "$out/gi"; cp "$work"/genos-debug/gi/*-frames.csv "$out/gi/" 2>/dev/null || true
 rm -rf "$work"
-python3 "$root/scripts/lighting/oracle_metrics.py" "$out" | tee "$out/metrics.json"
+cargo run -q --manifest-path "$root/tools/lighting/Cargo.toml" --bin oracle_metrics -- "$out" | tee "$out/metrics.json"

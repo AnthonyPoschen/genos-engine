@@ -48,7 +48,7 @@ Why the ceiling exists (from the #265 note): `lighting_sc_room()` is the batch m
 Goals:
 
 - Cost per frame bounded by the screen, independent of how many cache entries changed. Hard ray ceiling at or under #265's 1M, typical far lower.
-- Fill speed for the cases in section 2: first 200 frames, camera cuts, lamp changes. Near-camera error first (weight `1 / max(distance, 0.5 m)`, the metric of `scripts/lighting/oracle_metrics.py`).
+- Fill speed for the cases in section 2: first 200 frames, camera cuts, lamp changes. Near-camera error first (weight `1 / max(distance, 0.5 m)`, the metric of `cargo run -q -p genos-lighting-tools --bin oracle_metrics --`).
 - Every cell near a fill improves together (Anthony), without blur and without light leaking through walls or across edges.
 - One estimate, one data flow: **cells -> texels -> pixels, never back** (ADR 0039). The fill adds a writer; it does not add a reader of texels.
 - Delete the superseded scheduler once the replacement passes (section 10).

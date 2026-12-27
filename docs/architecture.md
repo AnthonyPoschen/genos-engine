@@ -163,3 +163,9 @@ repository checks. Run a command with `cargo run -q -p genos-tools --bin NAME --
 The CI classifier and baseline checks in `scripts/ci-tools` compile directly
 with rustc so they can report a broken workspace manifest. See
 [affected packages](ci/affected.md) and [lint rules](LINT_RULES.md).
+
+The `genos-lighting-tools` binaries in `tools/lighting` measure captures, run
+lighting gates and check Vulkan validation logs. See the [lighting debug
+standard](systems/lighting/debug-standard.md). The `genos-verdict` CLI in
+`scripts/verdict` compares runs and handles benchmark fixtures. See
+[verification](VERIFY.md).

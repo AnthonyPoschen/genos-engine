@@ -88,9 +88,9 @@ For Room, use the [corner pose](MOTION-lighting.md#remaining-room-corner). Wait 
 Run the measurements from the repository root. These directories contain the PNGs from the 2 captures.
 
 ```sh
-python3 scripts/lighting/edge_metrics.py --self-test
-python3 scripts/lighting/edge_metrics.py sponza genos-debug/sponza/shots/movie --first-step 1
-python3 scripts/lighting/edge_metrics.py room genos-debug/room/shots/corner/frame-0002.png
+cargo run -q -p genos-lighting-tools --bin edge_metrics -- --self-test
+cargo run -q -p genos-lighting-tools --bin edge_metrics -- sponza genos-debug/sponza/shots/movie --first-step 1
+cargo run -q -p genos-lighting-tools --bin edge_metrics -- room genos-debug/room/shots/corner/frame-0002.png
 ```
 
 The script reads the original 1920 × 1080 PNGs. It writes the measurements to stdout. The optional `--first-step` gives the lamp step in frame 0. It defaults to 1. The commands to move the lamp and start a capture can land several frames apart. Align the steps before you compare two runs. The timing harness recorded each frame number and lamp step alongside the raw RGB readback. The production PNG check used the offset with the smallest mean luma difference over 8 frames.

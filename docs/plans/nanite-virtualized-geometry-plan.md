@@ -113,7 +113,7 @@ Each phase is independently verifiable. Stop and measure before advancing to the
   - Wire cooked discrete LOD chains (`.gcook` v2) into GPU compute frustum + two-pass Hi-Z occlusion culling and `vkCmdDrawIndexedIndirectCount` binned by pipeline (opaque, alpha-tested, skinned, foliage) with bindless material indexing.
   - Add `GeometrySettings` implementing `EngineSettings` in `crates/scene/src/settings.rs`, plus MCP commands (`get_geometry_settings`, `set_geometry_settings`, `geom_metrics`, `geom_pick`) and `debug/geometry` HUD controls.
 - **Proof:**
-  - Lavapipe correctness tests in `crates/render/tests/geometry_lod.rs` and `gate_presented.rs` (registered in `scripts/ci-gate-knockout.sh`), plus `scripts/vk-validation-gate.py` with 0 validation errors.
+  - Lavapipe correctness tests in `crates/render/tests/geometry_lod.rs` and `gate_presented.rs` (registered in `scripts/ci-gate-knockout.sh`), plus `cargo run -q -p genos-lighting-tools --bin vk-validation-gate --` with 0 validation errors.
   - Owner PC (`debug/geometry`): ADR 0050 exit tests — 100,000 instances in <= 16 draw calls, <= 0.3 ms CPU submission, 0 false-negative culls over 600 frames with camera cuts, 5 cm plane separation at 16 km without z-fighting.
 - **Transition:** Establishes the permanent Tier 0 fallback floor required by ADR 0050. If any later tier fails a gate, `geometry.raster_path = auto` falls back here cleanly.
 

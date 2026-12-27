@@ -34,7 +34,7 @@ pub const FRAME_HEADER: &str =
 
 /// GPU time of the specular pass. Always 0: the live renderer has no specular
 /// pass yet (ADR 0024). The column is here so the lighting oracle
-/// (`scripts/lighting/oracle_metrics.py`) reads one name before and after that
+/// (`cargo run -q -p genos-lighting-tools --bin oracle_metrics --`) reads one name before and after that
 /// pass lands. When it does, time it like the other passes and drop this.
 const SPEC_MS: f64 = 0.0;
 

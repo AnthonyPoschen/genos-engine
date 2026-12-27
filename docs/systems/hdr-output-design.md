@@ -220,7 +220,7 @@ The upsample is a 3×3 tent: 0.25 at the centre, 0.125 on the edges, 0.0625 on t
 
 ### Highlight key
 
-The meter puts the mean of the middle 80% of pixels at mid-grey. Standing in shadow with sunlight in view, that mean is the shadow, so exposure opened until the sunlit floor clipped: in Sponza, at the arcade pose of `tools/lighting/exposure_gate.py`, 3.8% of pixels clipped and exposure swung 3.6 stops between the arcade and the courtyard (25 Nov 2026).
+The meter puts the mean of the middle 80% of pixels at mid-grey. Standing in shadow with sunlight in view, that mean is the shadow, so exposure opened until the sunlit floor clipped: in Sponza, at the arcade pose of `cargo run -q -p genos-lighting-tools --bin exposure_gate --`, 3.8% of pixels clipped and exposure swung 3.6 stops between the arcade and the courtyard (25 Nov 2026).
 
 Auto exposure (`auto_ev100_neutral` in `crates/render/src/hdr_output.rs`) has a fixed neutral point, `adapt_neutral_ev100`: the exposure at which the scene's dark places look dark and its bright places bright. Each frame's target moves from the neutral point toward this frame's meter by `adapt_share`: `adapt_strength` × Δ² / (Δ² + `adapt_knee_stops`²) of the difference Δ, in either direction, never opens past the highlight key, and is then held within `adapt_dark_stops` under the neutral point and `adapt_bright_stops` over it. So a darker place still feels darker however long the eye stays there. How fast the picture reaches the target is still `adapt_down` and `adapt_up`.
 

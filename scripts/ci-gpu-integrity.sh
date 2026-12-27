@@ -26,7 +26,7 @@ export RAYON_NUM_THREADS="${RAYON_NUM_THREADS:-1}"
 export GENOS_LIGHTING_PRESET="${GENOS_LIGHTING_PRESET:-fallback}"
 
 # Release profile: same checks, less text RSS than debug+lavapipe+validation.
-# vk-validation-gate.py reads this and adds --release to its cargo commands.
+# vk-validation-gate reads this and adds --release to its cargo commands.
 export GENOS_GPU_INTEGRITY_RELEASE=1
 
 export GENOS_BUFFER_POISON=1
@@ -55,7 +55,7 @@ cargo test --locked --release -p genos-stress --test geometry_coverage -- --test
 log_mem after_geometry
 
 echo "==> Vulkan validation gate (fails on any non-allowlisted VUID)"
-python3 scripts/vk-validation-gate.py
+cargo run -q -p genos-lighting-tools --bin vk-validation-gate --
 log_mem after_validation
 
 echo "ci-gpu-integrity: ok"

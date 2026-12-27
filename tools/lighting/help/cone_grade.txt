@@ -1,0 +1,28 @@
+Grade cone mode and the old path against a converged reference
+(plan section 18, step 6; section 13 has the prototype's numbers).
+
+For each view: starts genos-lighting headless under a memory cap, pauses
+scene time, stands at the checkpoint, and runs `compare` (a CPU path trace of
+the frame, unlimited bounce, reused from target/reference-cache when it is as
+converged) on the old path, then with cone_cascades=on once its fine field is
+resident and has settled. Prints each view's mean_rel (the share of the light
+that is wrong) and bias, writes them to --out/grade.json, and keeps the
+reference, live and heat-map pictures. Prints PASS or FAIL against --limit
+for cone mode in each view (section 13's gate is 10%); exits 0 only when all
+pass, 2 when the program could not be driven.
+
+  --views LIST       comma-separated: hall, room-a, atrium, dark-corner
+                     (default all four)
+  --width N          reference width in pixels (default 160; at most 320)
+  --spp N            paths a pixel each pass (default 16)
+  --noise F          stop when the reference's mean relative noise is under
+                     this (default 0.05)
+  --seconds N        most seconds a reference traces (default 600)
+  --block N          compare block side in pixels (default 2)
+  --limit F          cone mode's mean_rel limit (default 0.10)
+  --bin PATH         genos-lighting binary (default target/release/genos-lighting)
+  --port N           command port (default 18782)
+  --out DIR          evidence directory (default genos-debug/cone-grade)
+  --set KEY=VALUE    a lighting setting for cone mode, e.g.
+                     cone_cascades.probe_px=16 (repeatable)
+  -h, --help         this text
