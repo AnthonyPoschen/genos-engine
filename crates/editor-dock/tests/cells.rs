@@ -328,3 +328,58 @@ fn a_single_mark_brings_matching_groups_to_the_top_of_the_scrollable_list() -> R
     );
     std::fs::remove_dir_all(root).map_err(|e| e.to_string())
 }
+
+#[test]
+fn shared_edges_stay_on_grid_and_only_coincident_groups_shift() -> Result<(), String> {
+    let root = std::env::temp_dir().join(format!("genos-seams-{}", std::process::id()));
+    let mut e = demo();
+    e.set_assets_root(&root);
+    e.set_terrain_cells(Some(256.));
+    e.set_camera(Vec3::new(-300., 1200., 128.), 0., -1.5, 80.);
+    for (name, cells) in [("Pair", &[0, 1][..]), ("Left", &[0]), ("Right", &[1])] {
+        e.drive(r#"{"do":"cells","clear":true}"#)?;
+        for x in cells {
+            e.drive(&format!(r#"{{"do":"cells","mark":[{x},0]}}"#))?;
+        }
+        e.drive(&format!(
+            r#"{{"do":"cells","group":"save","name":"{name}"}}"#
+        ))?;
+    }
+    e.drive(r#"{"do":"cells","clear":true}"#)?;
+    let lines = |e: &mut Editor, color: [f32; 3]| {
+        e.paint_on_terrain(&|_| Some(0.))
+            .strokes
+            .into_iter()
+            .filter(|s| s.color.map(f32::to_bits) == color.map(f32::to_bits))
+            .map(|s| (s.a, s.b, s.width))
+            .collect::<Vec<_>>()
+    };
+    let cyan = [0.08, 0.85, 1.];
+    let pink = [1., 0.26, 0.53];
+    e.drive(r#"{"do":"cells","group":"show","name":"Pair"}"#)?;
+    let pair = lines(&mut e, cyan);
+    let center = e
+        .project(Vec3::new(256., 0., 128.))
+        .expect("shared edge midpoint");
+    let seam = pair
+        .iter()
+        .filter(|(a, _, _)| a.map(f32::to_bits) == center.map(f32::to_bits))
+        .collect::<Vec<_>>();
+    assert_eq!(seam.len(), 1);
+    assert_eq!(
+        pair.iter().filter(|s| s.2 > seam[0].2).count() * 7,
+        pair.len() * 6
+    );
+    e.drive(r#"{"do":"cells","group":"hide","name":"Pair"}"#)?;
+    e.drive(r#"{"do":"cells","group":"show","name":"Left"}"#)?;
+    e.drive(r#"{"do":"cells","group":"show","name":"Right"}"#)?;
+    let right = lines(&mut e, pink);
+    e.drive(r#"{"do":"cells","group":"hide","name":"Left"}"#)?;
+    assert_eq!(lines(&mut e, pink), right);
+    e.drive(r#"{"do":"cells","group":"show","name":"Pair"}"#)?;
+    assert_ne!(lines(&mut e, pink), right);
+    assert_eq!(lines(&mut e, cyan), pair);
+    e.drive(r#"{"do":"cells","mark":[1,0]}"#)?;
+    assert_eq!(lines(&mut e, cyan), pair);
+    std::fs::remove_dir_all(root).map_err(|e| e.to_string())
+}

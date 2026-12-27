@@ -1,5 +1,5 @@
 use super::Editor;
-use genos_gizmo::{Picture, Pixel, Ray, Stroke};
+use genos_gizmo::{Pixel, Ray};
 use genos_json::{array, float, int, object, Value};
 use genos_scene::Vec3;
 use std::collections::BTreeSet;
@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 const MARK_LIMIT: usize = 4096;
 const HIT_M: f32 = 400_000.;
 const HIT_STEPS: u16 = 40960;
-const EDGE_SAMPLES: u16 = 8;
+mod outlines;
 const MARK: [f32; 3] = [1.0, 0.78, 0.2];
 
 pub(super) mod groups;
@@ -447,49 +447,6 @@ impl Editor {
         }
         Ok(())
     }
-
-    pub(super) fn cell_strokes(&self, height: &dyn Fn(Vec3) -> Option<f32>) -> Vec<Stroke> {
-        let Some(cell_m) = self.workspace.cell_m else {
-            return Vec::new();
-        };
-        if self.workspace.marked.is_empty() && self.workspace.visible_groups.is_empty() {
-            return Vec::new();
-        }
-        let picture = self.picture();
-        let eye_y = self.camera().eye().y;
-        let ground = |point: Vec3| height(Vec3::new(point.x, eye_y, point.z));
-        let mut strokes = Vec::new();
-        let mut draw = |marks: &Marks, style: Outline| {
-            for cell in &marks.regional {
-                outline(&mut strokes, picture, *cell, cell_m, &ground, style);
-            }
-            for cell in &marks.detail {
-                outline(&mut strokes, picture, *cell, DETAIL_M, &ground, style);
-            }
-        };
-        draw(
-            &self.workspace.marked,
-            Outline {
-                color: MARK,
-                inset: 0.,
-            },
-        );
-        for (i, (name, slot)) in self.workspace.visible_groups.iter().enumerate() {
-            if let Some(group) = self.workspace.groups.get(name) {
-                let count = self.workspace.visible_groups.len();
-                let inset =
-                    (crate::widgets::px(i) + 1.) * (0.44 / crate::widgets::px(count)).min(0.065);
-                draw(
-                    &group.cells,
-                    Outline {
-                        color: group_color(*slot),
-                        inset,
-                    },
-                );
-            }
-        }
-        strokes
-    }
 }
 
 fn cell_pair(value: &Value) -> Result<[i32; 2], String> {
@@ -530,66 +487,4 @@ pub(super) fn group_color(i: usize) -> [f32; 3] {
         [0.15, 0.42, 1.],
     ];
     PALETTE[i % PALETTE.len()]
-}
-
-#[derive(Clone, Copy)]
-struct Outline {
-    color: [f32; 3],
-    inset: f32,
-}
-
-fn outline(
-    strokes: &mut Vec<Stroke>,
-    picture: Picture,
-    cell: [i32; 2],
-    cell_m: f32,
-    height: &dyn Fn(Vec3) -> Option<f32>,
-    style: Outline,
-) {
-    let [x0, z0] = genos_terrain::cell_origin_m(cell, spacing_m(cell_m));
-    let margin = cell_m * style.inset;
-    let (x0, z0, cell_m) = (x0 + margin, z0 + margin, cell_m - 2. * margin);
-    let corners = [
-        [x0, z0],
-        [x0 + cell_m, z0],
-        [x0 + cell_m, z0 + cell_m],
-        [x0, z0 + cell_m],
-    ];
-    for edge in 0..4 {
-        let from = corners[edge];
-        let to = corners[(edge + 1) % 4];
-        let mut prev: Option<[f32; 2]> = None;
-        let steps = if picture.parallel_half > cell_m * 8. {
-            1
-        } else {
-            EDGE_SAMPLES
-        };
-        for sample in 0..=steps {
-            let along = f32::from(sample) / f32::from(steps);
-            let world_x = from[0] + (to[0] - from[0]) * along;
-            let world_z = from[1] + (to[1] - from[1]) * along;
-            let ground_y = height(Vec3::new(world_x, 0., world_z)).unwrap_or(0.);
-            let Some(pixel) = picture.project(Vec3::new(world_x, ground_y, world_z)) else {
-                prev = None;
-                continue;
-            };
-            if let Some(from) = prev {
-                if (from[0] < -2. && pixel.x < -2.)
-                    || (from[1] < -2. && pixel.y < -2.)
-                    || (from[0] > picture.width + 2. && pixel.x > picture.width + 2.)
-                    || (from[1] > picture.height + 2. && pixel.y > picture.height + 2.)
-                {
-                    prev = Some([pixel.x, pixel.y]);
-                    continue;
-                }
-                strokes.push(Stroke {
-                    a: from,
-                    b: [pixel.x, pixel.y],
-                    width: 2.0,
-                    color: style.color,
-                });
-            }
-            prev = Some([pixel.x, pixel.y]);
-        }
-    }
 }
