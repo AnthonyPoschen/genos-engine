@@ -497,35 +497,9 @@ impl Editor {
                 .len()
                 .saturating_sub(self.request_capacity()),
             Surface::Settings => self.settings_limit(),
-            Surface::Move | Surface::Find | Surface::Cells => 0,
+            Surface::Cells => self.workspace.groups.len().saturating_sub(self.group_capacity()),
+            Surface::Move | Surface::Find => 0,
         }
-    }
-
-    fn draw_cells(&self, ui: &mut Frame) {
-        let count = self.workspace.marked.len();
-        let status = if self.workspace.cell_m.is_none() {
-            "No terrain".to_owned()
-        } else {
-            format!("{count} marked")
-        };
-        let clear = count > 0;
-        let status_w = ui.font.width(&status);
-        let clear_w = if clear { 80.0 } else { 0.0 };
-        let width = (16.0 + status_w + 12.0 + clear_w + 39.0).min(self.panel_width("cells"));
-        let area = self.beside_ask(self.place_panel("cells", rect(GAP, TOP, width, 44.0)));
-        ui.panel(area);
-        let close = rect(area.x + area.w - 39.0, area.y + 7.0, 30.0, 30.0);
-        ui.close(close);
-        if clear {
-            ui.button(
-                rect(close.x - 80.0, area.y + 5.0, 72.0, 34.0),
-                "Clear",
-                Act::ClearMarks,
-                BG,
-            );
-        }
-        let text_w = (close.x - area.x - 16.0 - clear_w).max(1.0);
-        ui.text(rect(area.x + 16.0, area.y + 5.0, text_w, 34.0), &status, TEXT, BG);
     }
 
     fn ask_size(&self) -> (usize, f32, f32) {

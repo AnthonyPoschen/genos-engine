@@ -132,3 +132,102 @@ fn marked_cells_draw_on_the_terrain() -> Result<(), String> {
         .any(|stroke| stroke.color.map(f32::to_bits) == mark));
     Ok(())
 }
+
+#[test]
+fn mixed_groups_survive_restart_without_double_counting_or_changing_ask() -> Result<(), String> {
+    let root = std::env::temp_dir().join(format!("genos-cell-groups-{}", std::process::id()));
+    std::fs::create_dir(&root).map_err(|e| e.to_string())?;
+    let open = || {
+        let mut e = demo();
+        e.set_assets_root(&root);
+        e.set_terrain_cells(Some(5120.));
+        e
+    };
+    let mut e = open();
+    e.drive(r#"{"do":"cells","grid":"detail"}"#)?;
+    for x in [-5121, -5120, -1, 0] {
+        e.drive(&format!(r#"{{"do":"cells","at":[{x},-1]}}"#))?;
+    }
+    e.drive(r#"{"do":"cells","grid":"regional","at":[-1,-1]}"#)?;
+    assert!(e
+        .drive(r#"{"do":"cells","grid":"detail","at":[-1,-1]}"#)
+        .is_err());
+    click(&mut e, 105., 170., &|_| Some(0.));
+    e.input(&EditorInput {
+        keys: "West road"
+            .chars()
+            .map(genos_editor_dock::EditorKey::Char)
+            .chain([genos_editor_dock::EditorKey::Enter])
+            .collect(),
+        ..EditorInput::default()
+    })?;
+    e.drive(r#"{"do":"cells","clear":true}"#)?;
+    let mut e = open();
+    let recall = r#"{"do":"cells","group":"recall","name":"West road"}"#;
+    e.drive(recall)?;
+    assert_eq!(marked(&mut e), [[-1, -1]]);
+    e.drive(r#"{"do":"ask","text":"Grade West road"}"#)?;
+    e.drive(r#"{"do":"cells","mark":[2,3]}"#)?;
+    assert!(e
+        .drive(r#"{"do":"cells","group":"save","name":"West road"}"#)
+        .is_err());
+    e.drive(r#"{"do":"cells"}"#)?;
+    click(&mut e, 72., 176., &|_| Some(0.));
+    e.drive(r#"{"do":"cells","group":"rename","name":"West road","to":"West pass"}"#)?;
+    let current = context(&mut e);
+    let request = &current
+        .get("requests")
+        .and_then(Value::as_array)
+        .expect("requests")[0];
+    let snapshot = request.get("marked_cells").expect("marks");
+    assert_eq!(
+        snapshot.get("matching_groups"),
+        Some(&genos_json::parse(r#"["West road"]"#)?)
+    );
+    assert_eq!(
+        snapshot.get("detail_cells"),
+        Some(&genos_json::parse("[[-21,-1],[0,-1]]")?)
+    );
+    assert_eq!(
+        snapshot.get("cells"),
+        Some(&genos_json::parse("[[-1,-1]]")?)
+    );
+    let mut e = open();
+    e.set_scene_name("elsewhere");
+    assert!(e.drive(recall).is_err());
+    e.set_scene_name("room");
+    assert!(e.drive(recall).is_err());
+    let recall = r#"{"do":"cells","group":"recall","name":"West pass"}"#;
+    e.drive(recall)?;
+    assert_eq!(marked(&mut e), [[-1, -1], [2, 3]]);
+    e.drive(r#"{"do":"cells","group":"delete","name":"West pass"}"#)?;
+    assert!(open().drive(recall).is_err());
+    std::fs::remove_dir_all(root).map_err(|e| e.to_string())
+}
+
+#[test]
+fn stale_editor_cannot_overwrite_another_sessions_groups() -> Result<(), String> {
+    let root = std::env::temp_dir().join(format!("genos-stale-cells-{}", std::process::id()));
+    std::fs::create_dir(&root).map_err(|e| e.to_string())?;
+    let open = || -> Result<Editor, String> {
+        let mut editor = demo();
+        editor.set_assets_root(&root);
+        editor.set_terrain_cells(Some(5120.));
+        editor.drive(r#"{"do":"cells","mark":[0,0]}"#)?;
+        Ok(editor)
+    };
+    let mut first = open()?;
+    let mut second = open()?;
+    first.drive(r#"{"do":"cells","group":"save","name":"East"}"#)?;
+    assert!(second
+        .drive(r#"{"do":"cells","group":"save","name":"North"}"#)
+        .is_err());
+    second.drive(r#"{"do":"cells"}"#)?;
+    second.drive(r#"{"do":"cells","group":"recall","name":"East"}"#)?;
+    second.set_terrain_cells(Some(256.));
+    assert!(second
+        .drive(r#"{"do":"cells","group":"recall","name":"East"}"#)
+        .is_err());
+    assert!(!second.has_marked_cells());
+    std::fs::remove_dir_all(root).map_err(|e| e.to_string())
+}

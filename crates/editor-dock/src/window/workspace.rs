@@ -1,10 +1,11 @@
 use super::{finder::Target, tools::ToolChoice, view_rect, Editor, OrbitCamera, Rect};
 use genos_json::{array, bool as flag, float, int, object, string, Value};
-use std::collections::BTreeSet;
+use super::cells::{groups::Groups, Grid, Marks};
 
 mod agents;
 mod audio;
 mod cards;
+mod cell_panel;
 mod components;
 mod composer;
 mod controls;
@@ -90,7 +91,13 @@ pub(super) struct Workspace {
     notice: String,
     until: u64,
     pub(super) cell_m: Option<f32>,
-    pub(super) marked: BTreeSet<[i32; 2]>,
+    pub(super) marked: Marks,
+    pub(super) grid: Grid,
+    pub(super) active_group: Option<String>,
+    pub(super) groups: Groups,
+    pub(super) group_error: Option<String>,
+    pub(super) group_input: Option<cell_panel::NameEdit>,
+    pub(super) confirm_delete: Option<String>,
 }
 
 struct Request {
@@ -171,6 +178,8 @@ impl Workspace {
         }
         self.clear_draft();
         self.marked.clear();
+        self.grid = Grid::Regional;
+        self.active_group = None;
         self.reset_navigation();
     }
 
@@ -186,6 +195,8 @@ impl Workspace {
         self.slider = None;
         self.component_drag = None;
         self.rename = None;
+        self.group_input = None;
+        self.confirm_delete = None;
         self.pin_drag = None;
         self.placement = None;
         self.submenu = None;
@@ -203,7 +214,7 @@ impl Workspace {
     }
 
     pub(super) fn typing(&self) -> bool {
-        self.rename.is_some() || self.composing() || self.surface == Surface::Find
+        self.group_input.is_some() || self.rename.is_some() || self.composing() || self.surface == Surface::Find
     }
 
     pub(super) fn drafting(&self) -> bool {
@@ -263,6 +274,11 @@ impl Editor {
         self.workspace.submenu = None;
         self.panel.home();
         self.workspace.surface = surface;
+        self.workspace.group_input = None;
+        self.workspace.confirm_delete = None;
+        if surface == Surface::Cells {
+            self.reload_groups();
+        }
         self.workspace.notice.clear();
         if surface == Surface::Find {
             self.stop_glide();
@@ -489,7 +505,7 @@ impl Editor {
             ),
             ("selection", self.selection_targets()),
             ("asset", self.assets.selected_path().map_or(Value::Null, string)),
-            ("marked_cells", self.marked_cells_json()),
+            ("marked_cells", self.cell_context()),
             ("find", self.search_json()),
             ("recording", self.workspace.recording_status()),
             ("toolbar_ask", flag(self.workspace.scene_ask)),

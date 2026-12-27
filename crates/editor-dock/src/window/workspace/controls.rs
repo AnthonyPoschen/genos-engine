@@ -64,6 +64,7 @@ pub(super) enum Act {
     Pin(bool),
     Finish(bool),
     ClearMarks,
+    Cell(super::cell_panel::CellAction),
 }
 
 impl Editor {
@@ -172,7 +173,8 @@ impl Editor {
                 self.finder.query.clear();
                 self.search_again();
             }
-            Act::ClearMarks => self.workspace.marked.clear(),
+            Act::ClearMarks => self.clear_marks(),
+            Act::Cell(action) => self.cell_action(action),
             Act::Page(forward) => self.page_results(forward),
             Act::Choose(index) => self.choose_result(index)?,
             Act::PlayChoice(index) => self.choose_play_item(index),
@@ -209,6 +211,10 @@ impl Editor {
     }
 
     fn type_query(&mut self, key: EditorKey) -> Result<(), String> {
+        if self.workspace.group_input.is_some() && !self.workspace.composing() {
+            self.type_group(key);
+            return Ok(());
+        }
         let find = !self.workspace.composing() && self.workspace.surface == Surface::Find;
         let text = if find {
             &mut self.finder.query
@@ -413,6 +419,8 @@ impl Editor {
                 self.finish_tool(false)?;
             } else if self.workspace.scene_ask && self.workspace.composing() {
                 self.workspace.clear_draft();
+            } else if self.workspace.group_input.is_some() || self.workspace.confirm_delete.is_some() {
+                self.cell_action(super::cell_panel::CellAction::Cancel);
             } else if self.workspace.surface == Surface::Settings && self.panel.back() {
                 self.workspace.scroll = 0;
             } else {

@@ -806,7 +806,8 @@ impl Editor {
 
     fn press(&mut self, viewport: Rect, x: f32, y: f32, toggle: bool, height: &dyn Fn(Vec3) -> Option<f32>) -> Result<(), String> {
         if self.workspace.surface == super::workspace::Surface::Cells {
-            return self.mark_cell_click(x, y, height);
+            self.mark_cell_click(x, y, height);
+            return Ok(());
         }
         // A double click focuses the object even over a gizmo handle.
         if !toggle && self.live.cam.is_double(self.live.now_ms, [x, y]) {

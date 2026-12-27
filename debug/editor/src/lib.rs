@@ -159,7 +159,10 @@ fn check_workspace(editor: &mut Editor) -> Result<(), String> {
     if queued.and_then(|r| r.get("selection")) != context.get("selection") {
         return Err("Ask lost the selected object".into());
     }
-    editor.set_terrain_cells(Some(256.));
+    editor.set_terrain_cells(Some(5120.));
+    editor.drive(r#"{"do":"cells","grid":"detail","mark":[20,40]}"#)?;
+    editor.drive(r#"{"do":"cells","mark":[19,40]}"#)?;
+    editor.drive(r#"{"do":"cells","grid":"regional"}"#)?;
     editor.drive(r#"{"do":"cells","mark":[1,2]}"#)?;
     let marked = editor.agent_context(&genos_json::object([]))?;
     let cells = marked
@@ -168,6 +171,11 @@ fn check_workspace(editor: &mut Editor) -> Result<(), String> {
         .and_then(Value::as_array);
     if cells.map(<[Value]>::len) != Some(1) {
         return Err("marked cells missing from editor.context".into());
+    }
+    if marked.get("marked_cells").and_then(|v| v.get("detail_cells"))
+        != Some(&genos_json::parse("[[19,40]]")?)
+    {
+        return Err("regional mark did not replace only its own detail cells".into());
     }
     check_listener(editor)?;
     check_ui(editor)?;

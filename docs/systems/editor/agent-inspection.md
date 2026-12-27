@@ -10,7 +10,9 @@ An edit request arrives with the scene in front of the camera: which entities ex
 
 In `genos-editor`, call `editor.context` with `{}` to read the open scene, camera, selection, asset, marked cells, active panel, visible Find results, requests and tools. Text requests save the scene, camera, selection, asset and marked cells at submission. A recording on a subject saves that context when recording starts. A toolbar recording saves the scene and starting camera. Its [walkthrough timeline](ask-audio.md#follow-a-walkthrough) carries the changing selections, views and actions. Resolve spoken references at their time in the recording and check that the scene and handles still exist before editing.
 
-`marked_cells.cell_m` is the world width of one loaded terrain cell, or `null` when the scene has no terrain. `marked_cells.cells` lists the marked `[x, z]` indices. Use those cells when the author marks ground for the request.
+`marked_cells.cell_m` is the world width of one loaded terrain cell, or `null` when the scene has no terrain. `marked_cells.cells` lists the marked `[x, z]` indices. Combine those indices with `detail_cells` at `detail_cell_m` metres. Both grids start at the world origin. The minimum corner is the index multiplied by its own grid width. Each request snapshots both arrays and `matching_groups` when submitted.
+
+Live `marked_cells.groups` lists each saved `name` and its `marks` for this scene. Use these coordinates when the author refers to a group by name. `active_group` identifies the group being edited. Live marks can differ from the saved group until the author clicks Update. Check `grid` for the current click mode and `error` for storage failures.
 
 The live `pinned_panels` list identifies the objects the author has kept open. A walkthrough saves its own copy at each event. Use the recorded panel ids together with `target_id` and `selection` to resolve references. A user pin keeps a panel on screen. The agent tool's `pinned` flag controls how long a tool remains registered on its targets.
 

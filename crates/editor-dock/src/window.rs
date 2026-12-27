@@ -738,6 +738,8 @@ impl Editor {
     pub fn set_scene_name(&mut self, name: &str) {
         if self.docs.is_empty() && self.scene_name != name {
             name.clone_into(&mut self.scene_name);
+            self.clear_marks();
+            self.reload_groups();
         }
     }
 

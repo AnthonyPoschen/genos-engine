@@ -78,6 +78,7 @@ impl Editor {
         self.assets.clear_selection();
         self.free_camera();
         self.swap_doc(index);
+        self.reload_groups();
         self.docs[index].changed = false;
         Ok(())
     }
