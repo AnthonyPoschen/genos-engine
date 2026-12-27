@@ -6,6 +6,7 @@ members = [
     "scripts/verdict",
     "tools/lighting",
     "tools/character",
+    "tools/character/outfit",
     "crates/input",
     "crates/math",
     "crates/fog-ref",

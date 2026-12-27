@@ -462,6 +462,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "genos-character-outfit"
+version = "0.1.0"
+dependencies = [
+ "genos-character",
+ "genos-json",
+ "genos-load",
+ "genos-meshkernel",
+ "glam",
+ "num-traits",
+ "png",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "genos-cook"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,6 @@
+[
+  ["kit", ["front_pouches_low", "side_l", "back", "holster_side"]],
+  ["straps", ["front_pouches", "side_r", "dump", "holster"]],
+  ["helmet", ["helmet_side", "helmet_back", "helmet_front", "nvg_graze"]],
+  ["eyewear", ["eyewear_low", "eyewear_side", "eyewear_top", "eyewear_back"]]
+]

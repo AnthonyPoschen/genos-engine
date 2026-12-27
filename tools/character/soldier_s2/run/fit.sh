@@ -7,10 +7,10 @@ shift 3
 while [ $# -ge 2 ]; do
   for pass in 1 2 3 4; do
     f="steps/${tag}_fix_$1_$pass.json"
-    python3 -I ../../tools/character/layer_gaps.py dressed.json "$1" "$outer" --min "$2" --radius "$radius" --fix "$f" | head -1
+    cargo run -q --release -p genos-character --bin layer-gaps -- dressed.json "$1" "$outer" --min "$2" --radius "$radius" --fix "$f" | head -1
     if [ "$(cat "$f")" = "[]" ]; then rm "$f"; break; fi
     sh run.sh "$f"
   done
-  python3 -I ../../tools/character/layer_gaps.py dressed.json "$1" "$outer" --min "$2" | head -1
+  cargo run -q --release -p genos-character --bin layer-gaps -- dressed.json "$1" "$outer" --min "$2" | head -1
   shift 2
 done
