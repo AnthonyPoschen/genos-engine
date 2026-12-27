@@ -8,3 +8,5 @@ pub mod document;
 pub mod geometry;
 pub mod layer_gaps;
 pub mod template;
+pub mod skin;
+pub mod poses;

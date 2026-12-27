@@ -1,0 +1,174 @@
+[
+  [
+    "front",
+    {
+      "yaw": 0,
+      "center": [
+        0,
+        0.89,
+        0.05
+      ],
+      "extent": 0.93
+    }
+  ],
+  [
+    "side",
+    {
+      "yaw": 90,
+      "center": [
+        0,
+        0.89,
+        0.05
+      ],
+      "extent": 0.93
+    }
+  ],
+  [
+    "back",
+    {
+      "yaw": 180,
+      "center": [
+        0,
+        0.89,
+        0.05
+      ],
+      "extent": 0.93
+    }
+  ],
+  [
+    "three_quarter",
+    {
+      "yaw": 35,
+      "center": [
+        0,
+        0.89,
+        0.05
+      ],
+      "extent": 0.93
+    }
+  ],
+  [
+    "hand_l_back",
+    {
+      "yaw": 90,
+      "center": [
+        0.6,
+        0.96,
+        0.15
+      ],
+      "extent": 0.085,
+      "part": "hand_l"
+    }
+  ],
+  [
+    "hand_l_palm",
+    {
+      "yaw": -90,
+      "center": [
+        0.6,
+        0.96,
+        0.15
+      ],
+      "extent": 0.085,
+      "part": "hand_l"
+    }
+  ],
+  [
+    "hand_l_front",
+    {
+      "yaw": 0,
+      "center": [
+        0.6,
+        0.96,
+        0.15
+      ],
+      "extent": 0.085,
+      "part": "hand_l"
+    }
+  ],
+  [
+    "hand_r_palm",
+    {
+      "yaw": 90,
+      "center": [
+        -0.6,
+        0.96,
+        0.15
+      ],
+      "extent": 0.085,
+      "part": "hand_r"
+    }
+  ],
+  [
+    "shoulder_l_front",
+    {
+      "yaw": 0,
+      "center": [
+        0.15,
+        1.38,
+        0.05
+      ],
+      "extent": 0.16
+    }
+  ],
+  [
+    "shoulder_l_side",
+    {
+      "yaw": 90,
+      "center": [
+        0.15,
+        1.38,
+        0.05
+      ],
+      "extent": 0.16
+    }
+  ],
+  [
+    "head_side",
+    {
+      "yaw": 90,
+      "center": [
+        0,
+        1.58,
+        0.05
+      ],
+      "extent": 0.2
+    }
+  ],
+  [
+    "hips_front",
+    {
+      "yaw": 0,
+      "center": [
+        0,
+        0.85,
+        0.02
+      ],
+      "extent": 0.25
+    }
+  ],
+  [
+    "legs_side",
+    {
+      "yaw": 90,
+      "center": [
+        0.1,
+        0.45,
+        0.05
+      ],
+      "extent": 0.47
+    }
+  ],
+  [
+    "foot_l_side",
+    {
+      "yaw": 90,
+      "center": [
+        0.1,
+        0.07,
+        0.07
+      ],
+      "extent": 0.13
+    }
+  ]
+]
