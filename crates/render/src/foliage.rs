@@ -23,8 +23,7 @@ use std::sync::{Arc, Weak};
 const PATCHES_PER_DRAW: usize = 32;
 pub(crate) const MAT_STRAND: u32 = 1 << 25;
 
-/// One template triangle per landscape anchor. The first instance selects
-/// the patch, each following instance grows another stem at every anchor.
+/// Near grass instances select blade triangles. Distant instances select stems.
 pub(crate) fn copies(flags: u32, object: Option<&Object>) -> u32 {
     if flags & MAT_STRAND == 0 {
         return 1;
@@ -32,7 +31,12 @@ pub(crate) fn copies(flags: u32, object: Option<&Object>) -> u32 {
     let Some(DrawKind::SkinnedMesh { joints, .. }) = object.map(|o| &o.kind) else {
         return 1;
     };
-    let side = joints.first().map_or(0, |j| j[1]);
+    let Some(&[_, side, species, _]) = joints.first() else {
+        return 1;
+    };
+    if side < 4 && species != 0 {
+        return 3;
+    }
     if side >= 8 && !crate::gate::guard(crate::gate::GRASS_CLUMPS) {
         return 1;
     }
@@ -208,7 +212,20 @@ impl StrandDraw {
         );
         let records = batches.iter().filter(|b| b.simulated()).count() * 4;
         world.skins[skin].resize(records, BoneDualQuat::IDENTITY);
-        let capacity = batches.iter().map(|b| meadow::vertex_estimate(b)).sum();
+        let capacity = batches
+            .iter()
+            .map(|b| {
+                let ribbon = tint.is_some() && b.spacing() == 0;
+                let roots = b.roots().len();
+                if ribbon {
+                    9 * roots
+                } else if b.spacing() < 4 {
+                    3 * (roots + roots.div_ceil(10))
+                } else {
+                    3 * roots
+                }
+            })
+            .sum();
         let mut geometry = Geometry::with_capacity(capacity);
         for (i, batch) in batches.iter().enumerate() {
             let base = u16::try_from(i * 4).unwrap_or_default();
@@ -404,6 +421,33 @@ mod tests {
         grass.step(0.2, 0.1, &Wind::new(Vec3::X * 6.0, 0.8, 42), &[]);
         draw.sync(&mut world, &grass);
         let visible = frame(&world);
+        let mut pool = crate::pool::MeshPool::default();
+        let mut triangles = 0;
+        for draw in &visible.draws {
+            if let crate::pack::PackedDraw::Shape {
+                key,
+                material_flags,
+                source: source @ crate::pack::ShapeSource::MeshRef { object_index, .. },
+                ..
+            } = draw
+            {
+                if material_flags & MAT_STRAND == 0 {
+                    continue;
+                }
+                let vertices = crate::pack::build_shape(&world, source);
+                let block = pool.insert_skinned(*key, &vertices).expect("grass shape");
+                triangles +=
+                    block.count / 3 * copies(*material_flags, world.objects.get(*object_index));
+            }
+        }
+        let bytes = std::mem::size_of_val(pool.pending());
+        eprintln!(
+            "roots={} triangles={triangles} shape_bytes={bytes} guide_bytes={}",
+            grass.root_count(),
+            std::mem::size_of_val(visible.bones.as_slice())
+        );
+        assert_eq!(triangles, 39_366);
+        assert!(bytes <= 2_600_000);
         assert_eq!(visible.bones.len(), 4 * patches);
         for (record, delta) in visible
             .bones

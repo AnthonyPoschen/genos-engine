@@ -191,6 +191,10 @@ viewer remains silent. To check the mix, use the [grove replay](audio.md#compare
   The [vertex shader](../../crates/render/shaders/strands.glsl) interpolates
   those offsets with bilinear weights and bends two half-lengths along
   their tangents. Roots stay fixed. Depth and colour use the same function.
+- Near grass keeps one resident triangle per root and one extra triangle
+  for the hanging spikelets of each flowering oat. Three Vulkan instances
+  select successive triangles from the shared leaf, seed head or spikelet
+  shape in the vertex shader. Wind and contact update only the guides.
 
 ## Flight over a painted landscape
 
@@ -335,7 +339,7 @@ CI rejects a failure without that marker, even if the test exits with 101.
 | --- | --- |
 | A body between guides has no effect, or work scales with strand count | `cargo test -p genos-foliage` checks local pressure, recovery and matching offsets with 1 and 10,000 roots. It also checks isolated fork breaks, fallen wood and frame-rate changes. |
 | Painting over unloaded terrain breaks the next load | The grass tests cover an over-budget stroke on absent ground and count height queries after repainting. |
-| Thinly scattered grass consumes all draw slots | `cargo test -p genos-render --lib a_sparse_field` fits a 64 m radius disc at one blade per square metre, checks every guide and checks hidden draws upload none. |
+| Thinly scattered grass consumes all draw slots | `cargo test -p genos-render --lib a_sparse_field` paints a 64 m radius disc at one blade per square metre. It checks that 39,366 triangles need at most 2,600,000 bytes of packed shapes. It also checks every guide and confirms hidden draws upload none. |
 | Guides move in a dump while the screen stays still | `cargo test -p genos-render --test gate_presented --features knockout strand_guides -- --nocapture` reads the presented tips and roots. With `GENOS_KNOCKOUT=strand_bend` the same command must fail. |
 | The field has a horizontal seam at eye height even with full ground coverage | `cargo test -p genos-render --test gate_presented --features knockout waist_high_grass -- --nocapture` looks across the blades at 1.7 m. It checks for foreground detail and limits jumps shared by nine of twelve strips to 28% of foreground contrast for brightness and 19% for texture. Set `GENOS_KNOCKOUT=grass_canopy` to disable colour matching and see the check fail. |
 | The hill turns into flat colour when viewed from 4 m | `cargo test -p genos-render --features knockout --test gate_presented grass_clumps_cover -- --nocapture` uses red ground under a slope from 100 to 500 m. Stems must cover over half of each sampled band, move on the near slope and stay still at the ridge. `GENOS_KNOCKOUT=grass_clumps` leaves only one stem per distant anchor. |
