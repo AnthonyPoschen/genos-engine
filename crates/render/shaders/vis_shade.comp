@@ -701,6 +701,29 @@ void main() {
     // Sample real BC7/RGBA8 base colour atlas, terrain material, and grass cover.
     vec3 albedo = mat.base_color_factor.rgb * vertex_color;
     vec3 shading_normal = vertex_normal;
+    // Sample the undeformed mesh so bark and leaf grain follow the wind.
+    // Ignore short ground cover. Fade each octave as its footprint goes subpixel.
+    if ((inst_flags & NANITE_INST_FLAG_WIND_MAT4) != 0u && dot(from_eye, from_eye) < 1600.) {
+        float height = length(inst.col1.xyz);
+        if (height > 1.5) {
+            vec3 p = (v0.pos_u.xyz * bary.x + v1.pos_u.xyz * bary.y + v2.pos_u.xyz * bary.z) * height;
+            float span = max(length(ddx_pos), length(ddy_pos));
+            float fade = 1. - smoothstep(0.012, 0.04, span);
+            float fine = 1. - smoothstep(0.002, 0.009, span);
+            float leaf = smoothstep(0.91, 1.16, albedo.g / max(albedo.r, 0.001));
+            vec4 mottling = nanite_terrain_noise(p * 7.);
+            vec3 rate = mix(vec3(57., 6., 57.), vec3(46.), leaf);
+            vec4 grain = nanite_terrain_noise(p * rate + mottling.w);
+            vec4 fibre = nanite_terrain_noise(p * rate * 3.4 + grain.w);
+            float groove = 1. - smoothstep(0., 0.21, abs(grain.w));
+            float pattern = 0.24 * mottling.w + 0.25 * grain.w - 0.35 * groove;
+            albedo *= 1. + mix(1., 0.38, leaf) * (fade * pattern + fine * 0.34 * fibre.w);
+            vec3 slope = (grain.xyz * fade * 0.12 + fibre.xyz * fine * 0.08) * rate / 57.;
+            vec3 bump = (mat3(inst.col0.xyz, inst.col1.xyz, inst.col2.xyz) * slope) / height;
+            bump -= dot(vertex_normal, bump) * vertex_normal;
+            shading_normal = normalize(vertex_normal - mix(1., 0.25, leaf) * bump);
+        }
+    }
     uint surface_normal = 0u;
     bool textured = color_rect.z > 0.5 && color_rect.w > 0.5 && uv.x >= 0.0;
     if (is_terrain) {
