@@ -10,7 +10,7 @@
 #
 # --out DIR          work folder (default ./genos-debug/soldier/s3a/mannequin)
 # --weapon-socket    the weapon socket on the new rig (default: the one
-#                    fit_skeleton.py printed for the committed skeleton)
+#                    soldier-s3a-fit-skeleton printed for the committed skeleton)
 set -e
 OUT=genos-debug/soldier/s3a/mannequin
 SOCKET=" -0.609728,0.940439,0.131846,27.458,31.422,-3.877"
