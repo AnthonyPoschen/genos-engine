@@ -127,6 +127,7 @@ impl Renderer {
         for _ in 0..world.objects.len().min(2048) {
             let index = self.warmup.next % world.objects.len();
             self.warmup.next = index + 1;
+            if nanite_rigid && world.fixed_scenery.get(index).is_some_and(Option::is_some) { continue; }
             let object = &world.objects[index];
             if object.hidden || self.shape_keys[index].is_some_and(|key| self.shapes.contains(key)) { continue; }
             let delta = std::array::from_fn::<_, 3, _>(|i| object.bounds.center[i] - eye[i]);

@@ -120,7 +120,12 @@ The main Nanite view groups fixed terrain in 128 m cells and separates
 sizes by powers of two. The CPU rejects cells outside the view or too small
 for even their largest member to cover a pixel at the closest depth.
 Each surviving cell contributes runs of instance indices to one batch per
-primitive. Camera clearance uses the same cell bounds to skip distant groups.
+primitive. Cached transforms follow that order in memory. The speculative
+scan visits each shared root through its fixed prototype. A visible copy
+can still request its own detail. Camera clearance uses the same cell
+bounds to skip distant groups. In a `RENDER_US` trace compare `pack`,
+`prefetch` and `nanite_finish` while flying toward a dense stand, then
+compare the reverse flight to check the cost of offscreen instances.
 Run `cargo test -p genos-render --lib clustered_scenery` to check that the
 groups keep every visible placement and preserve the nearest distance.
 

@@ -23,6 +23,7 @@ pub(crate) struct Index {
     prototypes: Vec<usize>,
     loose: Vec<usize>,
     pub(crate) instances: Vec<FixedTerrainInstance>,
+    pub(crate) slots: Vec<usize>,
 }
 
 #[derive(Debug)]
@@ -105,10 +106,8 @@ impl Index {
                 let size = bounds.half.into_iter().fold(0., f32::max).to_bits() >> 23;
                 let [x, _, z] = bounds.center.map(|v| (v / 128.).floor().to_bits());
                 cells.entry((x, z, size)).or_insert_with(Vec::new).push(i);
-                index.instances.push(FixedTerrainInstance::new(world, i));
             } else {
                 index.loose.push(i);
-                index.instances.push(FixedTerrainInstance::default());
             }
         }
         let mut slots = HashMap::new();
@@ -156,6 +155,20 @@ impl Index {
                 members: start..index.members.len(),
                 runs: first..index.runs.len(),
             });
+        }
+        // Store transforms in submission order so a visible run reads adjacent
+        // cache lines, even when the glTF interleaves different primitives.
+        index.slots.resize(world.fixed_scenery.len(), usize::MAX);
+        let mut order = vec![Vec::new(); index.prototypes.len()];
+        let mut start = 0;
+        for &(slot, end) in &index.runs {
+            order[slot].extend_from_slice(&index.members[start..end]);
+            start = end;
+        }
+        index.instances.reserve_exact(index.members.len());
+        for i in order.into_iter().flatten() {
+            index.slots[i] = index.instances.len();
+            index.instances.push(FixedTerrainInstance::new(world, i));
         }
         index
     }

@@ -96,3 +96,17 @@ impl ShapeSubmission {
         tracked
     }
 }
+
+#[test]
+fn moving_a_copy_or_changing_its_material_invalidates_depth_history() {
+    let mut copies = [GpuInstanceTransform::default(); 4];
+    let initial = super::compute_instances_hash(&copies, &[]);
+    copies[2].col3[2] = -5.;
+    let moved = super::compute_instances_hash(&copies, &[]);
+    assert_ne!(initial, moved);
+    copies[2].meta[0] = 3;
+    assert_ne!(moved, super::compute_instances_hash(&copies, &[]));
+    copies[2].meta[0] = 0;
+    copies.swap(0, 2);
+    assert_ne!(moved, super::compute_instances_hash(&copies, &[]));
+}

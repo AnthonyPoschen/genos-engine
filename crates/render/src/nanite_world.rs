@@ -1029,6 +1029,15 @@ impl NaniteWorldCompiler {
                 self.stream.begin_root_scan();
             }
             self.warmup.scan_cursor = index + 1;
+            // Copies request the same root page. One fixed member per
+            // primitive is enough for the speculative walk.
+            if let Some(&prototype) = world.terrain_prototypes.get(index) {
+                if prototype != usize::MAX && prototype != index
+                    && world.fixed_scenery[index].is_some() && world.fixed_scenery[prototype].is_some()
+                {
+                    continue;
+                }
+            }
             let object = &world.objects[index];
             if object.hidden {
                 continue;
@@ -1495,9 +1504,11 @@ impl NaniteWorldCompiler {
         if let Some(&source) = self.frame_shapes.get(first) {
             let start = self.fixed_copies.len();
             self.fixed_copies.reserve(input.copies.len());
+            let slots = if input.copies.is_empty() { &[][..] } else { &world.scenery_index().slots };
             for &index in input.copies {
-                if world.fixed_scenery.get(index).is_some_and(Option::is_some) {
-                    self.fixed_copies.push(index);
+                let slot = slots[index];
+                if slot != usize::MAX {
+                    self.fixed_copies.push(slot);
                     continue;
                 }
                 let object = &world.objects[index];
@@ -2596,16 +2607,19 @@ fn compute_instances_hash(
         mix(h, w1)
     }
     let mut h = mix(0, u64::try_from(instances.len()).unwrap_or(u64::MAX));
+    // Independent column accumulators avoid a long dependency chain on
+    // large instance buffers. The key is local to the previous Hi-Z view.
+    let mut columns = [0_u64; 5];
     for inst in instances {
-        h = mix_f4(h, inst.col0);
-        h = mix_f4(h, inst.col1);
-        h = mix_f4(h, inst.col2);
-        h = mix_f4(h, inst.col3);
+        columns[0] = mix_f4(columns[0], inst.col0);
+        columns[1] = mix_f4(columns[1], inst.col1);
+        columns[2] = mix_f4(columns[2], inst.col2);
+        columns[3] = mix_f4(columns[3], inst.col3);
         let m0 = u64::from(inst.meta[0]) | (u64::from(inst.meta[1]) << 32);
         let m1 = u64::from(inst.meta[2]) | (u64::from(inst.meta[3]) << 32);
-        h = mix(h, m0);
-        h = mix(h, m1);
+        columns[4] = mix(mix(columns[4], m0), m1);
     }
+    for column in columns { h = mix(h, column); }
     h = mix(h, u64::try_from(materials.len()).unwrap_or(u64::MAX));
     for mat in materials {
         h = mix_f4(h, mat.base_color_factor);
