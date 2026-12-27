@@ -3,6 +3,23 @@ use genos_gizmo::{Picture, Stroke};
 
 const EDGE_SAMPLES: u16 = 8;
 
+#[derive(Clone, Copy)]
+struct Layer<'a> {
+    marks: &'a Marks,
+    color: [f32; 3],
+    child: Option<&'a super::Group>,
+}
+
+impl Layer<'_> {
+    fn indices(&self, grid: Grid) -> Option<&Indices> {
+        match grid {
+            Grid::Regional => Some(&self.marks.regional),
+            Grid::Detail => Some(&self.marks.detail),
+            Grid::Fine(n) => self.marks.fine.get(&n),
+        }
+    }
+}
+
 impl Editor {
     /// Set the origins and sizes of the regional terrain packs in cell units.
     pub fn set_terrain_bounds(&mut self, bounds: impl IntoIterator<Item = ([i32; 2], [u32; 2])>) {
@@ -146,8 +163,16 @@ impl Editor {
         &'a self,
         world: &'a Marks,
         annotated: &'a Marks,
-    ) -> (Vec<(&'a Marks, [f32; 3])>, usize) {
-        let mut layers = vec![(&self.workspace.marked, MARK)];
+    ) -> (Vec<Layer<'a>>, usize) {
+        let mut layers = vec![Layer {
+            marks: &self.workspace.marked,
+            color: MARK,
+            child: None,
+        }];
+        let browsing = self
+            .workspace
+            .focus_group()
+            .filter(|_| self.workspace.browsing_group());
         let mut visible = self.workspace.visible_groups.iter().collect::<Vec<_>>();
         visible.sort_by_key(|(_, slot)| **slot);
         for (name, slot) in visible {
@@ -155,12 +180,26 @@ impl Editor {
                 continue;
             }
             if let Some(group) = self.workspace.groups.get(name) {
-                layers.push((&group.cells, group_color(*slot)));
+                layers.push(Layer {
+                    marks: &group.cells,
+                    color: group_color(*slot),
+                    child: browsing
+                        .filter(|parent| group.parent.as_ref() == Some(*parent))
+                        .map(|_| group),
+                });
             }
         }
         let notes_index = layers.len();
-        layers.push((annotated, [0.25, 1., 0.48]));
-        layers.push((world, [0.88, 0.91, 0.96]));
+        layers.push(Layer {
+            marks: annotated,
+            color: [0.25, 1., 0.48],
+            child: None,
+        });
+        layers.push(Layer {
+            marks: world,
+            color: [0.88, 0.91, 0.96],
+            child: None,
+        });
         (layers, notes_index)
     }
 
@@ -201,20 +240,25 @@ impl Editor {
             if let (0, Some(group)) = (i, focus) {
                 let browsing = self.workspace.browsing_group();
                 let color = if browsing { MARK } else { [0.36, 1., 0.83] };
-                perimeter(&mut strokes, picture, &ground, group, color, in_view);
+                perimeter(&mut strokes, picture, &ground, group, color, in_view, &[]);
                 if browsing {
                     continue;
                 }
             }
-            let (marks, color) = layers[i];
-            for (grid, cells) in levels(marks) {
+            let prior = if i == 0 || i >= notes_index {
+                &[][..]
+            } else {
+                &layers[1..i]
+            };
+            let layer = layers[i];
+            let color = layer.color;
+            if let Some(group) = layer.child {
+                perimeter(&mut strokes, picture, &ground, group, color, in_view, prior);
+                continue;
+            }
+            for (grid, cells) in levels(layer.marks) {
                 let size = grid.metres(cell_m);
                 let seen = seen_cells(in_view, grid);
-                let prior_groups = if i == 0 || i >= notes_index {
-                    &[][..]
-                } else {
-                    &layers[1..i]
-                };
                 for &[x, z] in cells {
                     let [x0, z0] = genos_terrain::cell_origin_m([x, z], spacing_m(size));
                     if grid == Grid::Regional && i >= notes_index && self.ungrouped([x, z]) {
@@ -236,20 +280,13 @@ impl Editor {
                             continue;
                         }
                         // A touching group across a perimeter shares no land.
-                        let rank = prior_groups
+                        let rank = prior
                             .iter()
-                            .filter(|(other, _)| {
-                                let prior = match grid {
-                                    Grid::Regional => &other.regional,
-                                    Grid::Detail => &other.detail,
-                                    Grid::Fine(n) => {
-                                        let Some(cells) = other.fine.get(&n) else {
-                                            return false;
-                                        };
-                                        cells
-                                    }
-                                };
-                                prior.contains(&[x, z]) || (internal && prior.contains(&neighbor))
+                            .filter(|layer| {
+                                layer.indices(grid).is_some_and(|prior| {
+                                    prior.contains(&[x, z])
+                                        || (internal && prior.contains(&neighbor))
+                                })
                             })
                             .count();
                         let style = Edge {
@@ -345,18 +382,15 @@ fn perimeter(
     group: &super::Group,
     color: [f32; 3],
     in_view: &mut Marks,
+    prior: &[Layer<'_>],
 ) {
-    let edge = Edge {
-        color,
-        width: 4.,
-        offset: 0.,
-    };
     for (grid, marks) in levels(&group.cells) {
         let size = grid.metres(group.cell_m);
         let seen = seen_cells(in_view, grid);
         for &cell in marks {
             let origin = genos_terrain::cell_origin_m(cell, spacing_m(size));
             let before = strokes.len();
+            let mut edge = None;
             for axis in 0..2 {
                 for sign in [-1, 1] {
                     let mut adjacent = cell;
@@ -369,7 +403,30 @@ fn perimeter(
                         start[axis] += size;
                     }
                     exposed_segments(start, axis, sign, grid, group, |from, to| {
-                        edge.draw(strokes, picture, from, to, EDGE_SAMPLES, ground);
+                        let style = edge.get_or_insert_with(|| {
+                            let rank = prior
+                                .iter()
+                                .filter(|layer| match grid {
+                                    Grid::Regional => layer.marks.regional.contains(&cell),
+                                    Grid::Detail => {
+                                        layer.marks.contains_at(cell, 256, group.cell_m)
+                                    }
+                                    Grid::Fine(m) => layer.marks.contains_at(cell, m, group.cell_m),
+                                })
+                                .count();
+                            Edge {
+                                color,
+                                width: 4.,
+                                offset: 4. * crate::widgets::px(rank),
+                            }
+                        });
+                        // Clockwise winding offsets coincident outlines into the cell.
+                        let (a, b) = if (axis == 0) == (sign > 0) {
+                            (from, to)
+                        } else {
+                            (to, from)
+                        };
+                        style.draw(strokes, picture, a, b, EDGE_SAMPLES, ground);
                     });
                 }
             }

@@ -63,3 +63,35 @@ fn a_detail_extension_replaces_only_its_piece_of_the_regional_boundary() -> Resu
     assert_edge(&mut e, 0., 2432., false)?;
     assert_edge(&mut e, 128., 2560., false)
 }
+
+#[test]
+fn browsing_a_parent_shows_the_child_outline_without_its_detail_grid() -> Result<(), String> {
+    let root = std::env::temp_dir().join(format!("genos-subregion-{}", std::process::id()));
+    let groups = root.join(".genos/cell-groups");
+    std::fs::create_dir_all(&groups).map_err(|e| e.to_string())?;
+    std::fs::write(groups.join("room.json"), r#"[
+        {"name":"Island","marks":{"cell_m":5120,"cells":[[-1,0],[0,0]],"detail_cell_m":256,"detail_cells":[]}},
+        {"name":"Hills","parent":"Island","marks":{"cell_m":5120,"cells":[[-1,0]],"detail_cell_m":256,"detail_cells":[[0,9],[0,10]]}}
+    ]"#).map_err(|e| e.to_string())?;
+    let mut e = Editor::workspace();
+    e.open_demo();
+    e.set_scene_name("room");
+    e.set_assets_root(&root);
+    e.set_viewport([1800., 900.]);
+    e.set_terrain_cells(Some(5120.));
+    e.drive(r#"{"do":"cells","group":"recall","name":"Island"}"#)?;
+    e.drive(r#"{"do":"cells","group":"show","name":"Hills"}"#)?;
+    e.set_camera(Vec3::new(0., 2600., 2560.), 0., -1.5, 80.);
+    let strokes = e.paint_on_terrain(&|_| Some(0.)).strokes;
+    let eye = e.camera().eye();
+    for (x, z, expected) in [(256., 2432., true), (0., 2432., false), (128., 2560., false)] {
+        let y = -genos_scene::curvature::drop_m(x - eye.x, z - eye.z);
+        let [sx, sy] = e.project(Vec3::new(x, y, z)).ok_or("test point")?;
+        let visible = strokes.iter().any(|s| {
+            s.color.map(f32::to_bits) == [0.08_f32, 0.85, 1.].map(f32::to_bits)
+                && (s.a[0] - sx).hypot(s.a[1] - sy) < 0.1
+        });
+        assert_eq!(visible, expected, "child boundary at {x},{z}");
+    }
+    std::fs::remove_dir_all(root).map_err(|e| e.to_string())
+}
