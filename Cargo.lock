@@ -906,6 +906,8 @@ dependencies = [
 name = "genos-tools"
 version = "0.1.0"
 dependencies = [
+ "num-traits",
+ "png",
  "proc-macro2",
  "regex",
  "serde",

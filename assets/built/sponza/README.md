@@ -1,4 +1,4 @@
-Engine-ready Sponza in metres. Rebuild with `scripts/fetch-sponza.py`.
+Engine-ready Sponza in metres. Rebuild with `cargo run -q -p genos-tools --bin fetch-sponza -- --out assets/built/sponza`.
 Positions are the Crytek OBJ centimetres times 0.01.
 The renderer's old path has no specular lobe: it treats base colour times
 (1 - metallic) as the diffuse albedo and keeps roughness on the material, so

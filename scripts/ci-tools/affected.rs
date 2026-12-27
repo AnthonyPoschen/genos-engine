@@ -23,9 +23,8 @@ const LINT: &[&str] = &[
     "scripts/lint.sh",
     "scripts/max-file-size.sh",
     "scripts/install-git-hooks.sh",
-    "scripts/fetch-sponza.py",
     "scripts/rust-tools/src/bin/check-terms.rs",
-    "scripts/rust-tools/src/bin/fetch-sponza.rs",
+    "scripts/rust-tools/src/bin/fetch-sponza/main.rs",
 ];
 
 fn starts(path: &str, prefixes: &[&str]) -> bool {
