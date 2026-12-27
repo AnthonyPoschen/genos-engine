@@ -22,7 +22,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .next()
                     .filter(|v| !v.starts_with('-'))
                     .ok_or("--out requires DIR")?
-                    .into()
+                    .into();
             }
             _ if arg.starts_with("--out=") && arg.len() > 6 => out = arg[6..].into(),
             _ => return Err(format!("unknown argument {arg}\n{HELP}").into()),
@@ -54,7 +54,9 @@ fn field<'a>(value: &'a mut Value, key: &str) -> Result<&'a mut Value, String> {
 fn items<'a>(value: &'a mut Value, key: &str) -> Result<&'a mut Vec<Value>, String> {
     match field(value, key)? {
         Value::Array(values) => Ok(values),
-        _ => Err(format!("expected an array for {key}")),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Object(_) => {
+            Err(format!("expected an array for {key}"))
+        }
     }
 }
 
@@ -189,6 +191,6 @@ fn fixture_json(value: &Value) -> String {
                 .join(",")
         ),
         Value::Number(genos_json::Number::Float(x)) => format!("{x:?}"),
-        _ => encode(value),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => encode(value),
     }
 }

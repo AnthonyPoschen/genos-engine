@@ -1,0 +1,16 @@
+[
+{"prism":{"part":"underfolder_block","outline":[[-0.014,-0.038],[0.0,-0.038],[0.0,0.005],[-0.014,0.005]],"depth":0.03,"x":0.0,"bevel":0.0012,"seg":null,"sink":0.0}},
+{"prism":{"part":"underfolder_arm_1","outline":[[-0.014,-0.006],[-0.215,-0.016],[-0.232,-0.022],[-0.232,-0.088],[-0.224,-0.09],[-0.215,-0.066],[-0.15,-0.048],[-0.014,-0.03]],"depth":0.0025,"x":0.014,"bevel":0.0006,"seg":null,"sink":0.0}},
+{"prism":{"part":"underfolder_arm_2","outline":[[-0.014,-0.006],[-0.215,-0.016],[-0.232,-0.022],[-0.232,-0.088],[-0.224,-0.09],[-0.215,-0.066],[-0.15,-0.048],[-0.014,-0.03]],"depth":0.0025,"x":-0.014,"bevel":0.0006,"seg":null,"sink":0.0}},
+{"box":{"part":"underfolder_strut","lo":[-0.0128,-0.03368,-0.068],"hi":[0.0128,-0.02868,-0.06]}},
+{"box":{"part":"underfolder_strut","lo":[-0.0128,-0.03768,-0.118],"hi":[0.0128,-0.03268,-0.11]}},
+{"box":{"part":"underfolder_strut","lo":[-0.0128,-0.04168,-0.168],"hi":[0.0128,-0.03668,-0.16]}},
+{"prism":{"part":"underfolder_butt","outline":[[-0.238,-0.018],[-0.232,-0.018],[-0.232,-0.092],[-0.238,-0.092]],"depth":0.03,"x":0.0,"bevel":0.0012,"seg":null,"sink":0.0}},
+{"cyl":{"part":"underfolder_pivot","r":0.004,"length":0.032,"at":[-0.016,-0.031,-0.007],"axis":"x","seg_hi":32,"seg_lo":10,"chamfer":0.0}},
+{"command":"set_part_material","name":"underfolder_block","material":"blued_steel"},
+{"command":"set_part_parent","name":"underfolder_arm_1","parent":"underfolder_block"},
+{"command":"set_part_parent","name":"underfolder_arm_2","parent":"underfolder_block"},
+{"command":"set_part_parent","name":"underfolder_strut","parent":"underfolder_block"},
+{"command":"set_part_parent","name":"underfolder_butt","parent":"underfolder_block"},
+{"command":"set_part_parent","name":"underfolder_pivot","parent":"underfolder_block"}
+]

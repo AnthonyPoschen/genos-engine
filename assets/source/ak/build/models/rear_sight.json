@@ -1,0 +1,12 @@
+[
+{"prism":{"part":"rear_sight_leaf","outline":[[0.2276,0.0437],[0.2899,0.038],[0.2929,0.0395],[0.2899,0.0412],[0.2276,0.0457]],"depth":0.012,"x":0.0,"bevel":0.0004,"seg":null,"sink":0.0}},
+{"bbox":{"part":"rear_sight_notch","lo":[0.0011,0.0447,0.2276],"hi":[0.006,0.0486,0.2308],"bevel":0.0003,"seg":2}},
+{"bbox":{"part":"rear_sight_notch","lo":[-0.006,0.0447,0.2276],"hi":[-0.0011,0.0486,0.2308],"bevel":0.0003,"seg":2}},
+{"box":{"part":"rear_sight_notch","lo":[-0.0012,0.0447,0.2276],"hi":[0.0012,0.0465,0.2308]}},
+{"bbox":{"part":"rear_sight_slider","lo":[-0.0075,0.037971,0.2731],"hi":[0.0075,0.042771,0.2811],"bevel":0.0005,"seg":2}},
+{"bbox":{"part":"rear_sight_slider","lo":[0.0075,0.038571,0.2746],"hi":[0.01,0.042171,0.2796],"bevel":0.0004,"seg":2}},
+{"command":"set_socket","name":"sight_line","position":[0.0,0.0465,0.2276]},
+{"command":"set_part_material","name":"rear_sight_leaf","material":"blued_steel"},
+{"command":"set_part_parent","name":"rear_sight_notch","parent":"rear_sight_leaf"},
+{"command":"set_part_parent","name":"rear_sight_slider","parent":"rear_sight_leaf"}
+]

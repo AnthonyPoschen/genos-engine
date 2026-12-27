@@ -964,6 +964,8 @@ version = "0.1.0"
 dependencies = [
  "genos-json",
  "genos-weapons",
+ "num-traits",
+ "serde_json",
 ]
 
 [[package]]

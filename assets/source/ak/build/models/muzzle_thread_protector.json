@@ -1,0 +1,5 @@
+[
+{"lathe":{"part":"thread_protector","profile":[[0.0069,0.0],[0.0084,0.0],[0.0084,0.0136],[0.0069,0.0136]],"at":[0,0,0.0],"seg_hi":64,"seg_lo":16,"axis":"z","closed":true}},
+{"lathe":{"part":"thread_protector","profile":[[0.0,0.0136],[0.0084,0.0136],[0.0084,0.015],[0.0076,0.016],[0.0,0.016]],"at":[0,0,0.0],"seg_hi":64,"seg_lo":16,"axis":"z","closed":false}},
+{"command":"set_part_material","name":"thread_protector","material":"blued_steel"}
+]

@@ -1,0 +1,14 @@
+[
+{"prism":{"part":"lower_handguard","outline":[[0.254,0.015],[0.4055,0.015],[0.4055,-0.0204],[0.395,-0.0245],[0.33,-0.031],[0.2821,-0.0327],[0.262,-0.0315],[0.254,-0.0295]],"depth":0.044,"x":0.0,"bevel":0.0055,"seg":4,"sink":0.0}},
+{"prism_xy":{"part":"upper_handguard","outline":[[-0.015,0.027],[-0.0125,0.0336],[-0.0065,0.0374],[0.0,0.0382],[0.0065,0.0374],[0.0125,0.0336],[0.015,0.027],[0.015,0.0154],[-0.015,0.0154]],"depth":0.1038,"z0":0.301,"bevel":0.002,"seg":null}},
+{"prism_xy":{"part":"upper_handguard_ring","outline":[[-0.0156,0.0276],[-0.013,0.0343],[-0.0068,0.038],[0.0,0.0389],[0.0068,0.038],[0.013,0.0343],[0.0156,0.0276],[0.0156,0.0154],[-0.0156,0.0154]],"depth":0.004,"z0":0.2994,"bevel":0.0005,"seg":null}},
+{"hi":{"prism":{"part":"upper_handguard_flutes","outline":[[0.31,0.022],[0.396,0.022],[0.396,0.0242],[0.31,0.0242]],"depth":0.0008,"x":0.0147,"bevel":0.0,"seg":null,"sink":0.0}}},
+{"hi":{"prism":{"part":"upper_handguard_flutes","outline":[[0.31,0.028],[0.396,0.028],[0.396,0.0302],[0.31,0.0302]],"depth":0.0008,"x":0.0136,"bevel":0.0,"seg":null,"sink":0.0}}},
+{"hi":{"prism":{"part":"upper_handguard_flutes","outline":[[0.31,0.022],[0.396,0.022],[0.396,0.0242],[0.31,0.0242]],"depth":0.0008,"x":-0.0147,"bevel":0.0,"seg":null,"sink":0.0}}},
+{"hi":{"prism":{"part":"upper_handguard_flutes","outline":[[0.31,0.028],[0.396,0.028],[0.396,0.0302],[0.31,0.0302]],"depth":0.0008,"x":-0.0136,"bevel":0.0,"seg":null,"sink":0.0}}},
+{"command":"set_socket","name":"foregrip_l","position":[0.042,-0.093,0.3]},
+{"command":"set_part_material","name":"lower_handguard","material":"wood_laminate"},
+{"command":"set_part_material","name":"upper_handguard","material":"wood_laminate"},
+{"command":"set_part_material","name":"upper_handguard_ring","material":"blued_steel"},
+{"hi":{"command":"set_part_parent","name":"upper_handguard_flutes","parent":"upper_handguard"}}
+]
