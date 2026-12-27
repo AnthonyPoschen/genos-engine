@@ -206,11 +206,13 @@ fn cell_plan_tool() -> Value {
             ("description", string_schema()),
             ("cell_m", number_schema()),
             ("cells", list(pair())),
+            ("elevation_m", pair()),
+            ("detail_cells", list(pair())),
             ("notes", list(note)),
         ],
     );
     project_tool("editor.cell_plan",
-        "Read saved groups by scene name, or preview then apply an additive batch. New subgroups need name, parent, cell_m and cells (global [x,z] indices). Put parents first. Existing groups accept only name and new notes. Use the regional width, 256, 128, 64, 32 or 16 m. Notes use 256 m or finer. To apply repeat changes with the preview token. Does not build terrain or change selection.",
+        "Read saved groups by scene name, or preview then apply an additive batch. New subgroups need name, parent, cell_m and cells (global [x,z] indices). Regional groups can include detail_cells at 256 m outside their full cells. Set optional elevation_m to [low, high] in whole metres on new groups. Put parents first. Existing groups accept only name and new notes. Use the regional width, 256, 128, 64, 32 or 16 m. Notes use 256 m or finer. To apply repeat changes with the preview token. Does not build terrain or change selection.",
         vec!["scene","action"],vec![("action",enum_schema(&["read","preview","apply"])),("changes",list(change)),("preview",string_schema())])
 }
 

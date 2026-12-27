@@ -27,7 +27,16 @@ fn pair(value: &Value) -> Result<[i32; 2], String> {
 fn subgroup(row: &Value, groups: &Groups) -> Result<Group, String> {
     fields(
         row,
-        &["name", "parent", "cell_m", "cells", "description", "notes"],
+        &[
+            "name",
+            "parent",
+            "cell_m",
+            "cells",
+            "detail_cells",
+            "description",
+            "elevation_m",
+            "notes",
+        ],
     )?;
     let parent = row
         .get("parent")
@@ -58,6 +67,21 @@ fn subgroup(row: &Value, groups: &Groups) -> Result<Group, String> {
             return Err("Repeated cell".into());
         }
     }
+    if let Some(detail) = row.get("detail_cells") {
+        if cells.regional.is_empty() || cell_m <= DETAIL_M {
+            return Err("detail_cells requires regional cells".into());
+        }
+        for value in detail.as_array().ok_or("Expected detail_cells list")? {
+            let index = pair(value)?;
+            if cells.contains_at(index, 256, cell_m) {
+                return Err("Repeated or covered detail cell".into());
+            }
+            cells.detail.insert(index);
+            if cells.len() > MARK_LIMIT {
+                return Err("Provide at most 4096 total cells".into());
+            }
+        }
+    }
     let mut group = Group {
         cell_m,
         cells,
@@ -68,6 +92,10 @@ fn subgroup(row: &Value, groups: &Groups) -> Result<Group, String> {
     };
     if let Some(text) = row.get("description") {
         group.set_description(text.as_str().ok_or("Expected a description string")?)?;
+    }
+    if let Some(range) = row.get("elevation_m") {
+        let metres = pair(range).map_err(|_| "Expected elevation_m [low, high] in whole metres")?;
+        group.set_elevation(Some(metres))?;
     }
     Ok(group)
 }
@@ -156,23 +184,32 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("genos-plan-{}", std::process::id()));
         fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let path = dir.join("atlas.json");
-        let root = r#"[{"name":"Airfield","marks":{"cell_m":5120,"detail_cell_m":256,"cells":[[0,0]],"detail_cells":[]}}]"#;
+        let root = r#"[{"name":"Airfield","marks":{"cell_m":5120,"detail_cell_m":256,"cells":[[0,0],[1,0]],"detail_cells":[]}}]"#;
         fs::write(&path, root).map_err(|e| e.to_string())?;
         let revision = || super::read(&path).map(|groups| encode(&super::describe(&groups)));
         let before = revision()?;
         let changes = parse(
             r#"[
-        {"name":"Apron","parent":"Airfield","cell_m":256,"cells":[[0,0]]},
+        {"name":"Apron","parent":"Airfield","cell_m":5120,"cells":[[1,0]],"detail_cells":[[0,0]],"elevation_m":[-4,21]},
         {"name":"Tower","parent":"Apron","cell_m":32,"cells":[[7,7]],"description":"ATC"},
         {"name":"Stairs","parent":"Tower","cell_m":16,"cells":[[15,14]]}
         ]"#,
         )?;
+        for invalid in ["[21,-4]", "[2.5,4]", "[1]", "[1,2,3]"] {
+            let bad = parse(&encode(&changes).replace("[-4,21]", invalid))?;
+            assert!(plan(&path, &bad, true, Some(&before)).is_err());
+        }
+        for invalid in ["[[20,0]]", "[[0,0],[0,0]]", "[[-1,0]]"] {
+            let bad = parse(&encode(&changes).replace("[[0,0]]", invalid))?;
+            assert!(plan(&path, &bad, true, Some(&before)).is_err());
+        }
         let preview = plan(&path, &changes, false, None)?;
         assert_eq!(fs::read_to_string(&path).map_err(|e| e.to_string())?, root);
         let outside = parse(&encode(&changes).replace("[15,14]", "[16,14]"))?;
         assert!(plan(&path, &outside, true, Some(&before)).is_err());
         assert_eq!(revision()?, before);
         assert_eq!(plan(&path, &changes, true, Some(&before))?, preview);
+        assert_eq!(super::read(&path)?["Apron"].elevation_m, Some([-4, 21]));
         let notes =
             parse(r#"[{"name":"Tower","notes":[{"cell_m":16,"cell":[14,14],"text":"Door"}]}]"#)?;
         assert!(plan(&path, &notes, true, Some(&before)).is_err());

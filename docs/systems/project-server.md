@@ -354,8 +354,17 @@ Call `editor.cell_plan` with a current `selection_id` and the scene's declared
 name. Use `action: "read"` to inspect saved groups even when the terrain
 window is closed. Use `editor.context` for the author's live selection.
 
-Preview a batch under an existing group. Each coordinate is a global
-[X, Z] index on the specified grid. Use floor division for negative metres.
+Preview a batch under an existing group. New subgroups can include
+`elevation_m` as an inclusive pair of whole metres above sea level, low
+then high. Include negative depths for submerged ground. The range is
+planning metadata and stays fixed when cells or terrain change.
+
+A subgroup with regional cells may also supply `detail_cells`, a list of
+256 m cells along the boundary. Exclude detail cells covered by a full
+cell in that subgroup. Both lists together can contain up to 4096 marks.
+For a purely detailed group, use `cell_m` 256 and `cells` alone.
+Each coordinate is a global [X, Z] index on its own grid. Use floor
+division for negative metres.
 
 ```json
 {
@@ -363,7 +372,7 @@ Preview a batch under an existing group. Each coordinate is a global
   "scene": "island",
   "action": "preview",
   "changes": [
-    {"name":"Apron","parent":"Airfield","cell_m":64,"cells":[[2,3],[3,3]],"description":"Keep the taxi lane clear"},
+    {"name":"Apron","parent":"Airfield","cell_m":64,"cells":[[2,3],[3,3]],"elevation_m":[12,18],"description":"Keep the taxi lane clear"},
     {"name":"Tower","parent":"Apron","cell_m":16,"cells":[[8,12]],"notes":[{"cell_m":16,"cell":[8,12],"text":"Face the runway"}]}
   ]
 }
