@@ -265,6 +265,12 @@ impl Stream {
         VIEW_SAMPLES * self.ground.spacing_m
     }
 
+    pub(super) fn grid_bounds(&self) -> impl Iterator<Item = ([i32; 2], [u32; 2])> + '_ {
+        self.ground.sources.iter()
+            .filter(|source| source.inset.is_none())
+            .map(|source| (source.data.origin(), source.data.cells()))
+    }
+
     pub(super) fn cell_m(&self) -> f32 {
         genos_terrain::cell_m(self.ground.spacing_m)
     }

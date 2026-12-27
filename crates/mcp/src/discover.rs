@@ -184,7 +184,7 @@ fn process_alive(pid: u32, starttime: Option<u64>) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn process_starttime(pid: u32) -> Option<u64> {
+pub(crate) fn process_starttime(pid: u32) -> Option<u64> {
     linux_starttime(pid)
 }
 

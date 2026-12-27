@@ -278,6 +278,9 @@ impl Engine {
                         fields.push(("marked_cells".into(), marked.clone()));
                     }
                     fields.push(("author".into(), author));
+                    if let Some(view) = genos_mcp::terrain_view::read(&project.root) {
+                        fields.push(("terrain_view".into(), view));
+                    }
                 }
             }
             Ok(match result {

@@ -160,6 +160,16 @@ fn check_workspace(editor: &mut Editor) -> Result<(), String> {
         return Err("Ask lost the selected object".into());
     }
     editor.set_terrain_cells(Some(5120.));
+    editor.set_terrain_bounds([([-1, -1], [4, 5])]);
+    editor.drive(r#"{"do":"cells","show_grid":true}"#)?;
+    let _ = editor.paint_on_terrain(&|_| Some(0.));
+    let live = editor.agent_context(&genos_json::object([]))?;
+    let grid = live.get("marked_cells").ok_or("missing terrain view")?;
+    if grid.get("show_grid").and_then(Value::as_bool) != Some(true)
+        || grid.get("view").and_then(|v| v.get("in_view")).is_none() {
+        return Err("editor.context lost the regional overlay".into());
+    }
+    editor.drive(r#"{"do":"cells","show_grid":false}"#)?;
     editor.drive(r#"{"do":"cells","grid":"detail","mark":[20,40]}"#)?;
     editor.drive(r#"{"do":"cells","mark":[19,40]}"#)?;
     editor.drive(r#"{"do":"cells","grid":"regional"}"#)?;

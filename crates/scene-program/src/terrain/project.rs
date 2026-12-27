@@ -81,6 +81,11 @@ impl ProjectTerrain {
         self.stream.ground.height([eye.x, eye.y, eye.z])
     }
 
+    /// Regional pack origins and sizes in cells, independent of streamed tiles.
+    pub fn grid_bounds(&self) -> impl Iterator<Item = ([i32; 2], [u32; 2])> + '_ {
+        self.stream.grid_bounds()
+    }
+
     /// World width of one loaded terrain cell.
     #[must_use]
     pub fn cell_m(&self) -> f32 {

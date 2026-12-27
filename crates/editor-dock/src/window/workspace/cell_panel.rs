@@ -5,12 +5,16 @@ use super::super::{
 use super::controls::Act;
 use super::draw::{rect, Frame, BG, MINT, MUTED, SOFT, TEXT};
 use super::paint::{GAP, TOP};
-use super::Editor;
+use super::{CellTask, Editor};
 use crate::widgets::px;
 
 #[derive(Debug)]
 pub(super) enum CellAction {
     Choose(Grid),
+    ToggleGrid,
+    Child,
+    Parent,
+    Notes,
     Name,
     Rename,
     Update,
@@ -28,14 +32,59 @@ pub(in crate::window) struct NameEdit {
     text: String,
     original: Option<String>,
     action: &'static str,
+    scroll_back: usize,
 }
 
 impl Editor {
     pub(super) fn cell_action(&mut self, action: CellAction) {
         use CellAction::{Cancel, Choose, Confirm, Delete, Name, Recall, Rename, Save, Update};
-        self.workspace.confirm_delete = None;
+        if self
+            .workspace
+            .group_input
+            .as_ref()
+            .is_some_and(|edit| edit.action == "note")
+            && !matches!(
+                action,
+                Cancel | Save | CellAction::ToggleGrid | CellAction::Visibility(_)
+            )
+        {
+            self.notify("Save or cancel the cell note first");
+            return;
+        }
+        if !matches!(action, Delete(_)) {
+            self.workspace.confirm_delete = None;
+        }
         let result = match action {
+            CellAction::ToggleGrid => {
+                self.workspace.world_grid.shown = !self.workspace.world_grid.shown;
+                Ok(())
+            }
+            CellAction::Child => {
+                let Some(parent) = self.workspace.active_group.clone() else {
+                    return;
+                };
+                self.clear_marks();
+                self.workspace.cell_task = CellTask::Subgroup(parent.clone());
+                self.group_action("show", &parent, None)
+            }
+            CellAction::Notes => {
+                let Some(name) = self.workspace.active_group.clone() else {
+                    return;
+                };
+                if self.workspace.note_mode() {
+                    self.group_action("recall", &name, None)
+                } else {
+                    self.workspace.cell_task = CellTask::Notes;
+                    self.workspace.grid = Grid::Detail;
+                    self.workspace.marked.clear();
+                    self.group_action("show", &name, None)
+                }
+            }
             Choose(grid) => {
+                if self.workspace.note_mode() && grid == Grid::Regional {
+                    self.workspace.cell_task = CellTask::Mark;
+                    self.workspace.group_input = None;
+                }
                 self.workspace.grid = grid;
                 Ok(())
             }
@@ -46,6 +95,7 @@ impl Editor {
                     .clone()
                     .filter(|_| matches!(action, Rename));
                 self.workspace.group_input = Some(NameEdit {
+                    scroll_back: 0,
                     text: original.clone().unwrap_or_default(),
                     action: if original.is_some() { "rename" } else { "save" },
                     original,
@@ -56,28 +106,8 @@ impl Editor {
                 let show = !self.workspace.visible_groups.contains_key(&name);
                 self.group_action(if show { "show" } else { "hide" }, &name, None)
             }
-            CellAction::Description | CellAction::Elevation => {
-                let Some(name) = self.workspace.active_group.clone() else {
-                    return;
-                };
-                let Some(group) = self.workspace.groups.get(&name) else {
-                    return;
-                };
-                let (action, text) = if matches!(action, CellAction::Description) {
-                    ("description", group.description.clone())
-                } else {
-                    (
-                        "elevation",
-                        group
-                            .elevation_m
-                            .map_or_else(String::new, |[a, b]| format!("{a} {b}")),
-                    )
-                };
-                self.workspace.group_input = Some(NameEdit {
-                    action,
-                    text,
-                    original: Some(name),
-                });
+            CellAction::Description | CellAction::Elevation | CellAction::Parent => {
+                self.edit_group_field(&action);
                 Ok(())
             }
             Cancel => {
@@ -107,6 +137,58 @@ impl Editor {
         }
     }
 
+    fn edit_group_field(&mut self, action: &CellAction) {
+        let Some(name) = self.workspace.active_group.clone() else {
+            return;
+        };
+        let Some(group) = self.workspace.groups.get(&name) else {
+            return;
+        };
+        let (action, text) = if matches!(action, CellAction::Parent) {
+            ("parent", group.parent.clone().unwrap_or_default())
+        } else if matches!(action, CellAction::Description) {
+            ("description", group.description.clone())
+        } else {
+            (
+                "elevation",
+                group
+                    .elevation_m
+                    .map_or_else(String::new, |[a, b]| format!("{a} {b}")),
+            )
+        };
+        self.workspace.group_input = Some(NameEdit {
+            scroll_back: 0,
+            action,
+            text,
+            original: Some(name),
+        });
+    }
+
+    pub(in crate::window) fn pick_note(&mut self, cell: [i32; 2]) -> Result<(), String> {
+        let ws = &mut self.workspace;
+        if ws.group_input.is_some() {
+            return Err("Save or cancel the current edit first".into());
+        }
+        let group = ws
+            .active_group
+            .as_ref()
+            .and_then(|n| ws.groups.get(n))
+            .ok_or("Choose a group")?;
+        if !group.contains_detail(cell) {
+            return Err("Choose a 256 m cell inside the group".into());
+        }
+        ws.marked.clear();
+        ws.marked.detail.insert(cell);
+        ws.scroll = 0;
+        ws.group_input = Some(NameEdit {
+            scroll_back: 0,
+            original: ws.active_group.clone(),
+            action: "note",
+            text: group.notes.get(&cell).cloned().unwrap_or_default(),
+        });
+        Ok(())
+    }
+
     fn save_group_name(&mut self) -> Result<(), String> {
         let Some(edit) = &self.workspace.group_input else {
             return Ok(());
@@ -132,13 +214,36 @@ impl Editor {
     }
 
     pub(super) fn type_group(&mut self, key: EditorKey) {
+        let max_scroll = self
+            .workspace
+            .group_input
+            .as_ref()
+            .filter(|e| e.action == "note")
+            .map_or(0, |e| {
+                self.workspace
+                    .font
+                    .lines(&e.text, (self.panel_width("cells").min(400.) - 41.).max(1.))
+                    .len()
+                    .saturating_sub(5)
+            });
         let Some(edit) = self.workspace.group_input.as_mut() else {
             return;
         };
+        if key == EditorKey::Up || key == EditorKey::Down {
+            edit.scroll_back = if key == EditorKey::Up {
+                (edit.scroll_back + 1).min(max_scroll)
+            } else {
+                edit.scroll_back.saturating_sub(1)
+            };
+            return;
+        }
+        edit.scroll_back = 0;
         if let EditorKey::Char(c) = key {
             if !c.is_control()
                 && edit.text.chars().count()
-                    < if edit.action == "description" {
+                    < if edit.action == "note" {
+                        1024
+                    } else if edit.action == "description" {
                         160
                     } else {
                         48
@@ -186,7 +291,7 @@ impl Editor {
         };
         let count = ws.marked.len();
         ui.text(
-            rect(x, y, width - 110., 32.),
+            rect(x, y, width - 198., 32.),
             &ws.active_group.as_ref().map_or_else(
                 || format!("{count} marked"),
                 |name| format!("{count} marked   {name}"),
@@ -194,7 +299,13 @@ impl Editor {
             TEXT,
             BG,
         );
-        if count > 0 {
+        ui.button(
+            rect(x + width - 190., y, 80., 32.),
+            "Grid",
+            Act::Cell(CellAction::ToggleGrid),
+            if ws.world_grid.shown { MINT } else { SOFT },
+        );
+        if count > 0 || ws.pending_parent().is_some() || ws.note_mode() {
             ui.button(
                 rect(x + width - 104., y, 68., 32.),
                 "Clear",
@@ -228,8 +339,18 @@ impl Editor {
         if rows == 0 {
             return;
         }
-        if let Some(group) = ws.active_group.as_ref().and_then(|name| groups.get(name)) {
-            let description = rect(x, top + 42., width, self.details_height() - 42.);
+        self.draw_cell_details(ui, x, top, width);
+        self.draw_group_rows(ui, x, top + self.details_height(), width, rows);
+    }
+
+    fn draw_cell_details(&self, ui: &mut Frame, x: f32, top: f32, width: f32) {
+        let ws = &self.workspace;
+        if let Some(group) = ws
+            .active_group
+            .as_ref()
+            .and_then(|name| ws.groups.get(name))
+        {
+            let description = rect(x, top + 42., width, self.details_height() - 82.);
             let bg = if ui.hot(description) {
                 super::draw::HOT
             } else {
@@ -244,20 +365,46 @@ impl Editor {
                     bg,
                 );
             }
-            ui.hits
-                .push((description, Act::Cell(CellAction::Description)));
+            if !ws.note_mode() {
+                ui.hits
+                    .push((description, Act::Cell(CellAction::Description)));
+            }
             let label = group.elevation_m.map_or_else(
                 || "Set elevation range (m)".into(),
                 |[a, b]| format!("Elevation   {a} to {b} m"),
             );
+            let tools = top + self.details_height() + 5.;
             ui.button(
-                rect(x, top + self.details_height() + 5., width, 32.),
+                rect(x, tools - 40., width, 32.),
                 &label,
                 Act::Cell(CellAction::Elevation),
                 SOFT,
             );
+            let half = (width - 6.) / 2.;
+            let parent = group
+                .parent
+                .as_ref()
+                .map_or_else(|| "Set parent".to_owned(), |n| format!("Parent  {n}"));
+            ui.button(
+                rect(x, tools, half, 32.),
+                &parent,
+                Act::Cell(CellAction::Parent),
+                SOFT,
+            );
+            if ws.cell_m.is_some_and(|m| m > DETAIL_M) {
+                let label = if ws.note_mode() {
+                    "Done notes".into()
+                } else {
+                    format!("Cell notes ({})", group.notes.len())
+                };
+                ui.button(
+                    rect(x + half + 6., tools, half, 32.),
+                    &label,
+                    Act::Cell(CellAction::Notes),
+                    if ws.note_mode() { MINT } else { SOFT },
+                );
+            }
         }
-        self.draw_group_rows(ui, x, top + self.details_height(), width, rows);
     }
 
     fn description_lines(&self) -> Vec<&str> {
@@ -265,6 +412,30 @@ impl Editor {
         let Some(group) = ws.active_group.as_ref().and_then(|n| ws.groups.get(n)) else {
             return vec![];
         };
+        if ws.note_mode() {
+            let Some(cell) = ws.marked.detail.first() else {
+                return vec!["Click a 256 m cell to edit its note"];
+            };
+            let text = ws
+                .group_input
+                .as_ref()
+                .filter(|e| e.action == "note")
+                .map(|e| e.text.as_str())
+                .or_else(|| group.notes.get(cell).map(String::as_str))
+                .unwrap_or("");
+            if text.is_empty() {
+                return vec!["Enter a note for this cell"];
+            }
+            let lines = ws
+                .font
+                .lines(text, (self.panel_width("cells").min(400.) - 41.).max(1.));
+            let end = lines
+                .len()
+                .saturating_sub(ws.group_input.as_ref().map_or(0, |edit| edit.scroll_back))
+                .max(5)
+                .min(lines.len());
+            return lines[end.saturating_sub(5)..end].to_vec();
+        }
         let description = ws
             .group_input
             .as_ref()
@@ -282,7 +453,7 @@ impl Editor {
     fn details_height(&self) -> f32 {
         match self.description_lines().len() {
             0 => 0.,
-            n => 52. + px(n) * 22.,
+            n => 92. + px(n) * 22.,
         }
     }
 
@@ -297,9 +468,7 @@ impl Editor {
                 (name, group, matches)
             })
             .collect();
-        if ws.marked.len() == 1 {
-            rows.sort_by_key(|row| !row.2);
-        }
+        rows.sort_by_cached_key(|(name, _, matches)| (!matches, self.group_path_names(name)));
         rows
     }
 
@@ -344,14 +513,38 @@ impl Editor {
             let row = top + 75. + px(i) * 38.;
             let selected = ws.active_group.as_ref() == Some(name);
             let confirm = ws.confirm_delete.as_ref() == Some(name);
-            let remove = if confirm { 88. } else { 36. };
-            let dirty = if selected && group.cells != ws.marked {
+            if confirm {
+                ui.button(
+                    rect(x, row, 82., 33.),
+                    "Delete",
+                    Act::Cell(Delete(name.clone())),
+                    SOFT,
+                );
+                ui.text(
+                    rect(x + 88., row, width - 176., 33.),
+                    &format!("Remove {name}?"),
+                    TEXT,
+                    BG,
+                );
+                ui.button(
+                    rect(x + width - 82., row, 82., 33.),
+                    "Cancel",
+                    Act::Cell(CellAction::Cancel),
+                    MINT,
+                );
+                continue;
+            }
+            let remove = 36.;
+            let dirty = if selected && !ws.note_mode() && group.cells != ws.marked {
                 "* "
             } else {
                 ""
             };
             let membership = if matches { "+ " } else { "" };
-            let label = format!("{membership}{dirty}{name}  ({})", group.cells.len());
+            let depth = self.group_path_names(name).len() - 1;
+            let inset = 14. * px(depth.min(6));
+            let branch = if depth > 0 { "- " } else { "" };
+            let label = format!("{membership}{dirty}{branch}{name}  ({})", group.cells.len());
             let visible = ws.visible_groups.get(name).copied();
             let sx = x + width - remove - 76.;
             ui.button(
@@ -369,67 +562,88 @@ impl Editor {
             }
 
             ui.button(
-                rect(x, row, width - remove - 82., 33.),
+                rect(x + inset, row, width - remove - 82. - inset, 33.),
                 &label,
                 Act::Cell(Recall(name.clone())),
                 if selected { MINT } else { SOFT },
             );
-            if confirm {
-                ui.button(
-                    rect(x + width - remove, row, remove, 33.),
-                    "Delete?",
-                    Act::Cell(Delete(name.clone())),
-                    SOFT,
-                );
-            } else {
-                ui.dismiss(
-                    rect(x + width - remove, row, remove, 33.),
-                    Act::Cell(Confirm(name.clone())),
-                );
-            }
+            ui.dismiss(
+                rect(x + width - remove, row, remove, 33.),
+                Act::Cell(Confirm(name.clone())),
+            );
         }
     }
 
+    fn draw_input(ui: &mut Frame, x: f32, top: f32, width: f32, edit: &NameEdit) {
+        use CellAction::{Cancel, Save};
+        let field = rect(x, top, width - 128., 36.);
+        ui.round(field, 6., SOFT);
+        let shown = if edit.text.is_empty() {
+            match edit.action {
+                "elevation" => "Min max (m), e.g. -5 800",
+                "description" => "Description",
+                "parent" => "Parent name or blank",
+                "note" => "Cell note",
+                _ => "Group name",
+            }
+            .into()
+        } else {
+            format!("{}|", ui.font.tail(&edit.text, field.w - 19.))
+        };
+        ui.text(
+            rect(x + 7., top, field.w - 12., 36.),
+            &shown,
+            if edit.text.is_empty() { MUTED } else { TEXT },
+            SOFT,
+        );
+        let label = if edit.action == "rename" {
+            "Rename"
+        } else {
+            "Save"
+        };
+        ui.button(
+            rect(x + width - 122., top, 82., 36.),
+            label,
+            Act::Cell(Save),
+            MINT,
+        );
+        ui.dismiss(rect(x + width - 36., top, 36., 36.), Act::Cell(Cancel));
+    }
+
     fn draw_group_actions(&self, ui: &mut Frame, x: f32, top: f32, width: f32) {
-        use CellAction::{Cancel, Name, Rename, Save, Update};
+        use CellAction::{Name, Rename, Update};
         let ws = &self.workspace;
         if let Some(edit) = &ws.group_input {
-            let field = rect(x, top, width - 128., 36.);
-            ui.round(field, 6., SOFT);
-            let shown = if edit.text.is_empty() {
-                match edit.action {
-                    "elevation" => "Min max (m), e.g. -5 800",
-                    "description" => "Description",
-                    _ => "Group name",
-                }
-                .into()
-            } else {
-                format!("{}|", ui.font.tail(&edit.text, field.w - 19.))
-            };
+            Self::draw_input(ui, x, top, width, edit);
+        } else if ws.note_mode() {
             ui.text(
-                rect(x + 7., top, field.w - 12., 36.),
-                &shown,
-                if edit.text.is_empty() { MUTED } else { TEXT },
-                SOFT,
+                rect(x, top, width, 36.),
+                "Pick a cell to read or change its note",
+                MUTED,
+                BG,
             );
-            let label = if edit.action == "rename" {
-                "Rename"
+        } else if let Some(parent) = ws.pending_parent() {
+            if ws.marked.is_empty() {
+                ui.text(
+                    rect(x, top, width, 36.),
+                    &format!("Mark cells inside {parent}"),
+                    MUTED,
+                    BG,
+                );
             } else {
-                "Save"
-            };
-            ui.button(
-                rect(x + width - 122., top, 82., 36.),
-                label,
-                Act::Cell(Save),
-                MINT,
-            );
-            ui.dismiss(rect(x + width - 36., top, 36., 36.), Act::Cell(Cancel));
+                ui.button(
+                    rect(x, top, width, 36.),
+                    &format!("Save subgroup of {parent}"),
+                    Act::Cell(Name),
+                    MINT,
+                );
+            }
         } else if let Some(group) = ws
             .active_group
             .as_ref()
             .and_then(|name| ws.groups.get(name))
         {
-            let third = (width - 12.) / 3.;
+            let third = (width - 18.) / 4.;
             if group.cells != ws.marked && !ws.marked.is_empty() {
                 ui.button(rect(x, top, third, 36.), "Update", Act::Cell(Update), MINT);
             } else {
@@ -450,6 +664,12 @@ impl Editor {
                 Act::Cell(Rename),
                 SOFT,
             );
+            ui.button(
+                rect(x + 2. * (third + 6.), top, third, 36.),
+                "Subgroup",
+                Act::Cell(CellAction::Child),
+                SOFT,
+            );
             if !ws.marked.is_empty() {
                 ui.button(
                     rect(x + width - third, top, third, 36.),
@@ -468,7 +688,11 @@ impl Editor {
         } else {
             ui.text(
                 rect(x, top, width, 36.),
-                "Click terrain to mark cells",
+                if ws.world_grid.shown {
+                    "Orange + marks ungrouped regions"
+                } else {
+                    "Click terrain to mark cells"
+                },
                 MUTED,
                 BG,
             );

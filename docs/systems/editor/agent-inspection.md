@@ -12,6 +12,15 @@ In `genos-editor`, call `editor.context` with `{}` to read the open scene, camer
 
 `marked_cells.cell_m` is the world width of one loaded terrain cell, or `null` when the scene has no terrain. `marked_cells.cells` lists the marked `[x, z]` indices. Combine those indices with `detail_cells` at `detail_cell_m` metres. Both grids start at the world origin. The minimum corner is the index multiplied by its own grid width. Each request snapshots both arrays and `matching_groups` when submitted.
 
+Read `marked_cells.view` alongside the selection in live context and Ask snapshots.
+The project bridge also exposes the [standalone terrain view](../project-server.md#standalone-terrain-context).
+
+- `show_grid`, `visible_groups` and `note_mode` describe enabled overlays.
+- `view.in_view` lists the regional and detail cells whose outlines projected into the last terrain frame. This includes shared edges. Floating panels can cover part of an edge. `view.ungrouped` lists regional cells in that set without regional membership.
+- `view.overlays` gives each visible group name, RGB color and its projected cells. A group can be enabled and entirely off screen.
+- `view.center` estimates the ground under the center of the camera, including regional and detail indices and local context. The source is `terrain` for a sampled crossing or `grid_plane` for an estimate at zero elevation beyond the resident collision tiles. The center can be null for sky or out-of-bounds views. A close view can lie entirely inside a cell with no edge on screen.
+- `layers` intersects saved groups with the marks, including hidden groups. Read parents before children. Each layer has a `parent`, scoped `marks` and matching `notes` with detail index `cell` and `text`. Apply local instructions only to those cells. When nothing is marked, use the center for orientation and check the intended scope before editing.
+
 Live `marked_cells.groups` lists each saved `name`, `marks`, `description` and `elevation_m` for this scene. The range is a pair of whole metres from low to high or `null`. Older files without those fields open with empty descriptions and no range. With a single mark, `cell_groups` lists every saved group covering any part of that cell. `visible_groups` lists the current overlays independently of the marks. Use these coordinates when the author refers to a group by name. `active_group` identifies the group being edited. Live marks can differ from the saved group until the author clicks Update. Check `grid` for the current click mode and `error` for storage failures.
 
 The live `pinned_panels` list identifies the objects the author has kept open. A walkthrough saves its own copy at each event. Use the recorded panel ids together with `target_id` and `selection` to resolve references. A user pin keeps a panel on screen. The agent tool's `pinned` flag controls how long a tool remains registered on its targets.

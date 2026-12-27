@@ -200,7 +200,11 @@ fn mixed_groups_survive_restart_without_double_counting_or_changing_ask() -> Res
     let recall = r#"{"do":"cells","group":"recall","name":"West pass"}"#;
     e.drive(recall)?;
     assert_eq!(marked(&mut e), [[-1, -1], [2, 3]]);
-    e.drive(r#"{"do":"cells","group":"delete","name":"West pass"}"#)?;
+    assert!(e
+        .drive(r#"{"do":"cells","group":"delete","name":"West pass"}"#)
+        .is_err());
+    open().drive(recall)?;
+    e.drive(r#"{"do":"cells","group":"delete","name":"West pass","confirm":true}"#)?;
     assert!(open().drive(recall).is_err());
     std::fs::remove_dir_all(root).map_err(|e| e.to_string())
 }
@@ -381,5 +385,132 @@ fn shared_edges_stay_on_grid_and_only_coincident_groups_shift() -> Result<(), St
     assert_eq!(lines(&mut e, cyan), pair);
     e.drive(r#"{"do":"cells","mark":[1,0]}"#)?;
     assert_eq!(lines(&mut e, cyan), pair);
+    std::fs::remove_dir_all(root).map_err(|e| e.to_string())
+}
+
+#[test]
+fn four_regions_layer_local_notes_and_preserve_the_ask_view() -> Result<(), String> {
+    let root = std::env::temp_dir().join(format!("genos-four-{}", std::process::id()));
+    let open = || {
+        let mut e = demo();
+        e.set_assets_root(&root);
+        e.set_terrain_cells(Some(5120.));
+        e.set_terrain_bounds([([0, 0], [3, 2])]);
+        e.set_camera(Vec3::new(2560., 8000., 2560.), 0., -1.5, 80.);
+        e
+    };
+    let mut e = open();
+    e.drive(r#"{"do":"cells","show_grid":true}"#)?;
+    for (x, z) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+        e.drive(&format!(r#"{{"do":"cells","mark":[{x},{z}]}}"#))?;
+    }
+    e.drive(r#"{"do":"cells","group":"save","name":"Valley"}"#)?;
+    e.drive(r#"{"do":"cells","group":"description","name":"Valley","to":"Low pasture"}"#)?;
+    click(&mut e, 255., 174., &|_| Some(0.)); // Subgroup
+    assert!(!e.has_marked_cells());
+    for (x, z) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+        e.drive(&format!(r#"{{"do":"cells","mark":[{x},{z}]}}"#))?;
+    }
+    e.drive(r#"{"do":"cells","group":"save","name":"Farms"}"#)?;
+    assert!(e
+        .drive(r#"{"do":"cells","group":"delete","name":"Valley","confirm":true}"#)
+        .is_err());
+    assert!(e
+        .drive(r#"{"do":"cells","group":"parent","name":"Valley","to":"Farms"}"#)
+        .is_err());
+    e.drive(r#"{"do":"cells","group":"rename","name":"Valley","to":"West"}"#)?;
+    e.drive(r#"{"do":"cells","clear":true,"grid":"detail","mark":[2,2]}"#)?;
+    e.drive(r#"{"do":"cells","group":"note","name":"Farms","to":"Other field"}"#)?;
+    e.drive(r#"{"do":"cells","clear":true,"mark":[3,2]}"#)?;
+    e.drive(r#"{"do":"cells","group":"note","name":"Farms","to":"Old mill"}"#)?;
+    e.drive(r#"{"do":"cells","group":"note","name":"West","to":"Stream"}"#)?;
+    let mut e = open();
+    e.drive(r#"{"do":"cells","show_grid":true,"grid":"detail","mark":[3,2]}"#)?;
+    e.drive(r#"{"do":"cells","group":"show","name":"Farms"}"#)?;
+    let _ = e.paint_on_terrain(&|_| Some(0.));
+    e.drive(r#"{"do":"ask","text":"Work on this mill"}"#)?;
+    e.drive(r#"{"do":"cells","group":"hide","name":"Farms"}"#)?;
+    e.drive(r#"{"do":"cells","show_grid":false,"clear":true}"#)?;
+    let _ = e.paint_on_terrain(&|_| Some(0.));
+    let live = context(&mut e);
+    let snap = live
+        .get("requests")
+        .and_then(Value::as_array)
+        .and_then(|r| r.first())
+        .and_then(|r| r.get("marked_cells"))
+        .expect("Ask snapshot");
+    let layers = snap
+        .get("layers")
+        .and_then(Value::as_array)
+        .expect("layers");
+    assert_eq!(layers.len(), 2);
+    assert_eq!(layers[0].get("name").and_then(Value::as_str), Some("West"));
+    assert_eq!(layers[1].get("parent"), layers[0].get("name"));
+    for (layer, text) in layers.iter().zip(["Stream", "Old mill"]) {
+        let notes = layer.get("notes").and_then(Value::as_array).expect("notes");
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].get("text").and_then(Value::as_str), Some(text));
+    }
+    assert_eq!(
+        snap.get("visible_groups"),
+        Some(&genos_json::parse(r#"["Farms"]"#)?)
+    );
+    let view = snap.get("view").expect("view");
+    let overlays = view
+        .get("overlays")
+        .and_then(Value::as_array)
+        .expect("overlays");
+    assert_eq!(overlays.len(), 1);
+    let in_view = overlays[0]
+        .get("in_view")
+        .and_then(|v| v.get("cells"))
+        .and_then(Value::as_array)
+        .expect("visible cells");
+    assert!(in_view.contains(&genos_json::parse("[0,0]")?));
+    let center = view.get("center").expect("focus");
+    assert_eq!(center.get("cell"), Some(&genos_json::parse("[0,0]")?));
+    assert_eq!(
+        live.get("marked_cells")
+            .and_then(|v| v.get("visible_groups")),
+        Some(&genos_json::parse("[]")?)
+    );
+    std::fs::remove_dir_all(root).map_err(|e| e.to_string())
+}
+
+#[test]
+fn confirming_delete_requires_a_separate_target_and_grid_does_not_mark() -> Result<(), String> {
+    let root = std::env::temp_dir().join(format!("genos-delete-{}", std::process::id()));
+    let mut e = demo();
+    e.set_assets_root(&root);
+    e.set_terrain_cells(Some(5120.));
+    e.set_terrain_bounds([([0, 0], [1, 1])]);
+    e.drive(r#"{"do":"cells","mark":[0,0]}"#)?;
+    e.drive(r#"{"do":"cells","group":"save","name":"Mill"}"#)?;
+    e.drive(r#"{"do":"cells","clear":true}"#)?;
+    e.drive(r#"{"do":"cells"}"#)?;
+    click(&mut e, 249., 88., &|_| None);
+    let _ = e.paint_on_terrain(&|_| None);
+    let live = context(&mut e);
+    let saved = live.get("marked_cells").expect("context");
+    assert_eq!(saved.get("show_grid").and_then(Value::as_bool), Some(true));
+    let center = saved
+        .get("view")
+        .and_then(|v| v.get("center"))
+        .expect("focus");
+    assert_eq!(
+        center.get("source").and_then(Value::as_str),
+        Some("grid_plane")
+    );
+    assert!(!e.has_marked_cells());
+    let groups =
+        || std::fs::read_to_string(root.join(".genos/cell-groups/room.json")).expect("groups");
+    let before = groups();
+    // A second click at the same position cancels.
+    for _ in 0..3 {
+        click(&mut e, 386., 248., &|_| Some(0.));
+        assert_eq!(groups(), before);
+    }
+    click(&mut e, 56., 248., &|_| Some(0.));
+    assert_eq!(groups().trim(), "[]");
     std::fs::remove_dir_all(root).map_err(|e| e.to_string())
 }

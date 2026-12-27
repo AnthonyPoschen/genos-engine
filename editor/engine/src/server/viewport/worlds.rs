@@ -24,6 +24,12 @@ impl Worlds {
         }
     }
 
+    pub fn grid_bounds(&self) -> impl Iterator<Item = ([i32; 2], [u32; 2])> + '_ {
+        self.terrain.iter()
+            .filter_map(|(_, loaded)| loaded.as_ref().ok())
+            .flat_map(|terrain| terrain.grid_bounds())
+    }
+
     pub fn cell_m(&self) -> Option<f32> {
         match &self.terrain {
             Some((_, Ok(terrain))) => Some(terrain.cell_m()),

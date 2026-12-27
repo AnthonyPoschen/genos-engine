@@ -348,6 +348,20 @@ The other menu entries act on the project.
   window cancels the queue. Resume before restarting the worker. Check
   `hold` and `held` in `mcp status --json`.
 
+## Standalone terrain context
+
+Every project MCP client can read `editor.context.terrain_view` while the
+standalone editor has terrain open in this checkout. This field identifies
+the standalone scene, camera and [marked cells](editor/agent-inspection.md).
+The shared document and its revision keep their own identity. Use the
+standalone editor's own MCP port to access its Ask queue.
+
+The worker reads the newest responding terrain window through a read-only
+Unix socket in the same private runtime directory. Start the editor from
+the project root with a scene inside the checkout. The view is optional.
+It is absent when no matching editor responds within 500 ms or the reply
+exceeds the 4 MiB limit. Closing the window ends the live feed.
+
 ## Ask an agent
 
 Open **Ask** from the toolbar or a selected object's panel. Type in the

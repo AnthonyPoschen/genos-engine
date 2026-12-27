@@ -11,6 +11,8 @@ pub(in crate::window) struct Group {
     pub cell_m: f32,
     pub cells: Marks,
     pub description: String,
+    pub parent: Option<String>,
+    pub notes: BTreeMap<[i32; 2], String>,
     pub elevation_m: Option<[i32; 2]>,
 }
 
@@ -20,21 +22,41 @@ pub(in crate::window) fn describe(groups: &Groups) -> Value {
     array(
         groups
             .iter()
-            .map(|(name, g)| {
-                object([
-                    ("name", string(name)),
-                    ("description", string(&g.description)),
-                    (
-                        "elevation_m",
-                        g.elevation_m.map_or(Value::Null, |pair| {
-                            array(pair.map(|n| genos_json::int(i64::from(n))).to_vec())
-                        }),
-                    ),
-                    ("marks", marked_json(Some(g.cell_m), &g.cells)),
-                ])
-            })
+            .map(|(name, g)| describe_one(name, g))
             .collect(),
     )
+}
+
+pub(in crate::window) fn describe_one(name: &str, g: &Group) -> Value {
+    object([
+        ("name", string(name)),
+        ("parent", g.parent.as_ref().map_or(Value::Null, string)),
+        (
+            "notes",
+            array(
+                g.notes
+                    .iter()
+                    .map(|(cell, text)| {
+                        object([
+                            (
+                                "cell",
+                                array(cell.map(|n| genos_json::int(i64::from(n))).to_vec()),
+                            ),
+                            ("text", string(text)),
+                        ])
+                    })
+                    .collect(),
+            ),
+        ),
+        ("description", string(&g.description)),
+        (
+            "elevation_m",
+            g.elevation_m.map_or(Value::Null, |pair| {
+                array(pair.map(|n| genos_json::int(i64::from(n))).to_vec())
+            }),
+        ),
+        ("marks", marked_json(Some(g.cell_m), &g.cells)),
+    ])
 }
 
 fn valid_name(name: &str) -> bool {
@@ -45,6 +67,25 @@ fn valid_name(name: &str) -> bool {
 }
 
 impl Group {
+    pub fn contains_detail(&self, cell: [i32; 2]) -> bool {
+        self.cells.detail.contains(&cell) || super::covered(cell, &self.cells.regional, self.cell_m)
+    }
+
+    pub fn set_note(&mut self, cell: [i32; 2], text: &str) -> Result<(), String> {
+        if !self.contains_detail(cell) {
+            return Err("Choose a detail cell inside this group".into());
+        }
+        if text.chars().count() > 1024 || text.chars().any(char::is_control) {
+            return Err("Use up to 1024 characters on one line".into());
+        }
+        if text.trim().is_empty() {
+            self.notes.remove(&cell);
+        } else {
+            self.notes.insert(cell, text.into());
+        }
+        Ok(())
+    }
+
     pub fn set_description(&mut self, text: &str) -> Result<(), String> {
         if text.chars().count() > 160 || text.chars().any(char::is_control) {
             return Err("Use up to 160 characters on one line".into());
@@ -60,6 +101,45 @@ impl Group {
         self.elevation_m = range;
         Ok(())
     }
+}
+
+// Validate the whole tree after resolving forward references, including edits
+// to a parent's marks which may otherwise leave its children outside the group.
+fn validate(groups: &Groups) -> Result<(), String> {
+    for (name, group) in groups {
+        if let Some([x, z]) = group
+            .notes
+            .keys()
+            .find(|cell| !group.contains_detail(**cell))
+        {
+            return Err(format!(
+                "Remove the note at {x}, {z} before shrinking {name}"
+            ));
+        }
+        let Some(parent_name) = group.parent.as_ref() else {
+            continue;
+        };
+        let parent = groups.get(parent_name).ok_or("Unknown parent group")?;
+        if group.cell_m.to_bits() != parent.cell_m.to_bits()
+            || !group.cells.regional.is_subset(&parent.cells.regional)
+            || group
+                .cells
+                .detail
+                .iter()
+                .any(|cell| !parent.contains_detail(*cell))
+        {
+            return Err(format!("{name} must fit inside {parent_name}"));
+        }
+        let mut current = parent;
+        let mut seen = BTreeSet::new();
+        while let Some(next) = &current.parent {
+            if !seen.insert(next) {
+                return Err("A group cannot be its own ancestor".into());
+            }
+            current = groups.get(next).ok_or("Unknown parent group")?;
+        }
+    }
+    Ok(())
 }
 
 fn decode(text: &str) -> Result<Groups, String> {
@@ -105,8 +185,33 @@ fn decode(text: &str) -> Result<Groups, String> {
             cell_m,
             cells,
             description: String::new(),
+            parent: row
+                .get("parent")
+                .filter(|v| !v.is_null())
+                .map(|v| {
+                    v.as_str()
+                        .filter(|n| valid_name(n))
+                        .map(str::to_owned)
+                        .ok_or(invalid)
+                })
+                .transpose()?,
+            notes: BTreeMap::new(),
             elevation_m: None,
         };
+        if let Some(notes) = row.get("notes") {
+            for note in notes.as_array().ok_or(invalid)? {
+                let pair = note.get("cell").ok_or(invalid)?;
+                let cell = cell_pair(pair)?;
+                let text = note.get("text").and_then(Value::as_str).ok_or(invalid)?;
+                if pair.as_array().is_none_or(|a| a.len() != 2)
+                    || text.trim().is_empty()
+                    || group.notes.contains_key(&cell)
+                {
+                    return Err(invalid.into());
+                }
+                group.set_note(cell, text)?;
+            }
+        }
         if let Some(text) = row.get("description") {
             group.set_description(text.as_str().ok_or(invalid)?)?;
         }
@@ -118,6 +223,7 @@ fn decode(text: &str) -> Result<Groups, String> {
         }
         groups.insert(name.to_owned(), group);
     }
+    validate(&groups)?;
     Ok(groups)
 }
 
@@ -143,8 +249,13 @@ pub(super) fn save(
     let mut next = previous.clone();
     match action {
         "save" if previous.contains_key(name) => return Err("Group already exists".into()),
-        "update" | "delete" | "description" | "elevation" if !previous.contains_key(name) => {
+        "update" | "delete" | "note" if !previous.contains_key(name) => {
             return Err("Unknown cell group".into())
+        }
+        "parent" => {
+            let saved = next.get_mut(name).ok_or("Unknown cell group")?;
+            let text = rename.ok_or("Missing parent group")?;
+            saved.parent = (!text.is_empty()).then(|| text.to_owned());
         }
         "description" | "elevation" => {
             let saved = next.get_mut(name).ok_or("Unknown cell group")?;
@@ -174,11 +285,20 @@ pub(super) fn save(
             }
             let saved = next.remove(name).ok_or("Unknown cell group")?;
             next.insert(new.into(), saved);
+            for child in next
+                .values_mut()
+                .filter(|g| g.parent.as_deref() == Some(name))
+            {
+                child.parent = Some(new.into());
+            }
         }
         "delete" => {
+            if next.values().any(|g| g.parent.as_deref() == Some(name)) {
+                return Err("Move or detach subgroups before deleting this group".into());
+            }
             next.remove(name);
         }
-        "save" | "update" => {
+        "save" | "update" | "note" => {
             if group.cells.is_empty() {
                 return Err("Mark cells first".into());
             }
@@ -186,6 +306,7 @@ pub(super) fn save(
         }
         _ => return Err("Unknown cell group action".into()),
     }
+    validate(&next)?;
     let dir = path.parent().ok_or("Missing group directory")?;
     fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let temp = path.with_extension(format!("{}.tmp", std::process::id()));
@@ -205,4 +326,30 @@ pub(super) fn save(
         let _ = fs::remove_file(temp);
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{decode, describe, encode};
+
+    #[test]
+    fn load_forward_parent_links_and_preserve_notes_at_negative_boundaries() -> Result<(), String> {
+        let source = r#"[
+          {"name":"Farm","parent":"Valley","notes":[{"cell":[-20,19],"text":"Windbreak"}],
+           "marks":{"cell_m":5120,"detail_cell_m":256,"cells":[],"detail_cells":[[-20,19]]}},
+          {"name":"Valley","marks":{"cell_m":5120,"detail_cell_m":256,"cells":[[-1,0]],"detail_cells":[]}}
+        ]"#;
+        let groups = decode(source)?;
+        let reopened = decode(&encode(&describe(&groups)))?;
+        let farm = reopened.get("Farm").ok_or("Farm missing")?;
+        assert_eq!(farm.parent.as_deref(), Some("Valley"));
+        assert_eq!(
+            farm.notes.get(&[-20, 19]).map(String::as_str),
+            Some("Windbreak")
+        );
+        assert!(decode(&source.replace("-20", "-21")).is_err());
+        assert!(decode(&source.replacen("-20", "-19", 1)).is_err());
+        assert!(decode(&source.replace(r#""parent":"Valley""#, r#""parent":"Farm""#)).is_err());
+        Ok(())
+    }
 }

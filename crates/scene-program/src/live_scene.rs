@@ -356,6 +356,11 @@ impl LiveScene {
         self.app.terrain.as_ref()?.ground.height([eye.x, eye.y, eye.z])
     }
 
+    /// Regional pack origins and sizes in cells, independent of streamed tiles.
+    pub fn terrain_bounds(&self) -> impl Iterator<Item = ([i32; 2], [u32; 2])> + '_ {
+        self.app.terrain.iter().flat_map(super::terrain::Stream::grid_bounds)
+    }
+
     /// World width of one loaded terrain cell, or `None` without terrain.
     #[must_use]
     pub fn terrain_cell_m(&self) -> Option<f32> {

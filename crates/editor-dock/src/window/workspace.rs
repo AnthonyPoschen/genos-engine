@@ -60,6 +60,35 @@ pub(super) struct HostRequests {
 }
 
 #[derive(Default)]
+pub(super) enum CellTask {
+    #[default]
+    Mark,
+    Subgroup(String),
+    Notes,
+}
+
+impl Workspace {
+    pub(super) fn note_mode(&self) -> bool {
+        matches!(self.cell_task, CellTask::Notes)
+    }
+
+    pub(super) fn pending_parent(&self) -> Option<&String> {
+        match &self.cell_task {
+            CellTask::Subgroup(parent) => Some(parent),
+            CellTask::Mark | CellTask::Notes => None,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct WorldGrid {
+    pub(super) shown: bool,
+    pub(super) bounds: Vec<([i32; 2], [u32; 2])>,
+    pub(super) in_view: Marks,
+    pub(super) focus: Option<[f32; 2]>,
+}
+
+#[derive(Default)]
 pub(super) struct Workspace {
     pub(super) host: Option<HostRequests>,
     pub(super) surface: Surface,
@@ -93,6 +122,8 @@ pub(super) struct Workspace {
     pub(super) cell_m: Option<f32>,
     pub(super) marked: Marks,
     pub(super) grid: Grid,
+    pub(super) world_grid: WorldGrid,
+    pub(super) cell_task: CellTask,
     pub(super) active_group: Option<String>,
     pub(super) groups: Groups,
     pub(super) visible_groups: std::collections::BTreeMap<String, usize>,
@@ -180,6 +211,8 @@ impl Workspace {
         self.clear_draft();
         self.marked.clear();
         self.visible_groups.clear();
+        self.world_grid = WorldGrid::default();
+        self.cell_task = CellTask::Mark;
         self.grid = Grid::Regional;
         self.active_group = None;
         self.reset_navigation();

@@ -307,6 +307,7 @@ impl Rig {
             follow(&mut self.editor, &self.camera);
         }
         self.editor.set_terrain_cells(self.live.terrain_cell_m());
+        self.editor.set_terrain_bounds(self.live.terrain_bounds());
     }
 }
 
@@ -358,6 +359,7 @@ fn drive_opening(
     renderer: &mut Renderer,
 ) -> Result<Option<vehicle::Preview>, String> {
     editor.set_terrain_cells(live.terrain_cell_m());
+    editor.set_terrain_bounds(live.terrain_bounds());
     let mut vehicle = None;
     for text in &opts.drive {
         let command = genos_json::parse(text)?;
@@ -480,6 +482,7 @@ fn start(opts: &Options, play: Option<preview::Play>) -> Result<Option<Session>,
         rig,
         sound: sound::Sound::for_session(opts),
         server: Some(server),
+        terrain_view: genos_mcp::terrain_view::Publisher::open(),
         input: InputSystem::new(),
         focus: FocusGate::default(),
         size,
@@ -498,6 +501,7 @@ struct Session {
     rig: Rig,
     sound: Option<sound::Sound>,
     server: Option<genos_mcp::Server>,
+    terrain_view: Option<genos_mcp::terrain_view::Publisher>,
     input: InputSystem,
     focus: FocusGate,
     size: (u32, u32),
@@ -592,6 +596,10 @@ fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
     }
     let rig = &mut session.rig;
     rig.documents.serve_live(&mut rig.editor, &mut rig.live, &rig.camera);
+    if let Some(view) = &session.terrain_view {
+        let scene = rig.live.terrain_cell_m().and_then(|_| rig.live.entry().path.as_deref());
+        view.poll(scene, || rig.editor.agent_context(&genos_json::object([])).ok());
+    }
     if frame.minimized {
         apply_context_calls(&mut session.rig);
         wait_deadline(std::time::Duration::from_millis(16));
@@ -1007,6 +1015,7 @@ fn paint_frame(
     plate: FpsPlate<'_>,
 ) -> Vec<ScreenRect> {
     editor.set_terrain_cells(live.terrain_cell_m());
+    editor.set_terrain_bounds(live.terrain_bounds());
     let paint = editor.paint_on_terrain(&|eye| live.terrain_height(eye));
     let mut overlay: Vec<ScreenRect> = paint
         .rects

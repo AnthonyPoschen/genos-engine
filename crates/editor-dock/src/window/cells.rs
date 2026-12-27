@@ -1,4 +1,4 @@
-use super::Editor;
+use super::{workspace::CellTask, Editor};
 use genos_gizmo::{Pixel, Ray};
 use genos_json::{array, float, int, object, Value};
 use genos_scene::Vec3;
@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 const MARK_LIMIT: usize = 4096;
 const HIT_M: f32 = 400_000.;
 const HIT_STEPS: u16 = 40960;
+mod layers;
 mod outlines;
 const MARK: [f32; 3] = [1.0, 0.78, 0.2];
 
@@ -146,6 +147,7 @@ impl Editor {
         if self.workspace.cell_m != next {
             self.clear_marks();
             self.workspace.visible_groups.clear();
+            self.workspace.world_grid = super::workspace::WorldGrid::default();
             self.workspace.grid = Grid::Regional;
         }
         self.workspace.cell_m = next;
@@ -167,6 +169,43 @@ impl Editor {
         let mut value = marked_json(self.workspace.cell_m, &self.workspace.marked);
         if let Value::Object(fields) = &mut value {
             fields.push((
+                "layers".into(),
+                self.selection_layers(&self.workspace.marked),
+            ));
+            fields.push(("view".into(), self.view_json()));
+            fields.push((
+                "show_grid".into(),
+                genos_json::bool(self.workspace.world_grid.shown),
+            ));
+            fields.push((
+                "note_mode".into(),
+                genos_json::bool(self.workspace.note_mode()),
+            ));
+            fields.push((
+                "pending_parent".into(),
+                self.workspace
+                    .pending_parent()
+                    .map_or(Value::Null, genos_json::string),
+            ));
+            fields.push((
+                "active_group".into(),
+                self.workspace
+                    .active_group
+                    .as_ref()
+                    .map_or(Value::Null, genos_json::string),
+            ));
+            fields.push((
+                "visible_groups".into(),
+                array(
+                    self.workspace
+                        .visible_groups
+                        .keys()
+                        .map(genos_json::string)
+                        .collect(),
+                ),
+            ));
+
+            fields.push((
                 "matching_groups".into(),
                 array(
                     self.workspace
@@ -187,23 +226,6 @@ impl Editor {
     pub(super) fn cell_context(&self) -> Value {
         let mut value = self.marked_cells_json();
         if let Value::Object(fields) = &mut value {
-            fields.push((
-                "active_group".into(),
-                self.workspace
-                    .active_group
-                    .as_ref()
-                    .map_or(Value::Null, genos_json::string),
-            ));
-            fields.push((
-                "visible_groups".into(),
-                array(
-                    self.workspace
-                        .visible_groups
-                        .keys()
-                        .map(genos_json::string)
-                        .collect(),
-                ),
-            ));
             fields.push((
                 "cell_groups".into(),
                 array(
@@ -269,14 +291,50 @@ impl Editor {
             .is_some_and(|name| !self.workspace.groups.contains_key(name))
         {
             self.workspace.active_group = None;
+            self.workspace.cell_task = CellTask::Mark;
         }
     }
 
     pub(super) fn clear_marks(&mut self) {
         self.workspace.marked.clear();
+        self.workspace.cell_task = CellTask::Mark;
         self.workspace.group_input = None;
         self.workspace.confirm_delete = None;
         self.workspace.active_group = None;
+    }
+
+    fn prepare_group(
+        &self,
+        action: &str,
+        name: &str,
+        text: Option<&str>,
+        cell_m: f32,
+    ) -> Result<Group, String> {
+        let ws = &self.workspace;
+        if action == "save" {
+            let previous = ws.active_group.as_ref().and_then(|n| ws.groups.get(n));
+            return Ok(Group {
+                parent: ws.pending_parent().cloned(),
+                notes: std::collections::BTreeMap::new(),
+                description: previous.map_or_else(String::new, |g| g.description.clone()),
+                elevation_m: previous.and_then(|g| g.elevation_m),
+                cell_m,
+                cells: ws.marked.clone(),
+            });
+        }
+        let mut group = ws.groups.get(name).ok_or("Unknown cell group")?.clone();
+        if action == "note" {
+            let target = ws
+                .marked
+                .detail
+                .first()
+                .filter(|_| ws.marked.len() == 1)
+                .ok_or("Select one 256 m cell")?;
+            group.set_note(*target, text.ok_or("Missing cell note")?.trim())?;
+        } else if action == "update" {
+            group.cells = ws.marked.clone();
+        }
+        Ok(group)
     }
 
     pub(super) fn group_action(
@@ -293,12 +351,17 @@ impl Editor {
             return Err(error.clone());
         }
         let name = name.trim();
-        if matches!(action, "update" | "description" | "elevation")
-            && self
-                .workspace
-                .groups
-                .get(name)
-                .is_some_and(|g| Some(g.cell_m) != self.workspace.cell_m)
+        if action == "delete" && self.workspace.confirm_delete.take().as_deref() != Some(name) {
+            return Err("Confirm deletion of this group first".into());
+        }
+        if matches!(
+            action,
+            "update" | "description" | "elevation" | "parent" | "note"
+        ) && self
+            .workspace
+            .groups
+            .get(name)
+            .is_some_and(|g| Some(g.cell_m) != self.workspace.cell_m)
         {
             return Err("Terrain cell size changed".into());
         }
@@ -332,20 +395,7 @@ impl Editor {
                 }
             }
         } else {
-            let previous = if action == "save" {
-                self.workspace
-                    .active_group
-                    .as_ref()
-                    .and_then(|n| self.workspace.groups.get(n))
-            } else {
-                self.workspace.groups.get(name)
-            };
-            let group = Group {
-                description: previous.map_or_else(String::new, |g| g.description.clone()),
-                elevation_m: previous.and_then(|g| g.elevation_m),
-                cell_m,
-                cells: self.workspace.marked.clone(),
-            };
+            let group = self.prepare_group(action, name, rename, cell_m)?;
             self.workspace.groups = groups::save(
                 &self.group_path(),
                 &self.workspace.groups,
@@ -354,6 +404,9 @@ impl Editor {
                 rename.map(str::trim),
                 group,
             )?;
+        }
+        if matches!(action, "recall" | "save" | "delete" | "update") {
+            self.workspace.cell_task = CellTask::Mark;
         }
         if action == "delete" {
             self.workspace.visible_groups.remove(name);
@@ -380,7 +433,19 @@ impl Editor {
     }
 
     pub(super) fn drive_cells(&mut self, args: &Value) -> Result<(), String> {
+        if let Some(show) = args.get("show_grid") {
+            self.workspace.world_grid.shown =
+                show.as_bool().ok_or("show_grid needs true or false")?;
+        }
         if let Some(action) = args.get("group") {
+            if action.as_str() == Some("delete") {
+                self.workspace.confirm_delete = None;
+                if args.get("confirm").and_then(Value::as_bool) != Some(true) {
+                    return Err("Deleting a group requires confirm: true".into());
+                }
+                self.workspace.confirm_delete =
+                    args.get("name").and_then(Value::as_str).map(str::to_owned);
+            }
             return self.group_action(
                 action.as_str().ok_or("expected group action")?,
                 args.get("name")
@@ -390,6 +455,9 @@ impl Editor {
             );
         }
         if let Some(grid) = args.get("grid") {
+            if self.workspace.note_mode() {
+                self.clear_marks();
+            }
             self.workspace.grid = match grid.as_str() {
                 Some("regional") => Grid::Regional,
                 Some("detail") if self.workspace.cell_m.is_some_and(|m| m > DETAIL_M) => {
@@ -438,6 +506,10 @@ impl Editor {
     }
 
     fn toggle_cell(&mut self, cell: [i32; 2]) -> Result<(), String> {
+        self.workspace.confirm_delete = None;
+        if self.workspace.note_mode() {
+            return self.pick_note(cell);
+        }
         let width = self.workspace.cell_m.ok_or("no terrain cells")?;
         self.workspace
             .marked

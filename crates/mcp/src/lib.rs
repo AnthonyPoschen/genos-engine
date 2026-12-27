@@ -16,6 +16,8 @@ pub mod json;
 mod lighting;
 mod live;
 pub mod open_scenes;
+#[cfg(target_os = "linux")]
+pub mod terrain_view;
 mod project;
 mod rpc;
 

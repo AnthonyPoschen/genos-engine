@@ -183,7 +183,7 @@ fn project_tool(
 fn project_context_tool() -> Value {
     project_tool(
             "editor.context",
-            "Read this view, marked_cells and the project's Ask queue. Include selection_id to register a listener or change a request. Use the returned agent for claim, release or ack. With selection_id, read a WAV chunk with audio or a walkthrough page with events (request id and optional offset).",
+            "Read this view, marked_cells and the project's Ask queue. For standalone terrain windows check terrain_view.marked_cells. Read view.in_view, view.overlays and view.center for what is shown, layers for selected cell instructions. Include selection_id to register a listener or change a request. Use the returned agent for claim, release or ack. With selection_id, read a WAV chunk with audio or a walkthrough page with events (request id and optional offset).",
             vec![],
             vec![
                 ("selection_id", string_schema()),

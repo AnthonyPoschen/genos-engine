@@ -166,6 +166,7 @@ impl Viewport {
         let prefs = Some(&self.menu.prefs);
         let ready = self.worlds.prepare(picture);
         dock.editor.set_terrain_cells(self.worlds.cell_m());
+        dock.editor.set_terrain_bounds(self.worlds.grid_bounds());
         renderer.set_frame_dt(elapsed);
         renderer.set_antialias(self.menu.prefs.antialias());
         renderer.set_debug_view(genos_render::DebugView {
@@ -351,6 +352,7 @@ impl Viewport {
         ];
         dock.editor.set_viewport(size);
         dock.editor.set_terrain_cells(self.worlds.cell_m());
+        dock.editor.set_terrain_bounds(self.worlds.grid_bounds());
         if let Some(drag) = &mut self.moving {
             if !self.down {
                 project.verify()?;
