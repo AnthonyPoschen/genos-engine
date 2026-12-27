@@ -268,3 +268,21 @@ Run `cargo test -p genos-meshkernel --test temp_paths` to check isolation,
 nested file cleanup and panic cleanup. Both cleanup checks fail with the old
 helper. Asset, cook, source, UI and editor integration tests share the same
 implementation.
+
+### Transfer template changes
+
+Run `cargo run -p genos-character --bin NAME -- --help` for the exact options.
+
+- `template-delta OLD NEW BODY [OUT]` matches moved points on `--part` within
+  `--match` metres after `--scale` and `--offset`. `--out` overrides OUT.
+- `refit-template` matches `--placed` to `--old` for a `--part` on the
+  requested `--side`. It inverts `--at`, `--axis`, `--degrees`, `--scale`
+  and `--mirror-x`, then transfers the change to `--new` with optional
+  `--extra-scale`. Use `--applied` for an intermediate version or
+  `--absolute PART --body FILE` to replace local edits. `--out` sets the
+  prefix of numbered command lists.
+- `ring-profile DOC` groups vertices of `--part` on one `--side` along
+  `--start` to `--end` using `--ring` metres or `--chunk` consecutive IDs.
+  `--max-t` limits distance. `--front` orients the local frame.
+  `--profile` supplies rows of distance, side and front scales, then side
+  and front offsets. `--out` names the output command list.

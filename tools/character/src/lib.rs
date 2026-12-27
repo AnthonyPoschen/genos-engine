@@ -6,3 +6,4 @@ mod solve;
 pub use solve::least_squares;
 pub mod document;
 pub mod layer_gaps;
+pub mod template;
