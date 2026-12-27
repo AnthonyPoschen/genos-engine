@@ -45,6 +45,8 @@ Where the editor stands on 3 Dec 2026, and what is missing. The design is in [me
 ## Missing or not confirmed
 
 **Confirmed with the real pointer on 23 Nov 2026.** `debug/lighting/scripts/mesh_pointer_check.sh` drives the desktop's own pointer and passes all nine checks: a click selects a face, a left drag orbits, the wheel zooms, a middle drag pans, a right drag and a Control drag draw a box, an Alt drag a lasso, a click on the projection's name changes the projection, and a click on the top bar opens and closes a page. It takes the pointer and the focus for about twenty seconds; a moving mouse spoils the run.
+Run the check from the repository root with Cargo, curl, Hyprland and ydotool installed. Use `--bin PATH` to select the editor, `--port PORT` to set its MCP port and `--out DIR` to select the scratch directory. The script builds `mesh_pointer_field` before it starts the editor. To inspect a saved JSON reply without moving the pointer, run `cargo run -q -p genos-lighting --example mesh_pointer_field -- FIELD < reply.json`. Use `client PID` for the editor window or `address` for the active window. Editor replies support `faces`, `yaw`, `position`, `pose` (position and yaw), `projection`, `menu` and `visible`.
+
 
 That run found two faults in the Wayland window, both fixed: a wheel notch read as 15 notches, and the right and middle buttons were never reported (so the old right-drag pan could not work on Linux).
 
