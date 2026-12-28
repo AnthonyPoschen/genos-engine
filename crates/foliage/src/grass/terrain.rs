@@ -11,6 +11,61 @@ pub enum Ground {
     Dirt,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EdgePattern {
+    Smooth,
+    Broken,
+    Dirty,
+}
+
+/// Appearance on the source terrain's side of a transition.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Edge {
+    pub blend: f32,
+    pub pattern: EdgePattern,
+}
+impl Default for Edge {
+    fn default() -> Self {
+        Self {
+            blend: 0.18,
+            pattern: EdgePattern::Smooth,
+        }
+    }
+}
+impl Edge {
+    /// # Errors
+    /// Rejects out-of-range blends and unknown patterns.
+    pub fn parse(value: &Value) -> Result<Self, String> {
+        let blend = value
+            .get("blend")
+            .and_then(Value::as_f64)
+            .filter(|b| (0.0..=1.0).contains(b))
+            .ok_or("expected edge blend from 0 to 1")?;
+        let pattern = match value.get("pattern").map(Value::as_str) {
+            None | Some(Some("smooth")) => EdgePattern::Smooth,
+            Some(Some("broken")) => EdgePattern::Broken,
+            Some(Some("dirty")) => EdgePattern::Dirty,
+            _ => return Err("expected smooth, broken or dirty edge".into()),
+        };
+        Ok(Self {
+            blend: f32_from_f64(blend),
+            pattern,
+        })
+    }
+    #[must_use]
+    pub fn to_json(self) -> Value {
+        let name = match self.pattern {
+            EdgePattern::Smooth => "smooth",
+            EdgePattern::Broken => "broken",
+            EdgePattern::Dirty => "dirty",
+        };
+        genos_json::object([
+            ("blend", genos_json::float(self.blend.into())),
+            ("pattern", genos_json::string(name)),
+        ])
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct TerrainLayer {
     pub ground: Ground,
@@ -19,6 +74,7 @@ pub struct TerrainLayer {
     pub seed: u32,
     pub coverage: f32,
     pub(super) palette: Palette,
+    edges: [Edge; 16],
 }
 
 // Sum four uniform bytes for an approximately normal corner value.
@@ -42,6 +98,12 @@ fn noise(point: [f32; 2], size: f32, seed: u32) -> f32 {
 }
 
 impl TerrainLayer {
+    /// Rules are resolved in group row order once when loading the library.
+    #[must_use]
+    pub fn edge(&self, neighbor: usize) -> Edge {
+        self.edges[neighbor]
+    }
+
     fn score(&self, point: [f32; 2]) -> f32 {
         let [small, large] = self.clump;
         let mut n = noise(point, large, self.seed);
@@ -98,7 +160,24 @@ impl Library {
     pub fn read(doc: &Value) -> Result<Self, String> {
         let mut library = Self::default();
         let mut terrains = BTreeMap::new();
-        for (name, value) in fields(doc, "terrains")? {
+        let mut rules = BTreeMap::new();
+        let definitions = fields(doc, "terrains")?;
+        for (name, value) in definitions {
+            let mut overrides = BTreeMap::new();
+            let edge = value
+                .get("edge")
+                .map(Edge::parse)
+                .transpose()?
+                .unwrap_or_default();
+            for (neighbor, rule) in fields(value, "edges")? {
+                if neighbor == name || !definitions.iter().any(|(target, _)| target == neighbor) {
+                    return Err(format!("terrain {name}: invalid edge target {neighbor}"));
+                }
+                if overrides.insert(neighbor, Edge::parse(rule)?).is_some() {
+                    return Err(format!("terrain {name}: duplicate edge target {neighbor}"));
+                }
+            }
+            rules.insert(name, (edge, overrides));
             if name.trim().is_empty() || terrains.contains_key(name) {
                 return Err(format!("empty or duplicate terrain '{name}'"));
             }
@@ -159,8 +238,19 @@ impl Library {
                         clump,
                         seed,
                         palette: palette.clone(),
+                        edges: [Edge::default(); 16],
                     },
                 });
+            }
+            for i in 0..rows.len() {
+                let (default, overrides) = &rules[&rows[i].name];
+                let mut edges = [*default; 16];
+                for (edge, target) in edges.iter_mut().zip(&rows) {
+                    if let Some(e) = overrides.get(&target.name) {
+                        *edge = *e;
+                    }
+                }
+                rows[i].layer.edges = edges;
             }
             library.groups.insert(name.clone(), rows);
         }
@@ -285,7 +375,9 @@ impl Grass {
         Ok(())
     }
 
-    pub(super) fn layer_index(&self, id: usize, point: [f32; 2]) -> Option<usize> {
+    /// Index in the template at this world point, before later strokes mask it.
+    #[must_use]
+    pub fn layer_index(&self, id: usize, point: [f32; 2]) -> Option<usize> {
         winner(self.terrain_layers(id), point)
     }
 

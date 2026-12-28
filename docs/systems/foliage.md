@@ -302,6 +302,25 @@ selection at tree candidates, so a high weight still leaves room for ferns.
   For matching patches across neighbouring zones, use the same seed and scale.
   Change the seed to vary placement. The latest stroke wins even on bare soil.
 
+A terrain can define its own side of the boundary between clumps.
+For example, add these fields to a terrain to keep a hard edge except
+where it meets a terrain named `Soil`.
+
+```json
+{
+  "ground": "grass",
+  "edge": {"blend": 0},
+  "edges": {"Soil": {"blend": 0.56, "pattern": "dirty"}}
+}
+```
+
+Each rule sets a relative blend width from 0 to 1. The default is 0.18
+with a `smooth` falloff. Use `broken` for an irregular margin or `dirty`
+to mix soil into the boundary. To keep the entire boundary sharp, set
+both directions to zero. The two closest terrain scores control the
+transition within one stroke. Plant roots follow the winning terrain.
+Separate strokes retain their existing paint priority.
+
 The [sampler](../../crates/foliage/src/grass/terrain.rs) evaluates a smooth
 field per terrain name and seed at world XZ. Each field produces a score
 inversely proportional to its weight. The lowest score selects the ground,

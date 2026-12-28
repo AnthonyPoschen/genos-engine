@@ -53,25 +53,55 @@ vec2 ground_weights(float kind) {
 vec2 terrain_weights(vec2 point, uint first, uint end, out vec3 canopy) {
     GrassNode winner = cover_index.nodes[first];
     GrassNode runner = winner;
+    uint row = 0u;
+    uint column = 0u;
     float best = end == first + 1u ? 0. : layer_score(winner, point);
     float second = 3.4e38;
     for (uint j = first+1u; j < end; ++j) {
         GrassNode layer = cover_index.nodes[j];
         float score = layer_score(layer, point);
         if (score < best) {
+            column = row;
+            row = j - first;
             runner = winner;
             second = best;
             winner = layer;
             best = score;
         } else if (score < second) {
+            column = j - first;
             runner = layer;
             second = score;
         }
     }
-    // Feather only where the two closest scores nearly tie.
-    float blend = .5 * (1. - smoothstep(0., .18, (second-best) / max(second, 1e-20)));
-    canopy = mix(unpackUnorm4x8(winner.links.y).yzw, unpackUnorm4x8(runner.links.y).yzw, blend);
-    return mix(ground_weights(winner.bounds_or_disc.w), ground_weights(runner.bounds_or_disc.w), blend);
+    vec2 ground = ground_weights(winner.bounds_or_disc.w);
+    canopy = unpackUnorm4x8(winner.links.y).yzw;
+    if (end == first + 1u) return ground;
+
+    // The second block mirrors the layer list, with 16 rules per row.
+    GrassNode rules = cover_index.nodes[end + row];
+    uvec4 words = column < 8u ? floatBitsToUint(rules.bounds_or_disc) : rules.links;
+    uint rule = (words[(column >> 1u) & 3u] >> ((column & 1u) * 16u)) & 65535u;
+    float width = float(rule & 16383u) / 16383.;
+    float gap = (second - best) / max(second, 1e-20);
+    if (gap >= width) return ground;
+
+    float t = gap / width;
+    uint pattern = rule >> 14u;
+    float dust = 0.;
+    if (pattern != 0u) {
+        // Keep the roughness fixed in world space and shared on both sides.
+        uint seed = winner.links.x ^ runner.links.x;
+        float grain = patch_noise(point, .43, seed) + .6 * patch_noise(point, .12, seed ^ 3719u);
+        if (pattern == 1u) {
+            t += t * (1. - t) * grain * 1.65;
+        } else {
+            dust = (1. - smoothstep(0., 1., t)) * clamp(.56 + grain * .22, .12, .92);
+        }
+    }
+    float blend = .5 * (1. - smoothstep(0., 1., t));
+    canopy = mix(canopy, unpackUnorm4x8(runner.links.y).yzw, blend) * (1. - dust);
+    vec2 surface = mix(ground, ground_weights(runner.bounds_or_disc.w), blend);
+    return mix(surface, vec2(0., 1.), dust);
 }
 
 float grass_coverage(uint base, vec2 point, out float turf, out float dirt, out vec3 canopy) {
@@ -102,7 +132,7 @@ float grass_coverage(uint base, vec2 point, out float turf, out float dirt, out 
                     float fringe = min(0.45 * radius, 6.0);
                     float inside = radius - sqrt(distance2);
                     if (polygon) {
-                        inside = polygon_inset(point, base + i + 1u, base + next - layers);
+                        inside = polygon_inset(point, base + i + 1u, base + next - 2u * layers);
                         if (inside < 0.) {
                             i = next;
                             continue;
@@ -110,7 +140,7 @@ float grass_coverage(uint base, vec2 point, out float turf, out float dirt, out 
                     }
                     if (layers > 0u) {
                         if (node.links.y > newest) {
-                            vec2 weights = terrain_weights(point, base + next - layers, base + next, canopy);
+                            vec2 weights = terrain_weights(point, base + next - 2u * layers, base + next - layers, canopy);
                             float fade = smoothstep(0., min(fringe, .3), inside);
                             turf = weights.x * fade;
                             dirt = weights.y * fade;

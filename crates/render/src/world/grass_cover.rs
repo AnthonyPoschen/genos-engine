@@ -2,7 +2,7 @@
 //! draws. New paint wins even where discs on opposite sides of a split overlap.
 
 use super::{BoneDualQuat, Bounds, World};
-use genos_foliage::grass::{Grass, Ground, Stroke};
+use genos_foliage::grass::{EdgePattern, Grass, Ground, Stroke, TerrainLayer};
 use genos_math::{f32_from_f64, floor_i32};
 use std::{collections::HashSet, sync::Arc};
 
@@ -121,6 +121,27 @@ fn index(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
 
+// One row of directed edge rules per terrain. The shader reads the row of
+// the winning layer and the column of the runner-up, in template order.
+fn edge_row(layer: &TerrainLayer, count: usize) -> BoneDualQuat {
+    let mut packed = [0u32; 8];
+    for neighbor in 0..count {
+        let edge = layer.edge(neighbor);
+        let pattern = match edge.pattern {
+            EdgePattern::Smooth => 0,
+            EdgePattern::Broken => 1,
+            EdgePattern::Dirty => 2,
+        };
+        let width =
+            u32::try_from(floor_i32(f64::from(edge.blend) * 16383. + 0.5)).unwrap_or_default();
+        packed[neighbor / 2] |= (width | (pattern << 14)) << ((neighbor % 2) * 16);
+    }
+    BoneDualQuat {
+        real: std::array::from_fn(|i| f32::from_bits(packed[i])),
+        dual: std::array::from_fn(|i| f32::from_bits(packed[i + 4])),
+    }
+}
+
 fn write_ground(d: &Disc<'_>, nodes: &mut Vec<BoneDualQuat>) -> (f32, u32) {
     // Terrain layers follow any polygon edges. Their count replaces the
     // single material when bit 1 is set, keeping plain brushes one record.
@@ -166,6 +187,7 @@ fn write_ground(d: &Disc<'_>, nodes: &mut Vec<BoneDualQuat>) -> (f32, u32) {
                 ],
             });
         }
+        nodes.extend(layers.iter().map(|layer| edge_row(layer, layers.len())));
     }
     let [lawn, shrubs, trees] = projected;
     let flags = u32::from_le_bytes([flags, lawn, shrubs, trees]);

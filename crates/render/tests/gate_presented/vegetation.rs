@@ -256,3 +256,76 @@ fn terrain_templates_shade_the_ground_below_each_planting_region() -> Result<(),
     assert!(pale > dark.saturating_add(4));
     Ok(())
 }
+
+#[test]
+fn terrain_templates_blend_only_the_enabled_side_of_a_boundary() -> Result<(), String> {
+    use genos_foliage::grass::{Grass, Ground};
+    use genos_render::{DebugView, ViewMode};
+
+    let (_gpu, mut owner) = super::open();
+    owner.device.set_debug_view(DebugView {
+        mode: ViewMode::Albedo,
+        ..DebugView::default()
+    });
+    let mut camera = Camera::new(-23., 8., 0.);
+    camera.position.y = 64.;
+    camera.pitch = -genos_scene::PITCH_LIMIT;
+    let width = u16::try_from(owner.device.width()).expect("frame width");
+    let height = u16::try_from(owner.device.height()).expect("frame height");
+    let mut world = super::grass_terrain();
+    let mut render = |blend: &str, pattern: &str| -> Result<_, String> {
+        let doc = r#"{
+          "terrains":{
+            "lawn":{"ground":"grass","edge":{"blend":0,"pattern":"smooth"},
+              "edges":{"soil":{"blend":BLEND,"pattern":"PATTERN"}}},
+            "soil":{"ground":"dirt","coverage":0,"edge":{"blend":0,"pattern":"smooth"}}
+          },
+          "templates":{"garden":[
+            {"terrain":"lawn","weight":1,"clump":[7,14]},
+            {"terrain":"soil","weight":1,"clump":[7,14]}
+          ]},
+          "strokes":[{"center":[0,0],"radius":220,"density":220,
+            "length":[0.12,0.23],"width":0.018,"seed":42,"template":"garden"}]
+        }"#
+        .replace("BLEND", blend)
+        .replace("PATTERN", pattern);
+        let field =
+            Grass::terrain_from_json(&genos_json::parse(&doc)?, camera.position, |_, _| None)?;
+        world.set_painted_cover(&field);
+        let image =
+            PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+        Ok((field, image))
+    };
+    let (field, hard) = render("0", "smooth")?;
+    let (_, smooth) = render("1", "smooth")?;
+    let (_, broken) = render("1", "broken")?;
+    let (_, dirty) = render("1", "dirty")?;
+    let forward = genos_scene::look_direction(camera.yaw, camera.pitch);
+    let up = Vec3::X.cross(forward);
+    let span = camera.view_tan / f32::from(height);
+    let mut changed = [0; 4];
+    for y in 0..height {
+        for x in 0..width {
+            let offset = |i, n| (2. * f32::from(i) + 1. - f32::from(n)) * span;
+            let ray = forward + Vec3::X * offset(x, width) - up * offset(y, height);
+            let point = camera.position - ray * (camera.position.y / ray.y);
+            let index = usize::from(y) * usize::from(width) + usize::from(x);
+            let differs = |shot: &PresentedFrame| {
+                let a = smooth.pixels.as_chunks::<4>().0[index];
+                let b = shot.pixels.as_chunks::<4>().0[index];
+                (0..3).any(|i| a[i].abs_diff(b[i]) > 5)
+            };
+            if field.ground_at(0, [point.x, point.z]) == Ground::Grass {
+                changed[0] += i32::from(differs(&hard));
+                changed[1] += i32::from(differs(&broken));
+                changed[2] += i32::from(differs(&dirty));
+            } else {
+                changed[3] += i32::from(differs(&hard));
+            }
+        }
+    }
+    eprintln!("Changed lawn pixels (hard, broken, dirty) and changed soil pixels: {changed:?}");
+    assert!(changed[..3].iter().all(|&n| n > 300));
+    assert!(changed[3] * 20 < changed[0], "reverse edge must stay hard");
+    Ok(())
+}

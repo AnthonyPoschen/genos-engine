@@ -89,3 +89,39 @@ fn reject_missing_links_and_invalid_patch_parameters() {
         assert!(field(&PAINT.replace(old, new)).is_err(), "{new}");
     }
 }
+
+#[test]
+fn edges_are_directional_and_leave_the_planting_intact() -> Result<(), String> {
+    use genos_foliage::grass::{Edge, EdgePattern};
+    let original = field(PAINT)?;
+    let edited = field(&PAINT.replace(
+        r#""coverage":0"#,
+        r#""coverage":0,"edge":{"blend":0},"edges":{"stand":{"blend":0.75,"pattern":"dirty"}}"#,
+    ))?;
+    let layers = edited.terrain_layers(0);
+    assert_eq!(
+        layers[0].edge(1),
+        Edge {
+            blend: 0.75,
+            pattern: EdgePattern::Dirty
+        }
+    );
+    assert_eq!(layers[1].edge(0), Edge::default());
+    assert!(original.clumps().eq(edited.clumps()));
+    assert_eq!(
+        original.painted_trees([0., 0.], 120.),
+        edited.painted_trees([0., 0.], 120.)
+    );
+    for rule in [
+        r#""edge":{"blend":1.1}"#,
+        r#""edge":{"pattern":"invalid"}"#,
+        r#""edges":{"missing":{}}"#,
+        r#""edges":{"soil":{}}"#,
+    ] {
+        assert!(
+            field(&PAINT.replace(r#""coverage":0"#, rule)).is_err(),
+            "{rule}"
+        );
+    }
+    Ok(())
+}
