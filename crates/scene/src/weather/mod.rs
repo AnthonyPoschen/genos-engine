@@ -1,0 +1,183 @@
+//! Fixed-step CPU weather. Positions are map [x, altitude above sea level, z] in metres.
+mod column;
+mod optics;
+mod snapshot;
+#[cfg(test)]
+mod tests;
+mod transport;
+
+pub use column::*;
+pub use optics::*;
+pub use transport::*;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct WeatherGrid {
+    origin_xz: [f64; 2],
+    size: [usize; 2],
+    spacing_m: f64,
+    columns: Vec<Column>,
+    normals: Vec<Climate>,
+    tick: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Climate {
+    pub temperature_c: f64,
+    pub humidity_g_kg: f64,
+    pub wind_m_s: [f64; 2],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ClimateSample {
+    pub normal: Climate,
+    pub sources: [(usize, f64); 4],
+}
+
+impl WeatherGrid {
+    /// Rows run along +x, followed by +z. The origin is the minimum corner.
+    /// # Errors
+    /// Rejects an invalid extent, incomplete rows or nonphysical initial stores.
+    pub fn new(
+        origin_xz: [f64; 2],
+        size: [usize; 2],
+        spacing_m: f64,
+        columns: Vec<Column>,
+    ) -> Result<Self, &'static str> {
+        if size.contains(&0)
+            || size.iter().any(|&n| i32::try_from(n).is_err())
+            || size[0].checked_mul(size[1]) != Some(columns.len())
+            || !spacing_m.is_finite()
+            || spacing_m <= 0.
+            || !origin_xz.into_iter().all(f64::is_finite)
+        {
+            return Err("invalid weather grid extent or column count");
+        }
+        for c in &columns {
+            let s = c.surface;
+            let valid = |v: f64| v.is_finite() && v >= 0.;
+            if !c.ground_m.is_finite()
+                || !s.temperature_c.is_finite()
+                || ![s.pond_mm, s.soil_mm, s.snow_mm].into_iter().all(valid)
+                || c.layers.iter().any(|a| {
+                    ![a.humidity_g_kg, a.liquid_g_kg, a.ice_g_kg, a.aerosol_per_m]
+                        .into_iter()
+                        .all(valid)
+                        || !a.wind_m_s.into_iter().all(f64::is_finite)
+                        || !a.temperature_c.is_finite()
+                        || !valid(a.mass_kg_m2)
+                        || a.mass_kg_m2 <= 0.
+                        || !valid(a.pressure_pa)
+                        || a.pressure_pa <= 0.
+                })
+            {
+                return Err("invalid initial weather column");
+            }
+        }
+        let normals = columns
+            .iter()
+            .map(|c| Climate {
+                temperature_c: c.surface.temperature_c,
+                humidity_g_kg: c.layers[0].humidity_g_kg,
+                wind_m_s: c.layers[0].wind_m_s,
+            })
+            .collect();
+        Ok(Self {
+            origin_xz,
+            size,
+            spacing_m,
+            columns,
+            normals,
+            tick: 0,
+        })
+    }
+
+    #[must_use]
+    pub fn tick(&self) -> u64 {
+        self.tick
+    }
+
+    #[must_use]
+    pub fn columns(&self) -> &[Column] {
+        &self.columns
+    }
+
+    #[must_use]
+    pub fn tick_seconds(&self) -> f64 {
+        if self.spacing_m <= 256. {
+            1.
+        } else {
+            10.
+        }
+    }
+
+    fn coordinate(&self, x: f64, z: f64) -> Option<([usize; 2], [f64; 2])> {
+        let mut cell = [0; 2];
+        let mut fraction = [0.; 2];
+        for (i, v) in [x, z].into_iter().enumerate() {
+            let u = (v - self.origin_xz[i]) / self.spacing_m;
+            let floor = genos_math::floor_i32(u);
+            cell[i] = usize::try_from(floor).ok()?;
+            if !u.is_finite() || cell[i] >= self.size[i] {
+                return None;
+            }
+            fraction[i] = u - f64::from(floor);
+        }
+        Some((cell, fraction))
+    }
+
+    #[must_use]
+    pub fn climate_at(&self, x: f64, z: f64) -> Option<ClimateSample> {
+        let (cell, fraction) = self.coordinate(x, z)?;
+        let pair = |i: usize| {
+            let signed = fraction[i] - 0.5;
+            let neighbor = if signed < 0. {
+                cell[i].saturating_sub(1)
+            } else {
+                (cell[i] + 1).min(self.size[i] - 1)
+            };
+            [(cell[i], 1. - signed.abs()), (neighbor, signed.abs())]
+        };
+        let mut normal = Climate::default();
+        let sources = std::array::from_fn(|i| {
+            let (col, wx) = pair(0)[i % 2];
+            let (row, wz) = pair(1)[i / 2];
+            let index = row * self.size[0] + col;
+            let weight = wx * wz;
+            let sample = self.normals[index];
+            normal.temperature_c += weight * sample.temperature_c;
+            normal.humidity_g_kg += weight * sample.humidity_g_kg;
+            for axis in 0..2 {
+                normal.wind_m_s[axis] += weight * sample.wind_m_s[axis];
+            }
+            (index, weight)
+        });
+        Some(ClimateSample { normal, sources })
+    }
+
+    fn index(&self, x: f64, z: f64) -> Option<usize> {
+        let ([col, row], _) = self.coordinate(x, z)?;
+        Some(row * self.size[0] + col)
+    }
+
+    #[must_use]
+    pub fn weather_at(&self, [x, y, z]: [f64; 3], tick: u64) -> Option<Air> {
+        if tick != self.tick {
+            return None;
+        }
+        let column = &self.columns[self.index(x, z)?];
+        self.air_above_ground([x, z], y - column.ground_m, tick)
+    }
+
+    /// Use the caller's precise terrain height where a coarse column covers a slope.
+    #[must_use]
+    pub fn air_above_ground(&self, [x, z]: [f64; 2], height: f64, tick: u64) -> Option<Air> {
+        if tick != self.tick || !height.is_finite() {
+            return None;
+        }
+        let column = &self.columns[self.index(x, z)?];
+        let layer = LAYER_EDGES_M
+            .partition_point(|&edge| edge <= height)
+            .checked_sub(1)?;
+        column.layers.get(layer).copied()
+    }
+}

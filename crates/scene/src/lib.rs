@@ -40,6 +40,7 @@ mod mesh_snapshot;
 mod sun;
 mod transform;
 mod types;
+pub mod weather;
 
 pub use animation::{
     pose_time, tick, AnimCharacter, AnimCue, AnimFrame, AnimGraph, AnimQuality, AnimState,

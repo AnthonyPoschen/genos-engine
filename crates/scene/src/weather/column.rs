@@ -1,0 +1,212 @@
+pub const LAYER_EDGES_M: [f64; 6] = [0., 10., 50., 200., 800., 3000.];
+pub const DROPLET_RADIUS_M: f64 = 10e-6;
+pub const ICE_RADIUS_M: f64 = 30e-6;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Air {
+    pub temperature_c: f64,
+    pub humidity_g_kg: f64,
+    pub pressure_pa: f64,
+    pub wind_m_s: [f64; 2],
+    pub liquid_g_kg: f64,
+    pub ice_g_kg: f64,
+    pub aerosol_per_m: f64,
+    pub mass_kg_m2: f64,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Surface {
+    pub temperature_c: f64,
+    pub soil_mm: f64,
+    pub pond_mm: f64,
+    pub snow_mm: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Column {
+    pub ground_m: f64,
+    pub surface: Surface,
+    pub layers: [Air; LAYER_EDGES_M.len() - 1],
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Forcing {
+    pub absorbed_w_m2: f64,
+    pub cooling_c_h: f64,
+    pub evaporation_mm_h: f64,
+    pub mixing_per_h: f64,
+    pub fallout_per_h: f64,
+    pub runoff_mm_h: f64,
+    pub rain_mm_h: f64,
+    pub seasonal_target_c: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct WaterFlux {
+    pub rain_mm: f64,
+    pub snowfall_mm: f64,
+    pub evaporation_mm: f64,
+    pub runoff_mm: f64,
+    pub external_mm: f64,
+}
+
+#[must_use]
+pub fn saturation_g_kg(temperature_c: f64, pressure_pa: f64) -> f64 {
+    let t = temperature_c.clamp(-90., 80.);
+    let vapor = (611.2 * (17.67 * t / (243.5 + t)).exp()).min(pressure_pa);
+    622. * vapor / (pressure_pa - 0.378 * vapor)
+}
+
+impl Air {
+    #[must_use]
+    pub fn dew_point_c(self) -> Option<f64> {
+        if self.humidity_g_kg <= 0. {
+            return None;
+        }
+        let vapor = self.humidity_g_kg * self.pressure_pa / (622. + 0.378 * self.humidity_g_kg);
+        let log = (vapor / 611.2).ln();
+        Some(243.5 * log / (17.67 - log))
+    }
+
+    #[must_use]
+    pub fn relative_humidity(self) -> f64 {
+        let q = saturation_g_kg(self.temperature_c, self.pressure_pa);
+        self.humidity_g_kg * (622. + 0.378 * q) / (q * (622. + 0.378 * self.humidity_g_kg))
+    }
+
+    #[must_use]
+    pub fn density_kg_m3(self) -> f64 {
+        self.pressure_pa
+            / (287.05 * (273.15 + self.temperature_c) * (1. + 0.00061 * self.humidity_g_kg))
+    }
+
+    #[must_use]
+    pub fn water_mm(self) -> f64 {
+        (self.humidity_g_kg + self.liquid_g_kg + self.ice_g_kg) * self.mass_kg_m2 / 1000.
+    }
+
+    pub(super) fn blend(&mut self, other: Self, fraction: f64) {
+        let mix = |a: &mut f64, b: f64| *a += (b - *a) * fraction;
+        mix(&mut self.temperature_c, other.temperature_c);
+        mix(&mut self.humidity_g_kg, other.humidity_g_kg);
+        mix(&mut self.liquid_g_kg, other.liquid_g_kg);
+        mix(&mut self.ice_g_kg, other.ice_g_kg);
+        mix(&mut self.aerosol_per_m, other.aerosol_per_m);
+        for axis in 0..2 {
+            mix(&mut self.wind_m_s[axis], other.wind_m_s[axis]);
+        }
+    }
+
+    fn equilibrate(&mut self) {
+        let total = self.humidity_g_kg + self.liquid_g_kg + self.ice_g_kg;
+        let latent = if self.temperature_c < 0. { 2.82 } else { 2.49 };
+        let temperature = |vapor| self.temperature_c + latent * (self.humidity_g_kg - vapor);
+        let mut high = total;
+        if total > saturation_g_kg(temperature(total), self.pressure_pa) {
+            let mut low = 0.;
+            for _ in 0..36 {
+                let mid = f64::midpoint(low, high);
+                if mid > saturation_g_kg(temperature(mid), self.pressure_pa) {
+                    high = mid;
+                } else {
+                    low = mid;
+                }
+            }
+        }
+        self.temperature_c = temperature(high);
+        self.humidity_g_kg = high;
+        (self.liquid_g_kg, self.ice_g_kg) = if self.temperature_c < 0. {
+            (0., total - high)
+        } else {
+            (total - high, 0.)
+        };
+    }
+}
+
+impl Column {
+    #[must_use]
+    pub fn new(ground_m: f64, temperature_c: f64, humidity_g_kg: f64, wind_m_s: [f64; 2]) -> Self {
+        let layers = std::array::from_fn(|i| {
+            let height = f64::midpoint(LAYER_EDGES_M[i], LAYER_EDGES_M[i + 1]);
+            let pressure_pa = 101_325. * (-(ground_m + height) / 8400.).exp();
+            Air {
+                temperature_c: temperature_c - 0.0065 * height,
+                humidity_g_kg: humidity_g_kg * (-height / 2000.).exp(),
+                pressure_pa,
+                wind_m_s,
+                liquid_g_kg: 0.,
+                ice_g_kg: 0.,
+                aerosol_per_m: 0.,
+                mass_kg_m2: pressure_pa * (LAYER_EDGES_M[i + 1] - LAYER_EDGES_M[i])
+                    / (8400. * 9.81),
+            }
+        });
+        Self {
+            ground_m,
+            surface: Surface {
+                temperature_c,
+                ..Surface::default()
+            },
+            layers,
+        }
+    }
+
+    #[must_use]
+    pub fn water_mm(&self) -> f64 {
+        self.surface.soil_mm
+            + self.surface.pond_mm
+            + self.surface.snow_mm
+            + self.layers.iter().copied().map(Air::water_mm).sum::<f64>()
+    }
+
+    pub fn advance(&mut self, dt_s: f64, forcing: Forcing) -> WaterFlux {
+        let hours = dt_s.max(0.) / 3600.;
+        let mut flux = WaterFlux {
+            external_mm: forcing.rain_mm_h.max(0.) * hours,
+            ..WaterFlux::default()
+        };
+        let surface = &mut self.surface;
+        surface.pond_mm += flux.external_mm;
+        let bottom = &mut self.layers[0];
+        let deficit = (saturation_g_kg(bottom.temperature_c, bottom.pressure_pa)
+            - bottom.humidity_g_kg)
+            .max(0.);
+        flux.evaporation_mm = (forcing.evaporation_mm_h.max(0.) * hours)
+            .min(surface.pond_mm + surface.soil_mm)
+            .min(deficit * bottom.mass_kg_m2 / 1000.);
+        let pond_loss = surface.pond_mm.min(flux.evaporation_mm);
+        surface.pond_mm -= pond_loss;
+        surface.soil_mm = (surface.soil_mm - (flux.evaporation_mm - pond_loss)).max(0.);
+        bottom.humidity_g_kg += flux.evaporation_mm * 1000. / bottom.mass_kg_m2;
+        let exchange = (surface.temperature_c - bottom.temperature_c) * (1. - (-hours * 4.).exp());
+        bottom.temperature_c += exchange;
+        surface.temperature_c += (forcing.absorbed_w_m2 * hours * 3600.
+            - 2.5e6 * flux.evaporation_mm
+            - 1005. * bottom.mass_kg_m2 * exchange)
+            / 2e5;
+        for i in 1..self.layers.len() {
+            let (a, b) = (self.layers[i - 1], self.layers[i]);
+            let fraction = (1. - (-forcing.mixing_per_h.max(0.) * hours).exp())
+                / (a.mass_kg_m2 + b.mass_kg_m2);
+            self.layers[i - 1].blend(b, fraction * b.mass_kg_m2);
+            self.layers[i].blend(a, fraction * a.mass_kg_m2);
+        }
+        let fallout = 1. - (-forcing.fallout_per_h.max(0.) * hours).exp();
+        for air in &mut self.layers {
+            air.temperature_c -= forcing.cooling_c_h * hours;
+            if let Some(target) = forcing.seasonal_target_c {
+                air.temperature_c += (target - air.temperature_c) * (1. - (-hours / 24.).exp());
+            }
+            air.equilibrate();
+            flux.rain_mm += air.liquid_g_kg * fallout * air.mass_kg_m2 / 1000.;
+            flux.snowfall_mm += air.ice_g_kg * fallout * air.mass_kg_m2 / 1000.;
+            air.liquid_g_kg *= 1. - fallout;
+            air.ice_g_kg *= 1. - fallout;
+        }
+        surface.pond_mm += flux.rain_mm;
+        surface.snow_mm += flux.snowfall_mm;
+        flux.runoff_mm = surface.pond_mm.min(forcing.runoff_mm_h.max(0.) * hours);
+        surface.pond_mm -= flux.runoff_mm;
+        flux
+    }
+}
