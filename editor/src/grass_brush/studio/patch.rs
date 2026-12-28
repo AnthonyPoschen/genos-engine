@@ -92,6 +92,10 @@ impl Patch {
                     .map_err(|e| format!("{id}: {e}"))?;
             }
         }
+        self.plants.load_details(field.detail_meshes(), |id| {
+            let dir = std::env::var_os("GENOS_SCENES").ok_or("missing scene directory")?;
+            genos_scene_program::brush_mesh(Path::new(&dir), id)
+        })?;
         let trees = field.painted_trees([0.; 2], HALF * std::f32::consts::SQRT_2);
         // Sample local target shares independently of the fine clump noise.
         let layers = field.terrain_layers(0);
