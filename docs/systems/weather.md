@@ -13,6 +13,19 @@ The grid uses 1 s steps at spacing up to 256 m and 10 s otherwise. A caller can 
 Monitor external precipitation, transport fluxes, runoff and total water in mm. Separate grids do not exchange fluxes automatically.
 
 `optics_between` clips a line at column and layer boundaries. Each segment reports its contribution from aerosols, dust, liquid and ice.
+Use `optics_with_sites` for the renderer's aligned, disjoint fine grids.
+Supply all sites in upload order and the regional tick. Regional and fine
+clocks must describe the same elapsed seconds. Grid zero is the parent and
+site numbers start at one. Segment distances run from the original eye
+even when a ray leaves a site. Covered parent cells do not contribute
+density or leak through neighbour interpolation.
+
+This query integrates air to the requested range. It extends surface air
+below mean terrain, matching the rendered air over a cutting. Test solid
+geometry separately. Add aerosol, dust, liquid and ice depths to recover
+the total. Fog and cloud split the same liquid and ice into the three
+near-ground layers and two elevated layers. Count that water once.
+
 Visible transmission is exp(−optical depth). The droplet radii and the saturation approximation in `column.rs`
 are provisional. The wavelength parameter scales aerosol extinction and does not model a complete thermal sensor.
 

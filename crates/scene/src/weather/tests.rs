@@ -484,3 +484,38 @@ fn a_high_neighbours_cloud_extends_above_the_local_ceiling() -> Result<(), &'sta
     assert!((cross.depth - 0.499 * 2200. * hill.layers[4].visible_extinction_per_m()).abs() < 1e-9);
     Ok(())
 }
+
+#[test]
+fn nested_ray_replaces_a_masked_parent_and_keeps_absolute_distances() -> Result<(), &'static str> {
+    let mut bank = clear();
+    bank.layers[0].dust_mg_kg = 1.;
+    bank.layers[4].liquid_g_kg = 0.1;
+    let parent = WeatherGrid::new([-300., 0.], [3, 1], 300., vec![clear(), bank, clear()])?;
+    let mut mist = clear();
+    mist.layers[0].aerosol_per_m = 0.01;
+    let mut site = WeatherGrid::new([0., 0.], [3, 3], 100., vec![mist; 9])?;
+    for (x0, x1) in [(-200., 500.), (500., -200.)] {
+        let ray = parent
+            .optics_with_sites([x0, -1., 1.], [x1, -1., 1.], 0, Band::Visible, &[&site])
+            .ok_or("cutting")?;
+        assert!((ray.depth - 3.).abs() < 1e-10);
+        assert_eq!(ray.segments.first().ok_or("start")?.start_m, 0.);
+        assert_eq!(ray.segments.last().ok_or("end")?.end_m, 700.);
+        for pair in ray.segments.windows(2) {
+            assert_eq!(pair[0].end_m, pair[1].start_m);
+        }
+        for s in ray.segments {
+            assert_eq!(s.grid == 1, s.start_m >= 200. && s.end_m <= 500.);
+            assert_eq!(s.dust_depth, 0.);
+        }
+        let sky = parent
+            .optics_with_sites([x0, 1200., 1.], [x1, 1200., 1.], 0, Band::Visible, &[&site])
+            .ok_or("sky")?;
+        assert_eq!(sky.depth, 0.);
+    }
+    site.step(Forcing::default(), None);
+    assert!(parent
+        .optics_with_sites([0., 1., 1.], [1., 1., 1.], 0, Band::Visible, &[&site])
+        .is_none());
+    Ok(())
+}

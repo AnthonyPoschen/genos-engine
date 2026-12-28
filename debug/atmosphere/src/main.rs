@@ -1,4 +1,4 @@
-use genos_json::{array, encode, float, int, object, string, Value};
+use genos_json::{array, encode, float, object, string, Value};
 use genos_scene::{
     weather::{Band, Column, WeatherGrid},
     LightingSettings,
@@ -113,26 +113,11 @@ fn line(grid: &WeatherGrid, start: [f64; 3], end: [f64; 3]) -> Result<Value, Str
         .optics_between(start, end, grid.tick(), Band::Visible)
         .ok_or("line outside weather domain")?;
     let us = clock.elapsed().as_secs_f64() * 1e6;
-    let segments = ray
-        .segments
-        .into_iter()
-        .map(|s| {
-            object([
-                ("column", int(i64::try_from(s.column).unwrap_or(i64::MAX))),
-                ("start_m", float(s.start_m)),
-                ("end_m", float(s.end_m)),
-                ("aerosol_depth", float(s.aerosol_depth)),
-                ("dust_depth", float(s.dust_depth)),
-                ("liquid_depth", float(s.liquid_depth)),
-                ("ice_depth", float(s.ice_depth)),
-            ])
-        })
-        .collect();
     Ok(object([
         ("tick", string(grid.tick().to_string())),
         ("transmission", float(ray.transmission)),
         ("depth", float(ray.depth)),
-        ("segments", array(segments)),
+        ("segments", ray.segments_json()),
         ("cpu_us", float(us)),
     ]))
 }

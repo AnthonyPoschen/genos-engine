@@ -8,6 +8,8 @@ pub enum Band {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Segment {
+    /// Zero for the regional grid, otherwise one plus the site index.
+    pub grid: usize,
     pub column: usize,
     pub start_m: f64,
     pub end_m: f64,
@@ -15,6 +17,8 @@ pub struct Segment {
     pub dust_depth: f64,
     pub liquid_depth: f64,
     pub ice_depth: f64,
+    /// Portion of liquid and ice depth from layers below 200 m.
+    pub fog_depth: f64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -22,6 +26,37 @@ pub struct Optics {
     pub transmission: f64,
     pub depth: f64,
     pub segments: Vec<Segment>,
+}
+
+impl Optics {
+    /// Shared diagnostics for the editor and the command-line probe.
+    /// Cloud and fog partition liquid plus ice. Never add both breakdowns.
+    #[must_use]
+    pub fn segments_json(&self) -> genos_json::Value {
+        use genos_json::{array, float, int, object};
+        array(
+            self.segments
+                .iter()
+                .map(|s| {
+                    object([
+                        ("grid", int(i64::try_from(s.grid).unwrap_or(i64::MAX))),
+                        ("column", int(i64::try_from(s.column).unwrap_or(i64::MAX))),
+                        ("start_m", float(s.start_m)),
+                        ("end_m", float(s.end_m)),
+                        ("aerosol_depth", float(s.aerosol_depth)),
+                        ("dust_depth", float(s.dust_depth)),
+                        ("liquid_depth", float(s.liquid_depth)),
+                        ("ice_depth", float(s.ice_depth)),
+                        ("fog_depth", float(s.fog_depth)),
+                        (
+                            "cloud_depth",
+                            float((s.liquid_depth + s.ice_depth - s.fog_depth).max(0.)),
+                        ),
+                    ])
+                })
+                .collect(),
+        )
+    }
 }
 
 impl Air {
@@ -55,7 +90,7 @@ impl WeatherGrid {
     /// neighbours that extend past the local meteorological ceiling.
     #[must_use]
     pub fn visible_extinction_at(&self, point: [f64; 3], ground: f64, tick: u64) -> Option<f64> {
-        self.sample_air(point, ground, tick, true)
+        self.sample_air(point, ground, tick, true, &[])
             .map(Air::visible_extinction_per_m)
     }
 
@@ -72,6 +107,43 @@ impl WeatherGrid {
                 return None;
             }
         }
+        self.integrate(start, end, band, &[], false)
+    }
+
+    /// Integrate the air in the renderer's disjoint, aligned site grids.
+    /// Sites replace the parent over their footprints. The caller supplies
+    /// the visible endpoint. Extend the lowest layer below mean terrain in
+    /// cuttings just as the renderer does. This does not test geometry.
+    #[must_use]
+    pub fn optics_with_sites(
+        &self,
+        start: [f64; 3],
+        end: [f64; 3],
+        tick: u64,
+        band: Band,
+        sites: &[&Self],
+    ) -> Option<Optics> {
+        let seconds = |grid: &Self| u128::from(grid.tick) * u128::from(grid.step_seconds());
+        if tick != self.tick || sites.iter().any(|g| seconds(g) != seconds(self)) {
+            return None;
+        }
+        for [x, y, z] in [start, end] {
+            self.index(x, z)?;
+            if !y.is_finite() {
+                return None;
+            }
+        }
+        self.integrate(start, end, band, sites, true)
+    }
+
+    fn integrate(
+        &self,
+        start: [f64; 3],
+        end: [f64; 3],
+        band: Band,
+        sites: &[&Self],
+        extend: bool,
+    ) -> Option<Optics> {
         let aerosol_scale = match band {
             Band::Visible => 1.,
             Band::WavelengthNm(nm) if nm.is_finite() && nm > 0. => (550. / nm).powf(1.3),
@@ -81,16 +153,31 @@ impl WeatherGrid {
         let point = |t: f64| -> [f64; 3] { std::array::from_fn(|i| start[i] + t * delta[i]) };
         let length = delta[0].hypot(delta[1]).hypot(delta[2]);
         let mut cuts = vec![0., 1.];
-        for (axis, i) in [0, 2].into_iter().enumerate() {
-            if delta[i] == 0. {
+        for grid in std::iter::once(self).chain(sites.iter().copied()) {
+            // Avoid cutting the ray on grid lines extended from remote sites.
+            if (0..2).any(|axis| {
+                let x = start[axis * 2];
+                let y = end[axis * 2];
+                x.max(y) < grid.origin_xz[axis]
+                    || x.min(y)
+                        >= grid.origin_xz[axis]
+                            + grid.spacing_m
+                                * f64::from(i32::try_from(grid.size[axis]).unwrap_or(i32::MAX))
+            }) {
                 continue;
             }
-            // Interpolation stencils change at centres, local parcels at faces.
-            for edge in 1..i32::try_from(self.size[axis]).ok()?.checked_mul(2)? {
-                let t = (self.origin_xz[axis] + 0.5 * f64::from(edge) * self.spacing_m - start[i])
-                    / delta[i];
-                if t > 0. && t < 1. {
-                    cuts.push(t);
+            for (axis, i) in [0, 2].into_iter().enumerate() {
+                if delta[i] == 0. {
+                    continue;
+                }
+                // Interpolation stencils change at centres, local parcels at faces.
+                for edge in 0..=i32::try_from(grid.size[axis]).ok()?.checked_mul(2)? {
+                    let t = (grid.origin_xz[axis] + 0.5 * f64::from(edge) * grid.spacing_m
+                        - start[i])
+                        / delta[i];
+                    if t > 0. && t < 1. {
+                        cuts.push(t);
+                    }
                 }
             }
         }
@@ -100,9 +187,21 @@ impl WeatherGrid {
         let mut depth = 0.;
         for span in cuts.windows(2) {
             let [x, _, z] = point(f64::midpoint(span[0], span[1]));
-            let column = self.index(x, z)?;
+            let mut active = self;
+            let mut id = 0;
+            for (index, site) in sites.iter().enumerate() {
+                if site.index(x, z).is_some() {
+                    if id != 0 {
+                        return None;
+                    }
+                    active = *site;
+                    id = index + 1;
+                }
+            }
+            let column = active.index(x, z)?;
+            let masked = if id == 0 { sites } else { &[] };
             let mut layers = span.to_vec();
-            let ground = self.columns[column].ground_m;
+            let ground = active.columns[column].ground_m;
             if delta[1] != 0. {
                 let mut cut = |y: f64| {
                     let t = (y - start[1]) / delta[1];
@@ -113,12 +212,12 @@ impl WeatherGrid {
                 for edge in LAYER_EDGES_M {
                     cut(ground + edge);
                 }
-                for (index, w) in self.climate_at(x, z)?.sources {
+                for (index, w) in active.climate_at(x, z)?.sources {
                     if w == 0. {
                         continue;
                     }
                     for (edge, _) in super::CLOUD_KNOTS {
-                        cut(self.columns[index].ground_m + edge);
+                        cut(active.columns[index].ground_m + edge);
                     }
                 }
                 layers.sort_unstable_by(f64::total_cmp);
@@ -131,6 +230,7 @@ impl WeatherGrid {
                 let half = 0.5 * (slice[1] - slice[0]);
                 let offset = half * 0.577_350_269_189_625_7;
                 let mut segment = Segment {
+                    grid: id,
                     column,
                     start_m: slice[0] * length,
                     end_m: slice[1] * length,
@@ -138,14 +238,23 @@ impl WeatherGrid {
                     dust_depth: 0.,
                     liquid_depth: 0.,
                     ice_depth: 0.,
+                    fog_depth: 0.,
                 };
                 for t in [mid - offset, mid + offset] {
-                    let air = self.sample_air(point(t), ground, tick, true)?;
+                    let p = point(t);
+                    let floor = if extend { ground.min(p[1]) } else { ground };
+                    let air = active.sample_air(p, floor, active.tick, true, masked)?;
                     let distance = half * length;
                     segment.aerosol_depth += distance * air.aerosol_per_m * aerosol_scale;
                     segment.dust_depth += distance * air.dust_per_m();
                     segment.liquid_depth += distance * air.liquid_extinction();
                     segment.ice_depth += distance * air.ice_extinction();
+                    let layer = LAYER_EDGES_M.partition_point(|&h| h <= p[1] - floor) - 1;
+                    if layer < 3 {
+                        let fog = active.columns[column].layers[layer];
+                        segment.fog_depth +=
+                            distance * (fog.liquid_extinction() + fog.ice_extinction());
+                    }
                 }
                 depth += segment.aerosol_depth
                     + segment.dust_depth

@@ -152,10 +152,14 @@ impl WeatherGrid {
 
     #[must_use]
     pub fn tick_seconds(&self) -> f64 {
+        f64::from(self.step_seconds())
+    }
+
+    fn step_seconds(&self) -> u32 {
         if self.spacing_m <= 256. {
-            1.
+            1
         } else {
-            10.
+            10
         }
     }
 
@@ -232,7 +236,7 @@ impl WeatherGrid {
     /// neighbour's elevated cloud at the same absolute altitude before blending.
     #[must_use]
     pub fn air_over_terrain(&self, point: [f64; 3], ground: f64, tick: u64) -> Option<Air> {
-        self.sample_air(point, ground, tick, false)
+        self.sample_air(point, ground, tick, false, &[])
     }
 
     fn sample_air(
@@ -241,6 +245,7 @@ impl WeatherGrid {
         ground: f64,
         tick: u64,
         optical: bool,
+        masked: &[&Self],
     ) -> Option<Air> {
         let height = y - ground;
         if !height.is_finite() || height < 0. {
@@ -268,7 +273,23 @@ impl WeatherGrid {
             if weight == 0. {
                 continue;
             }
-            let source = &self.columns[index];
+            let source = if masked.is_empty() {
+                &self.columns[index]
+            } else {
+                let centre = |axis: usize, i: usize| -> Option<f64> {
+                    Some(
+                        self.origin_xz[axis]
+                            + (f64::from(i32::try_from(i).ok()?) + 0.5) * self.spacing_m,
+                    )
+                };
+                let cx = centre(0, index % self.size[0])?;
+                let cz = centre(1, index / self.size[0])?;
+                if masked.iter().any(|site| site.index(cx, cz).is_some()) {
+                    column
+                } else {
+                    &self.columns[index]
+                }
+            };
             for (offset, vertical) in cloud_weights(y - source.ground_m).into_iter().enumerate() {
                 if vertical == 0. {
                     continue;
