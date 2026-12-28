@@ -824,3 +824,32 @@ the temporary sweep directory created by the test. It checks the first
 hit through the open lips, individual part motion, edge ratios and
 non-adjacent intersections on faces touching Z above 65 mm at two levels.
 These checks cover a limited opening. They do not certify speech.
+
+### Audit edge flow across assets
+
+Run `python tools/mesh/topology-flow.py DOCUMENT` with NumPy on a
+native version 1 quad JSON in metres. It writes JSON to stdout. It
+reports quad share, area, density, valence, poles, open edges and turns
+for the mesh and each part. A part owns only faces with all four
+corners in the part. Check the unassigned and overlapping counts
+before adding budget shares. Input times identify the measured files.
+
+- `--pose DOCUMENT` compares coordinates by vertex ID. Face IDs, corner
+  order and topology must match. The report adds posed turns and the
+  largest and smallest posed edge lengths divided by rest length.
+- Repeat `--box NAME X Y Z RX RY RZ` for local audits. Use a unique
+  name, centre and positive half extents in mm. Each box selects rest
+  face centres, including hidden geometry, and retains them in pose.
+- `--turn-deg DEGREES` counts interior edges strictly over the limit
+  from 0 through 180, default 90. `--top COUNT` keeps this many worst
+  edges per metric, default three. The IDs and midpoint refer to rest.
+
+An edge belongs to a selection if it touches a selected face. The turn
+is the unsigned angle between the normals of its two incident quads,
+using the crossed diagonals. Valence uses all incident edges. Interior
+poles have valence other than four. The report excludes boundary
+vertices from the pole count. A turn is neither a silhouette angle nor
+a native junk_report warning. A crease can be intentional. Inspect the
+identified edges before changing them. Use separate runs for a cage
+and its subdivided master. Run `tools/mesh/test-topology-flow.sh` to
+exercise a hinge, incorrect winding, mismatched poses and a B12 corner.

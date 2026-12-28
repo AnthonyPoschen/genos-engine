@@ -67,6 +67,26 @@ Recipe proven on the ear1 benchmark (`/workspace/ge-live/ear/RESULT.md`):
 - **`select_extrude` normalises `direction`.** `distance` is the length. A direction of `[1, 0, 0]` with `distance: 1` moves one metre.
 - **`select_extrude_steps` `taper` applies per step.** It compounds: 0.62 over six steps ends at 0.06, a point. Use about 0.9 per step for a limb.
 
+## Check where the loops go
+
+Start with a sparse cage. Trace the loops around an opening and follow
+them out to the surrounding surface. Mark where three or five edges
+meet. Check whether they fall on a silhouette, highlight, moving fold
+or broad quiet surface. A regular grid can still funnel long quads
+into the corners. Inspect flat shading and the unsmoothed wire first.
+
+Use the [quad flow audit](../../docs/systems/mesh-kernel.md#audit-edge-flow-across-assets)
+on the whole mesh and on a box around each suspect corner. Compare
+density and angles at matching camera scale. Keep a support row when
+removing it changes a measured rim, a highlight, a contact or a moving
+seal. Spend fewer segments behind a rim unless an underside view
+exposes the loss. Inspect the same crop at the intended subdivision.
+
+On a rigid part measure the profile, rim width and depth separately.
+On moving skin replay the extremes and transitions. Check edge length
+ratios and adjacent face turns together. A low sliver count cannot
+establish either result. Use the pose option only on identical topology.
+
 ## Structure first, surface last
 
 Head round 9's retro (`docs/systems/mesh-kernel.md` and the r9 root-cause list) found that tool calls diverged from intent mostly because structure was sculpted rather than modelled. The rules:

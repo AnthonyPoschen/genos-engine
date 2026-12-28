@@ -51,6 +51,12 @@ The engine's test rifle (`assets/test/meshes/test_rifle.json`, one attachment pe
 - Start with the broad silhouette. Check the side, end and underside against the available references. Record which dimensions you estimated. Compare the outline with the previous model and the reference separately.
 - Trace a raised border through each turn. If one surface passes through several intersecting blocks, try one paired strip for that surface. Keep separate parts where the reference shows a seam. Place extra rows near changes in curvature. End extra edges on a flatter region and inspect the transition without wires. Track the rendered triangle cost alongside the editable quads.
 - Use [strip bevel](../mesh-editing/TOOLS.md) to make a chamfer visible on the base mesh. It clips the corners along the local row, so a skew row changes the apparent width. Space the pairs to follow the bend and inspect the highlight at a grazing angle. The chamfer stops at each flat end. Check the end quads and the longest interval before adding more rows.
+- Apply the [shared loop review](../mesh-editing/SKILL.md#check-where-the-loops-go)
+  before subdividing. Compare the drum and its openings separately.
+  The V6 drum grew from 420 to 6,720 quads and kept all 56 interior
+  poles. Its steepest adjacent face turn fell from 63.6° to 35.9°.
+  If a pole cuts the highlight, reroute the cage there before paying
+  for another subdivision level.
 - For a smooth master, compare a copy with and without support loops at the same subdivision level. Hold the segment count and corner cuts fixed. On a lathe, put profile rings near the rim and compare the straight wall in profile. Inspect the cap separately. A dense pole can produce thin triangles after subdivision even when the cage passes.
 - Rotate the reflective preview through the light. Look along a border and across the surrounding sheet. If a reflection kinks, inspect the row spacing first. For a pinched recess, test a denser parent curve on a copy before changing the corner cuts. Recheck the silhouette after smoothing. Use the [subdivision and contact gates](../mesh-critique/GATES.md#weapons-and-materials) on the assembly.
 
