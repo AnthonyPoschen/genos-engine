@@ -503,6 +503,28 @@ obstructed or outside the scan. Exit 2 means input or execution error.
 The B3 example measures 20.75 by 8.75 mm. The same ray at the centre
 hits solid skin on B2. Run `tools/mesh/test-eye-span.sh` for regression tests.
 
+### Check the globe against its rotation centre
+
+```sh
+tools/mesh/globe-fit.sh DOCUMENT GLOBE X_MM Y_MM Z_MM RADIUS_MM [--tolerance MM]
+tools/mesh/globe-fit.sh assets/built/dunlin-b5/head.json eye_l 31.5 1683.69 98.6 12.15
+```
+
+Use a native document in metres and a part containing only the globe
+surface. Supply the intended rotation centre in model millimetres and a
+positive radius in mm. The optional tolerance is the largest allowed
+absolute radial error in mm, default 0.01. Run `--help` for usage.
+
+The JSON report gives the vertex count, minimum and maximum radii and
+their vertex IDs, and maximum absolute error. Exit 0 means every vertex
+is within tolerance. Exit 1 indicates a radial mismatch. Exit 2 indicates
+invalid input or execution failure. The B5 example exits 1 with 2,050
+samples and a 1.166 mm maximum error. The stretched globe could pass a
+resting lid check. This probe measures vertices around a supplied pivot.
+Check face interiors and lid contact separately through rotation and
+blinking on the evaluated mesh. Run `tools/mesh/test-globe-fit.sh` for
+regression tests.
+
 ## Measure horizontal facial sections
 
 ```sh
