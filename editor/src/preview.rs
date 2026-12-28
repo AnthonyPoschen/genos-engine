@@ -713,7 +713,6 @@ pub(super) fn apply_graphics(
     renderer: &mut genos_render::Renderer,
     preview: Option<&dyn Preview>,
     launch_filter: genos_load::Anisotropy,
-    default_aa: genos_render::Antialias,
     forced_aa: Option<genos_render::Antialias>,
 ) {
     renderer.set_world_layer_depth(preview.map_or(0, Preview::world_layer_depth));
@@ -730,7 +729,7 @@ pub(super) fn apply_graphics(
         settings.anisotropy = filter;
         renderer.set_material_settings(settings);
     }
-    renderer.set_antialias(forced_aa.or_else(|| preview.and_then(Preview::antialias)).unwrap_or(default_aa));
+    renderer.set_antialias(forced_aa.or_else(|| preview.and_then(Preview::antialias)).unwrap_or(genos_render::Antialias::Taa));
     let scope = preview.and_then(|project| {
         let scope = project.scope()?;
         if project.world().is_some() || project.screen().is_some() || project.has_overlay() || project.menu().is_some() {
@@ -818,22 +817,22 @@ mod tests {
         renderer.set_material_settings(launch);
         for (taps, fxaa, expected) in [(8, true, 8), (16, false, 16), (6, true, 4)] {
             let game = Game(taps, fxaa);
-            apply_graphics(&mut renderer, Some(&game), launch.anisotropy, Antialias::Off, None);
+            apply_graphics(&mut renderer, Some(&game), launch.anisotropy, None);
             assert_eq!(renderer.material_settings().anisotropy.taps(), expected);
-            assert_eq!(renderer.antialias() == Antialias::Fxaa, fxaa);
+            assert_eq!(renderer.antialias(), if fxaa { Antialias::Fxaa } else { Antialias::Off });
         }
-        apply_graphics(&mut renderer, Some(&Game(4, false)), launch.anisotropy, Antialias::Fxaa, Some(Antialias::Taa));
-        assert_eq!(renderer.antialias(), Antialias::Taa);
-        apply_graphics(&mut renderer, None, launch.anisotropy, Antialias::Off, None);
+        apply_graphics(&mut renderer, Some(&Game(4, false)), launch.anisotropy, Some(Antialias::Fxaa));
+        assert_eq!(renderer.antialias(), Antialias::Fxaa);
+        apply_graphics(&mut renderer, None, launch.anisotropy, None);
         assert_eq!(renderer.material_settings(), launch);
-        assert_eq!(renderer.antialias(), Antialias::Off);
+        assert_eq!(renderer.antialias(), Antialias::Taa);
         Ok(())
     }
 
     #[test]
     #[ignore = "requires a Vulkan renderer"]
     fn project_scope_follows_aim_and_leaves_the_menu_and_editor_clear() -> Result<(), String> {
-        use genos_render::{scope::ScopeView, Antialias, Renderer};
+        use genos_render::{scope::ScopeView, Renderer};
 
         #[derive(Default)]
         struct Game {
@@ -861,7 +860,7 @@ mod tests {
         let camera = genos_scene::Camera::new(0., 0., 0.);
         let chart = scope_fixture::wall_world(&camera);
         let mut applied_scope = |preview: Option<&dyn Preview>| {
-            apply_graphics(&mut renderer, preview, filter, Antialias::Off, None);
+            apply_graphics(&mut renderer, preview, filter, None);
             renderer.draw(&chart, &camera, false)?;
             Ok::<_, String>((renderer.scope().copied(), renderer.native_scope_active()))
         };

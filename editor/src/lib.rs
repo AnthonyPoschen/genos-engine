@@ -71,7 +71,7 @@ genos-editor: the scene editor
   --viewer-gpu      draw the mesh viewer with the full GPU path (lit maps, ambient
                     specular) on a software device too (lavapipe review renders);
                     by default only a hardware GPU draws it
-  --aa MODE         off, fxaa, taa, fsr or dlaa at native resolution. Overrides project AA in Play.
+  --aa MODE         off, fxaa, taa (default), fsr or dlaa at native resolution. Overrides project AA in Play.
   --material-anisotropy N  texture filtering at 4, 8 (default) or 16. Overrides
                     the project materials.txt
   --scope K=V[,K=V] weapon optic settings at launch (repeatable): enabled, quality,
@@ -798,7 +798,7 @@ fn draw_frame(
     let preview = rig.preview.as_deref().filter(|_| rig.editor.viewer_document().is_none());
     let studio = preview.and_then(preview::Preview::world);
     rig.camera.roll = preview.map_or(0.0, preview::Preview::camera_roll);
-    preview::apply_graphics(renderer, preview, rig.launch_filter, Antialias::Fxaa, rig.aa);
+    preview::apply_graphics(renderer, preview, rig.launch_filter, rig.aa);
     let pixels = if let Some((world, camera)) = rig.brush.studio_view() {
         renderer.set_scope(None);
         renderer.draw_with_overlay(world, camera, overlay, want, false)?

@@ -191,7 +191,6 @@ fn play(
     let session = Instant::now();
     let mut next_report = Duration::ZERO;
     let launch_filter = renderer.material_settings().anisotropy;
-    let default_aa = renderer.antialias();
     let mut menu = None;
     let mut output = Output::default();
     loop {
@@ -249,7 +248,7 @@ fn play(
             break;
         }
         let scene = log.as_ref().map(|_| Instant::now());
-        super::preview::apply_graphics(renderer, Some(project), launch_filter, default_aa, aa);
+        super::preview::apply_graphics(renderer, Some(project), launch_filter, aa);
         view.apply_to(camera, project.camera_roll());
         super::preview::pump_scene(live, camera, renderer, Some(project))?;
         if let Some(sound) = &mut sound {

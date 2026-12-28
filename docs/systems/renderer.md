@@ -739,7 +739,7 @@ renderer.draw_with_overlay(&world, &camera, &rects, false)?;
 
 Each `ScreenRect` is a pixel rectangle. The draw places those rectangles after the world. The overlay does not test depth. The overlay does not write depth.
 
-The renderer starts in `off`. The editor enables FXAA for the scene and Play by default. A project can still select Off through `Preview::fxaa`. `Renderer::set_antialias` selects the next picture. FXAA is a luminance-edge pass on the scene color. It searches both sides of a luminance boundary together. Where one contrasting pixel lies between similar neighbours, it blends toward their average to reduce crawling on thin geometry. This can soften fine wires.
+The renderer starts in `off`. The editor, Play and standalone games default to TAA. A project can override the mode through `Preview::antialias`. `Renderer::set_antialias` selects the next picture. FXAA is a luminance-edge pass on the scene color. It searches both sides of a luminance boundary together. Where one contrasting pixel lies between similar neighbours, it blends toward their average to reduce crawling on thin geometry. This can soften fine wires.
 
 For closely spaced edges, FXAA samples five pixels across the dominant
 edge direction. A stripe one or two pixels wide reverses the brightness
@@ -789,7 +789,7 @@ The raster draws the opaque shapes' depth first, then shades with an equal-or-ne
 ### Native temporal antialiasing
 
 Use `--aa taa` in the editor or `Renderer::set_antialias(Antialias::Taa)`.
-The default remains FXAA in the editor and Off in the renderer. TAA uses
+TAA uses
 eight centred projection offsets at display resolution. It reconstructs
 camera motion from the G-buffer distance and the last submitted camera,
 rejects disoccluded history by depth, and clips the cubic history sample

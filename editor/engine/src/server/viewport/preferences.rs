@@ -203,7 +203,7 @@ impl Default for Display {
     fn default() -> Self {
         Self {
             view: ViewMode::default(),
-            aa: Antialias::Fxaa,
+            aa: Antialias::Taa,
             preset: None,
             sky: true,
             emissive: LightingSettings::preset(LightingPreset::Fallback).emissive,

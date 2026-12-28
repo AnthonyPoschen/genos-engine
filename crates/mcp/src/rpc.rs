@@ -393,7 +393,7 @@ pub fn project_tools() -> Vec<Value> {
         ),
         project_tool(
             "screenshot",
-            "Render this client's scene, preview and camera to a private PNG without a window. AA defaults to fxaa. Temporal modes warm up for 16 frames.",
+            "Render this client's scene, preview and camera to a private PNG without a window. AA defaults to taa. Temporal modes warm up for 16 frames.",
             vec![],
             vec![
                 ("width", pixels(1920)),

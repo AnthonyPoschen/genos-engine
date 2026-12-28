@@ -98,7 +98,7 @@ impl Captures {
         };
         let (width, height) = (extent("width", 960, 1920)?, extent("height", 540, 1080)?);
         let aa = match args.get("aa") {
-            None => Antialias::Fxaa,
+            None => super::preferences::Preferences::load(None).antialias(),
             Some(value) => Antialias::parse(value.as_str().ok_or("aa must be a string")?)?,
         };
         let scene = args
