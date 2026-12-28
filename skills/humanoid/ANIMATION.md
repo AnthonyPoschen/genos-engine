@@ -325,3 +325,11 @@ shoulder-to-wrist line before projecting it into the target plane.
 Check peak change across the whole action as well as the original bad
 tick. Keep the full-contact tick count, grip miss, turn error and object
 travel in the comparison. Exercise both ends of a reload or regrip.
+
+## Fit a neck correction to more than the static poses
+
+Include an action that drives the same joints. A1 passed the nine aim
+poses but reached 1.170× stretch on reload. Include the peak action pose
+in the fit, then recheck the full action and a separate carry pose.
+Measure skin and garment maxima independently. Show the head position
+beside the strain plot. Reduced strain cannot establish improved posture.

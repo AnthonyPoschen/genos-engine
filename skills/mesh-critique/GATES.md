@@ -94,6 +94,9 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
 
 ### Body and head
 
+- Probe the ear notch and both flaps from the side. H1 put the notch ahead of the tragus even with clean geometry. Check the [ear landmarks](../humanoid/EARS.md) on both sides.
+- Check the evaluated lid surface for visible globe from front and oblique views. Test intermediate frames for contact and strain. Recheck inside the mouth with jaw, lip and tongue tracks combined.
+
 - Check non-adjacent face intersections across the head and eyes together, before and after subdivision. A clean sliver and fold report missed 209 overlapping face pairs at the lids in H1. See [socket checks](../humanoid/HEAD.md#test-the-returns-behind-the-lids-and-lips).
 
 - **A painted eye can pass the depth test.** Require a cornea hit on

@@ -392,3 +392,20 @@ Unknown parts, missing rows or empty targets return 2. Run
 thresholds and missing samples. The [H1 study](../plans/on-mars-3d-humanoid-h1.md)
 gives a registered example. This test measures a cage outline only. It cannot
 judge identity, internal feature placement, intersections or movement.
+
+## Compare ear relief
+
+Use `tools/mesh/ear-relief.sh DOCUMENT LANDMARKS [--part NAME]... [--side left|right]`.
+Bash, GNU stat, jq and awk read the native JSON document in metres.
+Supply a JSON object of named [Y,Z] pairs in millimetres, including
+`bowl`. Register them on the profile first. The default anatomical left
+looks from +X. Repeat `--part` to include complete faces from the union
+of named parts. By default the tool sees all faces, including equipment.
+
+Each ray intersects a triangle fan from the first vertex of each polygon.
+The result gives the outermost lateral distance on the selected side and
+its difference from the bowl in millimetres. The tool prints the input
+timestamps to stderr. A missing hit, part or bowl exits 2. See `--help`
+and `tools/mesh/test-ear-relief.sh` for a two-sided interpolation check.
+A ray can hit the scalp when the ear is missing. Inspect the silhouette,
+landmarks and hidden attachment before interpreting the measurements.

@@ -1,0 +1,37 @@
+# Building an ear from a paired portrait
+
+Use the same head scale and light for each revision. Register the eye and
+jaw first. In profile mark the top, rear rim, front root and lobe. In front
+view record projection from the temple and how the lower edge meets the
+jaw. A photograph from only one angle leaves the stand-off uncertain.
+
+## Shape the attachment and cartilage
+
+1. Cut a patch at the root. Keep the approach from the cheek level and
+   leave space behind the rim. Give the back its own return into the skull.
+2. Draw an uneven outer contour. Carry the helix around the top and rear.
+   Roll its edge back into the groove. Fade its lower end into the fleshy
+   lobe. Vary the roll width along its path.
+3. Draw the antihelix as a ridge that branches above the bowl. Leave a
+   depression between the branches and a separate groove between the ridge
+   and the rim. Concentric insets gave H1 a uniform nested oval.
+4. Shape the bowl and a short recess facing the front flap. Put the tragus
+   in front of the recess. Set the antitragus lower and behind it. Cut the
+   notch between them by moving the surface back. Preserve the lower lobe.
+5. Inspect the floor after smoothing. A planar cap produced a visible disc
+   in H2. Relax the floor with the surrounding ridges pinned. Check for
+   intersections between the return and the cheek after every depth edit.
+
+## Verify the result
+
+Measure the lateral depths of the two branches, the fossa between them,
+the tragus, notch and bowl. Check that both branches stand above their
+local depression and that the notch falls behind the adjacent flaps.
+Inspect where each ray lands. Transfer the method to other characters
+with fresh landmark positions. The [H2 study](../../docs/plans/humanoid-h2-a1.md)
+gives one example. Its depths are design measurements for one subject.
+
+Review an uncovered profile, front, oblique, back and low side view, then
+a wireframe and curvature view. Check the shadow under the lobe in soft
+light and grazing light. A continuous mesh can still look pasted on.
+Repeat in jaw-open and smile poses to check the attachment.

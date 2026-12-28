@@ -1,5 +1,7 @@
 # Humanoid head: build it from photographs and measurements
 
+For ear anatomy and relief measurements, use [Building an ear](EARS.md).
+
 Use this file when you build or change a human head. For the `base_head` template, `target/release/character-fit design` writes the v2 cage and `assets/source/head/` holds its references and numbers. For a character built from cross sections, see [Dunlin](#a-head-built-from-cross-sections).
 
 ## 1. Get the references and the numbers first
@@ -281,3 +283,18 @@ the [profile and the lit result](../mesh-critique/GATES.md#body-and-head).
    edge crossing each reference height, keep signed residuals and report
    missing rows. Inspect an independent view. A profile fit can hide a
    narrow jaw or eyes that sit too deep.
+
+### Let opposing margins slide along their contact surface
+
+In H2, setting each lid to the same height left 7.03 mm² of visible
+globe per eye after smoothing. Give the wet edge a contact row between
+the front rim and the socket return. Align both sides to a common sloped
+surface that follows the globe. Allow vertices to slide along that surface
+as you redistribute strain. Pinning the entire row can compress the corners.
+Check the unmodified cage, the smoothed result and the exported clip.
+
+Drive the jaw, lip seal, smile, rounding and tongue separately. Test
+their combined peaks. A neutral dental fit passed while lower teeth
+crossed the inner cheek on opening. Check that the teeth clear the cheek
+and tongue, then inspect the open mouth in the light. Keep tracking the
+peak strain between keys even after the individual control sweeps pass.
