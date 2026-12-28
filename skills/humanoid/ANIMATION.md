@@ -272,6 +272,21 @@ a speech weight that defaults to zero. Use `editor.anim_params` and
 turn speech off. Test the clips alone as well. A keyed sequence shows
 the available mouth poses. Driving them from speech requires timing data.
 
+## Check gaze and blink
+
+Rotate each globe around its own centre. Attach iris coordinates to
+the moving surface and track a forward vertex to verify real rotation.
+Hold the head still for the first test. Cross gaze directions with
+partial and full blinks, then repeat the test with the head moving.
+
+On the cage and evaluated surface, measure margin clearance and test
+nonadjacent faces for intersections at each frame. Cast a grid through
+each eye. Require globe hits at rest and none during full closure.
+Record pitch, extent and view. Test oblique views separately. Check edge
+lengths relative to rest even when collision and coverage checks pass.
+Dunlin B6 hid the globe but compressed an inner corner edge to 11% of
+its length. Keep this kind of study separate from a validated game rig.
+
 ## Check the feet on uneven ground
 
 `editor_anim_params {document, ground: {kind: step, height: 0.15}}` (or `slope` with `degrees`, `stairs` with `height` and `run`) puts the viewer's animator on a test ground; the reply's `feet` gives the pelvis drop and each ankle's miss. A miss over 1 cm means a leg cannot reach: the stance is too wide or the step too high.

@@ -94,6 +94,11 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
 
 ### Body and head
 
+- **False blink closure.** The first Dunlin B6 blink showed no intersections
+  yet exposed the globe to 43 frontal rays per eye after subdivision.
+  Repeat the [gaze and blink checks](../humanoid/ANIMATION.md#check-gaze-and-blink)
+  on the moving surface. Report both closure and corner compression.
+
 - A wider eye can still look startled. Compare lid coverage at the pupil
   and both flanks with an open-eyed reference, then check socket depth
   in profile. The first Dunlin B5 trial exposed 24.75 mm of globe but

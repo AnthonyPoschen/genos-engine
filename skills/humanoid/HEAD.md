@@ -207,6 +207,26 @@ globe's rotational shape for moving eyes. A horizontal stretch can fit a
 static lid yet change clearance when the eye turns. Check the full gaze
 range and blink on the evaluated mesh before rigging the final head.
 
+### Check the globe and blink together
+
+For a spherical eye, test every native globe vertex about the intended
+rotation pivot before fitting the lids. From the engine root run
+`tools/mesh/globe-fit.sh HEAD.json eye_l X_MM Y_MM Z_MM RADIUS_MM`.
+Use the actual pivot, including its depth. A fitted centre can hide an
+offset pivot. B5 missed its nominal radius by 1.17 mm. A sphere passing
+this check can still have gaps at its margins or collide with a lid.
+Exclude intentional corneal offsets from claims of perfect sphericity.
+
+A ray on a shared vertex may hit a back face. Inspect the same location
+just to either side. If both neighbours agree, retain the failed sample
+and repeat both versions at the same finer pitch. Never count a back
+face as valid skin or silently replace a missing edge with zero.
+
+Give the thin lid margin and the fold above it separate curves. Wrap
+intermediate lid poses around the globe. Let the upper fold flatten
+during closure. Check the [motion procedure](ANIMATION.md#check-gaze-and-blink)
+before accepting the shape.
+
 ## Moving eyes and lips
 
 A ray at the centre of a painted eye once hit skin only 0.46 mm from
