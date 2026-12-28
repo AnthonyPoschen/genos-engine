@@ -6824,6 +6824,13 @@ impl Gpu {
     }
 
     fn upload_scene(&mut self, pack: &Pack) -> Result<(), String> {
+        if crate::scene_delta_trace() {
+            let sun = pack.lamps.iter().find(|l| l.directional).map(|l| (l.pos, l.color));
+            eprintln!("atmosphere_upload preset={:?} eye={:?} sky={:?} sun={sun:?} extinction={} weather_bytes={} exposure={} ev={} output={:?}",
+                self.lighting.settings.preset, pack.eye, pack.sky, pack.atmosphere_per_km,
+                pack.weather.as_ref().map_or(0, |w| w.len()), self.lighting.exposure_scale,
+                self.lighting.last_ev100, self.hdr_output);
+        }
         self.frame_bytes = pack::encode_scene(pack, std::mem::take(&mut self.frame_bytes));
         self.lighting.light_scene = lighting_scene_key(pack, &self.frame_bytes);
         self.lighting.trace_key = lighting_trace_key(pack);

@@ -179,7 +179,7 @@ pub fn deck_panel() -> DeckPanel {
 }
 
 /// Chosen swapchain.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HdrSwapchain {
     Sdr,
     Hdr10,
