@@ -99,17 +99,7 @@ impl Area<'_> {
         let Some(points) = self.polygon else {
             return self.stroke.contains(x, z);
         };
-        let mut inside = false;
-        for (a, b) in edges(points) {
-            let side = turn(a, b, [x, z]);
-            if side == 0. && between(a, b, [x, z]) {
-                return true;
-            }
-            if (a[1] > z) != (b[1] > z) && ((b[1] > a[1]) == (side > 0.)) {
-                inside = !inside;
-            }
-        }
-        inside
+        contains(edges(points), x, z)
     }
     pub fn distance(&self, x: f32, z: f32) -> f32 {
         let Some(points) = self.polygon else {
@@ -142,6 +132,56 @@ impl Grass {
         Area {
             stroke,
             polygon: self.polygon(index),
+        }
+    }
+}
+
+fn contains(segments: impl Iterator<Item = (Point, Point)>, x: f32, z: f32) -> bool {
+    let mut inside = false;
+    for (a, b) in segments {
+        if z < a[1].min(b[1]) || z > a[1].max(b[1]) {
+            continue;
+        }
+        let side = turn(a, b, [x, z]);
+        if side == 0. && between(a, b, [x, z]) {
+            return true;
+        }
+        if (a[1] > z) != (b[1] > z) && ((b[1] > a[1]) == (side > 0.)) {
+            inside = !inside;
+        }
+    }
+    inside
+}
+
+/// Clip the horizontal crossing test to a placement tile once per stroke.
+/// An edge beyond the right side can still affect the crossing parity.
+pub(super) enum TileMask {
+    Disc(Stroke),
+    Full,
+    Boundary(Vec<(Point, Point)>),
+}
+
+impl TileMask {
+    pub fn new(area: Area<'_>, lo: Point, hi: Point) -> Option<Self> {
+        let Some(points) = area.polygon else {
+            return Some(Self::Disc(area.stroke));
+        };
+        let segments: Vec<_> = edges(points)
+            .filter(|(a, b)| {
+                a[1].min(b[1]) <= hi[1] && a[1].max(b[1]) >= lo[1] && a[0].max(b[0]) >= lo[0]
+            })
+            .collect();
+        if segments.iter().all(|(a, b)| a[0].min(b[0]) > hi[0]) {
+            return contains(segments.iter().copied(), lo[0], lo[1]).then_some(Self::Full);
+        }
+        Some(Self::Boundary(segments))
+    }
+
+    pub fn contains(&self, x: f32, z: f32) -> bool {
+        match self {
+            Self::Full => true,
+            Self::Disc(stroke) => stroke.contains(x, z),
+            Self::Boundary(segments) => contains(segments.iter().copied(), x, z),
         }
     }
 }

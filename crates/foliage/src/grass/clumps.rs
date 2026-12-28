@@ -38,7 +38,11 @@ fn visible(eye: Vec3, tier: u8, tuft: &Clump, focal_px: f32) -> bool {
     let t = rank(hash);
     let end_rank = t.min(rank(hash.rotate_left(16)));
     if tier == 2 {
-        if tuft.mesh.as_ref().is_some_and(|id| !id.starts_with("grass:")) {
+        if tuft
+            .mesh
+            .as_ref()
+            .is_some_and(|id| !id.starts_with("grass:"))
+        {
             let delta = eye - tuft.root;
             if delta.x * delta.x + delta.z * delta.z >= super::SHRUB_RADIUS_M.powi(2) {
                 return false;
@@ -178,10 +182,19 @@ impl Grass {
                         .paint
                         .candidates(origin, upper)
                         .filter(|&id| intersects(self.strokes[id], origin, upper))
+                        .filter_map(|id| {
+                            let mask = super::zone::TileMask::new(
+                                self.area(id, self.strokes[id]),
+                                origin,
+                                upper,
+                            )?;
+                            Some((id, mask))
+                        })
                         .collect();
-                    ids.sort_unstable();
+                    ids.sort_unstable_by_key(|entry| entry.0);
                     let mut tile = Vec::new();
-                    for (slot, &id) in ids.iter().enumerate().rev() {
+                    for (slot, (id, mask)) in ids.iter().enumerate().rev() {
+                        let id = *id;
                         let stroke = self.ground_cover(id);
                         if stroke.density == 0 {
                             continue;
@@ -196,10 +209,10 @@ impl Grass {
                         let count = (stroke.density.min(full) * cap).div_ceil(full);
                         for source in stroke.candidates(origin, size, count) {
                             let mut root = source.position;
-                            if !self.contains_point(id, [root.x, root.z])
+                            if !mask.contains(root.x, root.z)
                                 || ids[slot + 1..]
                                     .iter()
-                                    .any(|&later| self.contains_point(later, [root.x, root.z]))
+                                    .any(|(_, later)| later.contains(root.x, root.z))
                             {
                                 continue;
                             }
