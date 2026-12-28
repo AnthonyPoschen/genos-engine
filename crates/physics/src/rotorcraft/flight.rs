@@ -36,6 +36,7 @@ pub struct Flight {
     pub yaw_rate: f32,
     pub cyclic: Cyclic,
     airframe: Airframe,
+    wind_m_s: Vec3,
 }
 
 impl Flight {
@@ -59,6 +60,19 @@ impl Flight {
             yaw_rate: 0.,
             cyclic: Cyclic::new(cyclic),
             airframe,
+            wind_m_s: Vec3::ZERO,
+        }
+    }
+
+    /// Wind is map-relative. The reference collective stays calibrated at sea level.
+    pub fn set_air(&mut self, wind_m_s: Vec3, density_kg_m3: f32) {
+        if wind_m_s.length_squared().is_finite() && density_kg_m3.is_finite() && density_kg_m3 > 0.
+        {
+            self.wind_m_s = wind_m_s;
+            self.rotor.density_kg_m3 = density_kg_m3;
+        } else {
+            self.wind_m_s = Vec3::ZERO;
+            self.rotor.density_kg_m3 = AIR_DENSITY;
         }
     }
 
@@ -75,7 +89,8 @@ impl Flight {
     /// Advance one free-flight tick. Return gravity plus main rotor acceleration
     /// so the caller can resolve landing loads at the new pose.
     pub fn step_free(&mut self, input: Controls, dt: f32) -> Vec3 {
-        let (tail_force, tail_moment) = self.tail_load();
+        let relative = self.velocity - self.wind_m_s;
+        let (tail_force, tail_moment) = self.tail_load(relative);
         let old_arm = self.orientation.rotate(self.airframe.cg);
         let spinning = Drive {
             rotor_hz: self.drive.rotor_hz * self.rotor.speed_ratio,
@@ -86,34 +101,38 @@ impl Flight {
         }
 
         let rotor = self.rotor_axis();
-        let axial = self.velocity.dot(rotor);
+        let axial = relative.dot(rotor);
         let thrust = if self.main_rotor_lost {
             0.
         } else {
-            let in_plane = (self.velocity - rotor * axial).length();
+            let in_plane = (relative - rotor * axial).length();
             self.rotor
                 .step(self.drive, self.collective, axial, in_plane, dt)
         };
         if !self.main_rotor_lost {
             let arm = self.airframe.main_hub.y - self.airframe.cg.y;
-            let [pitch, roll] =
-                self.cyclic
-                    .integrate(spinning, self.velocity.length(), arm * thrust, dt);
+            let [pitch, roll] = self.cyclic.integrate_in_air(
+                spinning,
+                relative.length(),
+                arm * thrust,
+                dt,
+                self.rotor.density_kg_m3,
+            );
             self.rotate_local(Vec3::new(-pitch, 0., -roll));
         }
         self.yaw_step(input.yaw, tail_moment, dt);
         let up = self.orientation.rotate(Vec3::Y);
-        let vertical = self.velocity.dot(up);
+        let vertical = relative.dot(up);
         let nose = self.orientation.rotate(-Vec3::Z);
         let side = self.orientation.rotate(Vec3::X);
-        let along = self.velocity.dot(nose);
-        let across = self.velocity.dot(side);
+        let along = relative.dot(nose);
+        let across = relative.dot(side);
 
         // Estimated equivalent drag areas in square metres, in body axes.
         let drag = (nose * (self.airframe.drag_area.z * along * along.abs())
             + side * (self.airframe.drag_area.x * across * across.abs())
             + up * (self.airframe.drag_area.y * vertical * vertical.abs()))
-            * (0.5 * AIR_DENSITY);
+            * (0.5 * self.rotor.density_kg_m3);
         let free_fall = genos_math::curvature::acceleration(
             self.position + old_arm,
             self.velocity,
@@ -149,12 +168,12 @@ impl Flight {
 
     /// Resolve the airspeed at the tail, including the motion of the boom
     /// during yaw. Positive yaw turns right about the negative local Y axis.
-    fn tail_load(&self) -> (Vec3, f32) {
+    fn tail_load(&self, relative: Vec3) -> (Vec3, f32) {
         let arm = self
             .orientation
             .rotate(self.airframe.tail_hub - self.airframe.cg);
         let tangent = self.orientation.rotate(-Vec3::Y).cross(arm);
-        let velocity = self.velocity + tangent * self.yaw_rate;
+        let velocity = relative + tangent * self.yaw_rate;
         let side = self.orientation.rotate(Vec3::X);
         let nose = self.orientation.rotate(-Vec3::Z);
         let crossflow = velocity.dot(side);
@@ -162,10 +181,11 @@ impl Flight {
         // Estimated fin area times lift slope, with less side force at
         // broadside incidence. The offset tail hub also has profile drag.
         let fin = -0.5
-            * AIR_DENSITY
+            * self.rotor.density_kg_m3
             * crossflow
             * (self.airframe.fin_lift_area * along).hypot(self.airframe.fin_side_area * crossflow);
-        let hub = -0.5 * AIR_DENSITY * self.airframe.hub_drag_area * along * along.abs();
+        let hub =
+            -0.5 * self.rotor.density_kg_m3 * self.airframe.hub_drag_area * along * along.abs();
         let force = side * fin + nose * hub;
         (force, tangent.dot(force))
     }

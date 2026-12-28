@@ -6,7 +6,13 @@ use std::sync::Arc;
 /// Four-wheel chassis for projects that attach their own implements and draws.
 /// Local forward is -Z. The origin lies between the axles at road level.
 #[derive(Clone)]
-pub struct RoadVehicle(RoadCar);
+pub struct RoadVehicle(RoadCar, SurfaceReference);
+
+#[derive(Clone, Copy)]
+struct SurfaceReference {
+    grip: f32,
+    film_mm: f32,
+}
 
 impl RoadVehicle {
     /// Uses the same steering, suspension, tyre and drivetrain settings as PreviewVehicle.
@@ -21,8 +27,7 @@ impl RoadVehicle {
         ground: &Ground<'_>,
     ) -> Result<Self, String> {
         let (mut car, ..) = crate::vehicle::configured_car(config, position, yaw, ground)?;
-        if car.ride.is_none()
-            || !center.length_squared().is_finite()
+        if !center.length_squared().is_finite()
             || ![half.x, half.y, half.z]
                 .iter()
                 .all(|v| v.is_finite() && *v > 0.)
@@ -30,7 +35,25 @@ impl RoadVehicle {
             return Err("a road vehicle requires suspension and positive chassis extents".into());
         }
         car.set_body(center, half, None);
-        Ok(Self(car))
+        let reference = SurfaceReference {
+            grip: car
+                .ride
+                .as_ref()
+                .ok_or("a road vehicle requires suspension")?
+                .tune
+                .grip,
+            film_mm: car.tyres.film,
+        };
+        Ok(Self(car, reference))
+    }
+
+    /// Apply contact conditions relative to the configured tyre and road.
+    /// A grip fraction of one and zero additional water restore dry settings.
+    pub fn set_contact_conditions(&mut self, grip_fraction: f32, water_mm: f32) {
+        if let Some(ride) = &mut self.0.ride {
+            ride.tune.grip = self.1.grip * grip_fraction.clamp(0., 1.);
+        }
+        self.0.tyres.film = (self.1.film_mm + water_mm.max(0.)).min(100.);
     }
 
     /// Supply the terrain's labelled surfaces and the other vehicles in the scene.

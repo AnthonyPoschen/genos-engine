@@ -21,6 +21,7 @@ pub struct Rotor {
     pub speed_ratio: f32,
     pub shaft_torque_nm: f32,
     spec: RotorSpec,
+    pub(super) density_kg_m3: f32,
 }
 
 impl Rotor {
@@ -28,6 +29,7 @@ impl Rotor {
     pub fn running(spec: RotorSpec, drive: Drive) -> Self {
         let mut rotor = Self {
             spec,
+            density_kg_m3: AIR_DENSITY,
             speed_ratio: 1.,
             shaft_torque_nm: 0.,
         };
@@ -67,7 +69,8 @@ impl Rotor {
     fn load(&self, drive: Drive, collective: f32, axial: f32, plane: f32) -> (f32, f32) {
         let s = self.spec;
         let area = PI * drive.rotor_radius.powi(2);
-        let flow = 2. * AIR_DENSITY * area;
+        let reference_flow = 2. * AIR_DENSITY * area;
+        let flow = 2. * self.density_kg_m3 * area;
         let nominal = drive.tip_speed();
         let tip = nominal * self.speed_ratio;
         let station = 2. / 3. * tip;
@@ -77,7 +80,7 @@ impl Rotor {
         let saturation = s.max_mean_cl / s.lift_slope;
         // A disc without enough pitch authority cannot trim out its load.
         let trim = (saturation * (weight / max_force).min(0.999).atanh()
-            + (weight / flow).sqrt() / (2. / 3. * nominal))
+            + (weight / reference_flow).sqrt() / (2. / 3. * nominal))
             .min(s.max_pitch_radians);
         let travel = (collective - HOVER_TRIM) / HOVER_TRIM;
         let range = if travel < 0. {
@@ -88,7 +91,7 @@ impl Rotor {
         let slope = 0.065_f32.min(range);
         let pitch = trim + travel * (slope + (range - slope) * travel.abs());
         let incidence = pitch * (1. + 1.5 * mu * mu) - axial / station;
-        let peak = max_force * self.speed_ratio.powi(2);
+        let peak = max_force * (self.density_kg_m3 / AIR_DENSITY) * self.speed_ratio.powi(2);
 
         // At high reverse flow the wake is swept through the disc. Blend
         // from hover to the windmill branch outside the recirculating wake.
@@ -129,10 +132,15 @@ impl Rotor {
         // Separated flow still pushes on the projected blade area.
         // This form drag dissipates energy instead of driving the shaft.
         let normal = axial + vi;
-        let drag = -0.5 * AIR_DENSITY * area * s.solidity * normal * normal.abs() * (1. - attached);
-        let profile =
-            AIR_DENSITY * area * s.solidity * s.profile_cd * tip.powi(3) * (1. + 4.65 * mu * mu)
-                / 8.;
+        let drag =
+            -0.5 * self.density_kg_m3 * area * s.solidity * normal * normal.abs() * (1. - attached);
+        let profile = self.density_kg_m3
+            * area
+            * s.solidity
+            * s.profile_cd
+            * tip.powi(3)
+            * (1. + 4.65 * mu * mu)
+            / 8.;
         let induced = thrust * (axial + vi);
         // Only attached flow can transfer wind power back into the shaft.
         // The remainder dissipates in the separated wake.

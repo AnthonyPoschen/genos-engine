@@ -82,8 +82,20 @@ impl Cyclic {
 
     /// The hub transmits a bending moment plus r cross F from off-axis lift.
     pub fn integrate(&mut self, drive: Drive, airspeed: f32, thrust_arm: f32, dt: f32) -> [f32; 2] {
+        self.integrate_in_air(drive, airspeed, thrust_arm, dt, AIR_DENSITY)
+    }
+
+    fn integrate_in_air(
+        &mut self,
+        drive: Drive,
+        airspeed: f32,
+        thrust_arm: f32,
+        dt: f32,
+        density: f32,
+    ) -> [f32; 2] {
         let advance = |axis: &mut Axis, response: &Response| {
-            axis.step(&self.spec, response, drive, airspeed, thrust_arm, dt)
+            let flow = (airspeed, density);
+            axis.step(&self.spec, response, drive, flow, thrust_arm, dt)
         };
         [
             advance(&mut self.pitch, &self.spec.pitch),
@@ -135,7 +147,7 @@ impl Axis {
         spec: &CyclicSpec,
         axis: &Response,
         drive: Drive,
-        airspeed: f32,
+        (airspeed, density): (f32, f32),
         thrust_arm: f32,
         dt: f32,
     ) -> f32 {
@@ -149,7 +161,7 @@ impl Axis {
         let speed_ratio = airspeed / (drive.tip_speed() * (2. / 3.)).max(1.);
         let rotor_damping = axis.damping * (1. + 2. * speed_ratio.powi(2));
         let damping = rotor_damping * (mass / spec.reference.mass_kg).sqrt()
-            + 0.5 * AIR_DENSITY * airspeed * axis.area_arm_squared;
+            + 0.5 * density * airspeed * axis.area_arm_squared;
         // Small-angle hub stiffness and thrust moment, in N m per radian.
         let stiffness = axis.moment * drive.authority(spec.reference) / spec.max_flap + thrust_arm;
         let stick_torque = self.stick_flap * stiffness;
