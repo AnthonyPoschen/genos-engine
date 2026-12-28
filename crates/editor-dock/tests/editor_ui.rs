@@ -290,3 +290,48 @@ fn a_project_can_add_a_contextual_settings_row_without_a_floating_control() -> R
     fs::remove_dir_all(dir)?;
     Ok(())
 }
+
+#[test]
+fn rendering_menu_selects_aa_and_discloses_a_locked_launch_override() -> Result<(), String> {
+    use genos_ui::{PanelBlock, PanelTab, PanelTabs};
+    let mut editor = demo();
+    editor.show_debug(
+        vec![PanelBlock::Tabs(PanelTabs {
+            id: 1,
+            tabs: vec![PanelTab {
+                id: 2,
+                title: "Features".into(),
+                blocks: vec![],
+            }],
+        })],
+        None,
+        None,
+    );
+    editor.drive(r#"{"do":"workspace","panel":"settings"}"#)?;
+    let press = |editor: &mut Editor, name: &str| {
+        let [x, y] = editor.debug_widgets().into_iter()
+            .find(|widget| widget.text == name)
+            .ok_or_else(|| format!("missing {name}"))?.centre();
+        click(editor, x, y)
+    };
+    press(&mut editor, "Rendering")?;
+    press(&mut editor, "TAA 8x")?;
+    for (name, code) in [
+        ("Off", "off"),
+        ("FXAA", "fxaa"),
+        ("TAA 2x", "taa2x"),
+        ("TAA 4x", "taa4x"),
+        ("TAA 8x", "taa8x"),
+    ] {
+        press(&mut editor, name)?;
+        assert_eq!(editor.antialias(), code);
+        press(&mut editor, "Anti-aliasing")?;
+    }
+    press(&mut editor, "TAA 4x")?;
+    editor.force_antialias(Some("dlaa"));
+    press(&mut editor, "DLAA (--aa)")?;
+    assert!(editor.debug_widgets().iter().all(|w| w.text != "FXAA"));
+    editor.force_antialias(None);
+    press(&mut editor, "TAA 4x")?;
+    Ok(())
+}

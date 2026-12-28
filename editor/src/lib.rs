@@ -503,7 +503,11 @@ fn start(opts: &Options, play: Option<preview::Play>, saved: Option<&resume::Vie
         scene.fps_counter.enabled = view.fps;
         scene.debug.light_gizmos = view.wireframes;
         editor.set_light_gizmos(view.lights);
+        if let Err(err) = editor.set_antialias(&view.antialias) {
+            eprintln!("genos-editor: ignoring saved anti-aliasing preference: {err}");
+        }
     }
+    editor.force_antialias(opts.aa.map(Antialias::name));
     startup::desktop_font(&mut editor);
     editor.open_scene_with_overrides(live.scene().clone(), live.editor_overrides());
     editor.set_viewport([f32_of(first.width), f32_of(first.height)]);
@@ -845,7 +849,11 @@ fn draw_frame(
     let preview = rig.preview.as_deref().filter(|_| rig.editor.viewer_document().is_none());
     let studio = preview.and_then(preview::Preview::world);
     rig.camera.roll = preview.map_or(0.0, preview::Preview::camera_roll);
-    preview::apply_graphics(renderer, preview, rig.launch_filter, rig.aa);
+    let aa = match (rig.aa, preview) {
+        (None, None) => Some(Antialias::parse(rig.editor.antialias())?),
+        (forced, _) => forced,
+    };
+    preview::apply_graphics(renderer, preview, rig.launch_filter, aa);
     let pixels = if let Some((world, camera)) = rig.brush.studio_view() {
         renderer.set_scope(None);
         renderer.draw_with_overlay(world, camera, overlay, want, false)?

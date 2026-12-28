@@ -93,10 +93,15 @@ fn named_setups_leave_the_normal_viewport_untouched() -> Result<(), Box<dyn std:
     run(&["--default-scene", "camera", "--press", "331,36", "--press", "318,136", "--press", "318,175"])?;
     let file = fs::read_dir(root.join("genos/editor-sessions"))?
         .next().ok_or("missing saved view")??.path();
+    // Settings → Rendering → Anti-aliasing → TAA 4x.
+    run(&["--press", "331,36", "--press", "120,253", "--press", "120,136", "--press", "120,253"])?;
     let original = fs::read_to_string(&file)?;
     let view = genos_json::parse(&original)?;
     assert_eq!(view.get("scene").and_then(genos_json::Value::as_str), Some("camera"));
     assert_eq!(view.get("fps"), Some(&genos_json::bool(true)));
+    assert_eq!(view.get("antialias").and_then(genos_json::Value::as_str), Some("taa4x"));
+    run(&["--aa", "fxaa"])?;
+    assert_eq!(fs::read_to_string(&file)?, original);
     assert_eq!(view.get("light_gizmos"), Some(&genos_json::bool(false)));
     run(&["--scene", "room"])?;
     assert_eq!(fs::read_to_string(&file)?, original);

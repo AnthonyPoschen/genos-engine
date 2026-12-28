@@ -12,6 +12,7 @@ pub(super) struct View {
     pub scene: String,
     pub camera: OrbitCamera,
     pub fps: bool,
+    pub antialias: String,
     pub lights: bool,
     pub wireframes: bool,
 }
@@ -37,6 +38,11 @@ impl View {
             scene,
             camera,
             fps: data.get("fps")?.as_bool()?,
+            antialias: data
+                .get("antialias")
+                .and_then(json::Value::as_str)
+                .unwrap_or("taa8x")
+                .to_owned(),
             lights: data.get("light_gizmos")?.as_bool()?,
             wireframes: data.get("light_wireframes")?.as_bool()?,
         })
@@ -54,6 +60,7 @@ impl View {
             ("pitch", num(c.pitch)),
             ("distance", num(c.distance)),
             ("fps", json::bool(self.fps)),
+            ("antialias", json::string(&self.antialias)),
             ("light_gizmos", json::bool(self.lights)),
             ("light_wireframes", json::bool(self.wireframes)),
         ]);
@@ -128,6 +135,7 @@ impl History {
             scene: rig.live.scene_name().to_owned(),
             camera: rig.editor.camera(),
             fps: rig.live.scene().fps_counter.enabled,
+            antialias: rig.editor.antialias().to_owned(),
             lights: rig.editor.light_gizmos(),
             wireframes: rig.live.scene().debug.light_gizmos,
         };

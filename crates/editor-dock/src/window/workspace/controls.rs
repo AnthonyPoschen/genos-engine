@@ -38,6 +38,7 @@ pub(super) enum Act {
     Meshes,
     Setting(crate::debug_panel::Setting),
     LightGizmos(bool),
+    Antialias(&'static str),
     Scope(bool),
     Sort,
     Range,
@@ -139,6 +140,13 @@ impl Editor {
             }
             Act::Panel(handle, action) => self.panel_action(handle, action, [x, y])?,
             Act::LightGizmos(on) => self.set_light_gizmos(on),
+            Act::Antialias(mode) => {
+                if self.forced_antialias.is_none() {
+                    self.set_antialias(mode)?;
+                }
+                self.panel.back();
+                self.workspace.scroll = 0;
+            }
             Act::Setting(setting) => {
                 if self.panel.activate(setting, x) {
                     self.workspace.scroll = 0;

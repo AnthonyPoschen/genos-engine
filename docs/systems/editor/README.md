@@ -36,6 +36,11 @@ Run `genos-cook --sidecar FILE` to refresh a model before a headless check.
 
 ## Antialiasing
 
+In `genos-editor`, open **Settings → Rendering → Anti-aliasing**. Choose
+Off, FXAA, TAA 2x, TAA 4x or TAA 8x. The editor applies the mode immediately
+and saves it with the [last view](#return-to-the-last-view). Play uses the
+game preference. A launch override appears as a read-only value with `--aa`.
+
 In the `genos-engine` project window, choose **Settings → Rendering → Antialiasing**.
 The editor saves this display preference separately from the project.
 For a private project-server `screenshot`, pass `aa` as `off`, `fxaa`,
