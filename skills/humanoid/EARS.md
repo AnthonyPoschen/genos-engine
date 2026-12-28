@@ -42,3 +42,28 @@ Review an uncovered profile, front, oblique, back and low side view, then
 a wireframe and curvature view. Check the shadow under the lobe in soft
 light and grazing light. A continuous mesh can still look pasted on.
 Repeat in jaw-open and smile poses to check the attachment.
+
+## Shape the return before the detail
+
+Register the top, lobe tip, front root and backmost point against the eye
+line in profile. Check projection from the front. In a rear view, draw a
+second, smaller footprint for the attachment. Bridge from skull to footprint
+to the underside of the rim. Roll the rim inward, easing it out at the
+front root and lobe. Check below for a thin edge or a crease that crosses
+the cheek. Fill out the lobe before adding the notch.
+
+In the bowl, split a single variable-width stem into two branches around
+the triangular fossa. Follow the helix root into the bowl separately.
+Light from high in front, then low behind. Look for separate shadows under
+the rolled rim and the inner shelf. A groove painted around a uniform
+ridge cannot create that change of silhouette.
+
+For compatible unrigged quad heads, use the
+[paired ear builder](../../docs/systems/mesh-kernel.md#rebuild-both-ears-on-a-portrait).
+Check the cage and one subdivision level for intersections before binding.
+Report the default 100° fold count alongside any study threshold. B8
+passed at 160° while eight turns on the roll exceeded 100°.
+Run ear-relief.sh with `--part ear_mass` on both sides to verify ray coverage.
+An unfiltered ray near the rim can return the skull. Recheck the full
+portrait and exercise jaw, cheek and combined motion. A sealed-mouth load
+only proves local attachment behaviour. See [B8](../../docs/plans/dunlin-b8.md).

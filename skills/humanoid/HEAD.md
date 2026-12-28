@@ -13,6 +13,13 @@ Use this file when you build or change a human head. For the `base_head` templat
 
 ## 2. Write the checks, and make them fail on the head you have
 
+Keep a registered baseline for later edits. Run the
+[portrait suite](../../docs/systems/mesh-kernel.md#check-a-portrait-against-a-registered-baseline)
+with `--ears` after rebuilding any region. Compare eye openings, globe fits,
+nose and mouth sections and bilateral relief together. Refit sample
+positions for a different subject. Review intentional changes before
+promoting a new baseline. Repeat moving tests on the exported rig.
+
 - `face_measure` (`crates/meshkernel/src/face_measure.rs`, example `face_measure`) reads the surface (one more subdivision): the midline profile and its landmarks (g, n, prn, sn, ls, sto, li, sm, pg, gn), the depths from rays cast from the front and the side, the eyeball, the lid margin, the alar groove, the philtrum, the temple hollow, the ear's ridges over its own plane, and the outline scores against the photographs.
 - The test `every_face_check_fails_on_the_old_head_except_the_guards` (`crates/meshkernel/tests/head_proportions.rs`) keeps the calibration: every gate failed on the 2026-12-08 head; the guards (sizes it already had right) are listed.
 - The old head looked wrong because of numbers you can see: face height 99 mm (norm 121), interpupillary 52 mm (64), glabella only 9.5 mm ahead of the cornea (13 to 24), no eyeball, no alar groove, no philtrum, a nasofrontal angle of 154 (115 to 145). A short face under a full cranium reads as a child or a mask.

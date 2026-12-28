@@ -139,6 +139,11 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
   [blockout](../humanoid/HEAD.md#review-the-blockout-before-adding-features)
   from below and behind the jaw even when both outlines pass.
 
+- B7 preserved facial sections while the ear read as a smooth oval. At
+  B8 target positions only 2 of 14 relief comparisons passed. Repeat the
+  [portrait check](../../docs/systems/mesh-kernel.md#check-a-portrait-against-a-registered-baseline)
+  with both ears, then check the [rear return](../humanoid/EARS.md) and
+  the lobe from below. B8 passed all 14 with a visibly pinched lower edge.
 - Probe the ear notch and both flaps from the side. H1 put the notch ahead of the tragus even with clean geometry. Check the [ear landmarks](../humanoid/EARS.md) on both sides.
 - Check the evaluated lid surface for visible globe from front and oblique views. Test intermediate frames for contact and strain. Recheck inside the mouth with jaw, lip and tongue tracks combined.
 

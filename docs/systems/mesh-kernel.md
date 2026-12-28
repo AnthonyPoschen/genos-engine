@@ -648,3 +648,46 @@ Exit 0 means all selected checks passed. Exit 1 identifies a regression
 or failed baseline measurement. Exit 2 indicates invalid inputs, missing
 ear samples or execution errors. Review intentional changes visually
 before choosing a new baseline. Use the pose checks above for motion.
+
+## Rebuild both ears on a portrait
+
+Run this offline Python 3.10+ and NumPy tool before rigging or UV work.
+It replaces the faces around a paired ear region, reuses its vertex slots,
+appends extra vertices and softens the lateral transition into the skull.
+Face IDs change. Only the static head is generated.
+
+```sh
+python tools/mesh/build-ears.py assets/built/dunlin-b7/head.json \
+  assets/source/dunlin-b8/design.json --key bb08ac01ab220001 \
+  --height 1.025 --lobe 1.8
+tools/mesh/test-build-ears.sh
+```
+
+The first argument is a version 1 native quad document in metres with
+consecutive one-based IDs, empty selection and no rig, clips, UVs or
+dependent face data. Use a closed, consistently wound head. The exclusive
+`--part` (default `ear_mass`) must leave one simple cut on each side of X=0
+when faces touching its members are removed. Each loop needs at least 32
+vertices and a multiple of four for the quad grid. B7 has 112 per side.
+The old ear vertices must fit inside the new patch.
+
+The second argument describes a symmetric pair in mm. In
+[design.json](../../assets/source/dunlin-b8/design.json), `origin_mm` gives
+the Y datum and Z pivot. The clockwise outline uses absolute Z (forward)
+and Y relative to the datum. Each ridge point adds a width and elevation.
+The strongest ridge wins where branches meet. Each depression has Z,
+relative Y, two radii and depth. The shell and root proportions assume a
+Dunlin-sized skull near X = ±70 mm. Refit the design for a new subject.
+Run the mesh checks after changing it. A valid loop count alone cannot
+guarantee a usable patch.
+
+- Supply a fresh 16-digit lowercase hexadecimal `--key`. The tool replaces
+  `head.json` in `--out` (default `genos-debug/ears`) and rejects input paths.
+- `--width` and `--height` scale front-to-back and vertical extent (both 1).
+  `--tilt` shears the top forward in degrees (0).
+- `--projection` moves the free shell outward in mm. `--lobe` pulls the
+  lower end inward in mm. Both default to 0. Neither detaches the root.
+
+The smoke test needs the release mesh_do example and LFS assets. It checks
+the B8 rebuild, changes the free shell, checks both ear parts with rays,
+and tries missing cuts, invalid scale and overwriting the source.
