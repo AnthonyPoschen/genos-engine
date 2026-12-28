@@ -403,6 +403,31 @@ thresholds and missing samples. The [H1 study](../plans/on-mars-3d-humanoid-h1.m
 gives a registered example. This test measures a cage outline only. It cannot
 judge identity, internal feature placement, intersections or movement.
 
+## Compare registered portrait landmarks
+
+Save two successful `portrait-depth --json` runs with the same registration.
+Use Bash, jq and GNU date to compare those files.
+
+```sh
+tools/mesh/compare-portrait.sh BEFORE AFTER [--before-part NAME=PART]... [--after-part NAME=PART]...
+```
+
+Run `--help` for usage. Each front or rear ray must hit `face` by default.
+Set a different expected part per landmark and file, for example
+`--before-part 'eye centre=eye_l'`. The probe records only the main hit
+part. Inspect the side view separately for obstructions. The tool matches
+rows by name and rejects changed targets, missing hits, duplicate names
+and unexpected parts with exit 2. A successful comparison returns 0,
+including when a measurement gets worse.
+
+The JSON includes file modification times in nanoseconds. Read `paired`
+separately from `outline`, `rear` and `estimate`. Each `depth_mm` and
+available `side_mm` gives signed errors before and after and the reduction
+in absolute error. Negative improvement means a regression. For example,
+a mouth corner moving from 3.28 to 3.92 mm forward loses 0.64 mm even
+if the chin outline improves. Run `tools/mesh/test-compare-portrait.sh`
+to check sign changes, filtering and invalid inputs.
+
 ## Compare ear relief
 
 Use `tools/mesh/ear-relief.sh DOCUMENT LANDMARKS [--part NAME]... [--side left|right]`.
