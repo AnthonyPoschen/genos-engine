@@ -144,3 +144,14 @@ directional light, extinction per kilometre, weather bytes, exposure and
 swapchain output. A PNG taken from an HDR10 surface records the SDR
 companion image. It cannot establish what the desktop compositor showed.
 Compare the presentation modes as well as the pixel values.
+
+Glass and water sample the same sky and cloud field along the reflected
+ray. Treat the path from the eye to the pane separately. The background
+already contains scattered light, so the glass pass scales both its
+premultiplied colour and opacity by transmission to the pane. This is
+a display-space approximation. It avoids adding foreground fog twice.
+
+Run `cargo test --locked -p genos-render --test gate_presented glass`.
+Moving a dense bank from behind the test pane to in front reduced the
+green channel difference between pane and background from 85 to zero.
+Disabling `weather_grid` left the difference at 85 in both views.

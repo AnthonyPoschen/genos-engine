@@ -386,15 +386,7 @@ vec3 sampled_surface(vec2 uv, float depth) {
         float cloud_trans;
         cloud_integral(water.clouds, water.eye.xyz, incident, range, vec3(0.0),
                        vec3(0.0), vec3(0.0), water.sun.xyz, cloud_trans);
-        float trans;
-        if (scene.weather_at != 0u) {
-            trans = exp(-weather_depth(water.eye.xyz, incident, range));
-        } else {
-            float rise = clamp(v_pos.y / 1500.0, -30.0, 30.0);
-            float average = abs(rise) < 0.001 ? 1.0 - rise*0.5 : (1.0-exp(-rise))/rise;
-            float density = min(1.0, exp(-water.eye.y/1500.0) * average);
-            trans = exp(-water.sunlight.w * 0.001 * range * density);
-        }
+        float trans = air_transmission(water.eye.xyz, incident, range, water.sunlight.w);
         result = mix(texture(scene_color, uv).rgb, result, trans * cloud_trans);
     }
     return result;

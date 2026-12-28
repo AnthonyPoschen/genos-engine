@@ -128,3 +128,44 @@ fn thin_glass_transmits_the_scene_and_stays_behind_opaque_objects() {
     world.objects[0].hidden = false;
     assert_eq!(centre(&world), blue, "pane behind opaque blue");
 }
+
+#[test]
+fn a_fog_bank_in_front_of_glass_hides_the_pane_but_a_bank_behind_does_not() {
+    use genos_render::{DrawKind, Glass, Surface};
+    use genos_scene::weather::{Column, WeatherGrid};
+    let (_gpu, mut owner) = open();
+    let mut world = genos_render::grade_world(genos_math::optics::ReflectionPreset::Medium);
+    world.objects.clear();
+    world.reflectors.clear();
+    world.reflection_swatch = false;
+    world.scene.lighting = genos_scene::LightingSettings::preset(genos_scene::LightingPreset::High);
+    world.surfaces = vec![Surface {
+        glass: Some(Glass::pane(0.85)),
+        ..Surface::default()
+    }];
+    let camera = genos_render::grade_camera();
+    let mut pane = card::card(0, 0., 1.5, 1., 2., 1.);
+    if let DrawKind::Mesh { surface, color, .. } = &mut pane.kind {
+        *surface = Some(0);
+        *color = [0., 1., 0.];
+    }
+    world.objects.push(pane);
+    let mut contrast = |z| {
+        let mut bank = Column::new(0., 12., 5., [0.; 2]);
+        bank.layers[0].aerosol_per_m = 12.;
+        let grid = WeatherGrid::new([-0.5, z], [1, 1], 1., vec![bank]).expect("bank");
+        world.set_weather(Some(&grid)).expect("upload");
+        let mut green = |hidden| {
+            world.objects[0].hidden = hidden;
+            let image = PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+            let i = usize::try_from((owner.device.height() / 2 * owner.device.width()
+                + owner.device.width() / 2) * 4).expect("centre");
+            image.pixels[i + 1]
+        };
+        green(false).abs_diff(green(true))
+    };
+    let behind = contrast(-1.);
+    let front = contrast(2.);
+    eprintln!("glass delta behind={behind} front={front}");
+    assert!(behind > 30 && front <= 2, "guard weather_grid");
+}

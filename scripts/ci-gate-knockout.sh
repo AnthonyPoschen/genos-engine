@@ -22,6 +22,7 @@ tests=(
   "material_stream:a_material_beyond_the_device_limit_keeps_its_colour:atlas_strips"
   "gate_presented:projectors_follow_the_light_and_clear_when_removed:projectors"
   "gate_presented:a_mesh_mirror_follows_its_pose_and_respects_depth:mesh_mirror"
+  "gate_presented:a_fog_bank_in_front_of_glass_hides_the_pane_but_a_bank_behind_does_not:weather_grid"
   "gate_presented:thin_glass_transmits_the_scene_and_stays_behind_opaque_objects:thin_glass"
   "gate_presented:transient_defocus_softens_the_presented_world_and_releases_it:defocus"
   "gate_presented:water_flows_below_a_dry_deck:water_clock"

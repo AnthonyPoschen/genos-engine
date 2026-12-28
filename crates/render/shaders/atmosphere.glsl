@@ -60,3 +60,23 @@ vec3 regional_radiance(vec2 depth, vec3 ray, vec3 air, vec3 target, vec3 direct,
     vec3 source = mix(air,cloud,cloud_weight);
     return mix(source,target,trans);
 }
+
+// Shared by the water and pane passes. Fog on the eye leg is separate
+// from fog encountered after the ray reflects away from the surface.
+vec3 reflected_air(vec3 point, vec3 ray, vec3 sun, vec3 direct, vec3 ambient,
+                   float extinction, vec4 layer, float sharpness) {
+    vec3 air = sky_radiance(ray, sun, direct, ambient, extinction, false);
+    vec3 sky = mix(air, sky_radiance(ray, sun, direct, ambient, extinction, true), sharpness);
+    vec3 target = cloud_view(layer, point, ray, 1e30, sky, direct, ambient, sun);
+    if (scene.weather_at == 0u) return target;
+    vec2 depth = weather_path(point, ray, 1e30, false);
+    return regional_radiance(depth, ray, air, target, direct, ambient, sun);
+}
+
+float air_transmission(vec3 eye, vec3 ray, float range, float extinction) {
+    if (scene.weather_at != 0u) return exp(-weather_depth(eye, ray, range));
+    float rise = clamp(ray.y * range / 1500.0, -30.0, 30.0);
+    float average = abs(rise) < 0.001 ? 1.0 - 0.5*rise : (1.0-exp(-rise))/rise;
+    float density = min(1.0, exp(-eye.y/1500.0) * average);
+    return exp(-extinction * 0.001 * range * density);
+}
