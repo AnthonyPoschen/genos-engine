@@ -96,13 +96,18 @@ impl Palette {
     }
 
     pub(super) fn pick(&self, hash: u32) -> Option<(Arc<str>, f32)> {
+        self.pick_with_max(hash)
+            .map(|(mesh, scale, _)| (mesh, scale))
+    }
+
+    pub(super) fn pick_with_max(&self, hash: u32) -> Option<(Arc<str>, f32, f32)> {
         // Scale the entire 32-bit range so even large weights are reachable.
         let mut pick = (u128::from(hash) * u128::from(self.total)) >> 32;
         for (mesh, weight, [low, high]) in &self.entries {
             if pick < u128::from(*weight) {
                 let [a, b, _, _] = super::mix(hash).to_le_bytes();
                 let t = f32::from(u16::from_le_bytes([a, b])) / 65535.;
-                return Some((Arc::clone(mesh), low + t * (high - low)));
+                return Some((Arc::clone(mesh), low + t * (high - low), *high));
             }
             pick -= u128::from(*weight);
         }

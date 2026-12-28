@@ -1,5 +1,6 @@
 //! Submit plant species with screen-space detail selection.
 use super::*;
+use crate::foliage::spatial::BatchKind;
 
 impl NaniteWorldCompiler {
     /// Push one instanced foliage/plant species batch into Nanite (near/mid `128v/128t`
@@ -42,9 +43,9 @@ impl NaniteWorldCompiler {
             0.0,
         );
 
-        let grass = surface
+        let kind = surface
             .and_then(|slot| world.plants.get(&slot))
-            .is_some_and(|b| b.grass);
+            .map_or(BatchKind::Plant, |b| b.kind);
         let is_branched = input.branches.head > 0 || input.branches.tail > 0;
         let total = input.placements.len();
         if !is_branched {
@@ -58,7 +59,7 @@ impl NaniteWorldCompiler {
                 input.placements,
                 input.eye,
                 world.vegetation_focal_px,
-                grass,
+                kind,
             );
         }
 
@@ -86,7 +87,7 @@ impl NaniteWorldCompiler {
                 &input.placements[..orig_count],
                 input.eye,
                 world.vegetation_focal_px,
-                grass,
+                kind,
             );
         }
         if alt_count > 0 && head < vertices.len() {
@@ -100,7 +101,7 @@ impl NaniteWorldCompiler {
                 &input.placements[orig_count..],
                 input.eye,
                 world.vegetation_focal_px,
-                grass,
+                kind,
             );
         }
         accepted
@@ -122,7 +123,7 @@ impl NaniteWorldCompiler {
         placements: &[BoneDualQuat],
         eye: [f32; 3],
         focal_px: f32,
-        grass: bool,
+        kind: BatchKind,
     ) -> usize {
         if self.foliage_meta_cache.contains_key(&cache_key) {
             if let Some(entry) = self.pool_map.get_mut(&PoolKey::FoliageTri(cache_key)) {
@@ -210,7 +211,7 @@ impl NaniteWorldCompiler {
             let dist = (dx * dx + dy * dy + dz * dz).sqrt();
             // Wide grass patches already have sparse, coarse triangle LODs.
             // Cubic crown voxels would turn those blades into solid walls.
-            let use_voxel = !grass && has_voxels && meta.tri_slice.cluster_count > 1 && {
+            let use_voxel = kind == BatchKind::Plant && has_voxels && meta.tri_slice.cluster_count > 1 && {
                 // Stagger the handoff by root so adjacent crowns do not all
                 // become 4³ bricks together. Preserve detail through zoom.
                 let seed = root[0].to_bits().rotate_left(13) ^ root[2].to_bits();
@@ -222,7 +223,7 @@ impl NaniteWorldCompiler {
                 height,
                 cos_yaw,
                 sin_yaw,
-                settled: grass && dist > 260.,
+                settled: kind == BatchKind::Rigid || (kind == BatchKind::Grass && dist > 260.),
                 wind_base: wind_bucket_base(root, cos_yaw, sin_yaw),
             };
             if use_voxel {
@@ -257,7 +258,7 @@ fn zoom_refines_the_same_distant_crown_and_grass_keeps_its_gaps() {
         real: [0., 0., 0., 8.],
         dual: [1., 0., 0., 0.],
     }];
-    let mut submit = |focal, grass| {
+    let mut submit = |focal, kind| {
         let material = NaniteMaterialDesc::from_world_surface(
             [1.; 3],
             [0.; 3],
@@ -280,14 +281,14 @@ fn zoom_refines_the_same_distant_crown_and_grass_keeps_its_gaps() {
                 &placements,
                 [0., 0., 900.],
                 focal,
-                grass,
+                kind,
             ),
             1
         );
         let batch = compiler.frame_plants.pop().unwrap();
         (batch.tri_placements.len(), batch.voxel_placements.len())
     };
-    assert_eq!(submit(480., false), (0, 1));
-    assert_eq!(submit(2500., false), (1, 0));
-    assert_eq!(submit(480., true), (1, 0));
+    assert_eq!(submit(480., BatchKind::Plant), (0, 1));
+    assert_eq!(submit(2500., BatchKind::Plant), (1, 0));
+    assert_eq!(submit(480., BatchKind::Grass), (1, 0));
 }

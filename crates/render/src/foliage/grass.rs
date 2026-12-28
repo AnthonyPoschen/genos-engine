@@ -1,4 +1,5 @@
 //! Landscape and painted grass share the plant placement and wind path.
+use super::spatial::BatchKind;
 use super::{plants, xyz, BoneDualQuat, Plant, PlantMesh, Vec3, World};
 use genos_foliage::grass::Grass;
 use std::{collections::BTreeMap, sync::Arc};
@@ -73,6 +74,7 @@ struct Slots {
 
 #[derive(Clone, Debug)]
 struct Imported {
+    rigid: bool,
     vertices: Arc<[[f32; 3]]>,
     normals: Arc<[[f32; 3]]>,
     colors: Arc<[[f32; 3]]>,
@@ -92,6 +94,7 @@ pub struct GrassDraw {
     slots: Vec<Slots>,
     imports: Vec<Imported>,
     ids: BTreeMap<String, usize>,
+    detail_ids: BTreeMap<String, usize>,
 }
 
 impl Default for GrassDraw {
@@ -100,6 +103,7 @@ impl Default for GrassDraw {
             slots: vec![Slots::default(); VARIANTS],
             imports: Vec::new(),
             ids: BTreeMap::new(),
+            detail_ids: BTreeMap::new(),
         }
     }
 }
@@ -127,10 +131,36 @@ impl GrassDraw {
     ///
     /// # Errors
     /// Rejects missing IDs, malformed triangle streams and degenerate heights.
-    pub fn register_mesh(&mut self, id: &str, mut mesh: PlantMesh) -> Result<(), String> {
+    pub fn register_mesh(&mut self, id: &str, mesh: PlantMesh) -> Result<(), String> {
         if self.has_mesh(id) {
             return Ok(());
         }
+        let index = self.import(id, mesh, false)?;
+        self.ids.insert(id.to_owned(), index);
+        Ok(())
+    }
+
+    /// Load each rigid variant once, retaining its authored support point.
+    ///
+    /// # Errors
+    /// Returns the asset loader or mesh validation error for an invalid variant.
+    pub fn load_details<'a>(
+        &mut self,
+        ids: impl Iterator<Item = &'a str>,
+        mut load: impl FnMut(&str) -> Result<PlantMesh, String>,
+    ) -> Result<(), String> {
+        for id in ids {
+            if !self.detail_ids.contains_key(id) {
+                let index = load(id)
+                    .and_then(|mesh| self.import(id, mesh, true))
+                    .map_err(|e| format!("terrain detail {id}: {e}"))?;
+                self.detail_ids.insert(id.to_owned(), index);
+            }
+        }
+        Ok(())
+    }
+
+    fn import(&mut self, id: &str, mut mesh: PlantMesh, rigid: bool) -> Result<usize, String> {
         let n = mesh.vertices.len();
         if id.trim().is_empty()
             || n == 0
@@ -161,24 +191,23 @@ impl GrassDraw {
                 "invalid grass mesh {id:?}: expected positive vertical extent"
             ));
         }
+        let origin = if rigid { 0. } else { lo };
         for [x, y, z] in &mut mesh.vertices {
             *x /= height;
-            *y = (*y - lo) / height;
+            *y = (*y - origin) / height;
             *z /= height;
-            if !x.is_finite() || !z.is_finite() {
-                return Err(format!(
-                    "invalid grass mesh {id:?}: horizontal extent overflow"
-                ));
+            if !x.is_finite() || !y.is_finite() || !z.is_finite() {
+                return Err(format!("invalid grass mesh {id:?}: extent overflow"));
             }
         }
-        self.ids.insert(id.to_owned(), self.slots.len());
         self.imports.push(Imported {
+            rigid,
             vertices: mesh.vertices.into(),
             normals: mesh.normals.into(),
             colors: mesh.colors.into(),
         });
         self.slots.push(Slots::default());
-        Ok(())
+        Ok(self.slots.len() - 1)
     }
 
     fn variant(&self, index: usize, mesh: Option<&str>) -> Option<usize> {
@@ -195,6 +224,19 @@ impl GrassDraw {
     pub fn replant(&mut self, world: &mut World, grass: &Grass) {
         let mut groups = vec![Vec::new(); self.slots.len()];
         if grass.is_landscape() {
+            for detail in grass.details() {
+                if let Some(&index) = detail
+                    .mesh
+                    .as_deref()
+                    .and_then(|id| self.detail_ids.get(id))
+                {
+                    groups[index].push(Plant {
+                        root: detail.root,
+                        height: detail.height,
+                        yaw: detail.yaw,
+                    });
+                }
+            }
             let distant = crate::gate::guard(crate::gate::GRASS_CLUMPS);
             for clump in grass.clumps_for_view(world.vegetation_focal_px) {
                 let tier = usize::from(clump.variant);
@@ -223,7 +265,7 @@ impl GrassDraw {
                 });
             }
         }
-        self.upload(world, &groups, true);
+        self.upload(world, &groups, BatchKind::Grass);
         self.sync(world, grass);
     }
 
@@ -254,11 +296,16 @@ impl GrassDraw {
                 });
             }
         }
-        self.upload(world, &groups, false);
+        self.upload(world, &groups, BatchKind::Plant);
     }
 
-    fn upload(&mut self, world: &mut World, groups: &[Vec<Plant>], grass: bool) {
+    fn upload(&mut self, world: &mut World, groups: &[Vec<Plant>], kind: BatchKind) {
         for (variant, (group, slots)) in groups.iter().zip(&mut self.slots).enumerate() {
+            let kind = if variant >= VARIANTS && self.imports[variant - VARIANTS].rigid {
+                BatchKind::Rigid
+            } else {
+                kind
+            };
             let batches = group.chunks(usize::from(u16::MAX));
             slots.active = batches.len();
             for (i, batch) in batches.enumerate() {
@@ -288,7 +335,7 @@ impl GrassDraw {
                 else {
                     unreachable!("grass is an instanced mesh");
                 };
-                world.plants.get_mut(&slot).expect("planted batch").grass = grass;
+                world.plants.get_mut(&slot).expect("planted batch").kind = kind;
             }
             for &object in &slots.objects[slots.active..] {
                 world.objects[object].hidden = true;
@@ -470,7 +517,7 @@ mod tests {
                 .collect::<Vec<_>>();
             let batch = &world.plants[slot];
             assert_eq!(batch.members.len(), expected.len());
-            assert!(batch.grass);
+            assert_eq!(batch.kind, BatchKind::Grass);
             if id == "fern" {
                 assert_eq!(
                     &vertices[..],
@@ -487,6 +534,53 @@ mod tests {
         draw.reset_slots();
         assert!(draw.has_mesh("fern") && draw.has_mesh("grass:3"));
         assert!(draw.slots.iter().all(|s| s.objects.is_empty()));
+        Ok(())
+    }
+
+    #[test]
+    fn terrain_details_keep_their_buried_base_and_stay_still_in_wind() -> Result<(), String> {
+        let paint = genos_json::parse(
+            r#"{
+            "terrains":{"Soil":{"ground":"dirt","coverage":0,"detail":{"density":4,
+                "mix":[{"mesh":"chip.glb","weight":1,"scale":[0.125,0.125]}]}}},
+            "templates":{"Path":[{"terrain":"Soil","weight":1,"clump":[1,1]}]},
+            "strokes":[{"template":"Path","center":[0,0],"radius":4,"density":100,
+                "length":[0.1,0.2],"width":0.01,"seed":1}]
+        }"#,
+        )?;
+        let field = Grass::terrain_from_json(&paint, Vec3::ZERO, |_, _| Some(0.))?;
+        let mut world = World::from_scene(Scene::empty(Floor {
+            position: Vec3::ZERO,
+            half_x: 8.,
+            half_z: 8.,
+            color: [0.; 3],
+        }));
+        let mut draw = GrassDraw::default();
+        draw.load_details(field.detail_meshes(), |id| {
+            assert_eq!(id, "chip.glb");
+            Ok(PlantMesh {
+                vertices: vec![[-2., -1., 0.], [2., -1., 0.], [0., 3., 0.]],
+                normals: vec![[0., 0., 1.]; 3],
+                colors: vec![[1.; 3]; 3],
+            })
+        })?;
+        draw.replant(&mut world, &field);
+        let mut view = identity_pose();
+        view[0] = 0.1;
+        view[10] = 0.05;
+        view[14] = 0.5;
+        world.set_plant_wind(2., 1.);
+        let mut memory = FrameMemory::default();
+        let frame = pack_frame(&world, &view, [0.; 3], &mut memory);
+        assert!(!frame.bones.is_empty());
+        assert_eq!(frame.bones.len(), field.details().count());
+        for record in frame.bones.iter() {
+            assert_eq!(record.real[3], 0.125);
+            assert_eq!(record.dual[2..], [0., 0.]);
+        }
+        let batch = world.plants.values().next().unwrap();
+        let bounds = batch.iter().next().unwrap().bounds;
+        assert_eq!(bounds.center[1] - bounds.half[1], -0.03125);
         Ok(())
     }
 }

@@ -222,3 +222,99 @@ fn seeded_regions_vary_the_local_share_of_ground_within_one_group() -> Result<()
     );
     Ok(())
 }
+
+#[test]
+fn ground_detail_follows_terrain_without_displacing_tall_plants() -> Result<(), String> {
+    let paint = PAINT
+        .replace("\"radius\":800", "\"radius\":60")
+        .replace("\"radius\":20", "\"radius\":2")
+        .replace("[1,1],\"width\"", "[2,3],\"width\"");
+    let plants = field(&paint)?;
+    let mut ground = field(&paint.replace(
+        r#""coverage":0"#,
+        r#""coverage":0,"detail":{"density":4,"mix":[{"mesh":"pebble","weight":1,"scale":[0.02,0.06]}]}"#,
+    ))?;
+    assert_eq!(ground.detail_meshes().collect::<Vec<_>>(), ["pebble"]);
+    assert_eq!(
+        ground.template_detail_meshes("grove").collect::<Vec<_>>(),
+        ["pebble"]
+    );
+    assert!(plants.mesh_ids().eq(ground.mesh_ids()));
+    assert!(plants.clumps().next().is_some());
+    assert!(plants.clumps().eq(ground.clumps()));
+    assert_eq!(
+        plants.painted_trees([0., 0.], 60.),
+        ground.painted_trees([0., 0.], 60.)
+    );
+    let details: Vec<_> = ground.details().collect();
+    assert!(!details.is_empty());
+    for c in &details {
+        let p = [c.root.x, c.root.z];
+        assert_eq!(
+            ground.ground_at(usize::from(ground.contains_point(1, p)), p),
+            Ground::Dirt
+        );
+        assert_eq!(c.mesh.as_deref(), Some("pebble"));
+        assert!((0.02..=0.06).contains(&c.height));
+    }
+    ground.follow(Vec3::new(100., 0., 0.), |_, _| Some(0.))?;
+    assert!(ground.details().next().is_none());
+    ground.follow(Vec3::ZERO, |_, _| Some(0.))?;
+    assert_eq!(details, ground.details().collect::<Vec<_>>());
+    Ok(())
+}
+
+#[test]
+fn detail_density_counts_only_the_unmasked_ground() -> Result<(), String> {
+    let text = r#"{
+      "terrains":{"stone":{"ground":"dirt","coverage":0,
+        "detail":{"density":16,"mix":[{"mesh":"gravel","weight":1}]}}},
+      "templates":{"road":[{"terrain":"stone","weight":1,"clump":[1,1]}]},
+      "strokes":[
+        {"template":"road","center":[0,0],"radius":30,"density":1,"length":[1,1],"width":0.02,"seed":7},
+        {"center":[0,0],"radius":2,"density":0,"length":[1,1],"width":0.02,"seed":8}
+      ]}"#;
+    let grass = field(text)?;
+    for c in grass.details() {
+        assert!(!grass.contains_point(1, [c.root.x, c.root.z]));
+    }
+    let square = |c: &genos_foliage::grass::Clump| {
+        (4.0..8.0).contains(&c.root.x) && (0.0..4.0).contains(&c.root.z)
+    };
+    assert_eq!(grass.details().filter(square).count(), 16 * 16);
+    let thinner = field(&text.replace("\"density\":16", "\"density\":4.5"))?;
+    assert!((45..=100).contains(&thinner.details().filter(square).count()));
+    assert!(field(&text.replace("\"density\":16", "\"density\":17")).is_err());
+    assert!(field(&text.replace(r#"{"mesh":"gravel","weight":1}"#, "")).is_err());
+    Ok(())
+}
+
+#[test]
+fn only_short_grass_gains_infill_in_a_tall_template() -> Result<(), String> {
+    let paint = r#"{
+      "terrains":{"pasture":{"ground":"grass","mix":[
+        {"mesh":"grass:1","weight":1,"scale":[0.2,0.5]},
+        {"mesh":"grass:1","weight":1,"scale":[0.1,1]},
+        {"mesh":"fern","weight":1,"scale":[0.1,0.3]},
+        {"mesh":"grass:3","weight":1}
+      ]}},
+      "templates":{"field":[{"terrain":"pasture","weight":1,"clump":[1,1]}]},
+      "strokes":[
+        {"template":"field","center":[0,0],"radius":32,"density":225,"length":[0.31,0.69],"width":0.02,"seed":7}
+      ]}"#;
+    let pasture = field(paint)?;
+    let tall = field(&paint.replace("[0.2,0.5]", "[0.2,0.6]"))?;
+    assert!(tall.clumps().all(|c| c.variant < 24));
+    let infill: Vec<_> = pasture.clumps().filter(|c| c.variant >= 24).collect();
+    assert!(infill.len() > 1000);
+    for c in &infill {
+        assert_eq!(c.mesh.as_deref(), Some("grass:1"));
+        assert!((0.062..=0.345).contains(&c.height));
+    }
+    let unchanged = |c: &genos_foliage::grass::Clump| c.mesh.as_deref() != Some("grass:1");
+    assert!(pasture
+        .clumps()
+        .filter(unchanged)
+        .eq(tall.clumps().filter(unchanged)));
+    Ok(())
+}

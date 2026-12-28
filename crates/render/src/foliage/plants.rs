@@ -248,6 +248,11 @@ pub(crate) fn append_visible(
     wind: PlantWind,
     records: &mut Vec<BoneDualQuat>,
 ) -> ((u32, u32), u32, u32) {
+    let wind = if batch.kind == super::spatial::BatchKind::Rigid {
+        PlantWind::default()
+    } else {
+        wind
+    };
     let first = records.len();
     // Lens-only, shared, main-only. Both passes use contiguous ranges.
     let mut inner = first;

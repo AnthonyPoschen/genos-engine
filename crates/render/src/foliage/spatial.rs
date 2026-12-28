@@ -97,10 +97,18 @@ impl View<'_> {
 
 const LEAF: usize = 16;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum BatchKind {
+    #[default]
+    Plant,
+    Grass,
+    Rigid,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Batch {
     pub(crate) family: usize,
-    pub(crate) grass: bool,
+    pub(crate) kind: BatchKind,
     pub(crate) index: Arc<Index>,
     pub(crate) members: Vec<u16>,
 }
@@ -135,7 +143,7 @@ impl Batch {
         index.build(0, members.len());
         Self {
             family,
-            grass: false,
+            kind: BatchKind::Plant,
             index: Arc::new(index),
             members,
         }

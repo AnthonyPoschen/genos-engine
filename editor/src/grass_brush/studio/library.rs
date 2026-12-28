@@ -18,6 +18,7 @@ pub(super) struct Terrain {
     pub ground: String,
     pub coverage: f64,
     pub plants: Vec<Plant>,
+    detail: Option<Value>,
     pub edge: Edge,
     pub edges: BTreeMap<usize, Edge>,
 }
@@ -97,6 +98,7 @@ impl Library {
                     ground: row.ground,
                     coverage: row.coverage,
                     plants: row.plants,
+                    detail: def.get("detail").cloned(),
                     edge,
                     edges,
                 }
@@ -179,6 +181,7 @@ impl Library {
             ground: "grass".into(),
             coverage: 1.,
             plants: default_mix(),
+            detail: None,
             edge: Edge::default(),
             edges: BTreeMap::new(),
         });
@@ -235,6 +238,9 @@ impl Library {
                         ("coverage".into(), float(t.coverage)),
                         ("mix".into(), mix_json(&t.plants)),
                     ];
+                    if let Some(detail) = &t.detail {
+                        fields.push(("detail".into(), detail.clone()));
+                    }
                     if t.edge != Edge::default() {
                         fields.push(("edge".into(), t.edge.to_json()));
                     }
@@ -365,7 +371,9 @@ mod tests {
     fn renamed_groups_keep_their_zones_and_share_terrain_edits() -> Result<(), String> {
         let original = load(&genos_json::parse(
             r#"{
-          "terrains":{"Clay":{"ground":"dirt","coverage":0}},
+          "terrains":{"Clay":{"ground":"dirt","coverage":0,
+            "detail":{"density":2,"mix":[{"mesh":"stone","weight":1,"scale":[0.02,0.04]}]}
+          }},
           "templates":{
             "Trail":[{"terrain":"Clay","weight":2,"clump":[2,4]}],
             "Cut":[{"terrain":"Clay","weight":1,"clump":[3,5]}]
@@ -384,6 +392,8 @@ mod tests {
         draft.rename_terrain(0, "Earth")?;
         draft.terrains[0].ground = "litter".into();
         let applied = load(&draft.history(&base)?)?;
+        assert_eq!(applied.detail_meshes().collect::<Vec<_>>(), ["stone"]);
+        assert!(applied.details().eq(original.details()));
         assert_eq!(applied.template(0), Some("Track"));
         assert_eq!(applied.template(2), Some("Cut"));
         assert_eq!(applied.strokes(), original.strokes());

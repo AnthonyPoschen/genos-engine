@@ -123,6 +123,7 @@ pub struct TerrainLayer {
     pub seed: u32,
     pub coverage: f32,
     pub(super) palette: Palette,
+    pub(super) detail: Option<Detail>,
     edges: [Edge; 16],
 }
 
@@ -216,6 +217,26 @@ fn number(doc: &Value, key: &str, min: f32, max: f32, default: Option<f32>) -> R
         .ok_or_else(|| format!("expected {key} in {min}..{max}"))
 }
 
+#[derive(Clone, Debug)]
+pub(super) struct Detail {
+    pub density: f32,
+    pub palette: Palette,
+}
+
+impl Detail {
+    fn parse(value: &Value) -> Result<Self, String> {
+        let density = number(value, "density", 0., 16., None)?;
+        let mix = super::parse_mix(value)?;
+        if mix.is_empty() {
+            return Err("expected nonempty detail mix".into());
+        }
+        Ok(Self {
+            density,
+            palette: Palette::new(mix, super::palette::scales(value)?, 1.)?,
+        })
+    }
+}
+
 impl Library {
     pub fn read(doc: &Value) -> Result<Self, String> {
         let mut library = Self::default();
@@ -266,7 +287,12 @@ impl Library {
             let coverage = number(value, "coverage", 0., 1., Some(1.))?;
             let palette =
                 Palette::new(super::parse_mix(value)?, super::palette::scales(value)?, 1.)?;
-            terrains.insert(name.clone(), (ground, coverage, palette));
+            let detail = value
+                .get("detail")
+                .map(Detail::parse)
+                .transpose()
+                .map_err(|e| format!("terrain {name} detail: {e}"))?;
+            terrains.insert(name.clone(), (ground, coverage, palette, detail));
         }
         for (name, value) in fields(doc, "templates")? {
             if name.trim().is_empty() || library.groups.contains_key(name) {
@@ -282,7 +308,7 @@ impl Library {
                     .get("terrain")
                     .and_then(Value::as_str)
                     .ok_or("expected terrain name")?;
-                let (ground, coverage, palette) = terrains
+                let (ground, coverage, palette, detail) = terrains
                     .get(terrain)
                     .ok_or_else(|| format!("template {name}: unknown terrain {terrain}"))?;
                 let weight = item
@@ -316,6 +342,7 @@ impl Library {
                         clump,
                         seed,
                         palette: palette.clone(),
+                        detail: detail.clone(),
                         edges: [Edge::default(); 16],
                     },
                 });
@@ -374,6 +401,28 @@ impl Grass {
             .into_iter()
             .flatten()
             .map(|r| (r.layer.variance, r.layer.region))
+    }
+
+    pub fn template_detail_meshes(&self, name: &str) -> impl Iterator<Item = &str> {
+        self.library
+            .groups
+            .get(name)
+            .into_iter()
+            .flatten()
+            .filter_map(|row| row.layer.detail.as_ref())
+            .flat_map(|detail| detail.palette.meshes())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+    }
+
+    pub fn detail_meshes(&self) -> impl Iterator<Item = &str> {
+        self.stamps
+            .values()
+            .flat_map(|stamp| &stamp.layers)
+            .filter_map(|layer| layer.detail.as_ref())
+            .flat_map(|detail| detail.palette.meshes())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
     }
 
     pub fn template_names(&self) -> impl Iterator<Item = &str> {

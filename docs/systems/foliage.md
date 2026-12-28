@@ -239,7 +239,10 @@ Density controls how much of each tile's placement budget is used.
 Zero erases. Density reaches the full budget at 110 for brush heights
 below 0.35 m and 225 otherwise. Above those values, the placement count
 stays capped. On solid short lawn, expect about 18 clumps per square metre
-within 10 m, falling to about two beyond 20 m.
+within 10 m, falling to about two beyond 20 m. A taller terrain template
+also gets this near-camera infill for `grass:` entries when the maximum
+brush height times the maximum mesh scale is below 0.35 m. Infill uses
+the same terrain coverage and mesh weights as the original stroke.
 
 Check the grouped mesh and the local density separately.
 
@@ -371,6 +374,29 @@ Run `cargo test -p genos-foliage --test terrain_templates` to check proportions,
 patch continuity, tree and fern placement, overrides and reload.
 Run `cargo test -p genos-render --test gate_presented terrain_templates -- --nocapture`
 to compare the rendered ground with the placement sampler.
+
+### Rigid ground detail
+
+For small rigid objects such as gravel, add an optional `detail` field to
+the terrain. This example scatters an average of four stones per square
+metre, even where plant coverage is zero.
+
+```json
+"detail": {
+  "density": 4,
+  "mix": [{"mesh": "gravel.glb", "weight": 1, "scale": [0.02, 0.06]}]
+}
+```
+
+Set `density` from 0 to 16. Supply at least one mesh with a positive integer
+weight. Each `scale` pair sets the final height range in metres (default
+one metre). Plant length, coverage and mesh weights do not affect the stones.
+The winning terrain and later paint masks apply to both. Detail thins from
+10 to 20 metres from the camera. Inspect `Grass::terrain_definition` for
+the saved values, `Grass::detail_meshes` for the assets in use and
+`Grass::details` for visible placements. Run
+`cargo test -p genos-foliage --test terrain_templates detail` to check
+density, masks, height and repeatability.
 
 ## Flight over a painted landscape
 
@@ -533,7 +559,8 @@ offsets. `roots` counts simulation roots. Each patch reports root counts
 by `species` under `fescue`, `ryegrass` and `wild_oat`. Each `tiers` row
 reports `spacing_m`, patches, roots, simulated guides and a historical
 `stems_per_root` estimate. For landscape placements, check
-`resident_clumps` and `clump_variants` in the terrain report.
+`resident_clumps` and `clump_variants` in the terrain report. The separate
+`resident_details` count shows the rigid placements in range of the camera.
 A spacing of zero marks the fixed field. In flight,
 `cpu_follow_step_sync_p95_ms` covers grid updates, simulation and draw
 preparation. It excludes rendering and image readback.

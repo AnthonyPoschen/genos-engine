@@ -279,6 +279,9 @@ impl Foliage {
             |x, z| ground.height([x, self.floor, z]),
         )?;
         self.ensure_meshes(grass.mesh_ids())?;
+        self.draw.load_details(grass.detail_meshes(), |id| {
+            super::imported_plants::brush_mesh(&self.scene_dir, id)
+        })?;
         self.grass = grass;
         self.replant(world);
         self.project_forest(world, ground, true);
@@ -294,6 +297,11 @@ impl Foliage {
         }
         let ids = self.grass.stroke_meshes(value)?;
         self.ensure_meshes(ids.iter().map(String::as_str))?;
+        if let Some(name) = value.get("template").and_then(Value::as_str) {
+            self.draw.load_details(self.grass.template_detail_meshes(name), |id| {
+                super::imported_plants::brush_mesh(&self.scene_dir, id)
+            })?;
+        }
         self.grass.apply_json(value, |x, z| ground.height([x, self.floor, z]))?;
         self.replant(world);
         self.project_forest(world, ground, true);
@@ -477,6 +485,7 @@ impl Foliage {
             fields.extend([
                 ("canopy_patches".into(), count(self.canopy_count)),
                 ("resident_clumps".into(), count(clumps)),
+                ("resident_details".into(), count(self.grass.details().count())),
                 (
                     "clump_variants".into(),
                     count(variants.iter().filter(|&&used| used).count()),

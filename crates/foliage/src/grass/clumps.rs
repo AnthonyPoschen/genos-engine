@@ -18,11 +18,13 @@ const TILE: f32 = 16.;
 // Its border must never determine where a visible tuft disappears.
 const MOWN: f32 = 0.35;
 const INFILL: u8 = 3;
+const DETAIL: u8 = 4;
 const FOCUS_STEP: f32 = 2.;
-const LEVELS: [(f32, i16, u32); 4] = [
+const LEVELS: [(f32, i16, u32); 5] = [
     (TILE, 9, 512),
     (64., 10, 384),
     (256., 16, 128),
+    (4., 5, 256),
     (4., 5, 256),
 ];
 
@@ -66,7 +68,7 @@ fn visible(eye: Vec3, tier: u8, tuft: &Clump, focal_px: f32) -> bool {
         }
     }
     let (inner, outer) = match tier {
-        INFILL => (0., 10. + 10. * t),
+        INFILL | DETAIL => (0., 10. + 10. * t),
         0 => (0., 45. + 99. * end_rank),
         1 => (
             52. + 76. * rank(mix(hash)),
@@ -89,6 +91,10 @@ fn visible(eye: Vec3, tier: u8, tuft: &Clump, focal_px: f32) -> bool {
         }
     };
     d2 >= inner * inner && d2 < outer * outer
+}
+
+fn short_grass(mesh: &str, max_scale: f32, max_length: f32) -> bool {
+    mesh.starts_with("grass:") && max_scale * max_length < MOWN
 }
 
 type Key = [i32; 2];
@@ -118,6 +124,14 @@ impl Grass {
 
     /// Resolve distant fan detail against the viewport focal length in pixels.
     pub fn clumps_for_view(&self, focal_px: f32) -> impl Iterator<Item = Clump> + '_ {
+        self.visible_tiles(focal_px, false)
+    }
+
+    pub fn details(&self) -> impl Iterator<Item = Clump> + '_ {
+        self.visible_tiles(0., true)
+    }
+
+    fn visible_tiles(&self, focal_px: f32, detail: bool) -> impl Iterator<Item = Clump> + '_ {
         let [x, y, z] = self
             .tiles
             .close
@@ -127,6 +141,7 @@ impl Grass {
         self.tiles
             .entries
             .iter()
+            .filter(move |((tier, _), _)| (*tier == DETAIL) == detail)
             .flat_map(|(&(tier, _), tile)| tile.iter().map(move |tuft| (tier, tuft)))
             .filter(move |(tier, c)| visible(eye, *tier, c, focal_px))
             .map(|(_, c)| c.clone())
@@ -134,13 +149,41 @@ impl Grass {
 
     fn ground_mesh(
         &self,
-        palette: Option<&super::palette::Palette>,
+        id: usize,
+        tier: u8,
+        point: [f32; 2],
         hash: u32,
-    ) -> Option<(Option<Arc<str>>, f32)> {
-        match palette.and_then(|p| p.pick(mix(hash))) {
-            Some((mesh, _)) if self.is_tree_mesh(&mesh) => None,
-            Some((mesh, scale)) => Some((Some(mesh), scale)),
-            None => Some((None, 1.)),
+        length: f32,
+    ) -> Option<(Option<Arc<str>>, f32, u8)> {
+        let layers = self.terrain_layers(id);
+        if tier == DETAIL {
+            let detail = layers[self.layer_index(id, point)?].detail.as_ref()?;
+            if super::meadow::random(hash ^ 0x795b_23f0) * 16. >= detail.density {
+                return None;
+            }
+            let (mesh, height) = detail.palette.pick(mix(hash))?;
+            return Some((Some(mesh), height, tier));
+        }
+        let palette = if layers.is_empty() {
+            self.mixes.get(&id)
+        } else {
+            Some(super::terrain::planted(layers, point, hash)?)
+        };
+        let max_length = self.strokes[id].length[1];
+        let choice = palette.and_then(|p| p.pick_with_max(mix(hash)));
+        let short = max_length < MOWN
+            || (!layers.is_empty()
+                && choice
+                    .as_ref()
+                    .is_some_and(|(mesh, _, high)| short_grass(mesh, *high, max_length)));
+        if tier == INFILL && !short {
+            return None;
+        }
+        let form = if tier == 0 && short { INFILL } else { tier };
+        match choice {
+            Some((mesh, _, _)) if self.is_tree_mesh(&mesh) => None,
+            Some((mesh, scale, _)) => Some((Some(mesh), scale * length, form)),
+            None => Some((None, length, form)),
         }
     }
 
@@ -158,6 +201,15 @@ impl Grass {
         let mut changed = false;
         let mut next = BTreeMap::new();
         for (tier, (size, radius, cap)) in (0_u8..).zip(LEVELS) {
+            if tier == DETAIL
+                && !self
+                    .stamps
+                    .values()
+                    .flat_map(|s| &s.layers)
+                    .any(|l| l.detail.is_some())
+            {
+                continue;
+            }
             let center = [eye.x, eye.z].map(|v| floor_i32(f64::from(v / size)));
             for i in -radius..=radius {
                 for j in -radius..=radius {
@@ -195,19 +247,32 @@ impl Grass {
                     let mut tile = Vec::new();
                     for (slot, (id, mask)) in ids.iter().enumerate().rev() {
                         let id = *id;
-                        let stroke = self.ground_cover(id);
-                        if stroke.density == 0 {
-                            continue;
-                        }
-                        if tier == INFILL && stroke.length[1] >= MOWN {
-                            continue;
-                        }
-                        let palette = self.mixes.get(&id);
+                        let mut stroke = self.ground_cover(id);
                         let layers = self.terrain_layers(id);
-                        // Scale a stable candidate prefix. Changing a mesh list
-                        // cannot change how much ground the stroke occupies.
-                        let full = if stroke.length[1] < MOWN { 110 } else { 225 };
-                        let count = (stroke.density.min(full) * cap).div_ceil(full);
+                        let count = if tier == DETAIL {
+                            if !layers.iter().any(|l| l.detail.is_some()) {
+                                continue;
+                            }
+                            stroke.seed ^= 0x6c91_2a45;
+                            cap
+                        } else {
+                            if stroke.density == 0 {
+                                continue;
+                            }
+                            if tier == INFILL
+                                && stroke.length[1] >= MOWN
+                                && !layers.iter().any(|layer| {
+                                    layer.coverage > 0.
+                                        && layer.palette.entries().any(|(mesh, _, scale)| {
+                                            short_grass(mesh, scale[1], stroke.length[1])
+                                        })
+                                })
+                            {
+                                continue;
+                            }
+                            let full = if stroke.length[1] < MOWN { 110 } else { 225 };
+                            (stroke.density.min(full) * cap).div_ceil(full)
+                        };
                         for source in stroke.candidates(origin, size, count) {
                             let mut root = source.position;
                             if !mask.contains(root.x, root.z)
@@ -217,37 +282,24 @@ impl Grass {
                             {
                                 continue;
                             }
+                            let hash = mix(root.x.to_bits() ^ mix(root.z.to_bits()) ^ stroke.seed);
+                            let Some((mesh, height, form)) =
+                                self.ground_mesh(id, tier, [root.x, root.z], hash, source.length)
+                            else {
+                                continue;
+                            };
                             let Some(y) = ground(root.x, root.z).filter(|y| y.is_finite()) else {
                                 continue;
                             };
                             root.y = y;
-                            let hash = mix(root.x.to_bits() ^ mix(root.z.to_bits()) ^ stroke.seed);
-                            let palette = if layers.is_empty() {
-                                palette
-                            } else {
-                                let Some(local) =
-                                    super::terrain::planted(layers, [root.x, root.z], hash)
-                                else {
-                                    continue;
-                                };
-                                Some(local)
-                            };
-                            let Some((mesh, scale)) = self.ground_mesh(palette, hash) else {
-                                continue;
-                            };
                             tile.push(Clump {
                                 root,
                                 mesh,
-                                height: source.length * scale,
+                                height,
                                 yaw: f32::from(u16::try_from(hash >> 16).unwrap_or_default())
                                     * std::f32::consts::TAU
                                     / 65536.,
-                                variant: (if tier == 0 && stroke.length[1] < MOWN {
-                                    3
-                                } else {
-                                    tier
-                                }) * 8
-                                    + hash.to_le_bytes()[0] % 8,
+                                variant: form * 8 + hash.to_le_bytes()[0] % 8,
                             });
                             if tile.len() == usize::try_from(cap).unwrap_or(usize::MAX) {
                                 break;
