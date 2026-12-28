@@ -114,10 +114,13 @@ in metres and fractional cover. The shader samples a 360 m layer with
 up to 20 view steps and four light steps. Shadows use the same profile.
 This optional procedural layer adds extinction outside the simulation.
 Set cover to zero for a gameplay comparison. In this mode the grid alone
-determines cloud transmission. The elevated part of its optical depth
-controls the mix of skylight and single scattering, including water
-reflections. Scattering colour is an approximation. Each view ray applies
-the grid transmission once.
+determines cloud transmission. The view and water reflections
+accumulate the scattering contribution of each segment from near to far.
+A masked parent cell points to the child grid. Walk the child to its exit
+before continuing through the parent. Weight scattered light by the
+transmission from the eye to the segment. Scattering colour within each
+segment remains an approximation. Solar transmission depends on the sum
+of the optical depths, so it can visit the grids in storage order.
 
 ## Reproduce the render checks
 
@@ -130,3 +133,14 @@ Moving the cloud clears the lower receiver while the higher one stays in
 shadow. Compare the ratio against the CPU integral on the sunlight path.
 The knockout script registers weather_grid, weather_surface, weather_shadows and fog_depth
 guards. For visual comparisons use the game launcher's Hill Drive controls.
+
+The opaque cloud test places a haze bank behind the cloud and repeats
+the view with the foreground in a nested grid. Both should match the
+unobstructed view of the same cloud within 0.003 scene-linear units.
+
+For display comparisons set `GENOS_SCENE_DELTA=1` and compare settled
+`atmosphere_upload` records. They include the camera, sky radiance,
+directional light, extinction per kilometre, weather bytes, exposure and
+swapchain output. A PNG taken from an HDR10 surface records the SDR
+companion image. It cannot establish what the desktop compositor showed.
+Compare the presentation modes as well as the pixel values.

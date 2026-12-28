@@ -690,6 +690,53 @@ fn visible_weather_matches_the_cpu_through_a_distant_bank() -> Result<(), String
 }
 
 #[test]
+fn opaque_cloud_hides_the_far_bank_as_well_as_the_wall() -> Result<(), String> {
+    use genos_scene::{
+        weather::{Column, WeatherGrid},
+        Vec3,
+    };
+    let mut owner = open(64, 64)?;
+    let mut camera = composed_frame_camera();
+    camera.far = 1000.;
+    camera.set_pose(Vec3::new(0., 6., 0.), 0., 0.);
+    let mut scene = wall_scene(250.);
+    scene.fog.enabled = false;
+    let mut world = World::from_scene(scene);
+    let clear = Column::new(-1000., 10., 5., [0.; 2]);
+    let mut cloud = clear;
+    cloud.layers[4].liquid_g_kg = 0.45;
+    let mut draw = |near: Column, far: Column, nested: bool| -> Result<(f64, u8), String> {
+        let field = WeatherGrid::new([-50., -275.], [1, 3], 100., vec![far, near, near])?;
+        if nested {
+            let patch = WeatherGrid::new([-50., -175.], [2, 4], 50., vec![near; 8])?;
+            world.set_nested_weather(&field, [&patch])?;
+        } else {
+            world.set_weather(Some(&field))?;
+        }
+        let pixels =
+            PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera).pixels;
+        let image = owner.device.read_scene()?;
+        let i = usize::try_from((image.height / 2) * image.width + image.width / 2)
+            .map_err(|e| e.to_string())?;
+        Ok((image.rgb[3 * i], pixels[4 * i]))
+    };
+    draw(clear, clear, false)?;
+    let (wall, visible) = draw(clear, clear, false)?;
+    let (inside, fogged) = draw(cloud, clear, false)?;
+    let mut haze = clear;
+    haze.layers[4].aerosol_per_m = 0.2;
+    let (behind, distant) = draw(cloud, haze, false)?;
+    let (fine, nested) = draw(cloud, haze, true)?;
+    assert!(visible.abs_diff(fogged) > 8, "guard {WEATHER_GRID}");
+    assert!(fogged.abs_diff(distant) <= 2 && fogged.abs_diff(nested) <= 2);
+    assert!((fine - inside).abs() < 0.003, "fine {fine}, uniform {inside}");
+    eprintln!("wall={wall} cloud={inside} cloud with distant haze={behind}");
+    assert!((inside - wall).abs() > 0.01);
+    assert!((inside - behind).abs() < 0.003);
+    Ok(())
+}
+
+#[test]
 fn weather_surface_distinguishes_water_snow_and_shelter() -> Result<(), String> {
     use genos_scene::{
         weather::{Column, WeatherGrid},

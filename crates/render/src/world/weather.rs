@@ -60,6 +60,9 @@ impl World {
                     return Err("Weather patch outside region".into());
                 }
             }
+            // A view ray must see the fine site before any haze behind it.
+            // Store the child header offset in the masked parent column.
+            let child = u32::try_from(bytes.len() / 16).map_err(|e| e.to_string())?;
             for z in bounds[1].clone() {
                 for x in bounds[0].clone() {
                     let i = z * shape[0] + x;
@@ -68,6 +71,7 @@ impl World {
                     }
                     let at = 48 + i * COLUMN_BYTES;
                     bytes[at..at + COLUMN_BYTES].fill(0);
+                    bytes[at..at + 4].copy_from_slice(&child.to_ne_bytes());
                 }
             }
             bytes.extend(encode(site)?);
