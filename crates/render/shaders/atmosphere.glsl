@@ -17,14 +17,28 @@ vec3 sky_radiance(vec3 ray, vec3 sun, vec3 direct, vec3 ambient, float extinctio
 }
 
 #include "clouds.glsl"
-vec3 cloud_view(vec4 layer, vec3 eye, vec3 ray, float limit, vec3 sky, vec3 direct, vec3 ambient) {
-    if (layer.w <= 0.0 || abs(ray.y) < 0.0001) return sky;
-    float t = (layer.z-eye.y)/ray.y;
-    if (t <= 0.0 || t >= limit) return sky;
-    vec2 pos = eye.xz + t*ray.xz;
-    float density = cloud_density(layer, pos);
-    float detail = cloud_noise((pos - layer.xy) * 0.025);
-    float alpha = (1.0-exp(-density*(3.0+detail))) * exp(-t*0.000025);
-    vec3 lit = ambient * (1.1-0.55*density) + direct * (0.34-0.22*density+0.06*detail);
-    return mix(sky,lit,alpha);
+vec3 cloud_view(vec4 layer, vec3 eye, vec3 ray, float limit, vec3 sky, vec3 direct, vec3 ambient, vec3 sun) {
+    if (layer.w <= 0.0) return sky;
+    vec2 span = cloud_bounds(layer,eye.y,ray.y,min(limit,60000.0));
+    if (span.y <= span.x) return sky;
+    float t = span.x;
+    float trans = 1.0;
+    vec3 radiance = vec3(0.0);
+    float rim = pow(max(dot(ray,sun),0.0),8.0);
+    for (int i=0; i<20 && t<span.y && trans>0.008; ++i) {
+        float stride = min(span.y-t,max(28.0,(span.y-t)/float(20-i)));
+        vec3 p = eye+ray*(t+0.5*stride);
+        float density = cloud_volume(layer,p);
+        if (density<=0.0) {
+            t += max(stride,min(120.0,2.0*stride));
+            continue;
+        }
+        float opacity = 1.0-exp(-0.012*density*stride);
+        float light = cloud_sun(layer,p,sun);
+        vec3 lit = ambient*(0.68+0.45*light)+direct*(0.055+light*(0.27+0.25*rim));
+        radiance += trans*opacity*mix(lit,sky,smoothstep(12000.0,60000.0,t));
+        trans *= 1.0-opacity;
+        t += stride;
+    }
+    return radiance + trans*sky;
 }

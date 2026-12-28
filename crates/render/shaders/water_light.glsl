@@ -38,7 +38,7 @@ vec3 sky_reflection(vec3 reflected) {
     if (water.sunlight.w > 0.0) {
         vec3 direct = water.sunlight.rgb / max(water.sun.y, 0.01);
         vec3 sky = sky_radiance(reflected, water.sun.xyz, direct, water.ambient.rgb, water.sunlight.w, true);
-        return cloud_view(water.clouds, water.eye.xyz + v_pos, reflected, 1e30, sky, direct, water.ambient.rgb);
+        return cloud_view(water.clouds, water.eye.xyz + v_pos, reflected, 1e30, sky, direct, water.ambient.rgb, water.sun.xyz);
     }
     const vec3 horizon = vec3(1.08, 0.94, 0.83);
     const vec3 zenith = vec3(0.46, 0.61, 0.86);

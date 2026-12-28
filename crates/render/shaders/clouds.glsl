@@ -22,9 +22,34 @@ float cloud_density(vec4 layer, vec2 pos) {
     return smoothstep(0.75,1.14,n + layer.w*0.91);
 }
 
+// Layer z is the base in world metres. Keep shadow and view rays on the
+// same vertical profile, even when a receiver lies inside the cloud.
+const float CLOUD_HEIGHT = 360.0;
+vec2 cloud_bounds(vec4 layer, float height, float slope, float limit) {
+    if (abs(slope) < 1e-6)
+        return vec2(0.0, height >= layer.z && height <= layer.z + CLOUD_HEIGHT ? limit : 0.0);
+    vec2 t = (layer.z + vec2(0.0,CLOUD_HEIGHT) - height) / slope;
+    return vec2(max(0.0,min(t.x,t.y)),min(limit,max(t.x,t.y)));
+}
+
+float cloud_volume(vec4 layer, vec3 p) {
+    float h = (p.y-layer.z)/CLOUD_HEIGHT;
+    float mass = cloud_density(layer,p.xz);
+    if (mass <= 0.0) return 0.0;
+    float texture_n = cloud_noise((p.xz-layer.xy + h*vec2(47,-28))/65.0);
+    float top = 0.18 + mass*0.70 + texture_n*0.12;
+    return mass * smoothstep(0.0,0.14,h) * (1.0-smoothstep(top-0.18,top,h));
+}
+
 float cloud_sun(vec4 layer, vec3 origin, vec3 toward) {
-    if (layer.w <= 0.0 || toward.y <= 0.0 || origin.y >= layer.z) return 1.0;
-    vec2 hit = origin.xz + toward.xz * ((layer.z-origin.y)/max(toward.y,0.02));
-    return exp(-1.6 * cloud_density(layer,hit) / max(toward.y,0.35));
+    if (layer.w <= 0.0 || toward.y <= 0.0 || origin.y >= layer.z+CLOUD_HEIGHT) return 1.0;
+    vec2 span = cloud_bounds(layer,origin.y,toward.y,60000.0);
+    if (span.y <= span.x) return 1.0;
+    float stride = (span.y-span.x)/4.0;
+    float depth = 0.0;
+    for (int i=0; i<4; ++i) {
+        depth += cloud_volume(layer,origin + toward*(span.x+(float(i)+0.5)*stride));
+    }
+    return exp(-0.012*depth*stride);
 }
 #endif
