@@ -480,12 +480,12 @@ impl Brush {
             }
             Action::Ground => {
                 if let Some(row) = self.draft.link.as_mut().and_then(Link::editing_mut) {
-                    row.ground = match row.ground.as_str() {
-                        "grass" => "litter",
-                        "litter" => "dirt",
-                        _ => "grass",
-                    }
-                    .into();
+                    let grass = live.terrain_grass().ok_or("No terrain")?;
+                    let mut names = studio::FLOORS
+                        .into_iter()
+                        .chain(grass.materials().map(|(name, _)| name));
+                    names.find(|name| *name == row.ground);
+                    row.ground = names.next().unwrap_or(studio::FLOORS[0]).into();
                 } else {
                     self.draft.litter = !self.draft.litter;
                 }

@@ -287,7 +287,7 @@ Use scene mesh paths and register interactive trees in the scene flora
 catalogue. Trees use a separate seven-metre grid. Their weight controls
 selection at tree candidates, so a high weight still leaves room for ferns.
 
-* Choose `grass`, `litter` or `dirt`. Coverage retains a fraction of candidate
+* Choose `grass`, `litter`, `dirt` or a named material. Coverage retains a fraction of candidate
   plants from 0 to 1 and defaults to 1. Set it to 0 for bare ground.
   An omitted mix otherwise uses the built-in grass.
 * Give each group 1 to 16 distinct terrains with positive integer weights.
@@ -301,6 +301,46 @@ selection at tree candidates, so a high weight still leaves room for ferns.
   The optional stroke multiplier `patch_scale` ranges from 0.1 to 10.
   For matching patches across neighbouring zones, use the same seed and scale.
   Change the seed to vary placement. The latest stroke wins even on bare soil.
+
+Open a terrain in **Flora Studio** and select **Material** to browse or
+create a surface. A custom material uses two sRGB colours and a grain
+scale in metres (0.05–100). The shader samples three scales of world-space
+noise and filters out grain smaller than a pixel. The scene paint file
+stores the palette alongside the terrains. A material can serve many
+terrains with different planting and edge rules.
+
+```json
+{
+  "materials": {
+    "Clay": {"low": [92, 52, 36], "high": [180, 111, 78], "scale": 1.4}
+  },
+  "terrains": {
+    "Red bank": {"ground": "Clay", "coverage": 0},
+    "Meadow": {"ground": "grass"}
+  },
+  "templates": {
+    "Riverbank": [
+      {"terrain": "Red bank", "weight": 20, "clump": [3, 8], "variance": 0.5, "region": 100},
+      {"terrain": "Meadow", "weight": 80, "clump": [5, 15]}
+    ]
+  },
+  "strokes": []
+}
+```
+
+**Weight range** sets the maximum relative change in a row’s weight.
+The file stores it as `variance` from 0 to 1. Zero preserves fixed weights.
+In this example the bank weight ranges from 10 to 30. Divide by the sum
+of local weights to get the target share. A small patch can differ from
+that target. A 100% decrease leaves a minimum of 0.1% of the base weight.
+
+**Region** sets the spacing of the smooth noise field in metres (1–100000,
+default 100). Choose a size several times the largest clump. The stroke’s
+patch scale affects both lengths. The seed and terrain name determine the
+bias, so adjoining stamps can share it. Use **Region map** to compare
+local targets around the preview origin. Zoom with **+** and **−**.
+The colour ramp spans the sampled minimum and maximum for the selected
+terrain. The gold square marks the centre.
 
 A terrain can define its own side of the boundary between clumps.
 For example, add these fields to a terrain to keep a hard edge except

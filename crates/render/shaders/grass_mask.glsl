@@ -43,14 +43,36 @@ float layer_score(GrassNode layer, vec2 point) {
     if (params.x < params.y) {
         n = (n + patch_noise(point, params.x, seed ^ 0xa511e9b3u)) * .70710678;
     }
+    float variance = uintBitsToFloat(layer.links.z);
+    if (variance > 0.) {
+        float region = uintBitsToFloat(layer.links.w);
+        float bias = patch_noise(point, region, seed ^ 0x713b4a25u);
+        params.z *= max(.001, 1. + variance * clamp(.5 * bias, -1., 1.));
+    }
     return log(1. + exp(-n * (1.5976 + .07056*n*n))) / params.z;
 }
 
 vec2 ground_weights(float kind) {
+    if (kind < -2.) return vec2(0.);
     return kind == -2. ? vec2(0., 1.) : vec2(kind, 0.);
 }
 
-vec2 terrain_weights(vec2 point, uint first, uint end, out vec3 canopy) {
+// Premultiply so either side of a seam can be a procedural swatch.
+vec4 swatch(vec2 point, float footprint, uint first, float kind) {
+    if (kind >= -2.) return vec4(0.);
+    GrassNode m = cover_index.nodes[first - uint(-2. - kind)];
+    float scale = m.bounds_or_disc.w;
+    float value = .5;
+    for (uint octave = 0u; octave < 3u; ++octave) {
+        if (footprint >= scale) break;
+        float grain = patch_noise(point, scale, 0x8e93bc61u + octave);
+        value += (.2 - .045 * float(octave)) * grain * (1. - smoothstep(.25, 1., footprint / scale));
+        scale *= .21;
+    }
+    return vec4(mix(m.bounds_or_disc.xyz, uintBitsToFloat(m.links.xyz), clamp(value, 0., 1.)), 1.);
+}
+
+vec2 terrain_weights(vec2 point, uint first, uint end, float footprint, out vec3 canopy, out vec4 paint) {
     GrassNode winner = cover_index.nodes[first];
     GrassNode runner = winner;
     uint row = 0u;
@@ -73,6 +95,7 @@ vec2 terrain_weights(vec2 point, uint first, uint end, out vec3 canopy) {
             second = score;
         }
     }
+    paint = swatch(point, footprint, first, winner.bounds_or_disc.w);
     vec2 ground = ground_weights(winner.bounds_or_disc.w);
     canopy = unpackUnorm4x8(winner.links.y).yzw;
     if (end == first + 1u) return ground;
@@ -100,11 +123,13 @@ vec2 terrain_weights(vec2 point, uint first, uint end, out vec3 canopy) {
     }
     float blend = .5 * (1. - smoothstep(0., 1., t));
     canopy = mix(canopy, unpackUnorm4x8(runner.links.y).yzw, blend) * (1. - dust);
+    paint = mix(paint, swatch(point, footprint, first, runner.bounds_or_disc.w), blend) * (1. - dust);
     vec2 surface = mix(ground, ground_weights(runner.bounds_or_disc.w), blend);
     return mix(surface, vec2(0., 1.), dust);
 }
 
-float grass_coverage(uint base, vec2 point, out float turf, out float dirt, out vec3 canopy) {
+float grass_coverage(uint base, vec2 point, float footprint, out float turf, out float dirt, out vec3 canopy, out vec4 paint) {
+    paint = vec4(0.);
     turf = 0.;
     dirt = 0.;
     bool legacy_litter = false;
@@ -132,7 +157,7 @@ float grass_coverage(uint base, vec2 point, out float turf, out float dirt, out 
                     float fringe = min(0.45 * radius, 6.0);
                     float inside = radius - sqrt(distance2);
                     if (polygon) {
-                        inside = polygon_inset(point, base + i + 1u, base + next - 2u * layers);
+                        inside = polygon_inset(point, base + i + 1u, base + next - 2u * layers - ((node.links.w >> 2u) & 63u));
                         if (inside < 0.) {
                             i = next;
                             continue;
@@ -140,10 +165,11 @@ float grass_coverage(uint base, vec2 point, out float turf, out float dirt, out 
                     }
                     if (layers > 0u) {
                         if (node.links.y > newest) {
-                            vec2 weights = terrain_weights(point, base + next - 2u * layers, base + next - layers, canopy);
+                            vec2 weights = terrain_weights(point, base + next - 2u * layers, base + next - layers, footprint, canopy, paint);
                             float fade = smoothstep(0., min(fringe, .3), inside);
                             turf = weights.x * fade;
                             dirt = weights.y * fade;
+                            paint *= fade;
                             canopy *= fade;
                             cover = b.w * fade;
                             newest = node.links.y;
@@ -160,6 +186,7 @@ float grass_coverage(uint base, vec2 point, out float turf, out float dirt, out 
                         cover = b.w * smoothstep(0.0, fringe, inside);
                         canopy = unpackUnorm4x8(node.links.w).yzw * smoothstep(0., min(fringe, .3), inside);
                         turf = material;
+                        paint = vec4(0.);
                         dirt = 0.;
                         legacy_litter = kind < 0.;
                         newest = node.links.y;

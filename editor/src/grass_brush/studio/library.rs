@@ -1,12 +1,13 @@
 //! The lists are append-only while a draft is open. Indices keep references
 //! stable across renames, including swapping two names via a temporary name.
 use super::super::{default_mix, mix_json, template, Grass, Plant};
-use genos_foliage::grass::Edge;
+use genos_foliage::grass::{Edge, Material};
 use genos_json::{array, float, int, object, string, Value};
 use std::collections::BTreeMap;
 
 #[derive(Clone, PartialEq, Default)]
 pub(super) struct Library {
+    pub materials: Vec<(String, Material)>,
     pub terrains: Vec<Terrain>,
     pub groups: Vec<Group>,
 }
@@ -31,6 +32,8 @@ pub(super) struct Group {
 pub(super) struct Row {
     pub terrain: usize,
     pub weight: u32,
+    pub variance: f32,
+    pub region: f32,
     pub clump: [f32; 2],
 }
 
@@ -40,6 +43,8 @@ impl Row {
             terrain,
             weight: 1,
             clump: [3., 8.],
+            variance: 0.,
+            region: 100.,
         }
     }
 }
@@ -102,7 +107,10 @@ impl Library {
             .map(|(name, _)| {
                 let rows = grass
                     .template_rows(name)
-                    .map(|(id, weight, clump)| Row {
+                    .zip(grass.template_regions(name))
+                    .map(|((id, weight, clump), (variance, region))| Row {
+                        variance,
+                        region,
                         terrain: terrains
                             .iter()
                             .position(|t| t.name == id)
@@ -117,7 +125,50 @@ impl Library {
                 }
             })
             .collect();
-        Self { terrains, groups }
+        Self {
+            terrains,
+            groups,
+            materials: grass
+                .materials()
+                .map(|(name, m)| (name.to_owned(), m))
+                .collect(),
+        }
+    }
+
+    pub fn material_name(&self, i: usize) -> &str {
+        if i < super::FLOORS.len() {
+            super::FLOORS[i]
+        } else {
+            &self.materials[i - super::FLOORS.len()].0
+        }
+    }
+    pub fn create_material(&mut self, name: &str, terrain: usize) -> Result<(), String> {
+        let name = checked_name(
+            name,
+            super::FLOORS
+                .into_iter()
+                .chain(self.materials.iter().map(|(n, _)| n.as_str())),
+        )?;
+        let source = &mut self.terrains[terrain].ground;
+        let material = self.materials.iter().find(|(n, _)| n == source).map_or(
+            Material {
+                low: [96, 70, 50],
+                high: [180, 145, 106],
+                scale: 1.,
+            },
+            |(_, m)| *m,
+        );
+        source.clone_from(&name);
+        self.materials.push((name, material));
+        Ok(())
+    }
+    fn materials_json(&self) -> Value {
+        Value::Object(
+            self.materials
+                .iter()
+                .map(|(name, m)| (name.clone(), m.to_json()))
+                .collect(),
+        )
     }
 
     pub fn create_terrain(&mut self, name: &str) -> Result<usize, String> {
@@ -208,11 +259,19 @@ impl Library {
                 .terrains
                 .get(row.terrain)
                 .ok_or("Unknown terrain in group")?;
-            items.push(object([
-                ("terrain", string(&t.name)),
-                ("weight", int(row.weight.into())),
-                ("clump", array(row.clump.map(|m| float(m.into())).to_vec())),
-            ]));
+            let mut fields = vec![
+                ("terrain".into(), string(&t.name)),
+                ("weight".into(), int(row.weight.into())),
+                (
+                    "clump".into(),
+                    array(row.clump.map(|m| float(m.into())).to_vec()),
+                ),
+            ];
+            if row.variance > 0. || row.region != 100. {
+                fields.push(("variance".into(), float(row.variance.into())));
+                fields.push(("region".into(), float(row.region.into())));
+            }
+            items.push(Value::Object(fields));
         }
         Ok(array(items))
     }
@@ -241,7 +300,10 @@ impl Library {
                 name.clone_from(&self.groups.get(id).ok_or("Missing linked group")?.name);
             }
         }
-        fields.retain(|(key, _)| !matches!(key.as_str(), "terrains" | "templates"));
+        fields.retain(|(key, _)| !matches!(key.as_str(), "terrains" | "templates" | "materials"));
+        if !self.materials.is_empty() {
+            fields.push(("materials".into(), self.materials_json()));
+        }
         fields.push(("terrains".into(), self.terrain_json()));
         let mut groups = Vec::new();
         for group in &self.groups {
@@ -281,6 +343,7 @@ impl Library {
             ("width", float(0.025)),
         ]);
         Ok(object([
+            ("materials", self.materials_json()),
             ("terrains", self.terrain_json()),
             ("templates", object([(name, rows)])),
             ("strokes", array(vec![stroke])),

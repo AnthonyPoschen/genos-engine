@@ -18,6 +18,8 @@ pub(in crate::grass_brush) struct Patch {
     trees: GrassDraw,
     counts: [usize; 2],
     areas: Vec<u16>,
+    pub(super) shares: Vec<Vec<f32>>,
+    pub(super) extent: f32,
 }
 
 impl Patch {
@@ -33,6 +35,8 @@ impl Patch {
             trees: GrassDraw::default(),
             counts: [0; 2],
             areas: Vec::new(),
+            shares: vec![],
+            extent: 640.,
         };
         preview.refresh(history)?;
         Ok(preview)
@@ -89,6 +93,23 @@ impl Patch {
             }
         }
         let trees = field.painted_trees([0.; 2], HALF * std::f32::consts::SQRT_2);
+        // Sample local target shares independently of the fine clump noise.
+        let layers = field.terrain_layers(0);
+        self.shares = vec![Vec::with_capacity(41 * 41); layers.len()];
+        for z in -20i16..=20 {
+            for x in -20i16..=20 {
+                let point = [x, z].map(|a| f32::from(a) * self.extent / 40.);
+                let mut total = 0.;
+                for (layer, channel) in layers.iter().zip(&mut self.shares) {
+                    let weight = layer.local_weight(point);
+                    total += weight;
+                    channel.push(weight);
+                }
+                for channel in &mut self.shares {
+                    *channel.last_mut().unwrap() /= total;
+                }
+            }
+        }
         self.areas = vec![0; field.terrain_layers(0).len()];
         for z in 0..64u16 {
             for x in 0..64u16 {

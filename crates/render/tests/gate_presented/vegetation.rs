@@ -199,13 +199,21 @@ fn terrain_templates_shade_the_ground_below_each_planting_region() -> Result<(),
     camera.pitch = -genos_scene::PITCH_LIMIT;
     let paint = genos_json::parse(
         r#"{
+        "materials": {
+            "blue": {"low":[10,30,120],"high":[35,70,240],"scale":1.5},
+            "red": {"low":[160,15,10],"high":[250,40,15],"scale":2}
+        },
         "terrains": {
+            "clay": {"ground":"red","coverage":0},
+            "slate": {"ground":"blue","coverage":0},
             "green": {"ground":"grass","mix":[{"mesh":"grass:0","weight":1}]},
             "floor": {"ground":"litter","coverage":0,"mix":[{"mesh":"fern","weight":1}]},
             "soil": {"ground":"dirt","coverage":0,"mix":[{"mesh":"fern","weight":1}]}
         },
         "templates": {"edge":[
+            {"terrain":"clay","weight":2,"clump":[5,10],"variance":0.95,"region":25},
             {"terrain":"soil","weight":2,"clump":[7,14]},
+            {"terrain":"slate","weight":2,"clump":[6,10],"variance":1,"region":21},
             {"terrain":"green","weight":3,"clump":[9,21]},
             {"terrain":"floor","weight":2,"clump":[12,12]}
         ]},
@@ -223,6 +231,7 @@ fn terrain_templates_shade_the_ground_below_each_planting_region() -> Result<(),
     let forward = genos_scene::look_direction(camera.yaw, camera.pitch);
     let up = Vec3::X.cross(forward);
     let span = camera.view_tan / f32::from(height);
+    let mut colors = [[0u32; 2]; 2];
     let mut greens = 0;
     let mut lawn = 0;
     let mut soil = Vec::new();
@@ -239,10 +248,24 @@ fn terrain_templates_shade_the_ground_below_each_planting_region() -> Result<(),
                     lawn += 1;
                     greens += i32::from(g > r && g > b);
                 }
+                Ground::Custom(m) => {
+                    let blue = m.low[2] > m.low[0];
+                    let counts = &mut colors[usize::from(blue)];
+                    counts[0] += 1;
+                    counts[1] += u32::from(if blue {
+                        b > r && b > g
+                    } else {
+                        r > b && r > g.saturating_add(35)
+                    });
+                }
                 Ground::Dirt => soil.push(r.saturating_sub(g)),
                 Ground::Litter => litter.push(r.saturating_sub(g)),
             }
         }
+    }
+    eprintln!("GPU custom material samples [total, matched] {colors:?}");
+    for [total, matched] in colors {
+        assert!(total > 300 && matched * 10 > total * 9);
     }
     // Dry earth has a stronger red cast than the dark forest floor.
     // Compare opposite deciles so mismatched patches cannot hide in a mean.

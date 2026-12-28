@@ -83,6 +83,8 @@ fn reject_missing_links_and_invalid_patch_parameters() {
         ("\"terrain\":\"soil\"", "\"terrain\":\"missing\""),
         ("[3,8]", "[8,3]"),
         ("\"coverage\":0", "\"coverage\":1.1"),
+        (r#""weight":3"#, r#""weight":3,"variance":1.01"#),
+        (r#""weight":3"#, r#""weight":3,"region":0"#),
         ("\"weight\":3", "\"weight\":0"),
         ("\"seed\":39", "\"seed\":39,\"patch_scale\":0"),
     ] {
@@ -123,5 +125,100 @@ fn edges_are_directional_and_leave_the_planting_intact() -> Result<(), String> {
             "{rule}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn ground_materials_survive_reopening_with_unused_swatches() -> Result<(), String> {
+    use genos_foliage::grass::Material;
+    let sand = Material {
+        low: [133, 93, 72],
+        high: [250, 219, 160],
+        scale: 0.5,
+    };
+    let paint = PAINT
+        .replace(
+            r#""terrains":"#,
+            r#""materials":{
+        "Dry sand":{"low":[133,93,72],"high":[250,219,160],"scale":0.5},
+        "Mud":{"low":[12,8,3],"high":[128,87,46],"scale":2}
+    },"terrains":"#,
+        )
+        .replace(r#""ground":"dirt""#, r#""ground":"Dry sand""#);
+    let saved = field(&paint)?.to_json();
+    let replay =
+        Grass::terrain_from_json_with_trees(&saved, Vec3::ZERO, vec!["tree".into()], |_, _| {
+            Some(0.)
+        })?;
+    assert_eq!(replay.ground_at(1, [0.; 2]), Ground::Custom(sand));
+    let materials = replay
+        .materials()
+        .collect::<std::collections::BTreeMap<_, _>>();
+    assert_eq!(materials["Dry sand"], sand);
+    assert_eq!(materials["Mud"].low, [12, 8, 3]);
+    assert_eq!(Material::parse(&sand.to_json())?, sand);
+    for (old, new) in [
+        ("Dry sand", "grass"),
+        ("Mud", ""),
+        ("[12,8,3]", "[12,8,256]"),
+        ("[12,8,3]", "[12,8]"),
+        ("[12,8,3]", "[12,8,1.1]"),
+        (r#""scale":2"#, r#""scale":0"#),
+        (r#""ground":"Dry sand""#, r#""ground":"Missing""#),
+    ] {
+        assert!(field(&paint.replace(old, new)).is_err(), "{old} -> {new}");
+    }
+    Ok(())
+}
+
+#[test]
+fn seeded_regions_vary_the_local_share_of_ground_within_one_group() -> Result<(), String> {
+    let text = PAINT.replace(r#""weight":3"#, r#""weight":3,"variance":0.8,"region":90"#);
+    let normal = field(PAINT)?;
+    let varied = field(&text)?;
+    let scaled = field(&text.replace(r#""seed":39"#, r#""seed":39,"patch_scale":2"#))?;
+    let other = field(&text.replace(r#""seed":39"#, r#""seed":40"#))?;
+    assert_eq!(
+        varied.template_regions("grove").collect::<Vec<_>>(),
+        [(0.8, 90.), (0., 100.)]
+    );
+    let soil = &varied.terrain_layers(0)[0];
+    let mut increase = 0;
+    let mut decrease = 0;
+    let mut changed_seed = 0;
+    // Compare the same 40 m squares with and without regional variation.
+    for i in -5i16..=5 {
+        for j in -5i16..=5 {
+            let centre = [f32::from(i) * 90., f32::from(j) * 90.];
+            let weight = soil.local_weight(centre);
+            assert!((0.599..=5.401).contains(&weight));
+            if (weight - other.terrain_layers(0)[0].local_weight(centre)).abs() > 0.5 {
+                changed_seed += 1;
+            }
+            let mut delta = 0;
+            for dx in -10i16..10 {
+                for dz in -10i16..10 {
+                    let p = [
+                        centre[0] + 2. * f32::from(dx),
+                        centre[1] + 2. * f32::from(dz),
+                    ];
+                    let actual = varied.ground_at(0, p);
+                    assert_eq!(actual, scaled.ground_at(0, p.map(|v| v * 2.)));
+                    delta += i32::from(actual == Ground::Dirt)
+                        - i32::from(normal.ground_at(0, p) == Ground::Dirt);
+                }
+            }
+            increase += i32::from(delta > 20 && weight > 3.);
+            decrease += i32::from(delta < -20 && weight < 3.);
+        }
+    }
+    assert!(
+        increase >= 10 && decrease >= 10,
+        "{increase} richer, {decrease} poorer"
+    );
+    assert!(
+        changed_seed > 40,
+        "{changed_seed} regions changed with a new seed"
+    );
     Ok(())
 }

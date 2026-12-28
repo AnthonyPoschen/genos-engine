@@ -122,6 +122,8 @@ impl Studio {
             (self.seed, self.density, self.height) = self.samples[i];
         }
         self.edges = false;
+        self.materials = false;
+        self.regions = false;
         self.edge_target = None;
         self.edge_offset = 0;
         self.group = g;
@@ -149,6 +151,13 @@ impl Studio {
             return Ok(());
         };
         let selected = self.selected_terrain();
+        if matches!(self.dialog, Some(Dialog::Name { material: true, .. })) {
+            self.data.create_material(text, selected)?;
+            self.offset[3] = self.data.materials.len() + FLOORS.len() - 1;
+            self.dialog = None;
+            self.dirty_preview = true;
+            return Ok(());
+        }
         match (*group, *create) {
             (true, true) => {
                 let g = self.data.create_group(text, selected)?;
@@ -172,11 +181,31 @@ impl Studio {
 
     fn perform(&mut self, a: Action, large: bool, panel: &panel::Panel) -> Result<(), String> {
         match a {
+            Action::Regions => self.regions = !self.regions,
+            Action::Materials => {
+                self.materials = !self.materials;
+                self.offset[3] = self
+                    .data
+                    .materials
+                    .iter()
+                    .position(|(n, _)| *n == self.data.terrains[self.terrain].ground)
+                    .map_or(0, |i| i + FLOORS.len());
+            }
+            Action::NewMaterial => {
+                self.dialog = Some(Dialog::Name {
+                    material: true,
+                    group: false,
+                    create: true,
+                    text: String::new(),
+                    replace: false,
+                })
+            }
             Action::New(group) => {
                 if group && self.data.terrains.is_empty() {
                     return Err("Create a terrain first".into());
                 }
                 self.dialog = Some(Dialog::Name {
+                    material: false,
                     group,
                     create: true,
                     text: String::new(),
@@ -190,6 +219,7 @@ impl Studio {
                     self.data.terrains[self.terrain].name.clone()
                 };
                 self.dialog = Some(Dialog::Name {
+                    material: false,
                     group: self.group.is_some(),
                     create: false,
                     text,
@@ -218,6 +248,7 @@ impl Studio {
             Action::Scroll(4, start) => self.edge_offset = start,
             Action::Scroll(index, start) => self.offset[index] = start,
             Action::Edges => {
+                self.materials = false;
                 self.edges = !self.edges;
                 self.edge_target = None;
                 self.edge_offset = 0;
@@ -254,9 +285,15 @@ impl Studio {
                 self.dirty_preview = true;
             }
             Action::View(i) => self.preset(i),
+            Action::Zoom(closer) if self.regions => {
+                if let Some(p) = &mut self.patch {
+                    p.extent = (p.extent * if closer { 0.5 } else { 2. }).clamp(5., 655360.);
+                    self.dirty_preview = true;
+                }
+            }
             Action::Zoom(closer) => self.zoom(if closer { 1. } else { -1. }),
             Action::Ground(i) => {
-                self.data.terrains[self.terrain].ground = FLOORS[i].into();
+                self.data.terrains[self.terrain].ground = self.data.material_name(i).to_owned();
                 self.dirty_preview = true;
             }
             Action::Add => {
@@ -346,6 +383,11 @@ impl Studio {
         let weight =
             |value: u32| change(value, if large { (value / 10).max(10) } else { 1 }).max(1);
         match field {
+            Field::Grain(i) => {
+                let m = &mut self.data.materials[i].1;
+                m.scale = (m.scale + step * 0.05).clamp(0.05, 100.);
+            }
+            Field::Colour(..) => {}
             Field::Seed => self.seed = change(self.seed, if large { 10 } else { 1 }),
             Field::Density => {
                 self.density = change(self.density, if large { 10 } else { 1 }).clamp(1, 225)
@@ -359,6 +401,11 @@ impl Studio {
                 if let Some(g) = self.group {
                     let r = &mut self.data.groups[g].rows[self.row];
                     match field {
+                        Field::Variance => {
+                            r.variance =
+                                ((r.variance * 100.).round() + step * 5.).clamp(0., 100.) / 100.
+                        }
+                        Field::Region => r.region = (r.region + step * 10.).clamp(1., 100000.),
                         Field::Weight => r.weight = weight(r.weight),
                         Field::Min => r.clump[0] = (r.clump[0] + step * 0.5).clamp(1., r.clump[1]),
                         Field::Max => {
@@ -387,8 +434,21 @@ impl Studio {
 }
 
 impl Studio {
-    fn number(&self, field: Field) -> String {
+    pub(super) fn number(&self, field: Field) -> String {
         match field {
+            Field::Grain(i) => format!("{:.2}", self.data.materials[i].1.scale),
+            Field::Colour(i, light) => {
+                let m = &self.data.materials[i].1;
+                let [r, g, b] = if light { m.high } else { m.low };
+                format!("{r:02X}{g:02X}{b:02X}")
+            }
+            Field::Variance => format!(
+                "{:.2}",
+                self.data.groups[self.group.unwrap()].rows[self.row].variance * 100.
+            ),
+            Field::Region => self.data.groups[self.group.unwrap()].rows[self.row]
+                .region
+                .to_string(),
             Field::Seed => self.seed.to_string(),
             Field::Density => self.density.to_string(),
             Field::Height => format!("{:.3}", self.height),
@@ -423,6 +483,29 @@ impl Studio {
                 .ok_or_else(|| format!("Enter a value from {low} to {high}"))
         };
         match field {
+            Field::Grain(i) => self.data.materials[i].1.scale = real(0.05, 100.)?,
+            Field::Colour(i, light) => {
+                let hex = text.trim().trim_start_matches('#');
+                if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return Err("Use six hex digits, like C1A780".into());
+                }
+                let [_, r, g, b] = u32::from_str_radix(hex, 16)
+                    .map_err(|_| "Invalid colour")?
+                    .to_be_bytes();
+                let m = &mut self.data.materials[i].1;
+                if light {
+                    m.high = [r, g, b];
+                } else {
+                    m.low = [r, g, b];
+                }
+            }
+            Field::Variance => {
+                self.data.groups[self.group.unwrap()].rows[self.row].variance =
+                    real(0., 100.)? / 100.
+            }
+            Field::Region => {
+                self.data.groups[self.group.unwrap()].rows[self.row].region = real(1., 100000.)?
+            }
             Field::Seed => self.seed = unsigned(0, u32::MAX)?,
             Field::Density => self.density = unsigned(1, 225)?,
             Field::Height => self.height = real(0.05, 30.)?,

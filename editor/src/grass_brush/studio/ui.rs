@@ -14,7 +14,10 @@ const MUTED: Color = [0.646, 0.77, 0.826];
 fn box_at(x: f32, y: f32, w: f32, h: f32) -> Rect {
     Rect { x, y, w, h }
 }
-fn floor_color(name: &str) -> Color {
+fn floor_color(data: &Library, name: &str) -> Color {
+    if let Some((_, m)) = data.materials.iter().find(|(n, _)| n == name) {
+        return std::array::from_fn(|i| (f32::from(m.low[i]) + f32::from(m.high[i])) / 510.);
+    }
     match name {
         "litter" => [0.64, 0.52, 0.27],
         "dirt" => [0.84, 0.49, 0.31],
@@ -167,7 +170,7 @@ impl Ui<'_> {
                     (
                         &t.name,
                         format!("{}  /  {} plants", t.ground, t.plants.len()),
-                        Some(floor_color(&t.ground)),
+                        Some(floor_color(&s.data, &t.ground)),
                         Action::Terrain(index),
                         s.group.is_none() && s.terrain == index,
                     )
@@ -247,15 +250,16 @@ impl Ui<'_> {
             (145., s.data.groups[i].rows.len(), s.row)
         } else {
             let t = &s.data.terrains[s.terrain];
-            let part = (w - 8.) / 3.;
-            for (i, label) in ["Grass", "Litter", "Dirt"].iter().enumerate() {
-                self.button(
-                    box_at(x + px(i) * (part + 4.), 144., part, 32.),
-                    label,
-                    Action::Ground(i),
-                    t.ground == FLOORS[i],
-                );
+            if s.materials {
+                self.materials(s, x, w, h);
+                return;
             }
+            self.button(
+                box_at(x, 144., w, 32.),
+                &format!("Material    /    {}    >", t.ground),
+                Action::Materials,
+                false,
+            );
             self.step(
                 box_at(x, 183., w, 32.),
                 &format!("Coverage   {:.0}%", t.coverage * 100.),
@@ -263,7 +267,7 @@ impl Ui<'_> {
             );
             (229., t.plants.len(), s.plant)
         };
-        let settings = h - 220.;
+        let settings = h - if group { 296. } else { 220. };
         let rows = self.list(
             box_at(x, top, w, settings - top - if group { 80. } else { 48. }),
             s,
@@ -291,7 +295,7 @@ impl Ui<'_> {
             let (label, weight, accent) = if let Some(g) = s.group {
                 let row = &s.data.groups[g].rows[i];
                 let terrain = &s.data.terrains[row.terrain];
-                let color = floor_color(&terrain.ground);
+                let color = floor_color(&s.data, &terrain.ground);
                 self.fill(box_at(x + 12., y + 11., 18., 18.), color);
                 (terrain.name.clone(), row.weight, color)
             } else {
@@ -380,9 +384,20 @@ impl Ui<'_> {
             &format!("{label} max   {:.2}{unit}", range[1]),
             Field::Max,
         );
-        if group {
+        if let Some(g) = s.group {
+            let row = &s.data.groups[g].rows[s.row];
+            self.step(
+                box_at(x, settings + 114., w, 32.),
+                &format!("Weight range   +/- {:.1}%", row.variance * 100.),
+                Field::Variance,
+            );
+            self.step(
+                box_at(x, settings + 152., w, 32.),
+                &format!("Region   {:.1} m", row.region),
+                Field::Region,
+            );
             self.button(
-                box_at(x, settings + 118., w, 34.),
+                box_at(x, settings + 194., w, 34.),
                 "Edit selected terrain",
                 Action::EditTerrain,
                 false,
@@ -421,12 +436,19 @@ impl Ui<'_> {
         let slot = box_at(x + 290., y + height - 51., 138., 34.);
         match &s.dialog {
             Some(Dialog::Name {
+                material,
                 group,
                 create,
                 text,
                 replace,
             }) => {
-                let what = if *group { "group" } else { "terrain" };
+                let what = if *material {
+                    "material"
+                } else if *group {
+                    "group"
+                } else {
+                    "terrain"
+                };
                 let verb = if *create { "New" } else { "Rename" };
                 self.text(
                     box_at(x + 20., y + 13., 408., 30.),
@@ -455,6 +477,11 @@ impl Ui<'_> {
                 replace,
             }) => {
                 let label = match field {
+                    Field::Variance => "Regional weight variation (0 to 100%)",
+                    Field::Region => "Region size in metres",
+                    Field::Grain(_) => "Grain scale in metres",
+                    Field::Colour(_, false) => "Dark colour (RRGGBB)",
+                    Field::Colour(_, true) => "Light colour (RRGGBB)",
                     Field::Weight => "Planting weight",
                     Field::Seed => "Patch seed",
                     Field::Density => "Density",
@@ -514,7 +541,10 @@ impl Ui<'_> {
                     let bg = self.item(box_at(x + 20., top, 408., 42.), Action::Pick(id), false);
                     let label = if group {
                         let t = &s.data.terrains[id];
-                        self.fill(box_at(x + 34., top + 11., 20., 20.), floor_color(&t.ground));
+                        self.fill(
+                            box_at(x + 34., top + 11., 20., 20.),
+                            floor_color(&s.data, &t.ground),
+                        );
                         t.name.clone()
                     } else {
                         let key = &self.panel.library[id];
@@ -606,7 +636,9 @@ impl Studio {
         ui.fill(box_at(left, 56., mid, 53.), SLOT);
         ui.text(
             box_at(left + 14., 56., mid - 463., 53.),
-            if mid > 635. {
+            if self.regions {
+                "REGION MAP"
+            } else if mid > 635. {
                 "LIVE   /   32 x 32 m"
             } else {
                 "32 x 32 m"
@@ -615,19 +647,28 @@ impl Studio {
             SLOT,
         );
         let end = w - right;
-        ui.button(
-            box_at(end - 446., 67., 116., 31.),
-            "Ground only",
-            Action::GroundOnly,
-            self.ground_only,
-        );
-        for (i, label) in ["Orbit", "Top", "Low"].iter().enumerate() {
-            ui.button(
-                box_at(end - 321. + px(i) * 74., 67., 69., 31.),
-                label,
-                Action::View(i),
-                false,
+        if self.regions {
+            ui.text(
+                box_at(end - 403., 67., 300., 31.),
+                "Select a terrain to compare its share",
+                MUTED,
+                SLOT,
             );
+        } else {
+            ui.button(
+                box_at(end - 446., 67., 116., 31.),
+                "Ground only",
+                Action::GroundOnly,
+                self.ground_only,
+            );
+            for (i, label) in ["Orbit", "Top", "Low"].iter().enumerate() {
+                ui.button(
+                    box_at(end - 321. + px(i) * 74., 67., 69., 31.),
+                    label,
+                    Action::View(i),
+                    false,
+                );
+            }
         }
         ui.button(
             box_at(end - 91., 67., 35., 31.),
@@ -660,16 +701,33 @@ impl Studio {
         let [clumps, trees] = self.patch.as_ref().map_or([0, 0], Patch::counts);
         ui.text(
             box_at(left + 14., h - 86., mid - 235., 30.),
-            &format!("{clumps} clumps    /    {trees} trees"),
+            &if self.regions {
+                "Local targets before clump placement".to_owned()
+            } else {
+                format!("{clumps} clumps    /    {trees} trees")
+            },
             WHITE,
             BAR,
         );
-        ui.text(
-            box_at(end - 224., h - 86., 220., 30.),
-            "Drag to orbit   /   Scroll zoom",
-            MUTED,
-            BAR,
-        );
+        if let Some(g) = self.group {
+            ui.button(
+                box_at(end - 169., h - 85., 156., 30.),
+                if self.regions {
+                    "3D patch"
+                } else {
+                    "Region map"
+                },
+                Action::Regions,
+                self.regions,
+            );
+            if self.regions && self.failure.is_empty() {
+                if let Some(p) = &self.patch {
+                    let name = &self.data.terrains[self.data.groups[g].rows[self.row].terrain].name;
+                    ui.regions(p, self.row, name, box_at(left, 109., mid, h - 201.));
+                    self.view.w = 0.;
+                }
+            }
+        }
         let span = (mid - 40.) / 3.;
         for (i, (field, label)) in [
             (Field::Seed, format!("Seed {}", self.seed)),
@@ -679,6 +737,9 @@ impl Studio {
         .into_iter()
         .enumerate()
         {
+            if self.regions && i > 0 {
+                continue;
+            }
             ui.step(
                 box_at(left + 13. + px(i) * (span + 7.), h - 47., span, 34.),
                 &label,
@@ -714,7 +775,10 @@ impl Ui<'_> {
         let t = &s.data.terrains[source];
         self.text(box_at(x, 139., w, 26.), "FROM TERRAIN", MUTED, PANEL);
         self.fill(box_at(x, 170., w, 34.), SLOT);
-        self.fill(box_at(x + 9., 179., 16., 16.), floor_color(&t.ground));
+        self.fill(
+            box_at(x + 9., 179., 16., 16.),
+            floor_color(&s.data, &t.ground),
+        );
         self.text(box_at(x + 34., 170., w - 106., 34.), &t.name, WHITE, SLOT);
         let targets: Vec<_> = if let Some(g) = s.group {
             let rows = &s.data.groups[g].rows;
@@ -776,7 +840,7 @@ impl Ui<'_> {
             let target = &s.data.terrains[id];
             self.fill(
                 box_at(x + 10., y + 9., 14., 14.),
-                floor_color(&target.ground),
+                floor_color(&s.data, &target.ground),
             );
             self.text(box_at(x + 32., y, w - 110., 32.), &target.name, WHITE, bg);
             self.text(
@@ -849,5 +913,131 @@ impl Ui<'_> {
             MUTED,
             PANEL,
         );
+    }
+}
+
+impl Ui<'_> {
+    fn materials(&mut self, s: &mut Studio, x: f32, w: f32, h: f32) {
+        let n = FLOORS.len() + s.data.materials.len();
+        let y = h - 275.;
+        let rows = self.list(box_at(x, 142., w, y - 144.), s, 3, n, 39., "MATERIALS");
+        let selected = &s.data.terrains[s.terrain].ground;
+        for (slot, id) in rows.enumerate() {
+            let name = s.data.material_name(id);
+            let top = 176. + px(slot) * 39.;
+            let bg = self.item(box_at(x, top, w, 35.), Action::Ground(id), name == selected);
+            self.fill(
+                box_at(x + 9., top + 8., 19., 19.),
+                floor_color(&s.data, name),
+            );
+            self.text(box_at(x + 40., top, w - 46., 35.), name, WHITE, bg);
+        }
+        self.button(
+            box_at(x, y, w, 33.),
+            "+ New material",
+            Action::NewMaterial,
+            false,
+        );
+        if let Some((i, (_, m))) = s
+            .data
+            .materials
+            .iter()
+            .enumerate()
+            .find(|(_, (name, _))| name == selected)
+        {
+            for (j, (label, colour)) in [("Dark", m.low), ("Light", m.high)].into_iter().enumerate()
+            {
+                let field = Field::Colour(i, j == 1);
+                let top = y + 48. + px(j) * 39.;
+                let bg = self.item(box_at(x, top, w, 34.), Action::EnterValue(field), false);
+                self.fill(
+                    box_at(x + 9., top + 7., 20., 20.),
+                    colour.map(|v| f32::from(v) / 255.),
+                );
+                self.text(
+                    box_at(x + 40., top, w - 45., 34.),
+                    &format!("{label}    #{}", s.number(field)),
+                    WHITE,
+                    bg,
+                );
+            }
+            self.step(
+                box_at(x, y + 126., w, 34.),
+                &format!("Grain   {:.2} m", m.scale),
+                Field::Grain(i),
+            );
+            self.text(
+                box_at(x, y + 170., w, 26.),
+                "Shared across linked terrains",
+                GOLD,
+                PANEL,
+            );
+        } else {
+            self.text(
+                box_at(x, y + 49., w, 30.),
+                "Built-in material",
+                MUTED,
+                PANEL,
+            );
+        }
+        self.button(
+            box_at(x, h - 54., w, 36.),
+            "Back to plant mix",
+            Action::Materials,
+            true,
+        );
+    }
+
+    fn regions(&mut self, p: &Patch, row: usize, name: &str, r: Rect) {
+        self.fill(r, BAR);
+        let Some(shares) = p.shares.get(row) else {
+            return;
+        };
+        let lo = shares.iter().copied().fold(1f32, f32::min);
+        let hi = shares.iter().copied().fold(0f32, f32::max);
+        let step = ((r.h - 93.).min(r.w - 36.) / 41.).floor();
+        let x = r.x + (r.w - step * 41.) * 0.5;
+        let y = r.y + (r.h - step * 41.) * 0.5;
+        self.text(
+            box_at(r.x + 16., r.y + 5., r.w - 32., 30.),
+            &format!("Target share   /   {name}   /   {:.0} m across", p.extent),
+            WHITE,
+            BAR,
+        );
+        for (i, v) in shares.iter().enumerate() {
+            let t = if hi - lo > 0.00001 {
+                (v - lo) / (hi - lo)
+            } else {
+                0.5
+            };
+            let color = std::array::from_fn(|c| KEY[c] + (MINT[c] - KEY[c]) * t);
+            self.fill(
+                box_at(
+                    x + px(i % 41) * step,
+                    y + px(i / 41) * step,
+                    step + 0.3,
+                    step + 0.3,
+                ),
+                color,
+            );
+        }
+        for (i, (title, value, c)) in [
+            ("Low", lo, KEY),
+            ("Centre", shares[840], GOLD),
+            ("High", hi, MINT),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let left = r.x + 16. + px(i) * (r.w - 30.) / 3.;
+            self.fill(box_at(left, r.y + r.h - 26., 13., 13.), c);
+            self.text(
+                box_at(left + 20., r.y + r.h - 34., (r.w - 30.) / 3. - 21., 28.),
+                &format!("{title}  {:.1}%", value * 100.),
+                WHITE,
+                BAR,
+            );
+        }
+        self.fill(box_at(x + 20. * step, y + 20. * step, step, step), GOLD);
     }
 }

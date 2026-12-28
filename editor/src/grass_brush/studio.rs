@@ -15,6 +15,10 @@ use patch::Patch;
 #[derive(Clone, Copy, PartialEq)]
 enum Field {
     Weight,
+    Variance,
+    Region,
+    Grain(usize),
+    Colour(usize, bool),
     Min,
     Max,
     Coverage,
@@ -49,6 +53,9 @@ enum Action {
     Pattern(EdgePattern),
     Inherit,
     Ground(usize),
+    Materials,
+    NewMaterial,
+    Regions,
     Change(Field, bool),
     EnterValue(Field),
     Scroll(usize, usize),
@@ -62,6 +69,7 @@ enum Dialog {
         replace: bool,
     },
     Name {
+        material: bool,
         group: bool,
         create: bool,
         text: String,
@@ -90,6 +98,8 @@ pub(super) struct Studio {
     cursor: Point,
     drag: bool,
     ground_only: bool,
+    materials: bool,
+    regions: bool,
     edges: bool,
     edge_target: Option<usize>,
     sliding: bool,
@@ -102,7 +112,7 @@ pub(super) struct Studio {
     dirty_preview: bool,
 }
 
-const FLOORS: [&str; 3] = ["grass", "litter", "dirt"];
+pub(super) const FLOORS: [&str; 3] = ["grass", "litter", "dirt"];
 
 impl Studio {
     fn new(grass: &Grass, panel: &mut panel::Panel, selected: Option<usize>) -> Self {
@@ -154,6 +164,8 @@ impl Studio {
             cursor: [0.; 2],
             drag: false,
             ground_only: false,
+            materials: false,
+            regions: false,
             edges: false,
             edge_target: None,
             sliding: false,

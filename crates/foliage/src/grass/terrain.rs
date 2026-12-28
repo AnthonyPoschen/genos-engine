@@ -1,14 +1,61 @@
 //! World-space terrain patches. Keep the sampler in sync with grass coverage in GLSL.
 use super::{mix, palette::Palette, Grass};
-use genos_json::Value;
+use genos_json::{array, float, int, object, Value};
 use genos_math::{f32_from_f64, floor_i32};
 use std::collections::BTreeMap;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Endpoints in sRGB bytes and the grain size in metres.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Material {
+    pub low: [u8; 3],
+    pub high: [u8; 3],
+    pub scale: f32,
+}
+
+impl Material {
+    /// # Errors
+    /// Requires two RGB triplets and a scale between 5 cm and 100 m.
+    pub fn parse(value: &Value) -> Result<Self, String> {
+        let rgb = |key: &str| -> Result<[u8; 3], String> {
+            let error = || format!("expected {key} to contain three sRGB bytes");
+            let channels = value
+                .get(key)
+                .and_then(Value::as_array)
+                .filter(|v| v.len() == 3)
+                .ok_or_else(error)?;
+            let mut bytes = [0; 3];
+            for (out, channel) in bytes.iter_mut().zip(channels) {
+                *out = channel
+                    .as_u64()
+                    .and_then(|v| u8::try_from(v).ok())
+                    .ok_or_else(error)?;
+            }
+            Ok(bytes)
+        };
+        Ok(Self {
+            low: rgb("low")?,
+            high: rgb("high")?,
+            scale: number(value, "scale", 0.05, 100., None)?,
+        })
+    }
+
+    #[must_use]
+    pub fn to_json(self) -> Value {
+        let rgb = |bytes: [u8; 3]| array(bytes.map(|v| int(v.into())).to_vec());
+        object([
+            ("low", rgb(self.low)),
+            ("high", rgb(self.high)),
+            ("scale", float(self.scale.into())),
+        ])
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Ground {
     Grass,
     Litter,
     Dirt,
+    Custom(Material),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,6 +117,8 @@ impl Edge {
 pub struct TerrainLayer {
     pub ground: Ground,
     pub weight: f32,
+    pub variance: f32,
+    pub region: f32,
     pub clump: [f32; 2],
     pub seed: u32,
     pub coverage: f32,
@@ -104,6 +153,16 @@ impl TerrainLayer {
         self.edges[neighbor]
     }
 
+    /// Relative weight at a world position, before sampling individual clumps.
+    #[must_use]
+    pub fn local_weight(&self, point: [f32; 2]) -> f32 {
+        if self.variance == 0. {
+            return self.weight;
+        }
+        let bias = noise(point, self.region, self.seed ^ 0x713b_4a25) * 0.5;
+        self.weight * (1. + self.variance * bias.clamp(-1., 1.)).max(0.001)
+    }
+
     fn score(&self, point: [f32; 2]) -> f32 {
         let [small, large] = self.clump;
         let mut n = noise(point, large, self.seed);
@@ -113,7 +172,7 @@ impl TerrainLayer {
         }
         // Approximate the normal CDF with a logistic curve, then draw an
         // exponential time per terrain. The lowest time wins in proportion to weight.
-        (1. + (-n * (1.5976 + 0.07056 * n * n)).exp()).ln() / self.weight
+        (1. + (-n * (1.5976 + 0.07056 * n * n)).exp()).ln() / self.local_weight(point)
     }
 }
 
@@ -127,6 +186,7 @@ struct Row {
 #[derive(Clone, Debug, Default)]
 pub(super) struct Library {
     definitions: Vec<(String, Value)>,
+    materials: BTreeMap<String, Material>,
     groups: BTreeMap<String, Vec<Row>>,
 }
 
@@ -145,9 +205,9 @@ fn fields<'a>(doc: &'a Value, key: &str) -> Result<&'a [(String, Value)], String
     }
 }
 
-fn number(doc: &Value, key: &str, min: f32, max: f32) -> Result<f32, String> {
+fn number(doc: &Value, key: &str, min: f32, max: f32, default: Option<f32>) -> Result<f32, String> {
     let Some(value) = doc.get(key) else {
-        return Ok(1.);
+        return default.ok_or_else(|| format!("missing {key}"));
     };
     value
         .as_f64()
@@ -159,6 +219,16 @@ fn number(doc: &Value, key: &str, min: f32, max: f32) -> Result<f32, String> {
 impl Library {
     pub fn read(doc: &Value) -> Result<Self, String> {
         let mut library = Self::default();
+        for (name, value) in fields(doc, "materials")? {
+            if name.trim().is_empty()
+                || matches!(name.as_str(), "grass" | "litter" | "dirt")
+                || library.materials.contains_key(name)
+            {
+                return Err(format!("empty, reserved or duplicate material '{name}'"));
+            }
+            let material = Material::parse(value).map_err(|e| format!("material {name}: {e}"))?;
+            library.materials.insert(name.clone(), material);
+        }
         let mut terrains = BTreeMap::new();
         let mut rules = BTreeMap::new();
         let definitions = fields(doc, "terrains")?;
@@ -185,9 +255,15 @@ impl Library {
                 Some("dirt") => Ground::Dirt,
                 Some("grass") => Ground::Grass,
                 Some("litter") => Ground::Litter,
-                _ => return Err(format!("terrain {name}: expected grass, litter or dirt")),
+                Some(id) => Ground::Custom(
+                    *library
+                        .materials
+                        .get(id)
+                        .ok_or_else(|| format!("terrain {name}: unknown material '{id}'"))?,
+                ),
+                None => return Err(format!("terrain {name}: expected ground material")),
             };
-            let coverage = number(value, "coverage", 0., 1.)?;
+            let coverage = number(value, "coverage", 0., 1., Some(1.))?;
             let palette =
                 Palette::new(super::parse_mix(value)?, super::palette::scales(value)?, 1.)?;
             terrains.insert(name.clone(), (ground, coverage, palette));
@@ -235,6 +311,8 @@ impl Library {
                         ground: *ground,
                         coverage: *coverage,
                         weight: f32_from_f64(weight.into()),
+                        variance: number(item, "variance", 0., 1., Some(0.))?,
+                        region: number(item, "region", 1., 100000., Some(100.))?,
                         clump,
                         seed,
                         palette: palette.clone(),
@@ -254,7 +332,7 @@ impl Library {
             }
             library.groups.insert(name.clone(), rows);
         }
-        for key in ["terrains", "templates"] {
+        for key in ["materials", "terrains", "templates"] {
             if let Some(value) = doc.get(key) {
                 library.definitions.push((key.into(), value.clone()));
             }
@@ -278,6 +356,24 @@ impl Grass {
             .find(|(key, _)| key == "terrains")?
             .1
             .get(name)
+    }
+
+    /// Custom ground materials by name, excluding the built-in surfaces.
+    pub fn materials(&self) -> impl Iterator<Item = (&str, Material)> {
+        self.library
+            .materials
+            .iter()
+            .map(|(id, m)| (id.as_str(), *m))
+    }
+
+    /// Weight variation and unscaled region size in template row order.
+    pub fn template_regions(&self, name: &str) -> impl Iterator<Item = (f32, f32)> + '_ {
+        self.library
+            .groups
+            .get(name)
+            .into_iter()
+            .flatten()
+            .map(|r| (r.layer.variance, r.layer.region))
     }
 
     pub fn template_names(&self) -> impl Iterator<Item = &str> {
@@ -352,12 +448,13 @@ impl Grass {
             .groups
             .get(name)
             .ok_or_else(|| format!("unknown grass template {name}"))?;
-        let scale = number(value, "patch_scale", 0.1, 10.)?;
+        let scale = number(value, "patch_scale", 0.1, 10., Some(1.))?;
         let layers: Vec<_> = group
             .iter()
             .map(|r| {
                 let mut layer = r.layer.clone();
                 layer.seed ^= stroke.seed;
+                layer.region *= scale;
                 layer.clump = layer.clump.map(|s| s * scale);
                 layer
             })

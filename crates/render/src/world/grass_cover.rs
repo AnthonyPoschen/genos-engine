@@ -142,6 +142,15 @@ fn edge_row(layer: &TerrainLayer, count: usize) -> BoneDualQuat {
     }
 }
 
+fn linear_channel(value: u8) -> f32 {
+    let x = f32::from(value) / 255.;
+    if x <= 0.04045 {
+        x / 12.92
+    } else {
+        ((x + 0.055) / 1.055).powf(2.4)
+    }
+}
+
 fn write_ground(d: &Disc<'_>, nodes: &mut Vec<BoneDualQuat>) -> (f32, u32) {
     // Terrain layers follow any polygon edges. Their count replaces the
     // single material when bit 1 is set, keeping plain brushes one record.
@@ -166,11 +175,31 @@ fn write_ground(d: &Disc<'_>, nodes: &mut Vec<BoneDualQuat>) -> (f32, u32) {
     } else if d.stroke.density > 0 {
         flags |= 2;
         material = f32::from_bits(index(layers.len()));
+        // Custom swatches precede the layers in reverse order. Their offsets
+        // are relative to the first layer, including in a relocated tree.
+        let mut swatches = 0u8;
+        for layer in layers.iter().rev() {
+            if let Ground::Custom(m) = layer.ground {
+                let [r, g, b] = m.low.map(linear_channel);
+                let [x, y, z] = m.high.map(linear_channel);
+                nodes.push(BoneDualQuat {
+                    real: [r, g, b, m.scale],
+                    dual: [x, y, z, 0.],
+                });
+                swatches += 1;
+            }
+        }
+        flags |= swatches << 2;
+        let mut offset = 0u8;
         for (n, layer) in layers.iter().enumerate() {
             let kind: f32 = match layer.ground {
                 Ground::Grass => clipped,
                 Ground::Litter => -1.,
                 Ground::Dirt => -2.,
+                Ground::Custom(_) => {
+                    offset += 1;
+                    -2. - f32::from(offset)
+                }
             };
             let crowns = d
                 .grass
@@ -182,8 +211,8 @@ fn write_ground(d: &Disc<'_>, nodes: &mut Vec<BoneDualQuat>) -> (f32, u32) {
                 dual: [
                     f32::from_bits(layer.seed),
                     f32::from_bits(u32::from_le_bytes([0, lawn, shrubs, trees])),
-                    0.,
-                    0.,
+                    layer.variance,
+                    layer.region,
                 ],
             });
         }
@@ -271,7 +300,7 @@ mod tests {
     use super::*;
     use crate::budget::FrameMemory;
     use crate::pack::pack_frame;
-    use crate::world::{DrawKind, Object, Surface, identity_pose};
+    use crate::world::{identity_pose, DrawKind, Object, Surface};
     use crate::{TerrainPatch, TerrainSample, TerrainVertex};
     use genos_scene::{Floor, Scene, Vec3};
 

@@ -1,7 +1,7 @@
 //! World-space paint strokes that regenerate static roots on resident ground.
 
 mod terrain;
-pub use terrain::{Edge, EdgePattern, Ground, TerrainLayer};
+pub use terrain::{Edge, EdgePattern, Ground, Material, TerrainLayer};
 mod canopy;
 pub use canopy::{CanopyPatch, SHRUB_RADIUS_M, TREE_RADIUS_M};
 mod clumps;

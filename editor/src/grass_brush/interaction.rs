@@ -337,9 +337,15 @@ fn studio_saves_a_named_group_before_placing_any_zones() -> Result<(), Box<dyn s
     };
     interact(&mut brush, &mut live, 100., 686., "Bank");
     assert!(brush.studio_view().is_some());
+    interact(&mut brush, &mut live, 1100., 159., ""); // Material list
+    interact(&mut brush, &mut live, 1100., 463., "River clay");
+    interact(&mut brush, &mut live, 1100., 510., "712E0A");
+    interact(&mut brush, &mut live, 1100., 590., "2.25");
     interact(&mut brush, &mut live, 100., 326., "North meadow");
-    interact(&mut brush, &mut live, 1070., 515., "23");
-    interact(&mut brush, &mut live, 1249., 555., "");
+    interact(&mut brush, &mut live, 1070., 439., "23");
+    interact(&mut brush, &mut live, 1249., 479., "");
+    interact(&mut brush, &mut live, 1070., 554., "65");
+    interact(&mut brush, &mut live, 1070., 591., "175");
     interact(&mut brush, &mut live, 1225., 109., "Harbour verge");
     assert!(live
         .terrain_grass()
@@ -361,14 +367,14 @@ fn studio_saves_a_named_group_before_placing_any_zones() -> Result<(), Box<dyn s
     );
     interact(&mut brush, &mut live, 100., 686., "Sand");
     for (x, y) in [
-        (100., 126.), // Return to Harbour verge
-        (1030., 472.), // Add terrain
-        (625., 195.), // Sand
-        (1220., 74.), // Edges
+        (100., 126.),  // Return to Harbour verge
+        (1030., 396.), // Add terrain
+        (625., 195.),  // Sand
+        (1220., 74.),  // Edges
         (1100., 300.), // Towards Bank
         (1200., 516.), // Blend
         (1212., 582.), // Dirty
-        (1170., 30.), // Save and place
+        (1170., 30.),  // Save and place
     ] {
         interact(&mut brush, &mut live, x, y, "");
     }
@@ -383,6 +389,18 @@ fn studio_saves_a_named_group_before_placing_any_zones() -> Result<(), Box<dyn s
     let saved = open()?;
     let grass = saved.terrain_grass().unwrap();
     assert_eq!(grass.template(0), Some("Harbour verge"));
+    let (name, material) = grass.materials().next().ok_or("missing saved material")?;
+    assert_eq!(name, "River clay");
+    assert_eq!(material.low, [113, 46, 10]);
+    assert_eq!(material.scale.to_bits(), 2.25f32.to_bits());
+    assert_eq!(
+        grass.template_regions("Harbour verge").next(),
+        Some((0.65, 175.))
+    );
+    assert_eq!(
+        grass.terrain_layers(0)[0].ground,
+        genos_foliage::grass::Ground::Custom(material)
+    );
     let layers = grass.terrain_layers(0);
     assert_eq!(layers.len(), 2);
     assert_eq!(layers[0].edge(1), genos_foliage::grass::Edge::default());

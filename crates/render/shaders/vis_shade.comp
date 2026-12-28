@@ -661,6 +661,7 @@ void main() {
     bool textured = color_rect.z > 0.5 && color_rect.w > 0.5 && uv.x >= 0.0;
     if (is_terrain) {
         vec3 turf = vec3(0.);
+        vec4 paint = vec4(0.);
         if (skin_count == 0u && nanite_inst_skin_base(inst) != 0u) {
             grass_cover(
                 nanite_inst_skin_base(inst) - 1u,
@@ -668,7 +669,7 @@ void main() {
                 from_eye,
                 ddx_pos,
                 ddy_pos,
-                albedo, turf
+                albedo, turf, paint
             );
         }
         if (textured) {
@@ -685,7 +686,9 @@ void main() {
                 shading_normal
             );
         }
+        turf.xz /= max(.0001, 1. - paint.a);
         turf_material(world_pos.xz + mod(u.world_origin_and_pad.xz, 8.), turf.y, turf.x, turf.z, albedo, shading_normal);
+        albedo = albedo * (1. - paint.a) + paint.rgb;
     } else if (textured) {
         vec2 sample_uv = uv;
         if ((world_flags & MAT_DETAIL_HEIGHT) != 0u && alpha_cutoff <= 0.0) {
