@@ -47,3 +47,14 @@ vec3 cloud_view(vec4 layer, vec3 eye, vec3 ray, float limit, vec3 sky, vec3 dire
     float trans;
     return cloud_integral(layer,eye,ray,limit,sky,direct,ambient,sun,trans);
 }
+
+// Use a single scattering estimate for the elevated part of the column.
+// A thick layer predominantly receives diffuse skylight. Light travelling
+// nearly along the sun direction also sees the forward scattering lobe.
+vec3 regional_radiance(vec2 depth, vec3 ray, vec3 air, vec3 target, vec3 direct, vec3 ambient, vec3 sun) {
+    float sunward = pow(max(0.0, dot(ray,sun)), 8.0);
+    float light = exp(-0.5 * depth.y);
+    vec3 cloud = ambient * (0.68 + 0.45*light) + direct * (0.055 + light * (0.27 + 0.25*sunward));
+    vec3 source = mix(air,cloud,clamp(depth.y / max(1e-6,depth.x),0.0,1.0));
+    return mix(source,target,exp(-depth.x));
+}

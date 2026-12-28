@@ -114,19 +114,22 @@ fn encode(grid: &WeatherGrid) -> Result<Vec<u8>, String> {
         // Store each fraction at 16 bits beside the full-precision total.
         for (air, ceiling) in column.layers.into_iter().zip(&LAYER_EDGES_M[1..]) {
             let total = air.visible_extinction_per_m();
-            let fraction = if shadows && total > 0. {
+            let fraction = if total > 0. {
                 (1. - air.aerosol_per_m / total).clamp(0., 1.)
             } else {
                 0.
             };
             let part = u16::try_from(genos_math::floor_i32(fraction * 65535. + 0.5))
                 .map_err(|e| e.to_string())?;
-            if part != 0 {
+            if shadows && part != 0 {
                 shadow_top = shadow_top.max(f32_from_f64(column.ground_m + ceiling));
             }
             bytes.extend_from_slice(&part.to_le_bytes());
         }
-        bytes.extend_from_slice(&[0; 6]);
+        // Mark live columns. A masked regional cell must not interpolate
+        // its neighbours back into a fine grid's ray integral.
+        bytes.extend_from_slice(&[0; 2]);
+        bytes.extend_from_slice(&1_u32.to_ne_bytes());
         if !surfaces {
             bytes.extend_from_slice(&[0; 8]);
             continue;

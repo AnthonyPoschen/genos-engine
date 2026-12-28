@@ -359,3 +359,21 @@ fn downwind_dust_and_surface_survive_reload() -> Result<(), &'static str> {
     assert_eq!(WeatherGrid::restore(&old)?, legacy);
     Ok(())
 }
+
+#[test]
+fn cloud_concentrations_meet_at_the_cell_face() -> Result<(), &'static str> {
+    let clear = Column::new(0., 20., 4., [0.; 2]);
+    let mut cloud = Column::new(0., -5., 1., [0.; 2]);
+    cloud.layers[4].liquid_g_kg = 0.05;
+    cloud.layers[4].ice_g_kg = 0.025;
+    let grid = WeatherGrid::new([-100., 0.], [2, 1], 100., vec![clear, cloud])?;
+    let peak = cloud.layers[4].visible_extinction_per_m();
+    for x in [-50., -0.001, 0., 0.001, 50.] {
+        let p = [x, 1200., 1.];
+        let ray = grid
+            .optics_between(p, [x, 1200., 99.], 0, Band::Visible)
+            .ok_or("ray")?;
+        assert!((ray.depth - 98. * peak * (x + 50.) / 100.).abs() < 1e-8);
+    }
+    Ok(())
+}

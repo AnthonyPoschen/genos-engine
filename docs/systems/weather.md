@@ -77,6 +77,14 @@ when the terrain dips below the mean. Zero the covered regional columns
 before appending the fine grids. This keeps the deposited water and optical
 depth of a fine cell from adding to those of its parent.
 
+For the layers above 200 m, blend the four neighbouring particle concentrations
+at the middle of each ray interval inside each layer. Use density to convert
+mixing ratios to concentrations before interpolation. Keep pressure and
+temperature local. Mark masked cells so the parent cannot blend back into
+an active site. The two grids clamp reconstruction at their boundaries.
+Layer heights still use the local mean elevation. A steep change in ground
+height can produce a visible step in a cloud base.
+
 Direct sun rays traverse the same five layers from the receiver toward
 the sun. Each layer stores the fraction of extinction due to droplets,
 ice and dust as a normalized 16-bit value. Clear-air extinction already
@@ -104,8 +112,12 @@ disk and forward scattering for the view and reflected rays.
 A `clouds` scene line specifies X and Z offsets in metres, base altitude
 in metres and fractional cover. The shader samples a 360 m layer with
 up to 20 view steps and four light steps. Shadows use the same profile.
-The cloud texture adds visual detail to the simulation. Its extinction
-is currently independent of the CPU liquid and ice integral.
+This optional procedural layer adds extinction outside the simulation.
+Set cover to zero for a gameplay comparison. In this mode the grid alone
+determines cloud transmission. The elevated part of its optical depth
+controls the mix of skylight and single scattering, including water
+reflections. Scattering colour is an approximation. Each view ray applies
+the grid transmission once.
 
 ## Reproduce the render checks
 

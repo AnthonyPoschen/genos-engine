@@ -209,6 +209,22 @@ impl WeatherGrid {
         let layer = LAYER_EDGES_M
             .partition_point(|&edge| edge <= height)
             .checked_sub(1)?;
-        column.layers.get(layer).copied()
+        let mut air = *column.layers.get(layer)?;
+        if layer >= 3 {
+            // Reconstruct particle concentrations, not mixing ratios.
+            // Pressure and temperature remain those of the local parcel.
+            let density = air.density_kg_m3();
+            air.liquid_g_kg = 0.;
+            air.ice_g_kg = 0.;
+            air.dust_mg_kg = 0.;
+            for (index, weight) in self.climate_at(x, z)?.sources {
+                let sample = self.columns[index].layers[layer];
+                let scale = weight * sample.density_kg_m3() / density;
+                air.liquid_g_kg += scale * sample.liquid_g_kg;
+                air.ice_g_kg += scale * sample.ice_g_kg;
+                air.dust_mg_kg += scale * sample.dust_mg_kg;
+            }
+        }
+        Some(air)
     }
 }
