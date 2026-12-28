@@ -286,6 +286,15 @@ impl Mesh {
     }
 }
 
+// Both triangles include a shared edge. Evaluate its depth from the same
+// endpoint in either winding so the third vertex cannot perturb a tie.
+fn edge_depth(a: V3, b: V3, at: [f64; 2]) -> f64 {
+    let axis = usize::from((a[1] - b[1]).abs() > (a[0] - b[0]).abs());
+    let (lo, hi) = if a[axis] < b[axis] { (a, b) } else { (b, a) };
+    let t = (at[axis] - lo[axis]) / (hi[axis] - lo[axis]);
+    (1.0 - t) * lo[2] + t * hi[2]
+}
+
 pub(crate) fn raster(out: &mut Shaded, facing: &mut [bool], tri: [([f64; 3], V3); 3]) {
     let p = tri.map(|t| t.0);
     let area =
@@ -325,9 +334,19 @@ pub(crate) fn raster(out: &mut Shaded, facing: &mut [bool], tri: [([f64; 3], V3)
                 continue;
             }
             let b = [e[0] / area, e[1] / area, e[2] / area];
-            let depth = b[0] * p[0][2] + b[1] * p[1][2] + b[2] * p[2][2];
+            let depth = if let Some(k) = e.iter().position(|&v| v == 0.0) {
+                edge_depth(p[(k + 1) % 3], p[(k + 2) % 3], at)
+            } else {
+                b[0] * p[0][2] + b[1] * p[1][2] + b[2] * p[2][2]
+            };
             let i = row * cols + col;
-            if depth <= out.depth[i] {
+            // At equal depth a visible front owns the silhouette.
+            let visible = if front && !facing[i] {
+                depth >= out.depth[i]
+            } else {
+                depth > out.depth[i]
+            };
+            if !visible {
                 continue;
             }
             out.depth[i] = depth;

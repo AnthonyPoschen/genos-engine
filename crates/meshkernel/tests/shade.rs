@@ -39,3 +39,36 @@ fn a_zoomed_camera_sees_only_its_region() {
     );
     assert!(image.png(false).len() > 64 * 64 * 3);
 }
+
+#[test]
+fn a_closed_silhouette_on_pixel_centres_faces_out_from_both_sides() -> Result<(), String> {
+    let mesh = primitives::cylinder(0.5, 1.0, 4)?;
+    for yaw in [-90.0, 90.0] {
+        let camera = genos_meshkernel::shade::Camera {
+            yaw,
+            pitch: 0.0,
+            center: [0.0; 3],
+            extent: 1.0,
+        };
+        for size in [17, 18, 19] {
+            let image = mesh.shade(&camera, size, false);
+            assert!(image.covered[size * (size / 2) + size / 2]);
+            assert_eq!(image.backfacing, 0, "yaw {yaw}, size {size}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_reversed_near_face_is_still_reported() -> Result<(), String> {
+    let mut mesh = primitives::cuboid([1.0; 3])?;
+    for face in mesh.model.faces.values_mut() {
+        face.reverse();
+    }
+    let camera = mesh.frame(&BTreeSet::new(), 0.0, 0.0);
+    let image = mesh.shade(&camera, 32, false);
+    let covered = image.covered.iter().filter(|&&hit| hit).count();
+    assert!(covered > 0);
+    assert_eq!(image.backfacing, covered);
+    Ok(())
+}
