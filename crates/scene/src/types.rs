@@ -5,7 +5,7 @@
 
 use std::sync::RwLock;
 
-use genos_ecs::{SceneHandle, World};
+use genos_ecs::SceneHandle;
 use genos_math::{Mat4, Vec3};
 
 use crate::{
@@ -236,7 +236,7 @@ pub struct Scene {
     /// Rows for the floor, walls, solids, and lights. The draw order is the
     /// handle lists below, not these columns: a removal swaps a column row and
     /// the list keeps the surviving handles in place.
-    pub(crate) objects: World,
+    pub(crate) objects: crate::scene_store::Objects,
     pub(crate) floor_handle: SceneHandle,
     pub(crate) wall_order: Vec<SceneHandle>,
     pub(crate) solid_order: Vec<SceneHandle>,

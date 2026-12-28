@@ -14,6 +14,8 @@
     reason = "the floor row is the first spawn in an empty store"
 )]
 
+use std::sync::Arc;
+
 use genos_ecs::{SceneHandle, World};
 
 use crate::model::Model;
@@ -23,6 +25,29 @@ use crate::{
     DebugSettings, EventLoopSettings, FogSettings, FpsCounterSettings, GeometrySettings,
     HdrSettings, LightingSettings, MenuSettings, ParticleSettings, ReflectionSettings,
 };
+
+/// Clones share a revision until either copy takes mutable access. Two
+/// independently edited copies can have the same ECS clock but different rows.
+#[derive(Clone)]
+pub(crate) struct Objects {
+    world: World,
+    revision: Arc<()>,
+}
+
+impl std::ops::Deref for Objects {
+    type Target = World;
+
+    fn deref(&self) -> &World {
+        &self.world
+    }
+}
+
+impl std::ops::DerefMut for Objects {
+    fn deref_mut(&mut self) -> &mut World {
+        Arc::make_mut(&mut self.revision);
+        &mut self.world
+    }
+}
 
 impl Scene {
     /// An empty room: one floor row, no walls, solids, or lights.
@@ -37,7 +62,10 @@ impl Scene {
         attach_transform(&mut objects, floor_handle, floor.position);
         Self {
             floor,
-            objects,
+            objects: Objects {
+                world: objects,
+                revision: Arc::new(()),
+            },
             floor_handle,
             wall_order: Vec::new(),
             solid_order: Vec::new(),
@@ -136,7 +164,7 @@ impl Scene {
     /// The store the draw lists name.
     #[must_use]
     pub const fn object_world(&self) -> &World {
-        &self.objects
+        &self.objects.world
     }
 
     /// Handle of the floor row. It is index 0, generation 1, on a scene built
@@ -592,7 +620,14 @@ impl PartialEq for Scene {
             && self.geometry == other.geometry
             && self.jobs == other.jobs
             && self.net == other.net
-            && self.walls().eq(other.walls())
+            && (Arc::ptr_eq(&self.objects.revision, &other.objects.revision)
+                || self.same_rows(other))
+    }
+}
+
+impl Scene {
+    fn same_rows(&self, other: &Self) -> bool {
+        self.walls().eq(other.walls())
             && self.solids().eq(other.solids())
             && self.lights().eq(other.lights())
             && same_transforms(self, other)

@@ -105,3 +105,21 @@ fn a_stale_move_is_counted_and_writes_nothing() {
         .get::<genos_scene::Solid>(handle)
         .is_none());
 }
+
+#[test]
+fn scene_copies_detect_independent_edits_and_agree_after_matching_edits() {
+    let original = load_str(ROOM).expect("script");
+    let solid = original.solid_handle(0).expect("solid");
+    let mut left = original.clone();
+    let mut right = original.clone();
+    left.move_object(solid, 3.0, 0.0, 1.0).expect("move");
+    right.move_object(solid, 4.0, 0.0, 1.0).expect("move");
+    assert_ne!(left, original);
+    assert_ne!(left, right);
+    right.move_object(solid, 3.0, 0.0, 1.0).expect("move");
+    assert_eq!(left, right);
+
+    let mut settings = original.clone();
+    settings.floor.half_x += 1.0;
+    assert_ne!(settings, original);
+}
