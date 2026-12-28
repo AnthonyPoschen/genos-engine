@@ -115,6 +115,15 @@ when the terrain dips below the mean. Zero the covered regional columns
 before appending the fine grids. This keeps the deposited water and optical
 depth of a fine cell from adding to those of its parent.
 
+For horizontal and rising view rays, stop once the ray clears the highest
+air in the whole upload. The regional header includes every nested site's
+ground height plus 3000 m of air and a metre of rounding margin. Finish the
+last cell at its original endpoint to keep the same cloud sample positions.
+Descending rays can enter the air from above. Sun rays retain a separate
+per-grid limit for cloud shadows. Skip the cloud interpolation stencil when
+all neighbouring particle fractions round to zero in the upload. The full
+extinction still contributes to visibility.
+
 Above 200 m the stored values are layer averages. For a full deck, taper the
 particle concentrations to zero at 200 and 3000 m and blend the layers
 from 720 to 880 m. The piecewise linear profiles in `CLOUD_KNOTS` have
@@ -208,6 +217,25 @@ remaining masked cells when resuming the parent. A straight ray can only
 cross a rectangular site once. The `opaque_cloud_hides_the_far_bank_as_well_as_the_wall`
 test puts clear air in a patch near row 75 and checks that the distant
 cloud looks the same with or without the patch.
+
+The `weather_ceiling_includes_high_sites_and_allows_descent` test places the
+eye 6 m above the regional atmosphere. An upward ray must cross the 100 m
+bank in a raised site. A downward ray must see the same bank even at the
+lower elevation. The test compares wall transmission with the exponential
+of the negative optical depth within 0.01. Disabling `weather_grid` removes
+the contrast between clear and opaque views.
+
+Run the GPU tests separately on machines with limited memory. In one
+combined software Vulkan run the last two tests failed with less than
+121 MB of reported budget. All ten passed in fresh processes.
+
+```sh
+export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json LP_NUM_THREADS=3
+cargo test --locked -p genos-render --test froxel_gpu -- --list |
+    sed -n 's/: test$//p' | while read -r name; do
+        cargo test --locked -p genos-render --test froxel_gpu -- "$name" --exact || exit 1
+    done
+```
 
 Weight scattered light by the
 transmission from the eye to the segment. Scattering colour within each

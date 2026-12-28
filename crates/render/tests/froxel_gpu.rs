@@ -715,6 +715,59 @@ fn visible_weather_matches_the_cpu_through_a_distant_bank() -> Result<(), String
 }
 
 #[test]
+fn weather_ceiling_includes_high_sites_and_allows_descent() -> Result<(), String> {
+    use genos_scene::{
+        weather::{Column, WeatherGrid},
+        Vec3,
+    };
+    let mut owner = open(64, 64)?;
+    let mut camera = composed_frame_camera();
+    camera.far = 1000.;
+    let mut scene = wall_scene(250.);
+    scene.light_mut(0).direction = Vec3::new(-1., -0.1, -1.).normalize();
+    scene.fog.enabled = false;
+    let mut world = World::from_scene(scene);
+    // The regional atmosphere ends at y=0. The eye starts above it.
+    let low = Column::new(-3000., 10., 5., [0.; 2]);
+    let parent = WeatherGrid::new([-50., -275.], [1, 3], 100., vec![low; 3])?;
+    for pitch in [0.12_f32, -0.12] {
+        camera.set_pose(Vec3::new(0., 6., 0.), 0., pitch);
+        let mut draw = |ground, extinction| -> Result<f64, String> {
+            let mut bank = Column::new(ground, 10., 5., [0.; 2]);
+            for layer in &mut bank.layers {
+                layer.aerosol_per_m = extinction;
+            }
+            let site = WeatherGrid::new([-50., -175.], [2, 2], 50., vec![bank; 4])?;
+            world.set_nested_weather(&parent, [&site])?;
+            let _ =
+                PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+            let image = owner.device.read_scene()?;
+            let i = usize::try_from((image.height / 2) * image.width + image.width / 2)
+                .map_err(|e| e.to_string())?;
+            assert!((image.distance_m[i] - 252.).abs() < 2.);
+            Ok(image.rgb[3 * i])
+        };
+        let clear = draw(0., 0.)?;
+        let opaque = draw(0., 1.)?;
+        assert!((clear - opaque).abs() > 0.1);
+        for ground in [0., -3000.] {
+            let measured = (draw(ground, 0.01)? - opaque) / (clear - opaque);
+            // Descending rays enter the low bank before its near face at 75 m.
+            let expected = if pitch > 0. && ground < 0. {
+                1.
+            } else {
+                (-1. / f64::from(pitch).cos()).exp()
+            };
+            assert!(
+                (measured - expected).abs() < 0.01,
+                "pitch {pitch} ground {ground}: {measured} vs {expected}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn opaque_cloud_hides_the_far_bank_as_well_as_the_wall() -> Result<(), String> {
     use genos_scene::{
         weather::{Column, WeatherGrid},

@@ -26,7 +26,7 @@ impl World {
     /// renderer's finite range. A rejected update leaves the prior field intact.
     pub fn set_weather(&mut self, grid: Option<&WeatherGrid>) -> Result<(), String> {
         let grid = grid.filter(|_| crate::gate::guard(crate::gate::WEATHER_GRID));
-        self.replace_weather(grid.map(encode).transpose()?.map(Arc::from));
+        self.replace_weather(grid.map(encode).transpose()?.map(|(bytes, _)| bytes.into()));
         Ok(())
     }
 
@@ -39,7 +39,7 @@ impl World {
         regional: &WeatherGrid,
         sites: impl IntoIterator<Item = &'a WeatherGrid>,
     ) -> Result<(), String> {
-        let mut bytes = encode(regional)?;
+        let (mut bytes, mut view_top) = encode(regional)?;
         let (base, shape, step) = regional.layout();
         let mut used = vec![false; regional.columns().len()];
         let mut count = 0_u32;
@@ -86,16 +86,19 @@ impl World {
                     bytes[at..at + 4].copy_from_slice(&child.to_ne_bytes());
                 }
             }
-            bytes.extend(encode(site)?);
+            let (site_bytes, site_top) = encode(site)?;
+            view_top = view_top.max(site_top);
+            bytes.extend(site_bytes);
             count += 1;
         }
+        bytes[24..28].copy_from_slice(&view_top.to_ne_bytes());
         bytes[28..32].copy_from_slice(&count.to_ne_bytes());
         self.replace_weather(crate::gate::guard(crate::gate::WEATHER_GRID).then(|| bytes.into()));
         Ok(())
     }
 }
 
-fn encode(grid: &WeatherGrid) -> Result<Vec<u8>, String> {
+fn encode(grid: &WeatherGrid) -> Result<(Vec<u8>, f32), String> {
     let (origin, size, spacing) = grid.layout();
     if size.iter().any(|&n| n > 128) {
         return Err(format!(
@@ -113,12 +116,14 @@ fn encode(grid: &WeatherGrid) -> Result<Vec<u8>, String> {
     for value in [origin[0], origin[1], spacing, bottom, top, 0.0, a, b, c, d] {
         push(&mut bytes, value)?;
     }
+    let mut highest_ground = f32::MIN;
     let mut shadow_top = f32::MIN;
     let shadows = crate::gate::guard(crate::gate::WEATHER_SHADOWS);
     let surfaces = crate::gate::guard(crate::gate::WEATHER_SURFACE);
     let mut support = vec![(f64::INFINITY, f64::NEG_INFINITY); grid.columns().len()];
     for (index, column) in grid.columns().iter().enumerate() {
         push(&mut bytes, column.ground_m)?;
+        highest_ground = highest_ground.max(f32_from_f64(column.ground_m));
         for layer in column.layers {
             let extinction = layer.visible_extinction_per_m();
             if extinction < 0.0 {
@@ -129,7 +134,13 @@ fn encode(grid: &WeatherGrid) -> Result<Vec<u8>, String> {
         // The view integrates all extinction. Direct sunlight already has
         // a clear-air model, so only trace the additional cloud and dust.
         // Store each fraction at 16 bits beside the full-precision total.
-        for (air, ceiling) in column.layers.into_iter().zip(&LAYER_EDGES_M[1..]) {
+        let mut particles = [false; 5];
+        for ((air, ceiling), present) in column
+            .layers
+            .into_iter()
+            .zip(&LAYER_EDGES_M[1..])
+            .zip(&mut particles)
+        {
             let total = air.visible_extinction_per_m();
             let fraction = if total > 0. {
                 (1. - air.aerosol_per_m / total).clamp(0., 1.)
@@ -138,7 +149,9 @@ fn encode(grid: &WeatherGrid) -> Result<Vec<u8>, String> {
             };
             let part = u16::try_from(genos_math::floor_i32(fraction * 65535. + 0.5))
                 .map_err(|e| e.to_string())?;
-            if shadows && part != 0 {
+            // particle_at reconstructs its profile from this exact u16.
+            *present = part != 0;
+            if shadows && *present {
                 // Lower cloud particles overlap the upper layer by 80 m.
                 let top = if *ceiling == d { d + 80. } else { *ceiling };
                 shadow_top = shadow_top.max(f32_from_f64(column.ground_m + top));
@@ -148,8 +161,7 @@ fn encode(grid: &WeatherGrid) -> Result<Vec<u8>, String> {
         // Each point can see the four closest centres. A conservative
         // 3x3 union allows empty intervals to skip the whole stencil.
         for (layer, bottom, top) in [(3, c, d + 80.), (4, d - 80., top)] {
-            let a = column.layers[layer];
-            if a.liquid_g_kg == 0. && a.ice_g_kg == 0. && a.dust_mg_kg == 0. {
+            if !particles[layer] {
                 continue;
             }
             let x = index % size[0];
@@ -223,7 +235,11 @@ fn encode(grid: &WeatherGrid) -> Result<Vec<u8>, String> {
         bytes[offset..offset + 4].copy_from_slice(&bounds.to_ne_bytes());
     }
     bytes[20..24].copy_from_slice(&shadow_top.to_ne_bytes());
-    Ok(bytes)
+    // The full profile includes aerosols. Allow a metre for rounding at
+    // cell crossings after converting ground heights to GPU precision.
+    let view_top = highest_ground + f32_from_f64(top) + 1.;
+    bytes[24..28].copy_from_slice(&view_top.to_ne_bytes());
+    Ok((bytes, view_top))
 }
 
 fn push(bytes: &mut Vec<u8>, value: f64) -> Result<(), String> {
