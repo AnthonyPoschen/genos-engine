@@ -45,7 +45,7 @@ fn run(id: &str, title: &str, scene: &Path, open: OpenPreview, mut out: PathBuf)
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--help" | "-h") => {
-                println!("{title}\n  --aa MODE   override project AA with off, fxaa, taa, fsr or dlaa at the render resolution\n  --render-scale N  render SDR at 50 to 100 percent of window size, including UI (default 100). HDR-capable surfaces stay native.\n  --material-anisotropy N  texture filtering at 4, 8 (default) or 16. Overrides materials.txt in the game resources.\n  --performance-profile  record CPU, GPU and memory samples in performance-profile.log\n  --frames N  save game.png after N frames and exit\n  --out DIR   session and screenshot directory (default {})", out.display());
+                println!("{title}\n  --aa MODE   override project AA with off, fxaa, taa2x, taa4x, taa8x (taa), fsr or dlaa at the render resolution\n  --render-scale N  render SDR at 50 to 100 percent of window size, including UI (default 100). HDR-capable surfaces stay native.\n  --material-anisotropy N  texture filtering at 4, 8 (default) or 16. Overrides materials.txt in the game resources.\n  --performance-profile  record CPU, GPU and memory samples in performance-profile.log\n  --frames N  save game.png after N frames and exit\n  --out DIR   session and screenshot directory (default {})", out.display());
                 return Ok(());
             }
             Some("--performance-profile") => profile = true,

@@ -1309,7 +1309,7 @@ impl Renderer {
         }
         let (projection, relative_z) = world.projection(camera, aspect);
         checkpoint("projection");
-        let temporal = matches!(self.gpu.antialias, Antialias::Taa | Antialias::Fsr | Antialias::Dlaa) && self.gpu.defocus == 0.
+        let temporal = self.gpu.antialias.is_temporal() && self.gpu.defocus == 0.
             && crate::gate::guard(crate::gate::TEMPORAL_AA)
             && self.gpu.lighting_active() && self.gpu.antialias.fxaa_layout(self.gpu.format).is_some()
             && self.scope.is_none() && monitor.is_none() && !wireframe && camera.parallel_half <= 0.

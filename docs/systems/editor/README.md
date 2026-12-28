@@ -39,10 +39,10 @@ Run `genos-cook --sidecar FILE` to refresh a model before a headless check.
 In the `genos-engine` project window, choose **Settings → Rendering → Antialiasing**.
 The editor saves this display preference separately from the project.
 For a private project-server `screenshot`, pass `aa` as `off`, `fxaa`,
-`taa` (default), `fsr` or `dlaa`. See the [optional adapters](../../../tools/native-aa/README.md). A temporal screenshot draws 16 warmup
+`taa2x`, `taa4x`, `taa8x` (default, also `taa`), `fsr` or `dlaa`. See the [optional adapters](../../../tools/native-aa/README.md). A temporal screenshot draws 16 warmup
 frames before it reads back the image.
 
-For `genos-editor` and installed games, `--aa off|fxaa|taa|fsr|dlaa` overrides the
+For `genos-editor` and installed games, `--aa off|fxaa|taa2x|taa4x|taa8x|fsr|dlaa` overrides the
 project choice for that run, including Play and frame captures. For example,
 `genos-editor --headless --aa taa --frames 96 --out genos-debug/taa` saves
 the last frame at native resolution. The editor and games default to TAA. Projects

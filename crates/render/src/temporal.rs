@@ -37,6 +37,17 @@ impl Temporal {
         [-5., -7.],
     ];
 
+    fn pattern(&self) -> (&'static [[f32; 2]], f32) {
+        // Each cycle spans the pixel and has zero mean. Shorter cycles
+        // give new samples more weight. SDK modes use delta.w as a validity flag.
+        match self.mode {
+            Antialias::Taa2x => (&[[-4., 4.], [4., -4.]], 0.5),
+            Antialias::Taa4x => (&[[-2., 6.], [2., -6.], [-6., -2.], [6., 2.]], 0.75),
+            Antialias::Taa => (&Self::OFFSETS, 0.90),
+            _ => (&Self::OFFSETS, 1.),
+        }
+    }
+
     fn begin(&mut self, camera: &Camera, active: bool) -> [f32; 2] {
         self.active = active;
         if !active {
@@ -55,7 +66,8 @@ impl Temporal {
         if !valid {
             self.phase = 0;
         }
-        let jitter = Self::OFFSETS[self.phase].map(|x| x / 16.);
+        let (offsets, history) = self.pattern();
+        let jitter = offsets[self.phase].map(|x| x / 16.);
         let vectors = [
             (right, camera.view_tan),
             (up, jitter[0]),
@@ -63,7 +75,7 @@ impl Temporal {
             (r, old.view_tan),
             (u, genos_scene::CAMERA_NEAR),
             (f, camera.far),
-            (delta, if valid { 1. } else { 0. }),
+            (delta, if valid { history } else { 0. }),
         ];
         for (words, (v, w)) in self.push[4..].chunks_exact_mut(4).zip(vectors) {
             words.copy_from_slice(&[v.x, v.y, v.z, w].map(f32::to_bits));
@@ -74,7 +86,7 @@ impl Temporal {
     fn submitted(&mut self, camera: &Camera) {
         if self.active {
             self.previous = Some(camera.clone());
-            self.phase = (self.phase + 1) % Self::OFFSETS.len();
+            self.phase = (self.phase + 1) % self.pattern().0.len();
         }
     }
 }
@@ -101,4 +113,25 @@ impl Gpu {
         );
         Ok(())
     }
+}
+
+#[test]
+fn temporal_modes_repeat_centred_offsets_after_the_requested_frame_count() -> Result<(), String> {
+    let camera = Camera::new(0., 0., 0.);
+    for (name, count) in [("taa2x", 2), ("taa4x", 4), ("taa8x", 8), ("taa", 8)] {
+        let mut state = Temporal::new();
+        state.mode = Antialias::parse(name)?;
+        let mut cycle = Vec::new();
+        for _ in 0..count {
+            let offset = state.begin(&camera, state.mode.is_temporal());
+            assert!(!cycle.contains(&offset));
+            cycle.push(offset);
+            state.submitted(&camera);
+        }
+        for axis in 0..2 {
+            assert!(cycle.iter().map(|p| p[axis]).sum::<f32>().abs() < f32::EPSILON);
+        }
+        assert_eq!(state.begin(&camera, true), cycle[0]);
+    }
+    Ok(())
 }

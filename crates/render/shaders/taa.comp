@@ -18,7 +18,6 @@ layout(push_constant) uniform Frame {
 const float HALF = 0.5;
 const float DEPTH_RELATIVE = 0.015;
 const float DEPTH_FLOOR = 0.06;
-const float HISTORY = 0.90;
 const float CLIP_PAD = 0.012;
 const float HISTORY_SCALE = 1023.0;
 const uint STRIDE = 6u;
@@ -81,9 +80,9 @@ vec3 resolve(ivec2 p, uint i, float depth, vec3 current) {
         hi = max(hi, tap);
     }
     vec3 prior = clamp(sum / total, lo - CLIP_PAD, hi + CLIP_PAD);
-    const float FAST_HISTORY = 0.88;
+    float historyWeight = frame.delta.w;
     float motion = smoothstep(0.0, HALF, length(old - vec2(p)));
-    return mix(current, prior, mix(HISTORY, FAST_HISTORY, motion));
+    return mix(current, prior, historyWeight - 0.02 * motion);
 }
 
 void main() {

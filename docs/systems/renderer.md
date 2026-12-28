@@ -790,7 +790,10 @@ The raster draws the opaque shapes' depth first, then shades with an equal-or-ne
 
 Use `--aa taa` in the editor or `Renderer::set_antialias(Antialias::Taa)`.
 TAA uses
-eight centred projection offsets at display resolution. It reconstructs
+two, four or eight centred projection offsets at display resolution.
+Each frame samples one position. `taa` and `taa8x` select the original eight-position cycle.
+At rest, `taa2x`, `taa4x` and `taa8x` give accepted history weights of 50%, 75% and 90%.
+The renderer resets history when the mode changes. It reconstructs
 camera motion from the G-buffer distance and the last submitted camera,
 rejects disoccluded history by depth, and clips the cubic history sample
 to the current colour neighbourhood. History holds packed RGB and distance

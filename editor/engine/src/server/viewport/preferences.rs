@@ -55,7 +55,7 @@ pub(super) struct Control {
 
 impl Setting {
     pub const SCENE: &'static [Self] = &[Self::View, Self::Preset, Self::Sky];
-    const AA: &[Antialias] = &[Antialias::Off, Antialias::Fxaa, Antialias::Taa, Antialias::Fsr, Antialias::Dlaa];
+    const AA: &[Antialias] = &[Antialias::Off, Antialias::Fxaa, Antialias::Taa2x, Antialias::Taa4x, Antialias::Taa, Antialias::Fsr, Antialias::Dlaa];
     fn aa_modes() -> impl Iterator<Item = Antialias> {
         Self::AA.iter().copied().filter(|mode| mode.installed())
     }
@@ -138,7 +138,10 @@ impl Setting {
         let scale = self.definition().2;
         let step = index.min(scale.range().1);
         match scale {
-            Scale::Antialias => Self::aa_modes().nth(step).unwrap_or_default().name().into(),
+            Scale::Antialias => match Self::aa_modes().nth(step).unwrap_or_default() {
+                Antialias::Taa => "taa8x",
+                mode => mode.name(),
+            }.into(),
             Scale::View => Self::views().nth(step).unwrap_or_default().name().into(),
             Scale::Preset => LightingPreset::all()
                 .get(step)
