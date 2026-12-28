@@ -138,6 +138,13 @@ Current limits include a 32 m shelter trace and a single surface per column.
 An `atmosphere` scene line specifies the clear-air extinction per km.
 A zero setting preserves legacy sunlight. With air enabled, the scene
 samples a 257 by 33 table of solar elevation sine and aerosol loading.
+The beam crosses two exponential layers around the terrain sphere.
+Molecules have an 8 km scale height and aerosols have a 350 m scale
+height. The table normalizes both paths against the vertical column.
+An independent 65,536-step ray to 120 km checks direct RGB transmission
+at 5°, 20° and 60° elevation for three aerosol loads. The test allows
+0.003 absolute error per channel.
+
 Eight approximate scattering orders supply hemispheric fill. The unit
 reference uses the same model with 64 orders. This measures interpolation
 and truncation error only. A separate directional sky shader supplies the

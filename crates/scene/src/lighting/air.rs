@@ -8,22 +8,44 @@ pub(super) struct Light {
     pub diffuse: [f32; 3],
 }
 
+// Integrate an exponential shell around the terrain sphere. Using
+// altitude = scale * u² resolves the dense air close to a grazing ray.
+// Normalization makes a vertical ray exactly one air mass.
+fn air_mass(h: f32, scale: f32) -> f32 {
+    let r = genos_math::curvature::RADIUS_M;
+    let mut slant = 0.;
+    let mut vertical = 0.;
+    for i in 0_u16..64 {
+        let u = (f32::from(i) + 0.5) / 16.;
+        let altitude = scale * u * u;
+        let weight = u * (-u * u).exp();
+        let projection = ((r * h).powi(2) + altitude * (2. * r + altitude)).sqrt();
+        slant += weight * (r + altitude) / projection;
+        vertical += weight;
+    }
+    (slant / vertical).max(1.)
+}
+
+fn paths(h: f32) -> [f32; 2] {
+    [air_mass(h, 8000.), air_mass(h, 350.)]
+}
+
 // Effective vertical RGB optical depths. Approximate successive diffuse
 // scattering orders by retaining half the scattered flux in the hemisphere.
-fn evaluate(h: f32, aerosol: f32, orders: usize) -> Light {
-    let path = (1.002 / (h * h + 0.004).sqrt()).max(1.0);
-    let optical = [0.045, 0.098, 0.215].map(|m| m + aerosol * 0.35);
-    let direct = optical.map(|tau| (h * 40.0).min(1.0) * (-(path - 1.0) * tau).exp());
-    let diffuse = optical.map(|tau| {
-        let gain = |distance: f32| {
-            let scatter = 1.0 - (-distance * tau).exp();
+fn evaluate(h: f32, aerosol: f32, [gas, mist]: [f32; 2], orders: usize) -> Light {
+    let optical =
+        [0.045, 0.098, 0.215].map(|m| (m + aerosol * 0.35, m * gas + aerosol * 0.35 * mist));
+    let direct = optical.map(|(vertical, slant)| (h * 40.0).min(1.0) * (vertical - slant).exp());
+    let diffuse = optical.map(|(vertical, slant)| {
+        let gain = |tau: f32| {
+            let scatter = 1.0 - (-tau).exp();
             let mut sum = 0.0;
             for _ in 0..orders {
                 sum = scatter * (1.0 + 0.5 * sum);
             }
             sum
         };
-        (0.065 + 0.935 * h) * gain(path) / gain(1.0)
+        (0.065 + 0.935 * h) * gain(slant) / gain(vertical)
     });
     Light { direct, diffuse }
 }
@@ -32,9 +54,17 @@ pub(super) fn lookup(h: f32, aerosol: f32) -> Light {
     const WIDTH: usize = 257;
     static TABLE: OnceLock<Vec<Light>> = OnceLock::new();
     let table = TABLE.get_or_init(|| {
+        let columns: Vec<_> = (0_u16..=256)
+            .map(|x| {
+                let h = f32::from(x) / 256.;
+                (h, paths(h))
+            })
+            .collect();
         (0_u16..=32)
             .flat_map(|y| {
-                (0_u16..=256).map(move |x| evaluate(f32::from(x) / 256.0, f32::from(y) / 32.0, 8))
+                columns
+                    .iter()
+                    .map(move |&(h, path)| evaluate(h, f32::from(y) / 32., path, 8))
             })
             .collect()
     });
@@ -59,7 +89,7 @@ fn table_tracks_unquantized_scattering() {
         for aerosol in [0., 0.18, 0.65, 1.] {
             let h = degrees.to_radians().sin();
             let actual = lookup(h, aerosol);
-            let reference = evaluate(h, aerosol, 64);
+            let reference = evaluate(h, aerosol, paths(h), 64);
             for (x, y) in actual
                 .direct
                 .into_iter()
