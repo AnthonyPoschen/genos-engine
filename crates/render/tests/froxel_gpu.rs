@@ -726,9 +726,13 @@ fn opaque_cloud_hides_the_far_bank_as_well_as_the_wall() -> Result<(), String> {
     let mut cloud = clear;
     cloud.layers[4].liquid_g_kg = 0.45;
     let mut draw = |near: Column, far: Column, nested: bool| -> Result<(f64, u8), String> {
-        let field = WeatherGrid::new([-50., -275.], [1, 3], 100., vec![far, near, near])?;
+        // Place the camera far enough from the grid origin that the regional and
+        // fine grids round the shared exit at z = -108 differently.
+        let mut columns = vec![far; 77];
+        columns[75..].fill(near);
+        let field = WeatherGrid::new([-50., -7608.], [1, 77], 100., columns)?;
         if nested {
-            let patch = WeatherGrid::new([-50., -175.], [2, 4], 50., vec![near; 8])?;
+            let patch = WeatherGrid::new([-50., -108.], [2, 4], 50., vec![near; 8])?;
             world.set_nested_weather(&field, [&patch])?;
         } else {
             world.set_weather(Some(&field))?;
@@ -742,6 +746,13 @@ fn opaque_cloud_hides_the_far_bank_as_well_as_the_wall() -> Result<(), String> {
     };
     draw(clear, clear, false)?;
     let (wall, visible) = draw(clear, clear, false)?;
+    let (_, regional) = draw(clear, cloud, false)?;
+    let (_, beyond_patch) = draw(clear, cloud, true)?;
+    assert!(visible.abs_diff(regional) > 8, "(guard {WEATHER_GRID})");
+    assert!(
+        regional.abs_diff(beyond_patch) <= 2,
+        "distant bank {regional}, through clear patch {beyond_patch}, clear {visible}"
+    );
     let (inside, fogged) = draw(cloud, clear, false)?;
     let mut haze = clear;
     haze.layers[4].aerosol_per_m = 0.2;

@@ -186,7 +186,14 @@ Set cover to zero for a gameplay comparison. In this mode the grid alone
 determines cloud transmission. The view and water reflections
 accumulate the scattering contribution of each segment from near to far.
 A masked parent cell points to the child grid. Walk the child to its exit
-before continuing through the parent. Weight scattered light by the
+before continuing through the parent. The two grids can round the same
+crossing to different distances. Remember the last child and skip its
+remaining masked cells when resuming the parent. A straight ray can only
+cross a rectangular site once. The `opaque_cloud_hides_the_far_bank_as_well_as_the_wall`
+test puts clear air in a patch near row 75 and checks that the distant
+cloud looks the same with or without the patch.
+
+Weight scattered light by the
 transmission from the eye to the segment. Scattering colour within each
 segment remains an approximation. Solar transmission depends on the sum
 of the optical depths, so it can visit the grids in storage order.

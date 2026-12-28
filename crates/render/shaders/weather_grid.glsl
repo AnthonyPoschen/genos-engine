@@ -98,7 +98,7 @@ vec2 weather_column(uint at, vec4 edges, float ceiling, vec2 heights, float metr
 // Walk tile boundaries in distance order, including rays entering from outside.
 // A 128 by 128 grid has at most 255 positive-length intervals per ray.
 vec2 weather_grid_depth(uint at, vec3 eye, vec3 ray, float limit, bool solar,
-                        inout float cursor, out uint child) {
+                        inout float cursor, uint previous, out uint child) {
     child = 0u;
     uvec4 layout_word = scene.tail[at];
     ivec2 size = ivec2(layout_word.xy);
@@ -135,10 +135,12 @@ vec2 weather_grid_depth(uint at, vec3 eye, vec3 ray, float limit, bool solar,
         if (end > start) {
             uint column = at + 3u + 3u * uint(cell.y * size.x + cell.x);
             if (!solar && scene.tail[column+2u].y == 0u) {
-                // A fine patch covers whole parent cells. Resume the parent
-                // walk at the patch exit, skipping numerical slivers there.
-                if (end-start > max(1e-4, end*2e-7)) {
-                    child = at + scene.tail[column].x;
+                // Parent and child may round the same exit differently.
+                // A straight ray cannot re-enter a rectangular patch, so
+                // ignore any overlap with the site we just traversed.
+                uint site = at + scene.tail[column].x;
+                if (site != previous) {
+                    child = site;
                     cursor = start;
                     return tau;
                 }
@@ -173,12 +175,13 @@ vec2 weather_path(vec3 eye, vec3 ray, float limit, bool solar) {
     vec2 tau = vec2(0.0);
     float cursor = 0.0;
     uint grid = at;
+    uint previous = 0u;
     // Solar depths are additive. The view alternates between the parent
     // and each intersected site once, in ray order.
     uint visits = solar ? sites + 1u : sites * 2u + 1u;
     for (uint i=0u; i<visits && tau.x<16.0; ++i) {
         uint child;
-        vec2 part = weather_grid_depth(grid,eye,ray,limit,solar,cursor,child);
+        vec2 part = weather_grid_depth(grid,eye,ray,limit,solar,cursor,previous,child);
         if (!solar) tau.y += exp(-tau.x) * part.y;
         tau.x += part.x;
         if (solar) {
@@ -186,6 +189,7 @@ vec2 weather_path(vec3 eye, vec3 ray, float limit, bool solar) {
             grid += 3u + 3u*size.x*size.y;
             cursor = 0.0;
         } else if (grid != at) {
+            previous = grid;
             grid = at;
         } else if (child != 0u) {
             grid = child;
