@@ -1,4 +1,6 @@
 //! Fixed-step CPU weather. Positions are map [x, altitude above sea level, z] in metres.
+mod airflow;
+pub use airflow::Airflow;
 mod column;
 mod optics;
 mod snapshot;

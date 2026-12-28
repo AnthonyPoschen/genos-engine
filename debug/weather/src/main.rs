@@ -8,6 +8,7 @@ const HELP: &str = "genos-weather
   run regional|bank|FILE TICKS [SAVE]
   scene SCENE CHECKPOINT SAVE
   profile FILE X Y Z
+  airflow FILE X Y Z
   -h, --help
 
 Return JSON on stdout. Run starts from a fresh fixture or saved FILE.
@@ -15,7 +16,8 @@ Advance TICKS fixed steps, report CPU timings and optionally write a new SAVE fi
 Regional covers 94 by 94 cells at 2560 m with a west wind and dry ocean inflow.
 Bank spans x=0..100, z=0..100, y=0..10 m with extinction 0.01/m.
 Scene builds synthetic flat air at the saved checkpoint, using the scene's extinction.
-Profile queries a saved FILE at map X, altitude Y and map Z in metres.";
+Profile queries a saved FILE at map X, altitude Y and map Z in metres.
+Airflow returns interpolated wind and density at the same coordinates, including above the cloud grid.";
 
 fn main() -> Result<(), String> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
@@ -75,9 +77,20 @@ fn dispatch(args: &[String]) -> Result<Value, String> {
                 ("synthetic_flat_air", run(grid, 0, Some(save))?),
             ]))
         }
-        [cmd, file, x, y, z] if cmd == "profile" => {
+        [cmd, file, x, y, z] if cmd == "profile" || cmd == "airflow" => {
             let metres = |v: &str| v.parse::<f64>().map_err(|_| "invalid map coordinate");
-            profile(&load(file)?, [metres(x)?, metres(y)?, metres(z)?])
+            let grid = load(file)?;
+            let point = [metres(x)?, metres(y)?, metres(z)?];
+            if cmd == "profile" {
+                return profile(&grid, point);
+            }
+            let flow = grid.airflow_at(point, grid.tick()).ok_or("invalid altitude or outside weather grid")?;
+            Ok(object([
+                ("tick", string(grid.tick().to_string())),
+                ("position_m", array(point.map(float).to_vec())),
+                ("wind_m_s", array(flow.wind_m_s.map(float).to_vec())),
+                ("density_kg_m3", float(flow.density_kg_m3)),
+            ]))
         }
         _ => Err(HELP.into()),
     }

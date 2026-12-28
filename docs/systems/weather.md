@@ -8,6 +8,23 @@ relative to the simulated column. Use `visible_extinction_at` for sight
 above the local ceiling where a higher neighbour can still contribute.
 The grid rejects queries outside its bounds or at a different tick. Keep snapshots for earlier ticks.
 
+For aircraft use `airflow_at([x, altitude, z], tick)`. It interpolates
+wind and density between layer centres at the same altitude above sea
+level in each neighbouring column. At a cutting it holds the nearest
+surface value. Above the highest centre it holds wind, temperature and
+humidity fixed and continues the 8,400 m pressure scale height. This
+extrapolation keeps lift continuous across the 3 km cloud ceiling. It
+does not predict upper-level weather. Solver stores and optical queries
+still use the finite columns. The caller provides a valid position and
+selects the active grid. Separate site boundaries can still differ.
+
+After saving the bank fixture below, run
+`cargo run -p genos-weather -- airflow genos-debug/weather/bank 20 3000.01 5`.
+The bank has density 0.878505 kg/m³ there and 0.878507 at 2999.99 m.
+Use `cargo test -p genos-scene airflow` for crossings on sloping ground.
+A direct layer lookup in a coastal climb previously changed density
+from 1.118 to 0.976 kg/m³ at the 800 m boundary.
+
 `step_local` takes a forcing for each column. It transports air across shared faces before each vertical exchange.
 The grid uses 1 s steps at spacing up to 256 m and 10 s otherwise. A caller can supply a boundary column.
 Monitor external precipitation, transport fluxes, runoff and total water in mm. Separate grids do not exchange fluxes automatically.
