@@ -38,7 +38,7 @@ uint terrain_hit(vec3 origin, vec3 dir, inout float limit) {
     vec2 next = ((vec2(uv)+step(vec2(0.0),inv.xz))*land_step()-local)*inv.xz;
     [[dont_unroll]] while (start <= end && all(greaterThanEqual(uv,ivec2(0))) &&
                            all(lessThan(uv,ivec2(land_side())))) {
-        uint id = land_word(land_base()+6u+6u*land_side()*land_side()+uint(uv.y)*land_side()+uint(uv.x));
+        uint id = land_word(land_columns()+6u*land_side()*land_side()+uint(uv.y)*land_side()+uint(uv.x));
         int axis = next.x < next.y ? 0 : 1;
         if (id != 0u) {
             uint point = land_point(id);

@@ -129,3 +129,46 @@ fn hard_day_night_switches_survive_a_field_handoff() {
         eprintln!("night={night}, maximum wall error from the first frame through handoff {peak}");
     }
 }
+
+fn basement_levels(world: &mut World) {
+    use genos_load::{GltfMesh, GltfScene, MeshInstance};
+
+    world.scene.lighting.cone.landscape_cache_mib = 0;
+    let floor = super::bounce_quad(
+        vec![[-18., 0., 18.], [18., 0., 18.], [18., 0., -18.], [-18., 0., -18.]],
+        [0., 1., 0.],
+        0,
+    );
+    world.add_landscape(&GltfScene {
+        meshes: vec![GltfMesh { primitives: vec![floor], ..GltfMesh::default() }],
+        instances: [-3., -6., -9., -12.].map(|y| {
+            let mut transform = genos_render::identity_pose();
+            transform[13] = y;
+            MeshInstance { mesh: 0, transform, node_name: None, skin: None }
+        }).to_vec(),
+        materials: vec![genos_load::PbrMaterial::default()],
+        ..GltfScene::default()
+    });
+}
+
+#[test]
+fn dense_landscape_keeps_the_near_walls_closed() {
+    use super::{ground_bounce_scene, open, wall_bounce_from, BounceScene};
+    use genos_scene::{Sky, Vec3};
+
+    let (_gpu, mut owner) = open();
+    let mut camera = Camera::opening();
+    camera.set_pose(Vec3::new(0., 1., 0.), std::f32::consts::FRAC_PI_4, -0.27);
+    let mut wall = wall_bounce_from(&mut owner, camera);
+    let [open, shut] = [false, true].map(|closed| {
+        let mut world = ground_bounce_scene(0., 0., BounceScene::Hangar { closed });
+        basement_levels(&mut world);
+        world.scene.sky = Some(Sky { color: [0.37, 0.48, 0.62] });
+        wall(&world)
+    });
+    assert!(
+        open.iter().any(|&level| level > 10) && shut.iter().all(|&level| level <= 2),
+        "dense hangar wall RGB open {open:?}, shut {shut:?} (guard {})",
+        genos_render::LANDSCAPE_VISIBILITY
+    );
+}

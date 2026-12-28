@@ -54,6 +54,7 @@ tests=(
   "gate_presented:landscape_hangars_relight_on_return:landscape_distant"
   "gate_presented:landscape_bounce_stays_steady_when_the_field_moves:landscape_ready"
   "gate_presented:landscape_walls_stop_sun_and_sky_bounce_when_closed:landscape_visibility"
+  "gate_presented:hangar::dense_landscape_keeps_the_near_walls_closed:landscape_visibility"
   "gate_presented:a_near_lamp_survives_a_crowded_landscape_and_still_casts_shadows:landscape_sun"
   "gate_presented:temporal_aa_stabilises_a_pan_across_thin_ribs:temporal_aa"
   "gate_presented:landscape_props_block_the_sun_until_hidden:landscape_sun"
@@ -134,7 +135,7 @@ cargo test -p genos-render --test nanite_presented -- --test-threads=1 --nocaptu
 for entry in "${tests[@]}"; do
   binary=${entry%%:*}
   rest=${entry#*:}
-  name=${rest%%:*}
+  name=${rest%:*}
   guard=${rest##*:}
   echo "==> knockout ${guard} on ${name} (must go red)"
   log=$(mktemp)

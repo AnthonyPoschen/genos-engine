@@ -513,30 +513,57 @@ impl Ground {
         self.terrain = retained;
     }
 
+    // Drop whole outer shells so sample order cannot open a hole in a nearby wall.
+    fn visibility_inset(&self) -> f32 {
+        if self.distant || self.samples.len() <= MAX_SURFACES {
+            return 0.;
+        }
+        let mut distances: Vec<_> = self.samples.iter().map(|p| self.edge_distance(p.0)).collect();
+        let excess = distances.len() - MAX_SURFACES;
+        let (_, edge, _) = distances.select_nth_unstable_by(excess - 1, f32::total_cmp);
+        ((*edge / STEP).floor() + 1.) * STEP
+    }
+
+    fn edge_distance(&self, at: V3) -> f32 {
+        let half = half_extent(false);
+        sub(at, self.origin)
+            .into_iter()
+            .map(|x| half - (x - half).abs())
+            .fold(half, f32::min)
+    }
+
     // The coarse buffer ends with a directory of oriented surface columns.
     // Two 16-bit first hits per word, with zero for a blocked ray and
     // reserved codes above the sample range. Never upload a partial enclosure.
     pub(crate) fn append_visibility(&self, bytes: &mut Vec<u8>) -> u32 {
-        let count = u32::try_from(self.samples.len()).unwrap_or(u32::MAX);
+        const HEADER: usize = 7;
         if !crate::gate::guard(crate::LANDSCAPE_VISIBILITY)
             || (self.distant && self.underside_samples == 0)
             || self.side_samples + self.underside_samples == 0
-            || self.samples.len() > MAX_SURFACES
+            || (self.distant && self.samples.len() > MAX_SURFACES)
         {
             return 0;
         }
+        let inset = self.visibility_inset();
         let side = grid_side(self.distant);
         let step = spacing(self.distant);
         let plane = usize::from(side).pow(2);
-        let mut words = Vec::with_capacity(6 + plane * 7 + self.samples.len() * 10);
+        let mut words = Vec::with_capacity(HEADER + plane * 7 + self.samples.len().min(MAX_SURFACES) * 10);
         words.extend(self.origin.map(f32::to_bits));
+        let mut count = 0u32;
         words.push(count);
         // The seventh grid is the streamed terrain, absent from the mesh
         // tree. Bound traversal to the vertical span of its sloping cells.
         let mut low = f32::MAX;
         let mut high = f32::MIN;
-        words.resize(6 + 7 * plane, 0);
-        for (id, (&(at, normal, _, color), &terrain)) in (1..=count).zip(self.samples.iter().zip(&self.terrain)) {
+        words.resize(HEADER + 7 * plane, 0);
+        words[6] = inset.to_bits();
+        for (&(at, normal, _, color), &terrain) in self.samples.iter().zip(&self.terrain) {
+            if inset > 0. && self.edge_distance(at) < inset {
+                continue;
+            }
+            count += 1;
+            let id = count;
             let [u, axis, v] = projection(normal);
             let cell = |i: usize| {
                 usize::try_from(floor_i32((at[i] - self.origin[i]) / step))
@@ -544,9 +571,9 @@ impl Ground {
             };
             let orientation = 2 * axis + usize::from(normal[axis] < 0.);
             let offset = cell(v) * usize::from(side) + cell(u);
-            let column = 6 + plane * orientation + offset;
+            let column = HEADER + plane * orientation + offset;
             if terrain {
-                words[6 + 6 * plane + offset] = id;
+                words[HEADER + 6 * plane + offset] = id;
                 let half = 0.5 * step * (normal[0].abs() + normal[2].abs()) / normal[1];
                 low = low.min(at[1] - half);
                 high = high.max(at[1] + half);
@@ -558,12 +585,16 @@ impl Ground {
             words.extend(color.map(f32::to_bits));
             words.push(prev);
         }
+        if count == 0 || count as usize > MAX_SURFACES {
+            return 0;
+        }
+        words[3] = count;
         words[4] = low.to_bits();
         words[5] = high.to_bits();
         bytes.extend(words.into_iter().flat_map(u32::to_le_bytes));
         // Four clipping planes, direct and exchanged light, irradiance and
         // 128 packed first hits per sample (cone_landscape.glsl).
-        bytes.resize(bytes.len() + self.samples.len() * (8 + 64) * 4, 0);
+        bytes.resize(bytes.len() + count as usize * (8 + 64) * 4, 0);
         count
     }
 

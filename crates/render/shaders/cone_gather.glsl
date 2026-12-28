@@ -306,7 +306,10 @@ vec4 land_detail(vec3 local, vec3 pos, vec3 n) {
                 vec3 d = pos-land_vec(point)+lift;
                 vec3 face = land_vec(point+3u);
                 float weight = 1.0 - dot(d,d)/radius_squared;
-                if (weight > 0.0 && dot(d,face) > 0.0 && land_connected(id,d)) {
+                // The side of flush trim can round just behind the adjoining wall.
+                bool tangent = abs(dot(n,face)) < LAND_SIDE_TOLERANCE;
+                float behind = tangent ? LAND_PLANE_TOLERANCE : 0.0;
+                if (weight > 0.0 && dot(d,face) > -behind && land_connected(id,d)) {
                     float align = max(dot(n,face),0.0);
                     vec3 incident = lighting_unpack_rgb9e5(land_word(land_values(id)+3u));
                     light += vec4(incident,1.0)*weight*(DETAIL_MIN_WEIGHT+align);
@@ -322,6 +325,7 @@ vec4 land_sample(vec3 pos, vec3 n) {
     if (land_base() == 0u) return vec4(0.0);
     vec3 local = pos - land_vec(land_base());
     vec3 edge = min(local,vec3(float(land_side())*land_step())-local);
+    edge -= uintBitsToFloat(land_word(land_base()+6u));
     const float LAND_FADE = 6.0;
     float fade = smoothstep(0.0,LAND_FADE,min(edge.x,min(edge.y,edge.z)));
     if (fade == 0.0) return vec4(0.0);

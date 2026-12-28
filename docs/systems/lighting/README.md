@@ -839,15 +839,32 @@ ceilings and 6 cm out from walls. A smaller offset on a corrugated wall
 can isolate every strip between ribs. The wider offset lets indirect
 light blend across shallow relief. It can also smooth the bounce behind
 a thin projecting lip. The plane test still uses 1.5 cm.
+The side of flush trim can round behind the adjoining wall. For nearly
+perpendicular faces, the detail lookup accepts the same 1.5 cm tolerance
+and still checks the barriers. Otherwise a single column of trim can
+fall back to a bright probe inside the building.
 To reduce blotches from the finite ray count,
 two five-tap passes smooth indirect light along the surface axes. They
 reject neighbors off the plane and stop at barriers. Ambient occlusion still acts on the received
 light at the pixel.
 
 The directories cost about 448 KiB nearby and 1.75 MiB at distance.
-Each field adds 328 bytes per sample. If a distant field exceeds 65,532
+Each field adds 328 bytes per sample. The 16-bit links allow 65,532
+samples per field. If the near field exceeds that limit, the worker
+removes outer layers in 25 cm steps until the inner cube fits. It keeps
+all orientations within the cube. The 6 m fade starts at the new boundary.
+The voxel field still uses all samples.
+
+Check `lighting.cone_stats` under `field` when a lamp lights the outside
+of a closed wall. In Veyra, set the eye to (−80745.727, 61.26443, 74390.773),
+yaw to 37.575706 and pitch to −0.066 radians. At the join between the red
+and white houses, 93,533 surface samples previously left zero near visibility
+samples. This view now retains 63,794. Check the shaded plaster and the
+vertical trim beside the brown shutters. Light still passes through the slats.
+
+If a distant field exceeds 65,532
 samples, it keeps upward surfaces in 8 m tiles beneath roofs and one ring
-of adjacent tiles. It retains walls and undersides. A field still over
+of adjacent tiles. It retains walls and undersides. A distant field still over
 budget contributes no samples. The voxel estimate fills uncovered areas.
 Expect less reliable enclosure there. Thin trim and very small
 openings can fall between samples. The paths describe the static field.
@@ -867,7 +884,7 @@ The close wall checks average 6,240 pixels. The floor check samples strips
 along the joint and on both panels.
 
 ```sh
-cargo test -p genos-render --test gate_presented -- terrain_bounces terrain_under_a_roof landscape_side landscape_walls landscape_floor_joint landscape_bounce_stays landscape_hangar --nocapture --test-threads=1
+cargo test -p genos-render --test gate_presented -- dense_landscape terrain_bounces terrain_under_a_roof landscape_side landscape_walls landscape_floor_joint landscape_bounce_stays landscape_hangar --nocapture --test-threads=1
 ```
 
 - `terrain_bounces` switches the UVs between red and blue gravel and blends a
@@ -893,8 +910,9 @@ cargo test -p genos-render --test gate_presented -- terrain_bounces terrain_unde
   It also drops the budget to 6 MiB to force eviction and then to zero
   to check near lighting alone.
 - `landscape_walls` rotates a hangar 45 degrees. Its walls are 7.5 cm thick.
-  With the door sealed, the old field gave RGB (28, 8, 8) from the sun
-  and (12, 7, 9) from the sky. The same wall now reads (0, 0, 0) in each
+  The `hangar::dense_landscape` test adds 4 floors to exceed the near field
+  limit and disables the distant cache. The sealed wall previously read
+  RGB (11, 7, 9) from the sky. The wall now reads (0, 0, 0) in each
   control and admits both sources when open. Run with `--features knockout`
   and `GENOS_KNOCKOUT=landscape_visibility` to reproduce the leak.
 - `landscape_floor_joint_keeps_the_panel_tops_bright` exposes a lower slab
