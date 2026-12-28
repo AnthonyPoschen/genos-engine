@@ -395,3 +395,18 @@ fn independent_densities_keep_the_other_roots_after_reload() -> Result<(), Strin
     assert!(sample(0., 1.)?.0.is_empty());
     Ok(())
 }
+
+#[test]
+fn dense_grass_keeps_near_cover_when_the_brush_grows_taller() -> Result<(), String> {
+    let paint = r#"{
+        "terrains":{"bank":{"ground":"grass","mix":[{"mesh":"grass:dense:3","weight":1}]}},
+        "templates":{"rocky":[{"terrain":"bank","weight":1,"clump":[3,8]}]},
+        "strokes":[{"template":"rocky","center":[0,0],"radius":10,"density":180,
+                    "length":[0.33,0.55],"width":0.01,"seed":42}]
+    }"#;
+    let dense = field(paint)?;
+    let auto = field(&paint.replace("grass:dense:3", "grass:3"))?;
+    assert!(dense.clumps().count() > 3 * auto.clumps().count());
+    assert!(dense.clumps().any(|c| c.height > 0.5));
+    Ok(())
+}

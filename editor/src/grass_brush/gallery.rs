@@ -57,13 +57,8 @@ impl Gallery {
 }
 
 fn model(id: &str) -> Result<PlantMesh, String> {
-    if let Some(index) = id.strip_prefix("grass:") {
-        let form = index
-            .parse::<usize>()
-            .ok()
-            .filter(|&i| i < 8)
-            .ok_or("unknown grass form")?;
-        return Ok(genos_render::foliage::grass_preview(form));
+    if id.starts_with("grass:") {
+        return genos_render::foliage::bundle_preview(id).ok_or_else(|| "unknown grass form".into());
     }
     let dir = std::env::var_os("GENOS_SCENES").ok_or("missing scene directory")?;
     genos_scene_program::brush_mesh(std::path::Path::new(&dir), id)
@@ -186,6 +181,7 @@ mod tests {
         };
         let first = picture("grass:0");
         assert_ne!(first, picture("grass:1"));
+        assert_ne!(first, picture("grass:dense:0"));
         assert_eq!(first, picture("grass:0"));
     }
 }

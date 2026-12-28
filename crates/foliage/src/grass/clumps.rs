@@ -102,8 +102,12 @@ fn visible(eye: Vec3, tier: u8, tuft: &Clump, focal_px: f32) -> bool {
     d2 >= inner * inner && d2 < outer * outer
 }
 
+fn dense_bundle(mesh: &str) -> bool {
+    super::GrassBundle::parse(mesh).is_some_and(|bundle| bundle.dense)
+}
+
 fn short_grass(mesh: &str, max_scale: f32, max_length: f32) -> bool {
-    mesh.starts_with("grass:") && max_scale * max_length < MOWN
+    dense_bundle(mesh) || (mesh.starts_with("grass:") && max_scale * max_length < MOWN)
 }
 
 impl super::TerrainLayer {
@@ -239,10 +243,13 @@ impl Grass {
         let max_length = self.strokes[id].length[1];
         let choice = palette.and_then(|p| p.pick_with_max(mix(hash)));
         let short = max_length < MOWN
-            || (!layers.is_empty()
-                && choice
-                    .as_ref()
-                    .is_some_and(|(mesh, _, high)| short_grass(mesh, *high, max_length)));
+            || choice.as_ref().is_some_and(|(mesh, _, high)| {
+                if layers.is_empty() {
+                    dense_bundle(mesh)
+                } else {
+                    short_grass(mesh, *high, max_length)
+                }
+            });
         if tier == INFILL && !short {
             return None;
         }
@@ -310,6 +317,9 @@ impl Grass {
                 if tier == INFILL
                     && stroke.length[1] >= MOWN
                     && !layers.iter().any(|layer| layer.has_short_grass(&stroke))
+                    && !(layers.is_empty() && self.mixes.get(&id).is_some_and(|mix| {
+                        mix.meshes().any(dense_bundle)
+                    }))
                 {
                     continue;
                 }

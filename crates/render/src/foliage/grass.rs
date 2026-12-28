@@ -1,7 +1,7 @@
 //! Landscape and painted grass share the plant placement and wind path.
 use super::spatial::BatchKind;
 use super::{plants, xyz, BoneDualQuat, Plant, PlantMesh, Vec3, World};
-use genos_foliage::grass::Grass;
+use genos_foliage::grass::{Grass, GrassBundle};
 use std::{collections::BTreeMap, sync::Arc};
 
 const FORMS: usize = 8;
@@ -90,13 +90,11 @@ struct Imported {
     colors: Arc<[[f32; 3]]>,
 }
 
-fn form(id: &str) -> Option<usize> {
-    match id.as_bytes() {
-        [b'g', b'r', b'a', b's', b's', b':', digit @ b'0'..=b'7'] => {
-            Some(usize::from(*digit - b'0'))
-        }
-        _ => None,
-    }
+/// Preview a named bundle with the same geometry as the brush.
+#[must_use]
+pub fn bundle_preview(id: &str) -> Option<PlantMesh> {
+    let bundle = GrassBundle::parse(id)?;
+    Some(tuft(if bundle.dense { MOWN + bundle.form } else { bundle.form }))
 }
 
 #[derive(Clone, Debug)]
@@ -127,7 +125,7 @@ impl GrassDraw {
 
     #[must_use]
     pub fn has_mesh(&self, id: &str) -> bool {
-        form(id).is_some() || self.ids.contains_key(id)
+        GrassBundle::parse(id).is_some() || self.ids.contains_key(id)
     }
 
     /// Forget object handles after replacing the world. Retain the mesh library.
@@ -224,8 +222,8 @@ impl GrassDraw {
         let Some(id) = mesh else {
             return Some(index);
         };
-        if let Some(choice) = form(id) {
-            return Some(index / FORMS * FORMS + choice);
+        if let Some(choice) = GrassBundle::parse(id) {
+            return Some(index / FORMS * FORMS + choice.form);
         }
         self.ids.get(id).copied()
     }

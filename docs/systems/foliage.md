@@ -269,6 +269,13 @@ also gets this near-camera infill for `grass:` entries when the maximum
 brush height times the maximum mesh scale is below 0.35 m. Infill uses
 the same terrain coverage and mesh weights as the original stroke.
 
+Choose **Dense grass 1–8** (`grass:dense:0` through `grass:dense:7`)
+to keep the 112-blade near mesh and infill when the brush or bundle grows
+above 0.35 m. The ordinary **Grass bundle** entries (`grass:0` through
+`grass:7`) retain automatic selection. Both use the same distant meshes.
+To check the difference, preview a 0.55 m brush at walking height and run
+`cargo test -p genos-foliage --test terrain_templates dense_grass`.
+
 Check the grouped mesh and the local density separately.
 
 ```sh

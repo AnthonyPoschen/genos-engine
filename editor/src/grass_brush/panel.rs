@@ -101,6 +101,7 @@ impl Panel {
     pub fn new(live: &LiveScene) -> Result<Self, String> {
         let mut labels = std::collections::HashMap::new();
         let mut library: Vec<_> = (0..8).map(|i| format!("grass:{i}")).collect();
+        library.extend((0..8).map(|i| format!("grass:dense:{i}")));
         if let Some(dir) = std::env::var_os("GENOS_SCENES") {
             let file = PathBuf::from(dir).join(format!("{}.flora.json", live.scene_name()));
             if file.is_file() {
@@ -230,11 +231,9 @@ impl Panel {
     }
 }
 fn title(id: &str) -> String {
-    if let Some(n) = id.strip_prefix("grass:") {
-        return format!(
-            "Grass bundle {}",
-            n.parse::<usize>().unwrap_or_default() + 1
-        );
+    if let Some(bundle) = genos_foliage::grass::GrassBundle::parse(id) {
+        let label = if bundle.dense { "Dense grass" } else { "Grass bundle" };
+        return format!("{label} {}", bundle.form + 1);
     }
     let stem = Path::new(id)
         .file_stem()

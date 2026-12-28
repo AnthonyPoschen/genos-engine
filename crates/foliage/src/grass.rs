@@ -22,6 +22,28 @@ use genos_math::Vec3;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+/// Built-in grass variant and its near-camera density selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GrassBundle {
+    pub form: usize,
+    pub dense: bool,
+}
+
+impl GrassBundle {
+    #[must_use]
+    pub fn parse(id: &str) -> Option<Self> {
+        let suffix = id.strip_prefix("grass:")?;
+        let dense = suffix.strip_prefix("dense:");
+        match dense.unwrap_or(suffix).as_bytes() {
+            [digit @ b'0'..=b'7'] => Some(Self {
+                form: usize::from(*digit - b'0'),
+                dense: dense.is_some(),
+            }),
+            _ => None,
+        }
+    }
+}
+
 /// Reserve room for every painted root so loading more ground always fits.
 pub const MAX_RESIDENT_ROOTS: usize = 100_000;
 
