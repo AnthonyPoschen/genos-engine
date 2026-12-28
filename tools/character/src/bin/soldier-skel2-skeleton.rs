@@ -99,6 +99,24 @@ fn limit(by: &Bones, name: &str, spec: &Value, side: &str) -> Result<Value> {
         let p = serde_json::from_value(v.clone())?;
         Ok(if side == "r" { mirror(p) } else { p })
     };
+    if spec[1] == "elbow" {
+        let upper = by.get(&format!("upper_arm_{side}")).ok_or("missing upper arm")?;
+        let arm = at(upper, "tail")? - at(upper, "position")?;
+        let hinge = arm.cross(axis).try_normalize().ok_or("elbow needs a bent rest pose")?;
+        let bend = arm.angle_between(axis).to_degrees();
+        let [min, max]: [f64; 2] = serde_json::from_value(spec[3].clone())?;
+        if !(min <= bend && bend < max) {
+            return Err(format!("{name}: rest bend {bend} outside range {min}..{max}").into());
+        }
+        let roll = hinge.dot(base.side).atan2(hinge.dot(base.flex)).to_degrees();
+        let round = |v: f64| (v * 1000.).round_ties_even() / 1000.;
+        let twist: [f64; 2] = serde_json::from_value(spec[5].clone())?;
+        // Off-plane IK still needs the forward swing allowance. The local
+        // extension budget ends at straight and does not consume axial twist.
+        let reach = round(max - bend);
+        return Ok(json!({"shape":spec[0], "roll":round(roll), "flex":[round(min-bend), reach],
+                         "side":[-reach,reach], "twist":twist}));
+    }
     let mut roll = 0.;
     let mut direction = None;
     if !spec[1].is_null() {

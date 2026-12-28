@@ -403,3 +403,41 @@ pub(super) fn stretch_line(label: &str, s: (f64, f64)) -> (bool, String) {
     println!("STRETCH {label}: neck skin {:.3}, collar {:.3} x rest ({} {NECK_STRETCH_MAX})", s.0, s.1, if ok { "within" } else { "OVER" });
     (ok, format!("{label}: neck skin stretch {:.3}, collar {:.3} x rest (at most {NECK_STRETCH_MAX})", s.0, s.1))
 }
+
+#[test]
+fn elbow_clamp_stops_at_straight_and_full_flexion_without_consuming_twist() {
+    use genos_scene::{limits::Limits, Mat4, Skeleton, SkeletonJoint};
+
+    let sk = skeleton();
+    let rig = Skeleton::try_from_joints(vec![SkeletonJoint {
+        name: "elbow".to_owned(),
+        parent: None,
+        inverse_bind: Mat4::IDENTITY,
+        rest: JointTransform::IDENTITY,
+        ancestor: Mat4::IDENTITY,
+    }]).expect("isolated elbow");
+    for side in ["l", "r"] {
+        let forearm = format!("forearm_{side}");
+        let limits = Limits::bind(std::slice::from_ref(&forearm), |name| Some((sk.bone(name)?.limit?, sk.axes(name)?)), &[]);
+        let upper = sk.axes(&format!("upper_arm_{side}")).expect("upper arm").twist;
+        let lower = sk.axes(&forearm).expect("forearm").twist;
+        let hinge = upper.cross(lower).normalize();
+        let bend = |v: Vec3| hinge.dot(upper.cross(v)).atan2(upper.dot(v)).to_degrees();
+        for local in [-75.0_f32, 82.0, 144.0] {
+            for twist in [-120.0_f32, 0.0, 120.0] {
+                let roll = Quat::from_axis_angle(lower, twist.to_radians());
+                let ask = qmul(Quat::from_axis_angle(hinge, local.to_radians()), roll);
+                let mut pose = [JointTransform { rotation: ask, ..JointTransform::IDENTITY }];
+                let excess = limits.clamp_joint(&rig, &mut pose, 0);
+                let kept = pose[0].rotation;
+                let asked = bend(ask.rotate(lower));
+                let expected = asked.clamp(0.0, 145.0);
+                let actual = bend(kept.rotate(lower));
+                eprintln!("{forearm} twist {twist:.1} bend {asked:.2} -> {actual:.2} excess {excess:.2}");
+                assert!((actual - expected).abs() < 0.01);
+                assert!((excess - (asked - expected).abs()).abs() < 0.01);
+                assert!((kept.rotate(hinge) - qmul(Quat::from_axis_angle(hinge, (expected - bend(lower)).to_radians()), roll).rotate(hinge)).length() < 0.001);
+            }
+        }
+    }
+}

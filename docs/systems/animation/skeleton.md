@@ -35,7 +35,8 @@ Each range is degrees, `[least, most]`, with rest at 0. `tools/character/soldier
 | `head` | box | -25 / 20 | ±8 | ±25 | O-C1 flexion+extension 25 and C1-C2 20 (White & Panjabi via Bergmann), the other half of C1-C2's rotation |
 | `clavicle_l` | box | -10 / 45 (depression / elevation) | -25 / 30 (protraction / retraction) | ±30 | sternoclavicular joint (Neumann, ch. 5) |
 | `upper_arm_l` | cone | -60 / 160 | ±140 out, 60 in | open | shoulder flexion 180, extension 60, abduction 180 (AAOS 1965), from the 36 degree A-pose |
-| `forearm_l`, `forearm_twist_l`, `upper_arm_twist_l` | cone | swing at most 145 (forearm), 15 (twist bones) | | open | elbow flexion 144.6 (Soucie 2011, men 20-44) |
+| `forearm_l` | cone | −11.772 / 133.228 | ±133.228 | open | elbow flexion 144.6 (Soucie 2011, men 20-44), rounded to 145 from straight |
+| `forearm_twist_l`, `upper_arm_twist_l` | cone | swing at most 15 | | open | distribute roll |
 | `hand_l` | cone | swing at most 80 | | ±90 | wrist flexion 80, extension 70, deviation 20/30 (AAOS) |
 | fingers | cone | swing at most 90 (MCP, DIP), 110 (PIP) | | ±20 | AAOS |
 | thumb | cone | 70 (CMC), 55 (MCP), 85 (IP) | | ±20-30 | McGraw-Hill goniometry tables (secondary) |
@@ -46,7 +47,9 @@ Each range is degrees, `[least, most]`, with rest at 0. `tools/character/soldier
 
 Limits that are not anatomical, and why:
 
-- The forearm, hand, finger, thumb, shin, foot and toe bones are cones as wide as the joint's largest range in any direction, not hinges. A genos bone has no roll and the clip generators' IK turns each bone the least way, so a limb bone's swing is not in one anatomical plane, and the arm's roll rides on the bones (a forearm key carries up to 180 degrees of twist). A hinge box clamped correct poses. A roll-aware limb rig is needed for anatomical hinges.
+- The elbow uses the cross product of upper arm and forearm rest directions as its positive flex axis. The generator subtracts the 11.772° rest bend from both flex bounds. The runtime clamp and authoring probe read that signed cone from the skeleton. The arm can still swing off the bind plane because existing reach clips place some roll on the forearm. A pass cannot certify a fixed hinge or anatomically correct shoulder roll.
+- Run `cargo test -p genos-scene-program --features mesh --lib -- elbow_clamp --nocapture` to check both elbows at −120°, zero and +120° twist. The former symmetric cone accepted −63.23° and 155.77° total flexion. The clamp now keeps those in-plane requests at 0° and 145° and preserves a 93.77° request. Check authored keys separately with `cargo run -p genos-character-animation -- limit-probe`.
+- The hand, finger, thumb, shin, foot and toe bones are cones as wide as the joint's largest range in any direction, not hinges. A genos bone has no roll and the clip generators' IK turns each bone the least way, so a limb bone's swing is not in one anatomical plane, and the arm's roll rides on the bones (a forearm key carries up to 180 degrees of twist). A hinge box clamped correct poses. A roll-aware limb rig is needed for anatomical hinges.
 - The cervical sums are a little wider than the clinical totals for side bend (45 a side) so that the head can take the rest of a turn when a lower bone is at its limit.
 
 Sources: Youdas et al. 1992, Phys Ther 72(11):770-780 (method; the age table was not checked); 38 CFR 4.71a, Note 2 (AMA Guides 2nd ed. normals); White & Panjabi, Clinical Biomechanics of the Spine (1st ed. 1978 and 2nd ed. 1990, through Bergmann and Sahrmann, musculoskeletalkey.com); Soucie et al. 2011, Haemophilia 17(3):500-507; AAOS 1965, Joint Motion (through goniometer.io); Neumann, Kinesiology of the Musculoskeletal System, ch. 5; Ludewig et al. 2009, JBJS Am 91(2):378-389; Inman et al. 1944. The Youdas age table, the White & Panjabi 2nd edition per-level table, the AMA 5th edition tables and Greene & Heckman 1994 are still to be checked in print.
@@ -75,3 +78,18 @@ A pseudo key `neck_curve` (flex, side) bends `neck_1` one way and `neck_2` and `
 - Prediction or rollback: the clamp is a pure function of the pose and the skeleton.
 - Determinism: the clamp runs on the sim tick after the layers, the look and the IK, on f32, the same on every peer.
 - Headless server: the server's animator clamps too, so a hit box moves as the client's body does.
+
+## Joint-limit probe coverage
+
+Run `cargo run -p genos-character-animation -- limit-probe [FILES...] [--resplit] [--slack DEGREES]`
+from the checkout. A named clip set must match the shared skeleton key and
+contain keys on at least one limited joint. Without files, the probe checks
+the shared humanoid sets and counts incompatible sets separately. A run with
+no samples fails. The summary counts sampled keys and clips. The default
+slack is 0.05°, and `--resplit` recomputes shared turns in memory before
+checking them.
+
+An editor pose export without a skeleton key once reported a pass over zero
+keys. Use a known matching skeleton for a diagnostic copy only after checking
+the underlying rig, bone names and local frame. The probe checks keys. Use
+the runtime gates for layer blends, post-IK wrist contact and the applied clamp.
