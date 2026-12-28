@@ -24,6 +24,13 @@ jaw. A photograph from only one angle leaves the stand-off uncertain.
 
 ## Verify the result
 
+Compare the cheek width at ear height before and after blending the
+root. A broad outward bulge can hide the seam from the front. Dunlin B2
+had 1.89 mm mean front error after blending. Reducing the outward lift
+and retaining local smoothing brought that to 1.50 mm. Look behind the
+rim as well. Preserve a distinct return and the shadow below the lobe.
+Check folds and non-adjacent intersections after moving the root inward.
+
 Measure the lateral depths of the two branches, the fossa between them,
 the tragus, notch and bowl. Check that both branches stand above their
 local depression and that the notch falls behind the adjacent flaps.

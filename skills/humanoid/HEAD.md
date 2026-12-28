@@ -111,6 +111,29 @@ Dunlin B1, the profile improved from 5.54 to 0.82 mm while the mouth
 corner drifted from 3.28 to 3.92 mm forward. Inspect the clay at the
 same scale and report that regression alongside the outline scores.
 
+### Compare the surface inside the silhouette
+
+Save `portrait-depth --json` for the isolated head before and after
+each pass. Run `tools/mesh/compare-portrait.sh before.json after.json`.
+Read both axes of each paired point. Negative improvement means the
+absolute error grew. If a separate eye is the intended first hit, pass
+the actual part name, for example `--before-part 'eye centre=eye_l'`.
+The tool checks the front or rear hit. Inspect the side ray in section
+because its part name is absent from the probe output.
+
+On Dunlin B2, moving the nasal wing back brought its front depth error
+to 1.54 mm while the side error reached 12.86 mm. At that depth the
+cheek projected across the ray. Plot a horizontal section through the
+tip, wing, fold and cheek. Adjust the transitions together. Keep the
+wing rounded as it meets the cheek and check the base from below.
+
+Check the upper lid arc and lower lid rim around the same globe volume.
+Compare the native surface with smooth clay. A continuous grid can
+suggest an opening in clay while the native rim looks stepped. Test
+actual lid contact only after constructing a separate globe and returns.
+Keep a generated third angle labelled as an interpretation. Reserve
+independent photographs for a test of likeness.
+
 ## Moving eyes and lips
 
 A ray at the centre of a painted eye once hit skin only 0.46 mm from

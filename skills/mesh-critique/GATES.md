@@ -94,6 +94,12 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
 
 ### Body and head
 
+- Check both axes of [paired portrait landmarks](../humanoid/HEAD.md#compare-the-surface-inside-the-silhouette).
+  A front ray can improve while the side ray hits a different region
+  of the same part. Check the horizontal section before moving the
+  feature again. Compare the eyelid wire and flat view with smooth clay.
+  Zero slivers did not catch the stepped eyelid in Dunlin B2.
+
 - Check the hit part of each portrait ray before interpreting depth.
   Isolate the bare head in the measured document. Hiding a helmet in
   the render can leave it in the probe. Dunlin's forehead read 11.27 mm
