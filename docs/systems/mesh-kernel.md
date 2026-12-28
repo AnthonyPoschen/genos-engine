@@ -795,3 +795,32 @@ region and view. Review misses separately. The same-scan test does not
 assess subject identity. `tools/mesh/test-face-surface.sh` needs Blender,
 the release mesh_do example and LFS assets. It exercises both fits and
 checks that a baseline compared with itself fails the improvement test.
+
+### Rebuild the B11 facial openings
+
+Run `python tools/mesh/build-face.py DOCUMENT --key KEY` with NumPy and
+SciPy. See [B12](../plans/dunlin-b12.md) for the models and tests.
+DOCUMENT must be an unrigged B11 native JSON head in the registration
+above. KEY is a fresh lowercase 16-digit hexadecimal document key.
+The operation depends on B11 vertex IDs, face winding, the lip strip
+and both 44-point nasal patches. It does not register arbitrary heads.
+
+- `--forehead-from DOCUMENT` blends the upper forehead back to the
+  subject's pre-fit surface. Supply identical topology and vertex IDs.
+  Omit it for the donor study.
+- `--jaw FRACTION` sets the opening from 0 at rest to 1 at six degrees.
+  Each run starts with the original static head. Teeth and tongue have
+  separate transforms. No rig is generated.
+- `--out DIR` replaces head.json under DIR, default genos-debug/anatomy.
+  The builder rejects input replacement, a second application, nonempty
+  rig data and broken quad seams. It prints the input time, centre
+  recession before and after, orbital displacement, opening centres,
+  mouth dimensions, dental counts and total quads as JSON.
+
+Run `tools/mesh/test-build-face.sh` with the B10–B12 LFS files, Blender,
+jq and target/release/examples/mesh_do. It rebuilds the saved heads and
+two additional fits. Its internal Blender check, verify-mouth.py, uses
+the temporary sweep directory created by the test. It checks the first
+hit through the open lips, individual part motion, edge ratios and
+non-adjacent intersections on faces touching Z above 65 mm at two levels.
+These checks cover a limited opening. They do not certify speech.

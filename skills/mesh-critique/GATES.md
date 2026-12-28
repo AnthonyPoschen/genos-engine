@@ -94,6 +94,17 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
 
 ### Body and head
 
+- **Forehead dent after fitting.** A good mean profile hid a local
+  reversal at the top of the measured interval. Compare centre depth
+  with both sides over consecutive heights. Check the transition into
+  the temples under grazing light. The [B12 test](../../tools/mesh/test-build-face.sh)
+  detects the 0.85 mm recess on B11 and checks the corrected curve.
+- **Mouth opens through a stretched cheek.** Inspect the edge ratios
+  at the boundary of the jaw weights in a combined smile and opening.
+  B12 reached 1.62 times rest there without a collision. A tapered
+  boundary reduced the peak to 1.52. Check dental motion, detached
+  parts and thin triangles at the corners after subdivision.
+
 - B11 improved scan depth while crossing the eyeballs, then passed
   rest checks while a blink overstretched the lid. Check both subdivision
   levels in motion. Compare the original portrait outline separately from

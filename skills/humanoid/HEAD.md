@@ -484,3 +484,26 @@ Keep the previous preservation report. Identify every changed region,
 including intentional changes. Require unchanged parts and lid vertices,
 aperture checks, rig playback and a separate view of the sitter before
 adopting the next baseline.
+
+## Check an open face in motion
+
+On a [B11 cage](../../docs/systems/mesh-kernel.md#rebuild-the-b11-facial-openings),
+fit the volume first. Keep the original rest surface and registration.
+When the last profile section cuts through the forehead, inspect the
+centre and temples in grazing light. Blend to the subject across the
+whole affected area. A narrow centre patch can leave lateral dents.
+
+Use open-eyed evidence for the lower lid roll and upper crease. Record
+whether you have scan geometry or only a preview. Keep the upper fold
+off the moving margin and replay the full blink. In [B12](../../docs/plans/dunlin-b12.md)
+an early fold stretched a blink edge to 1.62 times rest. Moving it
+above the fast part of the lid restored the previous 1.54 peak.
+
+Check each nostril from below and from the front. Match wing thickness
+and the direction of the return as well as its depth. Replace the lip
+seam with a continuous return. Diffuse jaw weights along connected
+edges so they cannot cross the gap. Taper into the cheek. Keep upper
+teeth fixed to the head and transform the lower crowns only once.
+Inspect a section and a first-hit ray through the opening. Sweep jaw,
+cheek lift and their combined peak. A small rest gap still needs a
+separate contact test before you claim the lips can seal.
