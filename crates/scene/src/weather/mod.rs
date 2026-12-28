@@ -109,6 +109,12 @@ impl WeatherGrid {
         })
     }
 
+    /// Minimum map corner in meters, column counts along X and Z, and spacing in meters.
+    #[must_use]
+    pub fn layout(&self) -> ([f64; 2], [usize; 2], f64) {
+        (self.origin_xz, self.size, self.spacing_m)
+    }
+
     #[must_use]
     pub fn tick(&self) -> u64 {
         self.tick

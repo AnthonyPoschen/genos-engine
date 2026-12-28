@@ -40,3 +40,12 @@ cargo run -p genos-weather -- run regional 20
 The line crosses 100 m of aerosol at 0.01/m. Expect transmission near 0.367879.
 The last two results must have the same digest. The fixtures use synthetic weather.
 The scene probe uses the checkpoint for position only. The game supplies real climate profiles.
+
+## Refine a mission site
+
+Use `WeatherGrid::layout` for the world origin, dimensions and spacing.
+Advance the regional grid first. Then call `step_nested` on each fine grid
+with that regional state. Each incoming face samples the parent at its own
+position. The fine grid reports outgoing mass for the water budget.
+This exchange is one way. Adding a site leaves the regional solution unchanged.
+Keep the same sites across clients and restore both levels at the same tick.
