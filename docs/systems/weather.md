@@ -167,3 +167,18 @@ Run `cargo test --locked -p genos-render --test gate_presented glass`.
 Moving a dense bank from behind the test pane to in front reduced the
 green channel difference between pane and background from 85 to zero.
 Disabling `weather_grid` left the difference at 85 in both views.
+
+## Measure a neutral target
+
+Run `cargo test --locked -p genos-render --test froxel_gpu fog_transmission_stops -- --nocapture`.
+The fixture measures the centre of a white wall in scene-linear light with
+fixed exposure and zero fog albedo. Let lighting settle for 24 frames before
+taking the clear reference. With one warm-up frame the 5 m ratio reached
+1.0051 even at fixed exposure. A ratio above one is invalid for pure
+absorption. This check measures settled transmission only.
+
+At 0.001 per metre the software Vulkan test measured 0.99495, 0.97507,
+0.90486, 0.60663, 0.36778 and 0.00674 at 5, 25, 100, 500, 1000 and
+5000 m. Repeat each sample three times and double the far plane. Require
+both absolute error and total spread below 0.01. The finite bank control
+starts at 100 m and ends at 200 m. A wall at 99 m must stay clear.

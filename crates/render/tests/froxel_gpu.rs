@@ -550,13 +550,18 @@ fn fog_transmission_stops_at_the_visible_wall() -> Result<(), String> {
     camera.set_pose(Vec3::new(0.0, 1.0, 0.0), 0.0, 0.0);
     for (distance, uniform, expected) in [
         (5.0, Some(0.1), 0.60653),
+        (5.0, Some(0.001), 0.99501),
+        (25.0, Some(0.001), 0.97531),
         (100.0, Some(0.001), 0.90484),
+        (500.0, Some(0.001), 0.60653),
         (1000.0, Some(0.001), 0.36788),
+        (5000.0, Some(0.001), 0.00674),
         (99.0, None, 1.0),
         (150.0, None, 0.60653),
         (300.0, None, 0.36788),
     ] {
         let mut scene = wall_scene(distance);
+        scene.hdr.exposure_mode = genos_scene::ExposureMode::Fixed;
         scene.fog.thickness = 0.0;
         scene.fog.albedo = 0.0;
         scene.fog.density = uniform.unwrap_or(0.0);
@@ -586,26 +591,41 @@ fn fog_transmission_stops_at_the_visible_wall() -> Result<(), String> {
             assert!((image.distance_m[index] - f64::from(distance)).abs() < 1.0);
             Ok((image.rgb[3 * index], frame.pixels[4 * index + 1]))
         };
-        draw(false, 3000.0)?;
-        let clear = draw(false, 3000.0)?;
+        let near_limit = if distance >= 3000. { 6000. } else { 3000. };
+        // One clear frame still includes the lighting start-up transient.
+        // Let each replacement wall settle before taking its reference.
+        for _ in 0..24 {
+            draw(false, near_limit)?;
+        }
+        let clear = draw(false, near_limit)?;
         assert!(clear.0 > 0.1);
-        for far in [3000.0, 6000.0] {
-            let (linear, display) = draw(true, far)?;
-            let transmission = linear / clear.0;
-            eprintln!(
-                "wall {distance} m far {far} transmission {transmission} expected {expected}"
-            );
-            assert!(
-                (transmission - expected).abs() < 0.01,
-                "{transmission} vs {expected} (guard {FOG_DEPTH})"
-            );
-            if expected < 0.5 {
-                assert!(
-                    display.saturating_add(3) < clear.1,
-                    "{display} vs {clear:?} (guard {FOG_DEPTH})"
+        let mut min_t = f64::INFINITY;
+        let mut max_t = f64::NEG_INFINITY;
+        for far in [near_limit, 2. * near_limit] {
+            for _ in 0..3 {
+                let (linear, display) = draw(true, far)?;
+                let transmission = linear / clear.0;
+                min_t = min_t.min(transmission);
+                max_t = max_t.max(transmission);
+                eprintln!(
+                    "wall {distance} m far {far} transmission {transmission} expected {expected}"
                 );
+                assert!(
+                    (transmission - expected).abs() < 0.01,
+                    "{transmission} vs {expected} (guard {FOG_DEPTH})"
+                );
+                if expected < 0.5 {
+                    assert!(
+                        display.saturating_add(3) < clear.1,
+                        "{display} vs {clear:?} (guard {FOG_DEPTH})"
+                    );
+                }
             }
         }
+        assert!(
+            max_t - min_t < 0.01,
+            "wall {distance} m varied from {min_t} to {max_t}"
+        );
     }
     Ok(())
 }
