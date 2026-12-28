@@ -525,6 +525,33 @@ Check face interiors and lid contact separately through rotation and
 blinking on the evaluated mesh. Run `tools/mesh/test-globe-fit.sh` for
 regression tests.
 
+### Measure compression and stretch in a pose
+
+```sh
+tools/mesh/edge-strain.sh REST POSED [--part NAME] [--min RATIO] [--max RATIO]
+tools/mesh/edge-strain.sh open.json closed.json --part face --min 0.2 --max 2
+```
+
+Supply two native documents in metres with matching vertex IDs, face IDs
+and ordered vertex loops. Array order can differ. The probe measures each
+unique face perimeter edge once. Use `--part` to require both ends in a
+named part with the same membership in both documents. Omit it to measure
+all edges. Run `--help` for usage.
+
+JSON gives the edge count and the minimum and maximum posed length divided
+by rest length, with endpoint IDs and lengths in mm. A ratio below one
+means compression. The inclusive bounds default to zero and no upper
+limit. Exit 0 means all ratios fall within the supplied limits. Exit 1
+means at least one misses a limit. Exit 2 means invalid input, no measured
+edges, a measured rest edge of zero length or a tool error.
+
+On the B6 closed blink, the face part yielded 91,736 edges. Edge 42582–42583
+shrank to 0.112 times its rest length. Edge 48894–48986 stretched to 1.980
+times its rest length. The example limits catch the compression. Choose
+limits for each asset and repeat at intermediate poses. Edge length alone
+cannot establish lid closure or rule out collisions. Run
+`tools/mesh/test-edge-strain.sh` for regression tests.
+
 ## Measure horizontal facial sections
 
 ```sh
