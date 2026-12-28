@@ -853,3 +853,21 @@ a native junk_report warning. A crease can be intentional. Inspect the
 identified edges before changing them. Use separate runs for a cage
 and its subdivided master. Run `tools/mesh/test-topology-flow.sh` to
 exercise a hinge, incorrect winding, mismatched poses and a B12 corner.
+
+### Rebuild the sparse Dunlin study
+
+Run `python tools/mesh/dunlin-cage.py` with NumPy, SciPy and the B1 and
+B12 LFS heads. It writes five native JSON documents under
+genos-debug/dunlin-cage. The optional `--out DIR` changes the destination.
+It overwrites head.json, blink25.json, blink50.json, blink75.json and
+blink.json. The builder assumes the original loft indices and nasal
+loops. It produces a fixed study with 4,096 quads, no dental forms
+and no native rig. See [B13](../plans/dunlin-b13.md).
+
+Run `tools/mesh/test-dunlin-cage.sh` with jq, Blender and the release
+mesh_do example. The test uses the topology audit above on both
+corners and checks all five native poses. The internal Blender test
+verify-dunlin-cage.py takes the generated directory after `--`. It
+checks 17 samples at two subdivision levels and prints level, sample,
+intersections and minimum and maximum edge length ratios. Eye rows
+give level, sample, side and frontal hits on the globe.

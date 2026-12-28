@@ -94,6 +94,13 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
 
 ### Body and head
 
+- **Pinched eye corners.** A collision-free blink with no slivers can
+  fold the two sides of a corner back on each other. B12 reached
+  169.6° at the outer corner. Use the [same rest boxes](../../docs/plans/dunlin-b13.md#repeat-the-test)
+  in pose. Compare open and closed turns, pole locations and edge
+  stretch. Check the frontal seal at both resolutions. One B13 trial
+  closed on the cage but leaked after smoothing.
+
 - **Forehead dent after fitting.** A good mean profile hid a local
   reversal at the top of the measured interval. Compare centre depth
   with both sides over consecutive heights. Check the transition into

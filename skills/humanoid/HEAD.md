@@ -507,3 +507,20 @@ teeth fixed to the head and transform the lower crowns only once.
 Inspect a section and a first-hit ray through the opening. Sweep jaw,
 cheek lift and their combined peak. A small rest gap still needs a
 separate contact test before you claim the lips can seal.
+
+## Test the edge flow on a sparse face
+
+Use the [shared loop review](../mesh-editing/SKILL.md#check-where-the-loops-go)
+before fitting more detail. Keep the existing head as the comparison.
+Trace the loops from the upper and lower lids through both corners,
+then from the nostril wing past the lip corner and into the cheek.
+If each feature ends in a rectangular frame, test a route along
+the cheek before increasing the resolution.
+
+In [B13](../../docs/plans/dunlin-b13.md) two short edges joined the
+upper and lower lid runs. Moving poles outside the corner boxes helped
+closure, yet the open inner corner became sharper. Compare rest,
+partial blink and closure on both the cage and subdivided surface.
+Record ray coverage as well as turns. Check the back of the lid
+when peak strain moves away from the rim. For a recessed feature
+count the walls and floor separately, then inspect it along its axis.
