@@ -94,6 +94,11 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
 
 ### Body and head
 
+- **Gaze transition clearance.** Dunlin B7's closest lid gap was 0.089 mm
+  between keys during a change of gaze. Inspect [lid follow and strain](../humanoid/ANIMATION.md#check-gaze-and-blink)
+  at intermediate times. Repeat the closure rays from the camera as the
+  head turns. Separate sampled clearances from continuous guarantees.
+
 - **False blink closure.** The first Dunlin B6 blink showed no intersections
   yet exposed the globe to 43 frontal rays per eye after subdivision.
   Repeat the [gaze and blink checks](../humanoid/ANIMATION.md#check-gaze-and-blink)

@@ -227,6 +227,21 @@ intermediate lid poses around the globe. Let the upper fold flatten
 during closure. Check the [motion procedure](ANIMATION.md#check-gaze-and-blink)
 before accepting the shape.
 
+### Preserve the corners through closure
+
+Give each corner its own connected quad patch. Keep the perimeter shared
+with the surrounding lid. Bias the medial patch outward and taper the
+lateral fold into the temple. Check the shaded result before adding the
+waterline. Remove replaced interior vertices and verify winding, loose
+vertices and triangle angles. In B7, four insets initially left 60
+unreferenced vertices. Reusing those indices kept the final mesh clean.
+
+Space the margin vertices along the closing seam. Carry their displacement
+through adjacent rings with a smooth falloff to the fixed socket. Preserve
+the angle of the lip of the lid as it rolls over the globe. Relaxing
+the rings can reopen a slit after subdivision. Check both surfaces.
+See [gaze and blink](ANIMATION.md#check-gaze-and-blink) for the strain probe.
+
 ## Moving eyes and lips
 
 A ray at the centre of a painted eye once hit skin only 0.46 mm from

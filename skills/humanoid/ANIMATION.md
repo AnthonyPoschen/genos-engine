@@ -287,6 +287,23 @@ lengths relative to rest even when collision and coverage checks pass.
 Dunlin B6 hid the globe but compressed an inner corner edge to 11% of
 its length. Keep this kind of study separate from a validated game rig.
 
+Drive the upper and lower lids separately from eye pitch in head space.
+In Dunlin B7 the upper margin moved up to 1.8 mm up or 2.15 mm down.
+The lower margin followed about half as far. Taper travel at both corners
+and fade the follow contribution as the blink takes over. These keyed
+offsets were tuned for one head. Check the downward view for exposed
+white above the iris and the upward view for a buried pupil.
+
+Run `tools/mesh/edge-strain.sh REST POSED --part face` from the engine
+root on matching native documents. Save the extreme edge IDs. Compare
+each topology with its own rest state. B6's shortest relative edge fell
+to 0.112 and its longest reached 1.980. B7 measured 0.508 and 1.540.
+Use `--min` and `--max` only for a calibrated fixture. Check more than
+closure. The smallest B7 lid clearance came between keys during a gaze
+change. Sample native poses halfway between keys, verify against the
+authoring coordinates at matching ticks, then inspect rendered frames.
+A sampled corrective clip establishes playback for that sequence only.
+
 ## Check the feet on uneven ground
 
 `editor_anim_params {document, ground: {kind: step, height: 0.15}}` (or `slope` with `degrees`, `stairs` with `height` and `run`) puts the viewer's animator on a test ground; the reply's `feet` gives the pelvis drop and each ankle's miss. A miss over 1 cm means a leg cannot reach: the stance is too wide or the step too high.
