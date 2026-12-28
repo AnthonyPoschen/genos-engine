@@ -48,6 +48,17 @@ pub fn parse_mix(stroke: &Value) -> Result<Vec<(String, u32)>, String> {
 }
 
 impl Palette {
+    pub(super) fn subset(&self, grass: bool) -> Self {
+        let entries: Vec<_> = self
+            .entries
+            .iter()
+            .filter(|(mesh, _, _)| mesh.starts_with("grass:") == grass)
+            .cloned()
+            .collect();
+        let total = entries.iter().map(|(_, w, _)| u64::from(*w)).sum();
+        Self { entries, total }
+    }
+
     pub(super) fn combined(layers: &[super::TerrainLayer], height: f32) -> Result<Self, String> {
         let mut entries = Vec::new();
         let mut total = 0;

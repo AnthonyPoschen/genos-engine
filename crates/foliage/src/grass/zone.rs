@@ -102,6 +102,7 @@ impl Area<'_> {
                 self.layers,
                 [x, z],
                 super::mix(x.to_bits() ^ super::mix(z.to_bits()) ^ self.stroke.seed),
+                super::terrain::Stream::Ground,
             )
             .is_some()
     }

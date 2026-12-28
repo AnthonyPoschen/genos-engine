@@ -83,6 +83,8 @@ fn reject_missing_links_and_invalid_patch_parameters() {
         ("\"terrain\":\"soil\"", "\"terrain\":\"missing\""),
         ("[3,8]", "[8,3]"),
         ("\"coverage\":0", "\"coverage\":1.1"),
+        (r#""coverage":0"#, r#""grass_density":1"#),
+        (r#""coverage":0"#, r#""grass_density":0,"plant_density":1.1"#),
         (r#""weight":3"#, r#""weight":3,"variance":1.01"#),
         (r#""weight":3"#, r#""weight":3,"region":0"#),
         ("\"weight\":3", "\"weight\":0"),
@@ -351,5 +353,45 @@ fn detail_spreads_into_grass_without_changing_the_ground() -> Result<(), String>
         .details()
         .all(|c| local.ground_at(0, [c.root.x, c.root.z]) == Ground::Dirt));
     assert!(field(&text.replace("\"spread\":5", "\"spread\":-1")).is_err());
+    Ok(())
+}
+
+#[test]
+fn independent_densities_keep_the_other_roots_after_reload() -> Result<(), String> {
+    let sample = |grass: f32, plants: f32| -> Result<_, String> {
+        let paint = format!(
+            r#"{{
+          "terrains":{{"bank":{{"ground":"grass","grass_density":{grass},"plant_density":{plants},
+            "mix":[{{"mesh":"grass:0","weight":200}},{{"mesh":"fern","weight":1}},{{"mesh":"tree","weight":1}}]}}}},
+          "templates":{{"shore":[{{"terrain":"bank","weight":1,"clump":[3,8]}}]}},
+          "strokes":[{{"template":"shore","center":[0,0],"radius":80,"density":225,"length":[1,1],"width":0.02,"seed":39}}]
+        }}"#
+        );
+        let saved = field(&paint)?.to_json();
+        let replay = Grass::terrain_from_json_with_trees(
+            &saved,
+            Vec3::ZERO,
+            vec!["tree".into()],
+            |_, _| Some(0.),
+        )?;
+        let (turf, shrubs): (Vec<_>, Vec<_>) = replay
+            .clumps()
+            .partition(|c| c.mesh.as_deref() == Some("grass:0"));
+        Ok((
+            turf,
+            shrubs,
+            replay.painted_trees([0., 0.], 80.),
+            replay.terrain_canopy_layers(0, 0),
+        ))
+    };
+    let (grass, shrubs, trees, crowns) = sample(1., 1.)?;
+    assert!(!grass.is_empty() && !shrubs.is_empty() && !trees.is_empty());
+    let (thin, bushes, roots, cover) = sample(0.1, 1.)?;
+    assert!(!thin.is_empty() && thin.len() < grass.len());
+    assert_eq!((bushes, roots, cover), (shrubs, trees, crowns));
+    let (lawn, bushes, roots, cover) = sample(1., 0.)?;
+    assert_eq!(grass, lawn);
+    assert!(bushes.is_empty() && roots.is_empty() && cover == [[0.; 2]; 2]);
+    assert!(sample(0., 1.)?.0.is_empty());
     Ok(())
 }

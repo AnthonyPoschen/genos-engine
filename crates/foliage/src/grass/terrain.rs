@@ -125,6 +125,7 @@ pub struct TerrainLayer {
     pub clump: [f32; 2],
     pub seed: u32,
     pub coverage: f32,
+    split: Option<Box<Planting>>,
     pub(super) palette: Palette,
     pub(super) detail: Option<Detail>,
     edges: [Edge; 16],
@@ -294,12 +295,34 @@ impl Library {
             let coverage = number(value, "coverage", 0., 1., Some(1.))?;
             let palette =
                 Palette::new(super::parse_mix(value)?, super::palette::scales(value)?, 1.)?;
+            let split =
+                if value.get("grass_density").is_some() || value.get("plant_density").is_some() {
+                    let grass = palette.subset(true);
+                    let plants = palette.subset(false);
+                    let density = |key, group: &Palette| {
+                        number(value, key, 0., 1., None).map(|d| {
+                            if group.meshes().next().is_some() {
+                                d
+                            } else {
+                                0.
+                            }
+                        })
+                    };
+                    Some(Box::new(Planting {
+                        grass_density: density("grass_density", &grass)?,
+                        plant_density: density("plant_density", &plants)?,
+                        grass,
+                        plants,
+                    }))
+                } else {
+                    None
+                };
             let detail = value
                 .get("detail")
                 .map(Detail::parse)
                 .transpose()
                 .map_err(|e| format!("terrain {name} detail: {e}"))?;
-            terrains.insert(name.clone(), (ground, coverage, palette, detail));
+            terrains.insert(name.clone(), (ground, coverage, palette, detail, split));
         }
         for (name, value) in fields(doc, "templates")? {
             if name.trim().is_empty() || library.groups.contains_key(name) {
@@ -315,7 +338,7 @@ impl Library {
                     .get("terrain")
                     .and_then(Value::as_str)
                     .ok_or("expected terrain name")?;
-                let (ground, coverage, palette, detail) = terrains
+                let (ground, coverage, palette, detail, split) = terrains
                     .get(terrain)
                     .ok_or_else(|| format!("template {name}: unknown terrain {terrain}"))?;
                 let weight = item
@@ -343,6 +366,7 @@ impl Library {
                     layer: TerrainLayer {
                         ground: *ground,
                         coverage: *coverage,
+                        split: split.clone(),
                         weight: f32_from_f64(weight.into()),
                         variance: number(item, "variance", 0., 1., Some(0.))?,
                         region: number(item, "region", 1., 100000., Some(100.))?,
@@ -588,7 +612,59 @@ fn winner(layers: &[TerrainLayer], point: [f32; 2]) -> Option<usize> {
     Some(selected)
 }
 
-pub(super) fn planted(layers: &[TerrainLayer], point: [f32; 2], hash: u32) -> Option<&Palette> {
+#[derive(Clone, Debug)]
+struct Planting {
+    grass: Palette,
+    plants: Palette,
+    grass_density: f32,
+    plant_density: f32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub(super) enum Stream {
+    Ground,
+    Shrubs,
+    Trees,
+}
+
+impl TerrainLayer {
+    #[must_use]
+    pub fn grass_density(&self) -> f32 {
+        if let Some(split) = &self.split {
+            return split.grass_density;
+        }
+        let mut total = 0.;
+        let mut grass = 0.;
+        for (mesh, weight, _) in self.palette.entries() {
+            total += f64::from(weight);
+            if mesh.starts_with("grass:") {
+                grass += f64::from(weight);
+            }
+        }
+        if total == 0. {
+            self.coverage
+        } else {
+            self.coverage * f32_from_f64(grass / total)
+        }
+    }
+
+    pub(super) fn planting(&self, stream: Stream) -> (&Palette, f32) {
+        match (&self.split, stream) {
+            (Some(s), Stream::Ground) => (&s.grass, s.grass_density),
+            (Some(s), _) => (&s.plants, s.plant_density),
+            (None, Stream::Shrubs) => (&self.palette, 0.),
+            (None, _) => (&self.palette, self.coverage),
+        }
+    }
+}
+
+pub(super) fn planted(
+    layers: &[TerrainLayer],
+    point: [f32; 2],
+    hash: u32,
+    stream: Stream,
+) -> Option<&Palette> {
     let layer = &layers[winner(layers, point)?];
-    (super::meadow::random(hash ^ 0x328f_921b) < layer.coverage).then_some(&layer.palette)
+    let (palette, density) = layer.planting(stream);
+    (super::meadow::random(hash ^ 0x328f_921b) < density).then_some(palette)
 }

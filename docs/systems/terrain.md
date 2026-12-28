@@ -191,8 +191,14 @@ Choose a terrain level whose active height range covers the whole flight.
 The [foliage system](foliage.md) owns the brush format and simulation.
 
 Open **Flora Studio** from the toolbar or start with `--flora-studio`.
-Create a named terrain with a floor, coverage and weighted plants. Create
-a group, add terrains and tune their weights and clump sizes in metres.
+Select a terrain and add the plants you want. Set **Grass density** and
+**Shrubs/trees density** independently from 0% to 100%. For a meadow without
+shrubs or trees, set **Shrubs/trees density** to 0%. For a sparse understory
+beneath trees, lower **Grass density**. A type needs at least one entry
+in the mix. **Weight** sets a species’ share within its type.
+The preview’s **Density** sets the overall planting rate for both types.
+
+Create a group, add terrains and tune their weights and clump sizes in metres.
 Click a number to type a value. Drag to orbit and scroll to zoom.
 The flat 32 × 32 m preview samples the world origin. Its proportions
 can differ from the target weights and from a stamp at another location.
@@ -210,7 +216,8 @@ Use **Back to map** to leave without saving your draft.
 To make a [linked terrain group](foliage.md#link-terrain-and-plants), select
 a saved zone with a local mix. **Make template** copies that mix into a
 numbered group. **+ Terrain** adds bare dirt. Use **Edit terrain** to choose
-its floor, coverage and weighted plants. These settings affect every group
+its floor and weighted plants. Use **Flora Studio** for separate densities.
+These settings affect every group
 that shares the terrain. Click **Apply** to preview changes in the world.
 Choose **Template** on a new zone or brush. Cycle the group name and draw.
 Select a linked zone to change its density, seed or patch size locally.

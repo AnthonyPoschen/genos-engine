@@ -1,5 +1,5 @@
 //! Stable clump placements for immutable, wind-driven plant meshes.
-use super::{mix, Grass, Stroke};
+use super::{mix, terrain::Stream, Grass, Stroke};
 use genos_math::{floor_i32, Vec3};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -100,10 +100,10 @@ fn short_grass(mesh: &str, max_scale: f32, max_length: f32) -> bool {
 impl super::TerrainLayer {
     #[must_use]
     pub fn has_short_grass(&self, stroke: &Stroke) -> bool {
-        stroke.length[1] < MOWN
-            || (self.coverage > 0.
-                && self
-                    .palette
+        let (palette, density) = self.planting(Stream::Ground);
+        density > 0.
+            && (stroke.length[1] < MOWN
+                || palette
                     .entries()
                     .any(|(mesh, _, scale)| short_grass(mesh, scale[1], stroke.length[1])))
     }
@@ -115,7 +115,7 @@ type Key = [i32; 2];
 pub(super) struct Tiles {
     close: Option<[i32; 3]>,
     revision: u64,
-    entries: BTreeMap<(u8, Key), Arc<[Clump]>>,
+    entries: BTreeMap<(u8, Stream, Key), Arc<[Clump]>>,
 }
 
 impl Grass {
@@ -153,8 +153,8 @@ impl Grass {
         self.tiles
             .entries
             .iter()
-            .filter(move |((tier, _), _)| (*tier == DETAIL) == detail)
-            .flat_map(|(&(tier, _), tile)| tile.iter().map(move |tuft| (tier, tuft)))
+            .filter(move |((tier, _, _), _)| (*tier == DETAIL) == detail)
+            .flat_map(|(&(tier, _, _), tile)| tile.iter().map(move |tuft| (tier, tuft)))
             .filter(move |(tier, c)| visible(eye, *tier, c, focal_px))
             .map(|(_, c)| c.clone())
     }
@@ -201,6 +201,7 @@ impl Grass {
         &self,
         id: usize,
         tier: u8,
+        stream: Stream,
         point: [f32; 2],
         hash: u32,
         length: f32,
@@ -217,7 +218,7 @@ impl Grass {
         let palette = if layers.is_empty() {
             self.mixes.get(&id)
         } else {
-            Some(super::terrain::planted(layers, point, hash)?)
+            Some(super::terrain::planted(layers, point, hash, stream)?)
         };
         let max_length = self.strokes[id].length[1];
         let choice = palette.and_then(|p| p.pick_with_max(mix(hash)));
@@ -269,7 +270,22 @@ impl Grass {
         }
         let mut changed = false;
         let mut next = BTreeMap::new();
-        for (tier, (size, radius, cap)) in (0_u8..).zip(LEVELS) {
+        let shrubs = |layer: &super::TerrainLayer| {
+            let (palette, density) = layer.planting(Stream::Shrubs);
+            density > 0. && palette.meshes().any(|id| !self.tree_meshes.contains(id))
+        };
+        let has_shrubs = self.stamps.values().flat_map(|s| &s.layers).any(shrubs);
+        let levels = (0_u8..)
+            .zip(LEVELS)
+            .map(|(tier, level)| (tier, Stream::Ground, level))
+            .chain(
+                (0_u8..)
+                    .zip(LEVELS)
+                    .take(usize::from(INFILL))
+                    .filter(|_| has_shrubs)
+                    .map(|(tier, level)| (tier, Stream::Shrubs, level)),
+            );
+        for (tier, stream, (size, radius, cap)) in levels {
             if tier == DETAIL
                 && !self
                     .stamps
@@ -288,7 +304,7 @@ impl Grass {
                     ];
                     let origin =
                         key.map(|v| genos_math::f32_from_f64(f64::from(v) * f64::from(size)));
-                    let key = (tier, key);
+                    let key = (tier, stream, key);
                     let upper = origin.map(|x| x + size);
                     let old = self.tiles.entries.remove(&key);
                     if let Some(ref tile) = old {
@@ -318,6 +334,12 @@ impl Grass {
                         let id = *id;
                         let mut stroke = self.ground_cover(id);
                         let layers = self.terrain_layers(id);
+                        if stream == Stream::Shrubs {
+                            if !layers.iter().any(shrubs) {
+                                continue;
+                            }
+                            stroke.seed ^= 0x3c71_90b5;
+                        }
                         let count = if tier == DETAIL {
                             if !layers.iter().any(|l| l.detail.is_some()) {
                                 continue;
@@ -347,9 +369,14 @@ impl Grass {
                                 continue;
                             }
                             let hash = mix(root.x.to_bits() ^ mix(root.z.to_bits()) ^ stroke.seed);
-                            let Some((mesh, height, form)) =
-                                self.ground_mesh(id, tier, [root.x, root.z], hash, source.length)
-                            else {
+                            let Some((mesh, height, form)) = self.ground_mesh(
+                                id,
+                                tier,
+                                stream,
+                                [root.x, root.z],
+                                hash,
+                                source.length,
+                            ) else {
                                 continue;
                             };
                             let Some(y) = ground(root.x, root.z).filter(|y| y.is_finite()) else {

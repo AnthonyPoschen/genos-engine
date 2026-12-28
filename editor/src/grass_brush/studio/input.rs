@@ -278,9 +278,7 @@ impl Studio {
             }
             Action::GroundOnly => self.ground_only = !self.ground_only,
             Action::ClearPlants => {
-                let t = &mut self.data.terrains[self.terrain];
-                t.plants.clear();
-                t.coverage = 0.;
+                self.data.terrains[self.terrain].clear();
                 self.plant = 0;
                 self.dirty_preview = true;
             }
@@ -323,11 +321,8 @@ impl Studio {
                         [0.85, 1.2]
                     };
                     let t = &mut self.data.terrains[self.terrain];
-                    if t.plants.is_empty() && t.coverage == 0. {
-                        t.coverage = 1.;
-                    }
                     self.plant = t.plants.len();
-                    t.plants.push(Plant {
+                    t.add(Plant {
                         id,
                         weight: 1,
                         scale,
@@ -338,7 +333,9 @@ impl Studio {
                 self.dirty_preview = true;
             }
             Action::Duplicate => {
-                let plants = &mut self.data.terrains[self.terrain].plants;
+                let t = &mut self.data.terrains[self.terrain];
+                t.split();
+                let plants = &mut t.plants;
                 plants.insert(self.plant + 1, plants[self.plant].clone());
                 self.plant += 1;
                 self.offset[2] = self.plant;
@@ -354,10 +351,7 @@ impl Studio {
                     self.row = self.row.min(rows.len() - 1);
                 } else {
                     let t = &mut self.data.terrains[self.terrain];
-                    t.plants.remove(self.plant);
-                    if t.plants.is_empty() {
-                        t.coverage = 0.;
-                    }
+                    t.remove(self.plant);
                     self.plant = self.plant.min(t.plants.len().saturating_sub(1));
                 }
                 self.dirty_preview = true;
@@ -393,9 +387,12 @@ impl Studio {
                 self.density = change(self.density, if large { 10 } else { 1 }).clamp(1, 225)
             }
             Field::Height => self.height = (self.height + step * 0.05).clamp(0.05, 30.),
-            Field::Coverage => {
+            Field::Coverage(kind) => {
                 let t = &mut self.data.terrains[self.terrain];
-                t.coverage = (t.coverage + f64::from(step) * 0.01).clamp(0., 1.);
+                t.set_density(
+                    kind,
+                    (t.density(kind) + f64::from(step) * 0.01).clamp(0., 1.),
+                );
             }
             _ => {
                 if let Some(g) = self.group {
@@ -414,7 +411,11 @@ impl Studio {
                         _ => unreachable!(),
                     }
                 } else {
-                    let p = &mut self.data.terrains[self.terrain].plants[self.plant];
+                    let t = &mut self.data.terrains[self.terrain];
+                    if field == Field::Weight {
+                        t.split();
+                    }
+                    let p = &mut t.plants[self.plant];
                     match field {
                         Field::Weight => p.weight = weight(p.weight),
                         Field::Min => {
@@ -452,7 +453,10 @@ impl Studio {
             Field::Seed => self.seed.to_string(),
             Field::Density => self.density.to_string(),
             Field::Height => format!("{:.3}", self.height),
-            Field::Coverage => format!("{:.1}", self.data.terrains[self.terrain].coverage * 100.),
+            Field::Coverage(kind) => format!(
+                "{:.1}",
+                self.data.terrains[self.terrain].density(kind) * 100.
+            ),
             _ => {
                 let (weight, range) = if let Some(g) = self.group {
                     let r = &self.data.groups[g].rows[self.row];
@@ -509,21 +513,32 @@ impl Studio {
             Field::Seed => self.seed = unsigned(0, u32::MAX)?,
             Field::Density => self.density = unsigned(1, 225)?,
             Field::Height => self.height = real(0.05, 30.)?,
-            Field::Coverage => {
-                self.data.terrains[self.terrain].coverage = f64::from(real(0., 100.)?) / 100.
-            }
-            _ => {
-                let (weight, range, lo, hi) = if let Some(g) = self.group {
-                    let r = &mut self.data.groups[g].rows[self.row];
-                    (&mut r.weight, &mut r.clump, 1., 10000.)
+            Field::Coverage(kind) => self.data.terrains[self.terrain]
+                .set_density(kind, f64::from(real(0., 100.)?) / 100.),
+            Field::Weight => {
+                let value = unsigned(1, u32::MAX)?;
+                if let Some(g) = self.group {
+                    self.data.groups[g].rows[self.row].weight = value;
                 } else {
-                    let p = &mut self.data.terrains[self.terrain].plants[self.plant];
-                    (&mut p.weight, &mut p.scale, 0.01, 100.)
+                    let t = &mut self.data.terrains[self.terrain];
+                    t.split();
+                    t.plants[self.plant].weight = value;
+                }
+            }
+            Field::Min | Field::Max => {
+                let (range, lo, hi) = if let Some(g) = self.group {
+                    (&mut self.data.groups[g].rows[self.row].clump, 1., 10000.)
+                } else {
+                    (
+                        &mut self.data.terrains[self.terrain].plants[self.plant].scale,
+                        0.01,
+                        100.,
+                    )
                 };
-                match field {
-                    Field::Weight => *weight = unsigned(1, u32::MAX)?,
-                    Field::Min => range[0] = real(lo, range[1])?,
-                    _ => range[1] = real(range[0], hi)?,
+                if field == Field::Min {
+                    range[0] = real(lo, range[1])?;
+                } else {
+                    range[1] = real(range[0], hi)?;
                 }
             }
         }

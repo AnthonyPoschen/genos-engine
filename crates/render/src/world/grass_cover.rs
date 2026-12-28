@@ -91,7 +91,7 @@ struct Disc<'a> {
 // Approximate the projected area of each class at full planting density.
 // Tree candidates occupy a 7 m grid, shrubs use two candidates per m²,
 // and a clipped lawn uses an additional dense layer of overlapping tufts.
-fn canopy(stroke: &Stroke, layers: [[f32; 2]; 2], coverage: f32) -> [u8; 3] {
+fn canopy(stroke: &Stroke, layers: [[f32; 2]; 2], grass_density: Option<f32>) -> [u8; 3] {
     if stroke.density == 0 {
         return [0; 3];
     }
@@ -110,7 +110,8 @@ fn canopy(stroke: &Stroke, layers: [[f32; 2]; 2], coverage: f32) -> [u8; 3] {
     let lawn = if stroke.length[1] < 0.35 {
         let density = f64::from(stroke.density);
         let woody = f64::from(shrubs[0] + trees[0]) / (density / 225.).min(1.);
-        occupancy((f64::from(coverage) - woody).max(0.) * (density / 110.).min(1.) * 2.5)
+        let turf = grass_density.map_or_else(|| (1. - woody).max(0.), f64::from);
+        occupancy(turf * (density / 110.).min(1.) * 2.5)
     } else {
         0
     };
@@ -171,7 +172,7 @@ fn write_ground(d: &Disc<'_>, nodes: &mut Vec<BoneDualQuat>) -> (f32, u32) {
         projected = canopy(
             d.stroke,
             d.grass.map(|g| g.canopy_layers(id)).unwrap_or_default(),
-            1.,
+            None,
         );
     } else if d.stroke.density > 0 {
         flags |= 2;
@@ -206,7 +207,7 @@ fn write_ground(d: &Disc<'_>, nodes: &mut Vec<BoneDualQuat>) -> (f32, u32) {
                 .grass
                 .map(|g| g.terrain_canopy_layers(id, n))
                 .unwrap_or_default();
-            let [lawn, shrubs, trees] = canopy(d.stroke, crowns, layer.coverage);
+            let [lawn, shrubs, trees] = canopy(d.stroke, crowns, Some(layer.grass_density()));
             nodes.push(BoneDualQuat {
                 real: [layer.clump[0], layer.clump[1], layer.weight, kind],
                 dual: [

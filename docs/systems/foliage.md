@@ -259,6 +259,21 @@ surface with its plant choices. A group template gives those terrains
 relative area weights and patch sizes. A stroke places the group by name.
 The same terrain can belong to several groups.
 
+Set both `grass_density` and `plant_density` on a terrain to control
+two independent sets of placements. Each value ranges from 0 to 1.
+For example, 0.1 and 1 give sparse grass and full shrub and tree density.
+The stroke density scales both sets. Each set uses its own relative mesh
+weights. Built-in `grass:` meshes use the first set. All other plant meshes
+use the second. Rigid detail has its own density.
+
+Files without the pair use `coverage` and one shared mix. Flora Studio
+shows the share of coverage for each type. The first density or mix edit
+separates their placements, so roots can move once. Later density edits
+keep the other type in place. Inspect the saved values with
+`foliage_stats` and `dump` enabled. Run
+`cargo test -p genos-foliage --test terrain_templates independent_densities`
+to check roots and canopy after reload.
+
 ```json
 {
   "terrains": {

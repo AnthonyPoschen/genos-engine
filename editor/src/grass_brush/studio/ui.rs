@@ -262,10 +262,18 @@ impl Ui<'_> {
             );
             self.step(
                 box_at(x, 183., w, 32.),
-                &format!("Coverage   {:.0}%", t.coverage * 100.),
-                Field::Coverage,
+                &format!("Grass density   {:.1}%", t.density(Kind::Grass) * 100.),
+                Field::Coverage(Kind::Grass),
             );
-            (229., t.plants.len(), s.plant)
+            self.step(
+                box_at(x, 221., w, 32.),
+                &format!(
+                    "Shrubs/trees density   {:.1}%",
+                    t.density(Kind::Plant) * 100.
+                ),
+                Field::Coverage(Kind::Plant),
+            );
+            (267., t.plants.len(), s.plant)
         };
         let settings = h - if group { 296. } else { 220. };
         let rows = self.list(
@@ -274,36 +282,38 @@ impl Ui<'_> {
             2,
             len,
             44.,
-            if group { "TERRAIN MIX" } else { "PLANT MIX" },
+            if group { "TERRAIN MIX" } else { "MIX BY TYPE" },
         );
-        let total = if let Some(g) = s.group {
-            s.data.groups[g]
+        let totals = if let Some(g) = s.group {
+            [s.data.groups[g]
                 .rows
                 .iter()
                 .map(|r| f64::from(r.weight))
-                .sum::<f64>()
+                .sum::<f64>(); 2]
         } else {
-            s.data.terrains[s.terrain]
-                .plants
-                .iter()
-                .map(|p| f64::from(p.weight))
-                .sum()
+            let t = &s.data.terrains[s.terrain];
+            [t.total(Kind::Grass), t.total(Kind::Plant)]
         };
         for (n, i) in rows.enumerate() {
             let y = top + 34. + px(n) * 44.;
             let bg = self.item(box_at(x, y, w, 40.), Action::Row(i), selected == i);
-            let (label, weight, accent) = if let Some(g) = s.group {
+            let (label, weight, accent, total) = if let Some(g) = s.group {
                 let row = &s.data.groups[g].rows[i];
                 let terrain = &s.data.terrains[row.terrain];
                 let color = floor_color(&s.data, &terrain.ground);
                 self.fill(box_at(x + 12., y + 11., 18., 18.), color);
-                (terrain.name.clone(), row.weight, color)
+                (terrain.name.clone(), row.weight, color, totals[0])
             } else {
                 let p = &s.data.terrains[s.terrain].plants[i];
                 self.panel
                     .gallery
                     .draw(&mut self.out, &p.id, x + 6., y + 1., 38., 38.);
-                (self.panel.label(&p.id), p.weight, MINT)
+                (
+                    self.panel.label(&p.id),
+                    p.weight,
+                    MINT,
+                    totals[usize::from(Kind::of(&p.id) == Kind::Plant)],
+                )
             };
             let fraction = genos_math::f32_from_f64(f64::from(weight) / total);
             self.text(box_at(x + 46., y, w - 118., 33.), &label, WHITE, bg);
@@ -486,7 +496,8 @@ impl Ui<'_> {
                     Field::Seed => "Patch seed",
                     Field::Density => "Density",
                     Field::Height => "Base height in metres",
-                    Field::Coverage => "Plant coverage (%)",
+                    Field::Coverage(Kind::Grass) => "Grass density (%)",
+                    Field::Coverage(Kind::Plant) => "Shrub and tree density (%)",
                     Field::Min if s.group.is_some() => "Minimum clump size in metres",
                     Field::Max if s.group.is_some() => "Maximum clump size in metres",
                     Field::Min => "Minimum scale",
@@ -698,13 +709,13 @@ impl Studio {
             );
         }
         ui.fill(box_at(left, h - 92., mid, 92.), BAR);
-        let [clumps, trees] = self.patch.as_ref().map_or([0, 0], Patch::counts);
+        let [grass, shrubs, trees] = self.patch.as_ref().map_or([0; 3], Patch::counts);
         ui.text(
             box_at(left + 14., h - 86., mid - 235., 30.),
             &if self.regions {
                 "Local targets before clump placement".to_owned()
             } else {
-                format!("{clumps} clumps    /    {trees} trees")
+                format!("{grass} grass  /  {shrubs} shrubs  /  {trees} trees")
             },
             WHITE,
             BAR,

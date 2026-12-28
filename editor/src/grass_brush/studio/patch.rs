@@ -16,7 +16,7 @@ pub(in crate::grass_brush) struct Patch {
     tree_ids: Vec<String>,
     plants: GrassDraw,
     trees: GrassDraw,
-    counts: [usize; 2],
+    counts: [usize; 3],
     areas: Vec<u16>,
     pub(super) shares: Vec<Vec<f32>>,
     pub(super) extent: f32,
@@ -33,7 +33,7 @@ impl Patch {
             tree_ids,
             plants: GrassDraw::default(),
             trees: GrassDraw::default(),
-            counts: [0; 2],
+            counts: [0; 3],
             areas: Vec::new(),
             shares: vec![],
             extent: 640.,
@@ -54,7 +54,7 @@ impl Patch {
         f32::from(self.areas.get(index).copied().unwrap_or(0)) * 100. / 4096.
     }
 
-    pub(in crate::grass_brush) fn counts(&self) -> [usize; 2] {
+    pub(in crate::grass_brush) fn counts(&self) -> [usize; 3] {
         self.counts
     }
 
@@ -127,12 +127,14 @@ impl Patch {
         self.ground.set_painted_cover(&field);
         self.plants.replant(&mut self.world, &field);
         self.trees.replant_trees(&mut self.world, trees.iter());
-        self.counts = [
-            field
-                .clumps_for_view(self.world.vegetation_focal_px)
-                .count(),
-            trees.len(),
-        ];
+        self.counts = [0, 0, trees.len()];
+        for clump in field.clumps_for_view(self.world.vegetation_focal_px) {
+            let kind = clump
+                .mesh
+                .as_deref()
+                .map_or(super::Kind::Grass, super::Kind::of);
+            self.counts[usize::from(kind == super::Kind::Plant)] += 1;
+        }
         Ok(())
     }
 }
@@ -219,7 +221,7 @@ mod tests {
         patch.refresh(&genos_json::parse(
             &paint.replace("\"coverage\":1", "\"coverage\":0"),
         )?)?;
-        assert_eq!(patch.counts(), [0, 0]);
+        assert_eq!(patch.counts(), [0; 3]);
         assert!(!visible(&patch));
         patch.refresh(&turf)?;
         assert_eq!(patch.counts(), planted);

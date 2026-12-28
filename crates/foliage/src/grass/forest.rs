@@ -82,7 +82,12 @@ impl Grass {
                     let palette = if layers.is_empty() {
                         palette
                     } else {
-                        let Some(local) = super::terrain::planted(layers, [x, z], seed) else {
+                        let Some(local) = super::terrain::planted(
+                            layers,
+                            [x, z],
+                            seed,
+                            super::terrain::Stream::Trees,
+                        ) else {
                             continue;
                         };
                         local

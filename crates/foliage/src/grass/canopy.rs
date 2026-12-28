@@ -104,7 +104,8 @@ impl Grass {
             let mut mean = [Sample::default(); 2];
             let mut samples = Vec::new();
             for layer in terrains {
-                let local = self.samples(stroke, &layer.palette, layer.coverage);
+                let (palette, density) = layer.planting(super::terrain::Stream::Trees);
+                let local = self.samples(stroke, palette, density);
                 for (sum, sample) in mean.iter_mut().zip(local) {
                     sum.cover += sample.cover * layer.weight / total;
                     sum.weighted_height += sample.weighted_height * layer.weight / total;

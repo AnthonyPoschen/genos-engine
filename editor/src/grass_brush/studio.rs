@@ -9,7 +9,7 @@ use genos_editor_dock::OrbitCamera;
 use genos_foliage::grass::{Edge, EdgePattern};
 use genos_scene::Camera;
 use genos_ui::Rect;
-use library::{Library, Row};
+use library::{Kind, Library, Row};
 use patch::Patch;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -21,7 +21,7 @@ enum Field {
     Colour(usize, bool),
     Min,
     Max,
-    Coverage,
+    Coverage(Kind),
     Seed,
     Density,
     Height,

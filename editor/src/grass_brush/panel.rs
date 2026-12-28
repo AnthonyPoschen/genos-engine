@@ -1180,13 +1180,22 @@ impl Brush {
                 Action::Ground,
                 false,
             );
-            ui.step(
-                x + 121.,
-                y + 77.,
-                219.,
-                &format!("Coverage {:.1}%", row.coverage * 100.),
-                Field::Coverage,
-            );
+            if row.split {
+                ui.text(
+                    rect(x + 121., y + 77., 219., 30.),
+                    "Densities in Flora Studio",
+                    DIM,
+                    BG,
+                );
+            } else {
+                ui.step(
+                    x + 121.,
+                    y + 77.,
+                    219.,
+                    &format!("Coverage {:.1}%", row.coverage * 100.),
+                    Field::Coverage,
+                );
+            }
             ui.mix(x, y, w, d);
             ui.button(
                 rect(x, y + 422., 145., 28.),

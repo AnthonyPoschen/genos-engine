@@ -16,11 +16,106 @@ pub(super) struct Library {
 pub(super) struct Terrain {
     pub name: String,
     pub ground: String,
-    pub coverage: f64,
+    coverage: Coverage,
     pub plants: Vec<Plant>,
     detail: Option<Value>,
     pub edge: Edge,
     pub edges: BTreeMap<usize, Edge>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Kind {
+    Grass,
+    Plant,
+}
+
+impl Kind {
+    pub fn of(id: &str) -> Self {
+        if id.starts_with("grass:") {
+            Self::Grass
+        } else {
+            Self::Plant
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Coverage {
+    Shared(f64),
+    Separate { grass: f64, plant: f64 },
+}
+
+impl Terrain {
+    pub fn total(&self, kind: Kind) -> f64 {
+        self.plants
+            .iter()
+            .filter(|p| Kind::of(&p.id) == kind)
+            .map(|p| f64::from(p.weight))
+            .sum()
+    }
+
+    pub fn density(&self, kind: Kind) -> f64 {
+        match self.coverage {
+            Coverage::Separate { grass, plant } => match kind {
+                Kind::Grass => grass,
+                Kind::Plant => plant,
+            },
+            Coverage::Shared(c) if self.plants.is_empty() => {
+                if kind == Kind::Grass {
+                    c
+                } else {
+                    0.
+                }
+            }
+            Coverage::Shared(c) => {
+                c * self.total(kind) / self.plants.iter().map(|p| f64::from(p.weight)).sum::<f64>()
+            }
+        }
+    }
+
+    pub fn split(&mut self) {
+        if matches!(self.coverage, Coverage::Shared(_)) {
+            self.coverage = Coverage::Separate {
+                grass: self.density(Kind::Grass),
+                plant: self.density(Kind::Plant),
+            };
+        }
+    }
+
+    pub fn set_density(&mut self, kind: Kind, value: f64) {
+        self.split();
+        if let Coverage::Separate { grass, plant } = &mut self.coverage {
+            match kind {
+                Kind::Grass => *grass = value,
+                Kind::Plant => *plant = value,
+            }
+        }
+    }
+
+    pub fn add(&mut self, plant: Plant) {
+        self.split();
+        let kind = Kind::of(&plant.id);
+        if self.total(kind) == 0. && self.density(kind) == 0. {
+            self.set_density(kind, if kind == Kind::Grass { 1. } else { 0.1 });
+        }
+        self.plants.push(plant);
+    }
+
+    pub fn remove(&mut self, index: usize) {
+        self.split();
+        let kind = Kind::of(&self.plants.remove(index).id);
+        if self.total(kind) == 0. {
+            self.set_density(kind, 0.);
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.plants.clear();
+        self.coverage = Coverage::Separate {
+            grass: 0.,
+            plant: 0.,
+        };
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -96,7 +191,13 @@ impl Library {
                 Terrain {
                     name: name.clone(),
                     ground: row.ground,
-                    coverage: row.coverage,
+                    coverage: match (
+                        def.get("grass_density").and_then(Value::as_f64),
+                        def.get("plant_density").and_then(Value::as_f64),
+                    ) {
+                        (Some(grass), Some(plant)) => Coverage::Separate { grass, plant },
+                        _ => Coverage::Shared(row.coverage),
+                    },
                     plants: row.plants,
                     detail: def.get("detail").cloned(),
                     edge,
@@ -179,7 +280,10 @@ impl Library {
         self.terrains.push(Terrain {
             name,
             ground: "grass".into(),
-            coverage: 1.,
+            coverage: Coverage::Separate {
+                grass: 1.,
+                plant: 0.,
+            },
             plants: default_mix(),
             detail: None,
             edge: Edge::default(),
@@ -235,9 +339,16 @@ impl Library {
                 .map(|t| {
                     let mut fields = vec![
                         ("ground".into(), string(&t.ground)),
-                        ("coverage".into(), float(t.coverage)),
                         ("mix".into(), mix_json(&t.plants)),
                     ];
+                    match t.coverage {
+                        Coverage::Shared(value) => fields.push(("coverage".into(), float(value))),
+                        Coverage::Separate { grass, plant } => {
+                            fields.push(("coverage".into(), float(grass.max(plant))));
+                            fields.push(("grass_density".into(), float(grass)));
+                            fields.push(("plant_density".into(), float(plant)));
+                        }
+                    }
                     if let Some(detail) = &t.detail {
                         fields.push(("detail".into(), detail.clone()));
                     }
@@ -449,13 +560,39 @@ mod tests {
     }
 
     #[test]
+    fn changing_grass_density_keeps_the_legacy_shrub_share_after_reopening() -> Result<(), String> {
+        let base = genos_json::parse(
+            r#"{
+            "terrains":{"Bank":{"ground":"dirt","coverage":0.5,
+            "mix":[{"mesh":"grass:0","weight":3},{"mesh":"fern","weight":1}]}},
+            "strokes":[]
+        }"#,
+        )?;
+        let mut draft = Library::load(&load(&base)?);
+        let unchanged = draft.history(&base)?;
+        let bank = unchanged.get("terrains").unwrap().get("Bank").unwrap();
+        assert!(bank.get("grass_density").is_none());
+        draft.terrains[0].set_density(Kind::Grass, 0.);
+        let saved = Library::load(&load(&draft.history(&base)?)?);
+        assert_eq!(
+            saved.terrains[0].density(Kind::Plant).to_bits(),
+            0.125_f64.to_bits()
+        );
+        let preview = load(&saved.preview(None, 0, 7, 225, 0.25)?)?;
+        let mut plants = preview.clumps().peekable();
+        assert!(plants.peek().is_some());
+        assert!(plants.all(|p| p.mesh.as_deref() == Some("fern")));
+        Ok(())
+    }
+
+    #[test]
     fn preview_does_not_stamp_the_map() -> Result<(), String> {
         let base = Grass::default().to_json();
         let mut draft = Library::default();
         assert!(draft.create_terrain("  ").is_err());
         let soil = draft.create_terrain("Soil")?;
         assert!(draft.create_terrain(" Soil ").is_err());
-        draft.terrains[soil].coverage = 0.;
+        draft.terrains[soil].set_density(Kind::Grass, 0.);
         draft.terrains[soil].ground = "dirt".into();
         let lawn = draft.create_terrain("Grass")?;
         let group = draft.create_group("Park", soil)?;

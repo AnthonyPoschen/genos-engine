@@ -8,6 +8,7 @@ pub(super) struct Row {
     pub ground: String,
     pub plants: Vec<Plant>,
     pub coverage: f64,
+    pub split: bool,
 }
 
 #[derive(Clone, PartialEq)]
@@ -51,6 +52,7 @@ impl Link {
             clump: [3., 8.],
             ground: "dirt".into(),
             coverage: 0.,
+            split: false,
             plants: vec![],
         });
     }
@@ -185,6 +187,7 @@ impl Row {
             clump,
             ground,
             coverage,
+            split: def.get("grass_density").is_some(),
             plants,
         }
     }
