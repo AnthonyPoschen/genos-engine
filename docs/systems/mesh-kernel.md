@@ -428,6 +428,44 @@ a mouth corner moving from 3.28 to 3.92 mm forward loses 0.64 mm even
 if the chin outline improves. Run `tools/mesh/test-compare-portrait.sh`
 to check sign changes, filtering and invalid inputs.
 
+## Check exposed eyes and recessed openings
+
+Run `cargo build --release -p genos-meshkernel --example mesh_do` first.
+The Bash helper uses jq, GNU stat and one native probe batch.
+
+```sh
+tools/mesh/aperture.sh DOCUMENT FIXTURE [--mesh-do PATH]
+```
+
+`DOCUMENT` is a native head in metres. The default executable is
+`target/release/examples/mesh_do`. Run `--help` for usage. Supply a nonempty
+JSON array in `FIXTURE`. Each unique name marks a ray through `at` in XYZ
+millimetres. Optional yaw and pitch use degrees as in `render_view`.
+Both default to zero. Negative pitch looks from below.
+
+```json
+[
+  {"name":"eye_l","part":"eye_l","at":[31.5,1684,110]},
+  {"name":"rim_l","part":"face","at":[15,1644,138],"pitch":-30},
+  {"name":"hole_l","part":"face","at":[10,1644,138],"pitch":-30,"rim":"rim_l","min_mm":3,"max_mm":12}
+]
+```
+
+These example rays fail on `assets/built/dunlin-b2/head.json`. The eye ray
+hits skin and the signed recess is −2.22 mm. Register both sides for each
+head. Expect a globe at the centre and lid skin above and below the aperture.
+For a recess, give a plain rim sample at matching angles and a positive
+`min_mm`. Set `max_mm` to reject a distant hit through a hole.
+The recess is rim depth minus inner depth projected onto the camera axis.
+The native probe starts each ray at a different distance.
+
+Input timestamps go to stderr. JSON gives first hits, face IDs, actual
+parts, front orientation, millimetre positions, depths and pass flags.
+Exit 0 means all specified samples passed. Exit 1 means a miss, back face,
+wrong part or failed depth bound. Input or execution errors exit 2.
+Run `tools/mesh/test-aperture.sh` for an angled two-plate check. Inspect
+the geometry between rays separately for collisions and continuity.
+
 ## Compare ear relief
 
 Use `tools/mesh/ear-relief.sh DOCUMENT LANDMARKS [--part NAME]... [--side left|right]`.
