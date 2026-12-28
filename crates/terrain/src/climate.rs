@@ -31,6 +31,7 @@ pub struct ClimatePack {
     tiles: [u32; 2],
     terrain_digest: [u8; 32],
     source_digest: [u8; 32],
+    pack_digest: [u8; 32],
     table: Table,
     index: Vec<Tile>,
     cache: Mutex<Cache>,
@@ -69,13 +70,21 @@ fn coords(bytes: &[u8]) -> [i32; 2] {
 }
 
 impl Tile {
-    fn read(&self, file: &mut File, table: &Table) -> Result<Vec<ClimateCell>, String> {
+    fn read(
+        &self,
+        file: &mut File,
+        table: &Table,
+        digest: Option<&mut genos_load::Sha256>,
+    ) -> Result<Vec<ClimateCell>, String> {
         let mut bytes = vec![0; 25_600];
         file.seek(SeekFrom::Start(self.offset))
             .map_err(|e| e.to_string())?;
         file.read_exact(&mut bytes).map_err(|e| e.to_string())?;
         if crc32(&bytes) != self.checksum {
             return Err(format!("climate tile {:?} checksum mismatch", self.coords));
+        }
+        if let Some(hash) = digest {
+            hash.update(&bytes);
         }
         bytes
             .as_chunks::<64>()
@@ -166,12 +175,16 @@ impl ClimatePack {
                 summary: ClimateFields::default(),
             });
         }
+        let mut hash = genos_load::Sha256::new();
+        hash.update(&meta);
         for tile in &mut index {
-            for cell in tile.read(&mut file, &table)? {
+            for cell in tile.read(&mut file, &table, Some(&mut hash))? {
                 tile.summary.accumulate(&cell.fields, 1.0 / 400.0);
             }
         }
+        hash.update(&trailer);
         Ok(Self {
+            pack_digest: hash.finish(),
             origin,
             tiles,
             terrain_digest: std::array::from_fn(|i| header[48 + i]),
@@ -208,6 +221,12 @@ impl ClimatePack {
     #[must_use]
     pub fn source_digest(&self) -> [u8; 32] {
         self.source_digest
+    }
+
+    /// SHA-256 of the complete file as validated at open, including baked cells.
+    #[must_use]
+    pub fn pack_digest(&self) -> [u8; 32] {
+        self.pack_digest
     }
 
     /// # Errors
@@ -263,7 +282,7 @@ impl ClimatePack {
         if let Some(pos) = cache.tiles.iter().position(|(i, _)| *i == key) {
             cache.tiles.swap(0, pos);
         } else {
-            let cells = self.index[key].read(&mut cache.file, &self.table)?;
+            let cells = self.index[key].read(&mut cache.file, &self.table, None)?;
             cache.tiles.push_front((key, cells));
             cache.tiles.truncate(CACHE_SIZE);
         }

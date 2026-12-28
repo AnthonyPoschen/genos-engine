@@ -51,6 +51,17 @@ fn ramp(weight: u8) -> Result<Vec<u8>, String> {
 }
 
 #[test]
+fn climate_identity_matches_the_complete_file() -> Result<(), String> {
+    let path = path("digest");
+    let bytes = ramp(255)?;
+    fs::write(&path, &bytes).map_err(|e| e.to_string())?;
+    let pack = ClimatePack::open(&path)?;
+    fs::remove_file(path).map_err(|e| e.to_string())?;
+    assert_eq!(pack.pack_digest(), genos_load::sha256(&bytes));
+    Ok(())
+}
+
+#[test]
 fn ramp_is_continuous_across_all_four_edges_and_clamped_on_the_perimeter() -> Result<(), String> {
     let path = path("ramp");
     fs::write(&path, ramp(255)?).map_err(|e| e.to_string())?;
