@@ -11,12 +11,15 @@ import numpy as np
 out = Path("genos-debug/portrait-comparison")
 root = Path(__file__).resolve().parents[2]
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("candidate", type=Path, help="B14 native JSON")
+parser.add_argument("candidate", type=Path, help="candidate native JSON")
 parser.add_argument("--out", type=Path, default=out, help="directory for residuals.csv")
 args = parser.parse_args(sys.argv[sys.argv.index("--") + 1 :])
 probe = runpy.run_path(str(root / "tools/mesh/verify-face-views.py"))
 source = root / "assets/source/dunlin-b11"
-paths = {k: root / f"assets/built/dunlin-{k.lower()}/head.json" for k in ("B12", "B13")}
+paths = {
+    k: root / f"assets/built/dunlin-{k.lower()}/head.json"
+    for k in ("B12", "B13", "B14")
+}
 paths["candidate"] = args.candidate.resolve()
 for label, path in paths.items():
     print(label, path, path.stat().st_mtime)
@@ -85,7 +88,7 @@ with (args.out / "residuals.csv").open("w") as fh:
     w.writeheader()
     w.writerows(rows)
 for target in ("Lee", "B12"):
-    print(target, "B12  B13  candidate  [mm / misses / total rays]")
+    print(target, "B12  B13  B14  candidate  [mm / misses / total rays]")
     for region in ("whole", "orbits", "eye_zone", "cheeks", "nose", "lips"):
         table = []
         for label in trees:

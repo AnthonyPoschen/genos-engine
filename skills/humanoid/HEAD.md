@@ -533,3 +533,19 @@ returns through the other lip. Check where the outer bands join the nasal
 wing and turn under the chin. Budget the rear wall separately. Test a small
 jaw opening and corner lift before adding teeth. Record the actual gap,
 since reducing motion can hide excessive strain.
+
+### Preserve ears when rebuilding a head
+
+Save the last accepted ear and its root loop before replacing the loft.
+Count the rear surface and join in the budget. When reducing spokes,
+keep the roll, inner shelf and bowl. Reduce posterior rows separately.
+Match the start and winding of the boundary on each side before welding.
+[B15](../../docs/plans/dunlin-b15.md) joined 56 rim samples to 28 skull
+edges per side. Keeping too many posterior rows caused seven lobe
+intersections. Compare the profile, underside and rear against both the
+old ear and the donor. Report which side was fitted and which was mirrored.
+
+Trace the bands from below the orbit past the wing to the jaw. Refit
+depth after redistributing the cheek edges. When inserting a support
+loop between two animated loops, preserve its rest offset and interpolate
+their motion. Retest at the original jaw gap and in combination with a smile.

@@ -24,7 +24,7 @@ def verify(directory):
     targets = [rest] + [
         xyz(mesh(k)) for k in ["blink25", "blink50", "blink75", "blink"]
     ]
-    if len(faces) == 4092:
+    if len(faces) != 4096:
         targets.extend(xyz(mesh(k)) for k in ["smile", "jaw", "combined"])
         # Test the center gap separately from the global edge ratios.
         lip = (
@@ -56,6 +56,14 @@ def verify(directory):
             gap = np.ptp(targets[j][lip, 1])
             print("lip gap", j, gap)
             assert gap > 4 if j else gap < 2
+    if len(faces) > 4096:
+        # Both ears must share their roots with facial skin.
+        ear = next(part for part in m["parts"] if part["name"] == "ear")
+        skin = next(part for part in m["parts"] if part["name"] == "face")
+        cut = faces[np.isin(faces, np.array(ear["vertices"]) - 1).any(1)]
+        root = np.intersect1d(cut, np.array(skin["vertices"]) - 1)
+        assert len(root) == 56 and (rest[root, 0] > 0).sum() == 28
+        print("ear quads with joins", len(cut), "shared root vertices", len(root))
     data = bpy.data.meshes.new("Dunlin")
     data.from_pydata(rest.tolist(), [], faces.tolist())
     data.update()

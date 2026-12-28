@@ -9,7 +9,9 @@ from portrait_surface import relax_angles
 from scipy.spatial import cKDTree
 
 
-def build(doc, source, blink, anatomical=False, pose="head"):
+def build(
+    doc, source, blink, anatomical=False, pose="head", ear_source=None, scan=None
+):
     m = doc["mesh"]
     p = np.array(m["vertices"])[:, 1:] * 1000 - [0, 1684, 0]
     f = np.array([q for _, q in m["faces"]]) - 1
@@ -97,7 +99,7 @@ def build(doc, source, blink, anatomical=False, pose="head"):
     if anatomical:
         import portrait_flow as flow
 
-        for row in (156, 1728):
+        for row in () if ear_source else (156, 1728):
             strip = np.arange(row, row + 52)
             cut.update(strip)
             bridge(strip - 52, strip + 52)
@@ -112,6 +114,9 @@ def build(doc, source, blink, anatomical=False, pose="head"):
         )
         if anatomical:
             flow.orbit(p, r, sign, high)
+            if ear_source:
+                z = flow.project(*p[r, :2].T, scan)[:, 2]
+                p[r, 2] += np.clip(z - p[r, 2], -5, 5) * 0.75
             for idx in r:
                 vertices[idx] = p[idx].tolist()
         center = np.array([sign * 31.5, 0, 98.05])
@@ -129,10 +134,15 @@ def build(doc, source, blink, anatomical=False, pose="head"):
         rim = q + np.c_[sign * 0.95 * t, h * (0.82 - 0.53 * blink), 1.7 + 0.28 * h]
         rim[:, 1] -= blink * (1.4 - 0.52 * t**6)
         outer = p[r] - center
-        for k in [0.32, 0.61, 0.83, 1]:
+        for k in [0.16, 0.32, 0.61, 0.83, 1] if ear_source else [0.32, 0.61, 0.83, 1]:
             pos = outer * (1 - k) + rim * k
             if anatomical and k == 0.61:
-                pos[:, 1] -= 0.16 * blink * np.maximum(h, 0) * np.maximum(t, 0)
+                pos[:, 1] -= (
+                    (0.20 if ear_source else 0.16)
+                    * blink
+                    * np.maximum(h, 0)
+                    * np.maximum(t, 0)
+                )
             pos[:, 2] += np.sin(np.pi * k) * (
                 1.9 - 3.1 * np.maximum(h, 0) * np.exp(-(((k - 0.61) / 0.18) ** 2))
             )
@@ -182,7 +192,39 @@ def build(doc, source, blink, anatomical=False, pose="head"):
         r = patch(
             [520, 572, 624, 676, 728, 780, 832, 884, 936, 988, 1036], range(-6, 7)
         )
+        if ear_source:
+            # A contour midway across the long chin-to-lip transition.
+            t = (np.arange(44) - 17) * np.pi / 22
+            boundary = np.array(vertices)[r]
+            target = np.c_[
+                30 * np.cos(t), -70 + 22 * np.sin(t) - 5 * np.minimum(np.sin(t), 0) ** 2
+            ]
+            xy = 0.54 * boundary[:, :2] + 0.46 * target
+            support = flow.project(*xy.T, scan)
+            support[:, 2] = 0.75 * support[:, 2] + 0.25 * boundary[:, 2]
+            support_ring = bridge(r, add(support))
+            outer_lip = r
+            r = support_ring
         mouth = flow.lips(r, add, bridge, faces, high)
+        if ear_source:
+            # Refit the transition into the red lip, keeping the seal and pocket.
+            for ring, strength in zip(mouth[:4], [0.9, 0.85, 0.68, 0.4], strict=True):
+                layer = np.array(vertices)[ring]
+                u = layer[:, 0] / 24
+                upper = np.clip((layer[:, 1] + 71) / 3, 0, 1)
+                layer[:, 1] += upper * (
+                    0.85 * np.exp(-(((abs(u) - 0.25) / 0.20) ** 2))
+                    - 0.4 * np.exp(-((u / 0.12) ** 2))
+                )
+                z = flow.project(*layer[:, :2].T, scan)[:, 2]
+                layer[:, 2] += strength * np.clip(z - layer[:, 2], -5, 5)
+                layer[:, 2] += (
+                    np.exp(-(((abs(layer[:, 1] + 70) - 4.5) / 2.3) ** 2))
+                    * np.clip(1 - u * u, 0, 1)
+                    * 1.1
+                )
+                for idx, value in zip(ring, layer, strict=True):
+                    vertices[idx] = value.tolist()
     else:
         r = patch([676, 728, 780, 832, 884, 936, 988], range(-6, 7))
         # Match the tooth arch with a wider grid across than through the lips.
@@ -236,9 +278,29 @@ def build(doc, source, blink, anatomical=False, pose="head"):
     q = q.reshape(-1, 4)
     xyz = np.array(vertices)[ids]
     names = np.array(parts)[ids]
+    if ear_source:
+        from portrait_budget import cheeks
+
+        mouth_idx = np.searchsorted(ids, mouth)
+        xyz, q, names, keep = cheeks(xyz, q, names, ids, scan)
+        mouth_idx = np.searchsorted(keep, mouth_idx)
+        edge = np.searchsorted(keep, np.searchsorted(ids, outer_lip))
+        row = np.searchsorted(keep, np.searchsorted(ids, support_ring))
+        mid = (xyz[edge] + xyz[mouth_idx[0]]) * 0.5
+        mid[:, 2] += 0.36 * (flow.project(*mid[:, :2].T, scan)[:, 2] - mid[:, 2])
+        xyz[row] = mid
     relax_angles(xyz, q, names == "face")
     if anatomical:
-        flow.deform(xyz, np.searchsorted(ids, mouth), pose)
+        if ear_source:
+            offset = xyz[row] - 0.5 * (xyz[edge] + xyz[mouth_idx[0]])
+        flow.deform(xyz, mouth_idx if ear_source else np.searchsorted(ids, mouth), pose)
+        if ear_source:
+            xyz[row] = offset + 0.5 * (xyz[edge] + xyz[mouth_idx[0]])
+    if ear_source is not None:
+        relax_angles(xyz, q, names == "face")
+        from portrait_budget import attach_ears
+
+        xyz, q, names = attach_ears(xyz, q, names, ear_source)
     m["vertices"] = [
         [i, *v]
         for i, v in enumerate(((xyz + [0, 1684, 0]) / 1000).round(9).tolist(), 1)
@@ -256,8 +318,10 @@ def build(doc, source, blink, anatomical=False, pose="head"):
         for n in dict.fromkeys(names)
     ]
     m["next_face"] = len(q) + 1
-    m["next_vertex"] = len(ids) + 1
-    if len(q) != (4092 if anatomical else 4096) or len(ids) != len(q) + 6:
+    m["next_vertex"] = len(xyz) + 1
+    if (
+        len(q) > 10000 if ear_source else len(q) != (4092 if anatomical else 4096)
+    ) or len(xyz) != len(q) + 6:
         raise ValueError(f"unexpected B1 patch boundaries {len(q)} {len(ids)}")
     return doc
 
@@ -275,6 +339,11 @@ def main():
         action="store_true",
         help="build B14 with extra expression poses instead of B13",
     )
+    parser.add_argument(
+        "--b15",
+        action="store_true",
+        help="rebuild B15 ears and facial bands with a 10,000 quad limit",
+    )
     args = parser.parse_args()
     assets = Path(__file__).resolve().parents[2] / "assets/built"
     base = assets / "dunlin-b1/head.json"
@@ -282,6 +351,16 @@ def main():
     args.out.mkdir(parents=True, exist_ok=True)
     print(base, base.stat().st_mtime, source, source.stat().st_mtime)
     high = json.loads(source.read_text())
+    ear_source = (
+        json.loads((assets / "dunlin-b10/second.json").read_text())["mesh"]
+        if args.b15
+        else None
+    )
+    scan = None
+    if ear_source:
+        with np.load(assets.parent / "source/dunlin-b11/scan-fit.npz") as data:
+            scan = data["front"][:, :3] - [0, 1684, 0]
+    args.anatomical |= args.b15
     poses = ["head", "blink25", "blink50", "blink75", "blink"]
     if args.anatomical:
         poses.extend(["smile", "jaw", "combined"])
@@ -292,13 +371,22 @@ def main():
             j / 4 if j <= 4 else float(name == "combined"),
             args.anatomical,
             name,
+            ear_source,
+            scan,
         )
-        doc["key"] = f"bb{14 if args.anatomical else 13}ac01ab22100{j}"
+        doc["key"] = (
+            f"bb{15 if args.b15 else 14 if args.anatomical else 13}ac01ab22100{j}"
+        )
         target = args.out / (name + ".json")
         if (
             target.is_symlink()
             or (target.exists() and target.stat().st_nlink > 1)
-            or target.resolve() in [base.resolve(), source.resolve()]
+            or target.resolve()
+            in [
+                base.resolve(),
+                source.resolve(),
+                (assets / "dunlin-b10/second.json").resolve(),
+            ]
         ):
             parser.error("refusing to replace a linked file or source document")
         target.write_text(json.dumps(doc, separators=(",", ":"), allow_nan=False))

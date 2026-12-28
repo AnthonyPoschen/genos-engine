@@ -880,8 +880,19 @@ corner lifts and the centre gap in mm, then samples eight more steps per
 expression. The combined target interpolates directly from rest.
 
 Run `blender -b --python-exit-code 1 -P tools/mesh/compare-portraits.py -- HEAD.json`
-with a native portrait in B11 coordinates and the B11 scan samples, B12
-and B13 installed. Use `--out DIR` after the input to redirect residuals.csv
+with a native portrait in B11 coordinates and the B11 scan samples, B12, B13
+and B14 installed. Use `--out DIR` after the input to redirect residuals.csv
 from genos-debug/portrait-comparison. The four views get equal weight.
 The table gives absolute depth error in mm capped at 12, misses scored
 at that cap, and ray counts. Inspect each view before accepting the mean.
+
+Use `--b15` on the builder and the test script for the
+[B15 head](../plans/dunlin-b15.md). This selects the eight-pose layout
+and supersedes `--anatomical` on the builder. Supply the original
+B10 second.json and B11 scan-fit.npz via LFS. The transfer assumes the
+published vertex order and a 28-edge cut on each side. It resamples
+the B10 fitted ear and mirrors it. The test keeps B13 and B14 at 8,192
+triangles and checks B15 at 20,000. It verifies 28 shared vertices per
+root, then compares the right ear to B14 on B10 validation.npz. Each
+view must improve in capped depth error without increasing misses.
+The portrait comparison now includes B14 as a separate baseline.

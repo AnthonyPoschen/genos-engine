@@ -1,0 +1,13 @@
+model,view,rays,misses,mean_mm
+b14/head,angle,6384,2340,7.4623
+b14/head,below,4660,0,8.0944
+b14/head,back,3551,0,7.4046
+b10/head,angle,6384,477,3.2723
+b10/head,below,4660,0,5.3345
+b10/head,back,3551,0,6.282
+b10/second,angle,6384,138,0.9776
+b10/second,below,4660,0,2.1574
+b10/second,back,3551,0,2.1265
+b15/head,angle,6384,151,1.0598
+b15/head,below,4660,0,2.2591
+b15/head,back,3551,0,2.2251
