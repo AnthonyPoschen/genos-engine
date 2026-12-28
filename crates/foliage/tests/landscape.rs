@@ -248,8 +248,9 @@ fn short_lawns_feather_dense_local_bundles_without_moving_the_roots() -> Result<
         count as f32 / (std::f32::consts::PI * (hi * hi - lo * lo))
     };
     assert!((16. ..20.).contains(&density(0., 9.)));
-    assert!((6. ..14.).contains(&density(13., 17.)));
-    assert!((1.8 ..2.2).contains(&density(22., 30.)));
+    assert!((16. ..20.).contains(&density(13., 21.)));
+    assert!((6. ..14.).contains(&density(32., 36.)));
+    assert!((1.8 ..2.2).contains(&density(44., 45.)));
     let local = |f: &Grass| f.clumps().filter(|c| c.root.x.hypot(c.root.z) < 4.).collect::<Vec<_>>();
     let before = local(&field);
     field.follow(Vec3::X * 4.5, flat)?;

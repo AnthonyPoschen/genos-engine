@@ -106,6 +106,23 @@ impl Palette {
         self.entries.iter().map(|(id, _, _)| id.as_ref())
     }
 
+    // Inclusive/exclusive ranges of the seeded mesh roll. Used to skip
+    // grass-only candidates when building the persistent planting.
+    pub(super) fn ranges(&self, keep: impl Fn(&str) -> bool) -> Vec<std::ops::Range<u64>> {
+        let mut weight = 0u64;
+        let bound = |w: u64| {
+            u64::try_from((u128::from(w) << 32).div_ceil(u128::from(self.total)))
+                .unwrap_or(u64::MAX)
+        };
+        self.entries()
+            .filter_map(|(id, w, _)| {
+                let start = weight;
+                weight += u64::from(w);
+                keep(id).then(|| bound(start)..bound(weight))
+            })
+            .collect()
+    }
+
     pub(super) fn pick(&self, hash: u32) -> Option<(Arc<str>, f32)> {
         self.pick_with_max(hash)
             .map(|(mesh, scale, _)| (mesh, scale))

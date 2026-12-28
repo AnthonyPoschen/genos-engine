@@ -219,7 +219,10 @@ impl Foliage {
         self.focal_px = focal;
         let eye = Vec3::new(x, y, z);
         self.canopy_eye = Some(eye);
-        let patches = self.grass.canopy_patches(eye, focal, world.terrain_horizon_m);
+        // Individual shrub roots remain in the Nanite batches at every distance.
+        // Only trees still hand over to aggregate canopy patches.
+        let mut patches = self.grass.canopy_patches(eye, focal, world.terrain_horizon_m);
+        patches.retain(|patch| patch.tree);
         self.canopy_count = patches.len();
         self.canopy.replant(world, &patches, eye, |x, z| {
             ground.height([x, self.floor, z])

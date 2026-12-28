@@ -31,7 +31,7 @@ fn weighted_strokes_replay_after_travel_and_reloading() -> Result<(), String> {
         .count();
     assert!(common * 100 > plants.len() * 72 && common * 100 < plants.len() * 78);
     field.follow(Vec3::X * 5000., flat)?;
-    assert_eq!(field.clumps().count(), 0);
+    assert_eq!(field.clumps().collect::<Vec<_>>(), plants);
     field.follow(Vec3::ZERO, flat)?;
     assert_eq!(field.clumps().collect::<Vec<_>>(), plants);
     let file = field.to_json();
@@ -123,5 +123,39 @@ fn airborne_grass_updates_wind_without_contact_guides() -> Result<(), String> {
     let (air, time) = grass.air();
     assert_eq!(air.velocity, wind.velocity);
     assert_eq!(time, 3.);
+    Ok(())
+}
+
+#[test]
+fn shrubs_on_streamed_ground_keep_their_roots_until_repainted() -> Result<(), String> {
+    let mut field = Grass::terrain(Vec3::ZERO);
+    let zone = Stroke { radius: 6., ..LAWN };
+    field.apply_mix(zone, vec![("bush.glb".into(), 1)], flat)?;
+    let original: Vec<_> = field.clumps().collect();
+    assert!(!original.is_empty());
+    field.follow(Vec3::new(2000., 600., 0.), flat)?;
+    assert!(field.clumps_for_view(50.).eq(original.iter().cloned()));
+    field.reproject_changed(|_, _| None, |lo, _| lo[0] < 0.)?;
+    assert!(field
+        .clumps()
+        .eq(original.iter().filter(|c| c.root.x >= 0.).cloned()));
+    field.reproject_changed(flat, |lo, _| lo[0] < 0.)?;
+    assert!(field.clumps_for_view(5000.).eq(original.iter().cloned()));
+    field.apply(
+        Stroke {
+            radius: 3.,
+            density: 0,
+            ..zone
+        },
+        flat,
+    )?;
+    let kept: Vec<_> = original
+        .into_iter()
+        .filter(|c| c.root.x.hypot(c.root.z) > 3.)
+        .collect();
+    assert!(!kept.is_empty());
+    assert!(field.clumps().eq(kept.iter().cloned()));
+    let replay = Grass::terrain_from_json(&field.to_json(), Vec3::ZERO, flat)?;
+    assert!(replay.clumps().eq(kept));
     Ok(())
 }

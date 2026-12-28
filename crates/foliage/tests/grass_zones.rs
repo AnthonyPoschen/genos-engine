@@ -40,7 +40,7 @@ fn concave_fern_bed_restores_its_outline_and_both_sizes_after_travel() -> Result
     assert!(actual.iter().any(|c| c.height > 3.));
     let saved = field.to_json();
     let mut reopened = Grass::terrain_from_json(&saved, Vec3::ZERO, flat)?;
-    assert!(reopened.clumps().next().is_none());
+    assert_eq!(reopened.clumps().collect::<Vec<_>>(), actual);
     reopened.follow(eye, flat)?;
     assert_eq!(reopened.clumps().collect::<Vec<_>>(), actual);
     assert_eq!(reopened.to_json(), saved);
