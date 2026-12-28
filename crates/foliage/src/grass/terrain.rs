@@ -222,6 +222,8 @@ fn number(doc: &Value, key: &str, min: f32, max: f32, default: Option<f32>) -> R
 
 #[derive(Clone, Debug)]
 pub(super) struct Detail {
+    pub spread: f32,
+    pub grass_scale: f32,
     pub density: f32,
     pub palette: Palette,
 }
@@ -234,6 +236,8 @@ impl Detail {
             return Err("expected nonempty detail mix".into());
         }
         Ok(Self {
+            grass_scale: number(value, "grass_scale", 0.01, 1., Some(1.))?,
+            spread: number(value, "spread", 0., 20., Some(0.))?,
             density,
             palette: Palette::new(mix, super::palette::scales(value)?, 1.)?,
         })

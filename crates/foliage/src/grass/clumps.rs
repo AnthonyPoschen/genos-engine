@@ -159,6 +159,44 @@ impl Grass {
             .map(|(_, c)| c.clone())
     }
 
+    // Keep the root fixed. The fraction of nearby samples on a bank controls
+    // how many of its stones reach this point, even across a narrow inlet.
+    fn detail_at(&self, id: usize, point: [f32; 2], hash: u32) -> Option<&super::terrain::Detail> {
+        let layers = self.terrain_layers(id);
+        let local = self.layer_index(id, point)?;
+        let own = layers[local].detail.as_ref();
+        if own.is_some_and(|d| d.spread > 0.) {
+            return own;
+        }
+        self.nearby_detail(id, point, hash).or(own)
+    }
+
+    fn nearby_detail(
+        &self,
+        id: usize,
+        point: [f32; 2],
+        hash: u32,
+    ) -> Option<&super::terrain::Detail> {
+        for (index, layer) in self.terrain_layers(id).iter().enumerate() {
+            let Some(detail) = layer
+                .detail
+                .as_ref()
+                .filter(|d| d.spread > 0. && d.density > 0.)
+            else {
+                continue;
+            };
+            let seed = hash ^ layer.seed;
+            let radius = detail.spread * super::meadow::random(seed);
+            let (x, z) =
+                (std::f32::consts::TAU * super::meadow::random(seed ^ 0x731a_b895)).sin_cos();
+            let sample = [point[0] + radius * x, point[1] + radius * z];
+            if self.layer_index(id, sample) == Some(index) && self.contains_point(id, sample) {
+                return Some(detail);
+            }
+        }
+        None
+    }
+
     fn ground_mesh(
         &self,
         id: usize,
@@ -169,7 +207,7 @@ impl Grass {
     ) -> Option<(Option<Arc<str>>, f32, u8)> {
         let layers = self.terrain_layers(id);
         if tier == DETAIL {
-            let detail = layers[self.layer_index(id, point)?].detail.as_ref()?;
+            let detail = self.detail_at(id, point, hash)?;
             if super::meadow::random(hash ^ 0x795b_23f0) * 16. >= detail.density {
                 return None;
             }
@@ -194,7 +232,26 @@ impl Grass {
         let form = if tier == 0 && short { INFILL } else { tier };
         match choice {
             Some((mesh, _, _)) if self.is_tree_mesh(&mesh) => None,
-            Some((mesh, scale, _)) => Some((Some(mesh), scale * length, form)),
+            Some((mesh, mut scale, _)) => {
+                if form == INFILL
+                    && mesh.starts_with("grass:")
+                    && layers.iter().any(|layer| {
+                        layer
+                            .detail
+                            .as_ref()
+                            .is_some_and(|d| d.spread > 0. && d.grass_scale < 1.)
+                    })
+                {
+                    // A single stone can interrupt several adjacent grass crowns.
+                    for salt in [0x3214_f912, 0xd237_5eca, 0x6123_bb2f] {
+                        if let Some(d) = self.nearby_detail(id, point, hash ^ salt) {
+                            scale *= d.grass_scale;
+                            break;
+                        }
+                    }
+                }
+                Some((Some(mesh), scale * length, form))
+            }
             None => Some((None, length, form)),
         }
     }

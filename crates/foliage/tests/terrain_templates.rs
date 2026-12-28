@@ -318,3 +318,38 @@ fn only_short_grass_gains_infill_in_a_tall_template() -> Result<(), String> {
         .eq(tall.clumps().filter(unchanged)));
     Ok(())
 }
+
+#[test]
+fn detail_spreads_into_grass_without_changing_the_ground() -> Result<(), String> {
+    let text = r#"{
+      "terrains":{
+        "meadow":{"ground":"grass","mix":[{"mesh":"grass:0","weight":1}]},
+        "bank":{"ground":"dirt","coverage":0,
+          "detail":{"density":16,"spread":5,"grass_scale":0.3,"mix":[{"mesh":"stone","weight":1}]}}
+      },
+      "templates":{"shore":[{"terrain":"meadow","weight":1,"clump":[4,8]},
+                            {"terrain":"bank","weight":1,"clump":[4,8]}]},
+      "strokes":[{"template":"shore","center":[0,0],"radius":10,"density":96,
+                  "length":[0.2,0.2],"width":0.02,"seed":7}]
+    }"#;
+    let local = field(&text.replace("\"spread\":5", "\"spread\":0"))?;
+    let shore = field(text)?;
+    assert!(shore.clumps().any(|c| c.height < 0.1));
+    assert!(shore.clumps().any(|c| c.height > 0.19));
+    assert!(local.clumps().all(|c| c.height > 0.19));
+    let mut beyond = 0;
+    for stone in shore.details() {
+        let p = [stone.root.x, stone.root.z];
+        assert!(shore.contains_point(0, p));
+        assert_eq!(shore.ground_at(0, p), local.ground_at(0, p));
+        if local.ground_at(0, p) == Ground::Grass {
+            beyond += 1;
+        }
+    }
+    assert!(beyond > 20, "only {beyond} stones reached the grass");
+    assert!(local
+        .details()
+        .all(|c| local.ground_at(0, [c.root.x, c.root.z]) == Ground::Dirt));
+    assert!(field(&text.replace("\"spread\":5", "\"spread\":-1")).is_err());
+    Ok(())
+}

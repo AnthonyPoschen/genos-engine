@@ -407,7 +407,20 @@ metre, even where plant coverage is zero.
 Set `density` from 0 to 16. Supply at least one mesh with a positive integer
 weight. Each `scale` pair sets the final height range in metres (default
 one metre). Plant length, coverage and mesh weights do not affect the stones.
-The winning terrain and later paint masks apply to both. Detail thins from
+By default only the winning terrain supplies detail. Later paint masks
+still apply. Set `spread` in metres (0–20, default 0) inside `detail` to let
+a bank scatter stones into the rest of its stamp. Each candidate samples a
+random direction and distance up to that radius. As less of the bank falls
+within reach, fewer candidates pick a stone. A spreading terrain keeps
+its own detail. Elsewhere the first successful source in template order
+supplies the mix and density.
+
+Set `grass_scale` (0.01–1, default 1) on a spreading source to shorten
+nearby built-in short grass. A tuft uses that scale if any of three
+samples reaches the source. Plant roots, shrubs and the underlying terrain
+stay in place. Check the margin with `cargo test -p genos-foliage --test terrain_templates detail_spreads`.
+
+Detail thins from
 10 to 20 metres from the camera. Inspect `Grass::terrain_definition` for
 the saved values, `Grass::detail_meshes` for the assets in use and
 `Grass::details` for visible placements. Run

@@ -136,8 +136,9 @@ void grass_floor(vec2 p, float footprint, float mask, inout vec3 albedo, inout v
     float moisture = .86 * soil_noise(p, 1.) + .54 * soil_noise(p, 3.75);
     float roots = moisture + .46 * soil_noise(p, 13.) + .24 * soil_noise(p, 46.);
     vec3 mulch = earth * mix(vec3(.68, .80, .68), vec3(.27, .40, .30), smoothstep(-.35, .38, moisture));
-    vec3 moss = vec3(.073, .095, .028) * (.82 + 1.7 * soil_noise(p, 32.));
-    mulch = mix(mulch, moss, smoothstep(.09, .25, roots));
+    vec3 moss = mix(vec3(.038,.060,.017), vec3(.151,.184,.048), smoothstep(-.32, .38, moisture));
+    moss *= .92 + 1.4 * soil_noise(p, 32.);
+    mulch = mix(mulch, moss, smoothstep(-.23, .17, roots));
 
     float fine = 1. - smoothstep(.003, .012, footprint);
     if (fine > 0.) {
