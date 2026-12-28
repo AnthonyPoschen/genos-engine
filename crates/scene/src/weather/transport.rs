@@ -16,7 +16,20 @@ fn receive(target: &mut Air, mut source: Air, dz_m: f64, fraction: f64) {
     target.blend(source, incoming / target.mass_kg_m2);
 }
 
-type Boundary<'a> = [Vec<[Option<&'a Column>; 2]>; 2];
+#[derive(Clone, Copy)]
+struct Face<'a> {
+    column: &'a Column,
+    parent: Option<usize>,
+}
+type Boundary<'a> = [Vec<[Option<Face<'a>>; 2]>; 2];
+
+struct Exchange {
+    parent: usize,
+    layer: usize,
+    source: Air,
+    ground_m: f64,
+    fraction: f64,
+}
 
 impl WeatherGrid {
     /// Sample one neighboring regional column per exterior face. Missing faces are sealed.
@@ -26,7 +39,11 @@ impl WeatherGrid {
         forcing: impl Fn(usize) -> Forcing,
         regional: &Self,
     ) -> Transport {
-        let edges = std::array::from_fn(|axis| {
+        self.advance(forcing, &self.faces(regional, None), &[])
+    }
+
+    fn faces<'a>(&self, regional: &'a Self, inflow: Option<&'a Column>) -> Boundary<'a> {
+        std::array::from_fn(|axis| {
             (0..self.size[1 - axis])
                 .map(|along| {
                     std::array::from_fn(|side| {
@@ -39,12 +56,13 @@ impl WeatherGrid {
                         p[axis] += offset * self.spacing_m;
                         p[1 - axis] +=
                             (f64::from(u32::try_from(along).ok()?) + 0.5) * self.spacing_m;
-                        regional.columns.get(regional.index(p[0], p[1])?)
+                        let parent = regional.index(p[0], p[1]);
+                        let column = parent.map(|i| &regional.columns[i]).or(inflow)?;
+                        Some(Face { column, parent })
                     })
                 })
                 .collect()
-        });
-        self.advance(forcing, &edges)
+        })
     }
 
     pub fn step(&mut self, forcing: Forcing, inflow: Option<&Column>) -> Transport {
@@ -56,38 +74,87 @@ impl WeatherGrid {
         forcing: impl Fn(usize) -> Forcing,
         inflow: Option<&Column>,
     ) -> Transport {
-        let edges = std::array::from_fn(|axis| vec![[inflow; 2]; self.size[1 - axis]]);
-        self.advance(forcing, &edges)
+        self.advance_open(forcing, inflow, &[])
     }
 
-    fn advance(&mut self, forcing: impl Fn(usize) -> Forcing, edges: &Boundary<'_>) -> Transport {
-        let mut report = Transport::default();
+    fn advance_open(
+        &mut self,
+        forcing: impl Fn(usize) -> Forcing,
+        inflow: Option<&Column>,
+        covered: &[bool],
+    ) -> Transport {
+        let face = inflow.map(|column| Face {
+            column,
+            parent: None,
+        });
+        let edges = std::array::from_fn(|axis| vec![[face; 2]; self.size[1 - axis]]);
+        self.advance(forcing, &edges, covered)
+    }
+
+    fn substeps(&self, edges: &Boundary<'_>) -> i32 {
         let dt = self.tick_seconds();
         let max_speed = self
             .columns
             .iter()
-            .chain(edges.iter().flatten().flatten().filter_map(|c| *c))
+            .chain(
+                edges
+                    .iter()
+                    .flatten()
+                    .flatten()
+                    .filter_map(|c| c.map(|f| f.column)),
+            )
             .flat_map(|c| &c.layers)
             .map(|a| a.wind_m_s[0].abs() + a.wind_m_s[1].abs())
             .fold(0., f64::max);
         let count = genos_math::floor_i32(2. * max_speed * dt / self.spacing_m).saturating_add(1);
-        if max_speed > 0. {
+        if max_speed > 0. { count } else { 0 }
+    }
+
+    fn advance(
+        &mut self,
+        forcing: impl Fn(usize) -> Forcing,
+        edges: &Boundary<'_>,
+        covered: &[bool],
+    ) -> Transport {
+        let mut report = Transport::default();
+        let dt = self.tick_seconds();
+        let count = self.substeps(edges);
+        if count > 0 {
             let mut next = self.columns.clone();
             for _ in 0..count {
                 next.copy_from_slice(&self.columns);
                 let scale = dt / (self.spacing_m * f64::from(count));
-                self.transport(&mut next, scale, edges, &mut report);
+                self.transport(&mut next, scale, edges, &mut report, covered, |_| {});
                 std::mem::swap(&mut next, &mut self.columns);
             }
         }
+        self.finish(forcing, report, covered)
+    }
+    fn finish(
+        &mut self,
+        forcing: impl Fn(usize) -> Forcing,
+        mut report: Transport,
+        covered: &[bool],
+    ) -> Transport {
+        let dt = self.tick_seconds();
         report.fluxes = self
             .columns
             .iter_mut()
             .enumerate()
-            .map(|(i, c)| c.advance(dt, forcing(i)))
+            .map(|(i, c)| {
+                if covered.get(i) == Some(&true) {
+                    WaterFlux::default()
+                } else {
+                    c.advance(dt, forcing(i))
+                }
+            })
             .collect();
         self.tick += 1;
         report
+    }
+
+    fn at_edge(&self, position: [usize; 2], axis: usize, positive: bool) -> bool {
+        position[axis] == if positive { self.size[axis] - 1 } else { 0 }
     }
 
     fn transport(
@@ -96,19 +163,30 @@ impl WeatherGrid {
         scale: f64,
         edges: &Boundary<'_>,
         report: &mut Transport,
+        covered: &[bool],
+        mut exchange: impl FnMut(Exchange),
     ) {
         let width = self.size[0];
+        let masked = |i: usize| covered.get(i).copied().unwrap_or(false);
+        let neighbor = |i, axis: usize, positive| {
+            let offset = [1, width][axis];
+            if positive { i + offset } else { i - offset }
+        };
         for (i, column) in next.iter_mut().enumerate() {
+            if masked(i) {
+                continue;
+            }
             let position = [i % width, i / width];
             for air in &mut column.layers {
                 let mut loss = 0.;
                 for (axis, &v) in air.wind_m_s.iter().enumerate() {
-                    let edge = if v > 0. {
-                        position[axis] + 1 == self.size[axis]
+                    let edge = self.at_edge(position, axis, v > 0.);
+                    let open = if edge {
+                        edges[axis][position[1 - axis]][usize::from(v > 0.)].is_some()
                     } else {
-                        position[axis] == 0
+                        !masked(neighbor(i, axis, v > 0.))
                     };
-                    if !edge || edges[axis][position[1 - axis]][usize::from(v > 0.)].is_some() {
+                    if open {
                         loss += v.abs() * scale;
                     }
                 }
@@ -116,51 +194,65 @@ impl WeatherGrid {
             }
         }
         for (i, source) in self.columns.iter().enumerate() {
+            if masked(i) {
+                continue;
+            }
             let position = [i % width, i / width];
             for (k, &air) in source.layers.iter().enumerate() {
                 for axis in 0..2 {
-                    let offset = [1, width][axis];
-                    let at_edge = |positive: bool| {
-                        if positive {
-                            position[axis] + 1 == self.size[axis]
-                        } else {
-                            position[axis] == 0
-                        }
-                    };
                     let neighbors = edges[axis][position[1 - axis]];
                     let wind = air.wind_m_s[axis];
                     let fraction = wind.abs() * scale;
-                    if !at_edge(wind > 0.) {
-                        let j = if wind > 0. { i + offset } else { i - offset };
-
-                        receive(
-                            &mut next[j].layers[k],
-                            air,
-                            next[j].ground_m - source.ground_m,
-                            fraction,
-                        );
-                    } else if neighbors[usize::from(wind > 0.)].is_some() {
+                    if !self.at_edge(position, axis, wind > 0.) {
+                        let j = neighbor(i, axis, wind > 0.);
+                        if !masked(j) {
+                            receive(
+                                &mut next[j].layers[k],
+                                air,
+                                next[j].ground_m - source.ground_m,
+                                fraction,
+                            );
+                        }
+                    } else if let Some(face) = neighbors[usize::from(wind > 0.)] {
+                        if let Some(parent) = face.parent {
+                            exchange(Exchange {
+                                parent,
+                                layer: k,
+                                source: air,
+                                ground_m: source.ground_m,
+                                fraction,
+                            });
+                        }
                         report.outgoing_mm += air.water_mm() * fraction;
                         report.outgoing_dust_mg_m2 += air.dust_mg_kg * air.mass_kg_m2 * fraction;
                     }
                     for (side, neighbor) in neighbors.into_iter().enumerate() {
-                        if !at_edge(side == 1) {
+                        if !self.at_edge(position, axis, side == 1) {
                             continue;
                         }
                         let Some(outside) = neighbor else {
                             continue;
                         };
-                        let incoming = outside.layers[k];
+                        let incoming = outside.column.layers[k];
                         let speed = incoming.wind_m_s[axis];
                         if speed != 0. && (speed < 0.) == (side == 1) {
                             let amount = speed.abs() * scale;
+                            if let Some(parent) = outside.parent {
+                                exchange(Exchange {
+                                    parent,
+                                    layer: k,
+                                    source: incoming,
+                                    ground_m: outside.column.ground_m,
+                                    fraction: -amount,
+                                });
+                            }
                             report.incoming_mm += incoming.water_mm() * amount;
                             report.incoming_dust_mg_m2 +=
                                 incoming.dust_mg_kg * incoming.mass_kg_m2 * amount;
                             receive(
                                 &mut next[i].layers[k],
                                 incoming,
-                                source.ground_m - outside.ground_m,
+                                source.ground_m - outside.column.ground_m,
                                 amount,
                             );
                         }
@@ -170,6 +262,8 @@ impl WeatherGrid {
         }
     }
 }
+
+mod coupled;
 
 #[cfg(test)]
 mod tests {

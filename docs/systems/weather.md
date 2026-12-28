@@ -44,11 +44,21 @@ The scene probe uses the checkpoint for position only. The game supplies real cl
 ## Refine a mission site
 
 Use `WeatherGrid::layout` for the world origin, dimensions and spacing.
-Advance the regional grid first. Then call `step_nested` on each fine grid
-with that regional state. Each incoming face samples the parent at its own
-position. The fine grid reports outgoing mass for the water budget.
-This exchange is one way. Adding a site leaves the regional solution unchanged.
-Keep the same sites across clients and restore both levels at the same tick.
+Call `step_refined` once per regional tick with the same ordered sites on all
+peers. Merge touching sites first. Each site covers complete regional cells.
+The regional solver skips covered cells and closes faces into them. Ten
+one-second fine steps exchange air with neighbouring regional columns.
+Each transfer debits the donor and credits the receiver by the same mass
+after scaling for cell area. A site at the map edge uses the regional ocean
+inflow if supplied. The regional grid receives area averages of the fine
+surface stores and mass-weighted air after the exchange.
+
+Inspect the fine callback reports for incoming and outgoing water and dust.
+Multiply by fine cell area to compare transferred mass. For total storage,
+sum the regional columns once after the step. Restore both levels together.
+Use `step_nested` only for a one-way study with a read-only regional grid.
+Run `cargo test -p genos-scene weather::transport` for the closed front,
+partial coverage rejection and checkpoint replay.
 
 ## Render a weather snapshot
 
