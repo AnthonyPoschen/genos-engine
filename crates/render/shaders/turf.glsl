@@ -30,10 +30,21 @@ vec3 litter_random(vec2 cell) {
     return fract((v.xxy + v.yzz) * v.zyx);
 }
 
+// Interpolate across the wrapped cells so snapping the origin never moves the soil.
+float soil_noise(vec2 p, float rate) {
+    vec2 cell = floor(p * rate);
+    vec2 t = smoothstep(vec2(0.), vec2(1.), fract(p * rate));
+    float period = 8. * rate;
+    vec2 a = mod(cell, period);
+    vec2 b = mod(cell + 1., period);
+    return mix(mix(litter_random(a).y, litter_random(vec2(b.x,a.y)).y, t.x),
+               mix(litter_random(vec2(a.x,b.y)).y, litter_random(b).y, t.x), t.y) - .5;
+}
+
 void forest_floor(vec2 p, float footprint, float mask, inout vec3 albedo, inout vec3 normal) {
     float grain = litter_random(floor(p * 180.)).x - .5;
     float fine = 1. - smoothstep(.002, .012, footprint);
-    float patchiness = .5 + .26 * sin(p.x * 2. + sin(p.y * 4.)) + .22 * cos(p.y * 3. + p.x);
+    float patchiness = .55 + .65 * soil_noise(p, 1.25) + .35 * soil_noise(p, 4.);
     vec3 earth = vec3(.073,.042,.022) * (.54 + .8 * patchiness + fine * grain * .65);
     earth += albedo * .085;
     float resolved = 1. - smoothstep(.016, .095, footprint);
@@ -76,7 +87,44 @@ void forest_floor(vec2 p, float footprint, float mask, inout vec3 albedo, inout 
     albedo = mix(albedo,earth,mask);
 }
 
-void turf_material(vec2 p, float footprint, float mask, inout vec3 albedo, inout vec3 normal) {
+// Warm earth with scattered chips of stone. Integer grid axes make the
+// grain and relief continuous across the 8 m camera origin shifts.
+void dirt_floor(vec2 p, float footprint, float mask, inout vec3 albedo, inout vec3 normal) {
+    float fine = 1. - smoothstep(.002, .012, footprint);
+    vec3 grain = litter_random(floor(p * 180.)) - .5;
+    float ruts = soil_noise(p, 1.5) + .58 * soil_noise(p, 6.) + .35 * soil_noise(p, 24.) * (1. - smoothstep(.012, .04, footprint));
+    vec3 soil = vec3(.235,.108,.056) * (1. + .46 * ruts + fine * grain.x * .78);
+    vec2 slope = grain.yz * .32 * fine;
+    for (int i = 0; i < 2; ++i) {
+        vec2 r = i == 0 ? vec2(18., 13.) : vec2(4., -7.);
+        float scale = length(r);
+        float resolved = 1. - smoothstep(.05, .35, footprint * scale);
+        if (resolved == 0.) continue;
+        mat2 grid = mat2(r, vec2(-r.y, r.x));
+        vec2 uv = p * grid;
+        vec3 h = litter_random(floor(uv));
+        if (h.x < .55 + .48 * ruts) continue;
+        vec3 shape = litter_random(floor(uv) + 79.);
+        float size = .23 + .78 * shape.y;
+        vec2 q = fract(uv) - .5 + (h.yz - .5) * (.88 - .51 * size);
+        float angle = shape.x * 6.283185;
+        vec2 axis = vec2(cos(angle), sin(angle));
+        vec2 local = vec2(dot(q, axis), dot(q, vec2(-axis.y,axis.x)));
+        local *= vec2(3.55, 4. + 3. * shape.z);
+        float d = (length(local) + .17 * abs(local.x + .55 * local.y)) / size;
+        q *= 4.;
+        float edge = clamp(footprint * scale * 2., .06, .5);
+        float chip = resolved * (1. - smoothstep(1. - edge, 1. + edge, d));
+        vec3 stone = mix(vec3(.135,.079,.054), vec3(.48,.335,.22), shape.z);
+        soil *= 1. - .38 * resolved * (1. - smoothstep(.96, 1.4, d));
+        soil = mix(soil, stone * (1. + grain.x * fine * .5), chip);
+        slope = mix(slope, grid * q * (.68 / scale), chip);
+    }
+    normal = normalize(normal + vec3(slope.x,0.,slope.y) * mask);
+    albedo = mix(albedo,soil,mask);
+}
+
+void turf_blades(vec2 p, float footprint, float mask, inout vec3 albedo, inout vec3 normal) {
     if (mask < 0.) {
         forest_floor(p, footprint, -mask, albedo, normal);
         return;
@@ -95,4 +143,15 @@ void turf_material(vec2 p, float footprint, float mask, inout vec3 albedo, inout
     albedo *= mix(vec3(1.), colour, weight);
     vec3 slope = vec3(leaf.y, 0., leaf.z);
     normal = normalize(normal - .60 * weight * (slope - normal * dot(normal, slope)));
+}
+
+void turf_material(vec2 p, float footprint, float mask, float dirt, inout vec3 albedo, inout vec3 normal) {
+    if (dirt > 0.) {
+        if (dirt < 1. && mask != 0.) {
+            turf_blades(p, footprint, mask / (1.-dirt), albedo, normal);
+        }
+        dirt_floor(p, footprint, dirt, albedo, normal);
+        return;
+    }
+    turf_blades(p, footprint, mask, albedo, normal);
 }

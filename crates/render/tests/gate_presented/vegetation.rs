@@ -182,3 +182,77 @@ pub(super) fn scoped_water() {
         }
     }
 }
+
+#[test]
+fn terrain_templates_shade_the_ground_below_each_planting_region() -> Result<(), String> {
+    use genos_foliage::grass::{Grass, Ground};
+    use genos_render::{DebugView, ViewMode};
+
+    let (_gpu, mut owner) = super::open();
+    owner.device.set_debug_view(DebugView {
+        mode: ViewMode::Albedo,
+        ..DebugView::default()
+    });
+    let mut world = super::grass_terrain();
+    let mut camera = Camera::new(-23., 8., 0.);
+    camera.position.y = 64.;
+    camera.pitch = -genos_scene::PITCH_LIMIT;
+    let paint = genos_json::parse(
+        r#"{
+        "terrains": {
+            "green": {"ground":"grass","mix":[{"mesh":"grass:0","weight":1}]},
+            "floor": {"ground":"litter","coverage":0,"mix":[{"mesh":"fern","weight":1}]},
+            "soil": {"ground":"dirt","coverage":0,"mix":[{"mesh":"fern","weight":1}]}
+        },
+        "templates": {"edge":[
+            {"terrain":"soil","weight":2,"clump":[7,14]},
+            {"terrain":"green","weight":3,"clump":[9,21]},
+            {"terrain":"floor","weight":2,"clump":[12,12]}
+        ]},
+        "strokes":[{"center":[0,0],"radius":220,
+            "polygon":[[-180,-180],[180,-180],[180,180],[-180,180]],
+            "density":220,"length":[0.12,0.23],"width":0.018,
+            "seed":42,"template":"edge"}]
+    }"#,
+    )?;
+    let field = Grass::terrain_from_json(&paint, camera.position, |_, _| None)?;
+    world.set_painted_cover(&field);
+    let shot = PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+    let width = u16::try_from(owner.device.width()).expect("frame width");
+    let height = u16::try_from(owner.device.height()).expect("frame height");
+    let forward = genos_scene::look_direction(camera.yaw, camera.pitch);
+    let up = Vec3::X.cross(forward);
+    let span = camera.view_tan / f32::from(height);
+    let mut greens = 0;
+    let mut lawn = 0;
+    let mut soil = Vec::new();
+    let mut litter = Vec::new();
+    for y in (0..height).step_by(2) {
+        for x in (0..width).step_by(2) {
+            let offset = |i, n| (2. * f32::from(i) + 1. - f32::from(n)) * span;
+            let ray = forward + Vec3::X * offset(x, width) - up * offset(y, height);
+            let point = camera.position - ray * (camera.position.y / ray.y);
+            let index = usize::from(y) * usize::from(width) + usize::from(x);
+            let [b, g, r, _] = shot.pixels.as_chunks::<4>().0[index];
+            match field.ground_at(0, [point.x, point.z]) {
+                Ground::Grass => {
+                    lawn += 1;
+                    greens += i32::from(g > r && g > b);
+                }
+                Ground::Dirt => soil.push(r.saturating_sub(g)),
+                Ground::Litter => litter.push(r.saturating_sub(g)),
+            }
+        }
+    }
+    // Dry earth has a stronger red cast than the dark forest floor.
+    // Compare opposite deciles so mismatched patches cannot hide in a mean.
+    assert!(lawn > 300 && soil.len() > 300 && litter.len() > 300);
+    soil.sort_unstable();
+    litter.sort_unstable();
+    let pale = soil[soil.len() / 10];
+    let dark = litter[litter.len() * 9 / 10];
+    eprintln!("GPU match {greens}/{lawn} green, soil R-G p10 {pale}, litter R-G p90 {dark}");
+    assert!(greens * 10 > lawn * 9);
+    assert!(pale > dark.saturating_add(4));
+    Ok(())
+}

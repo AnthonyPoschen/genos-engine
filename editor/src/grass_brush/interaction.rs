@@ -1,9 +1,8 @@
 use super::*;
 use std::fs;
 
-#[test]
-fn reshape_zone_and_reopen() -> Result<(), Box<dyn std::error::Error>> {
-    let dir = std::env::temp_dir().join(format!("genos-flora-ui-{}", std::process::id()));
+fn meadow(case: &str, paint: &str) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    let dir = std::env::temp_dir().join(format!("genos-flora-{case}-{}", std::process::id()));
     fs::create_dir_all(&dir)?;
     let raw = dir.join("flat.r16");
     let packed = dir.join("flat.terrain");
@@ -17,7 +16,14 @@ fn reshape_zone_and_reopen() -> Result<(), Box<dyn std::error::Error>> {
         dir.join(source),
         "name meadow\nkind terrain\nterrain flat.terrain\ncheckpoint hill 32 2 32 yaw 0\ncheck hill mean 1\nterrain-grass paint.json\n",
     )?;
-    fs::write(dir.join("paint.json"), r#"{"strokes":[]}"#)?;
+    fs::write(dir.join("paint.json"), paint)?;
+    Ok(dir)
+}
+
+#[test]
+fn reshape_zone_and_reopen() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = meadow("ui", r#"{"strokes":[]}"#)?;
+    let source = Path::new("meadow.scene");
     let open = || LiveScene::open_game(&dir, source, &dir);
     let mut live = open()?;
     let mut brush = Brush::new(false, &dir, &live)?;
@@ -174,6 +180,118 @@ fn browse_overlapping_zones_from_altitude_and_save_an_underlying_zone(
         paint.iter().map(|s| s.density).collect::<Vec<_>>(),
         [1, 3, 3, 4, 5, 6, 7, 8, 9, 10]
     );
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn stamp_a_template_then_raise_and_edit_its_first_zone() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = meadow(
+        "template",
+        r#"{
+        "terrains":{
+            "soil":{"ground":"dirt","coverage":0},
+            "lawn":{"ground":"grass","mix":[{"mesh":"grass:1","weight":1}]}
+        },
+        "templates":{"park":[
+            {"terrain":"soil","weight":1,"clump":[3,5]},
+            {"terrain":"lawn","weight":4,"clump":[4,8]}
+        ]},
+        "strokes":[]
+    }"#,
+    )?;
+    let open = || LiveScene::open_game(&dir, Path::new("meadow.scene"), &dir);
+    let mut live = open()?;
+    let mut brush = Brush::new(false, &dir, &live)?;
+    let mut click = controls(&mut brush, &mut live);
+    click(455., 32.);
+    click(280., 128.); // Paint brush
+    click(75., 196.); // Template
+    click(620., 360.);
+    click(640., 360.);
+    click(310., 85.); // Back
+    click(620., 360.);
+    click(350., 230.); // Local seed
+    click(350., 270.); // Local patch size
+    click(214., 375.); // Shared weight
+    click(350., 410.); // Shared minimum
+    click(320., 375.); // Edit soil
+    click(350., 155.); // 1% coverage
+    click(280., 197.); // Browse
+    click(450., 165.); // Grass bundle 1
+    click(180., 430.); // Weight 2
+    click(90., 500.); // Back to template
+    click(90., 500.); // Bring to front
+    click(300., 596.); // Save
+    let reopened = open()?;
+    let g = reopened.terrain_grass().unwrap();
+    assert_eq!(g.strokes().len(), 2);
+    assert_eq!([g.template(0), g.template(1)], [Some("park"); 2]);
+    assert_eq!([g.strokes()[0].seed, g.strokes()[1].seed], [13, 14]);
+    assert_eq!([g.patch_scale(0), g.patch_scale(1)], [1., 1.1]);
+    assert_eq!(g.template_rows("park").next(), Some(("soil", 2, [4., 5.])));
+    let soil = g.terrain_definition("soil").unwrap();
+    assert_eq!(soil.get("coverage").and_then(Value::as_f64), Some(0.01));
+    assert_eq!(
+        genos_foliage::grass::parse_mix(soil)?,
+        [("grass:0".into(), 2)]
+    );
+    click(65., 590.);
+    click(300., 596.);
+    let undone = open()?;
+    let g = undone.terrain_grass().unwrap();
+    assert_eq!(g.template_rows("park").next(), Some(("soil", 1, [3., 5.])));
+    assert!(g.strokes()[0].center[0] < g.strokes()[1].center[0]);
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+fn controls<'a>(brush: &'a mut Brush, live: &'a mut LiveScene) -> impl FnMut(f32, f32) + 'a {
+    let pic = Picture::looking(
+        Vec3::new(32., 40., 32.),
+        Vec3::new(0., -1., -0.01),
+        1280.,
+        720.,
+        0.6,
+        0.,
+    );
+    move |x, y| {
+        for down in [true, false] {
+            let mut input = EditorInput {
+                x,
+                y,
+                buttons: [down, false, false],
+                ..Default::default()
+            };
+            brush.update(live, &mut input, pic, true);
+            brush.overlay(&mut vec![], &mut vec![], [1280., 720.]);
+        }
+    }
+}
+
+#[test]
+fn create_a_reusable_group_from_a_local_zone() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = meadow("make-template", r#"{"strokes":[]}"#)?;
+    let open = || LiveScene::open_game(&dir, Path::new("meadow.scene"), &dir);
+    let mut live = open()?;
+    let mut brush = Brush::new(false, &dir, &live)?;
+    let mut click = controls(&mut brush, &mut live);
+    click(455., 32.);
+    click(280., 128.);
+    click(620., 360.);
+    click(310., 85.);
+    click(620., 360.);
+    click(250., 500.); // Make template
+    click(250., 500.); // Add bare soil
+    click(300., 596.);
+    let scene = open()?;
+    let saved = scene.terrain_grass().unwrap();
+    let name = saved.template(0).ok_or("missing group")?;
+    assert_eq!(saved.template_rows(name).count(), 2);
+    let layers = saved.terrain_layers(0);
+    assert_eq!(layers[1].ground, genos_foliage::grass::Ground::Dirt);
+    assert_eq!(layers[1].coverage.to_bits(), 0);
+    assert!(!saved.mix(0).is_empty());
     fs::remove_dir_all(dir)?;
     Ok(())
 }

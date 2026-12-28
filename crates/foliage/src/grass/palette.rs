@@ -48,6 +48,24 @@ pub fn parse_mix(stroke: &Value) -> Result<Vec<(String, u32)>, String> {
 }
 
 impl Palette {
+    pub(super) fn combined(layers: &[super::TerrainLayer], height: f32) -> Result<Self, String> {
+        let mut entries = Vec::new();
+        let mut total = 0;
+        for layer in layers {
+            for entry in &layer.palette.entries {
+                if !(entry.2[1] * height).is_finite() {
+                    return Err("terrain scale exceeds maximum height".into());
+                }
+                total += u64::from(entry.1);
+                entries.push(entry.clone());
+            }
+        }
+        Ok(Self { entries, total })
+    }
+    pub(super) fn entries(&self) -> impl Iterator<Item = (&str, u32, [f32; 2])> {
+        self.entries.iter().map(|(id, w, s)| (id.as_ref(), *w, *s))
+    }
+
     pub(super) fn new(
         mix: Vec<(String, u32)>,
         scales: Vec<[f32; 2]>,

@@ -90,11 +90,21 @@ pub(super) fn parse(value: &Value) -> Result<Vec<Point>, String> {
 
 #[derive(Clone, Copy)]
 pub(super) struct Area<'a> {
+    pub layers: &'a [super::TerrainLayer],
     pub stroke: Stroke,
     pub polygon: Option<&'a [Point]>,
 }
 
 impl Area<'_> {
+    pub fn grows(&self, x: f32, z: f32) -> bool {
+        self.layers.is_empty()
+            || super::terrain::planted(
+                self.layers,
+                [x, z],
+                super::mix(x.to_bits() ^ super::mix(z.to_bits()) ^ self.stroke.seed),
+            )
+            .is_some()
+    }
     pub fn contains(&self, x: f32, z: f32) -> bool {
         let Some(points) = self.polygon else {
             return self.stroke.contains(x, z);
@@ -130,6 +140,7 @@ impl Grass {
     }
     pub(super) fn area(&self, index: usize, stroke: Stroke) -> Area<'_> {
         Area {
+            layers: self.terrain_layers(index),
             stroke,
             polygon: self.polygon(index),
         }

@@ -34,6 +34,7 @@ pub(super) struct Index {
     // Earliest woody stroke for each occupied region, in brush order.
     regions: BTreeMap<[i32; 2], usize>,
     layers: BTreeMap<usize, [Sample; 2]>,
+    terrain: BTreeMap<usize, Vec<[Sample; 2]>>,
 }
 
 impl Grass {
@@ -56,25 +57,63 @@ impl Grass {
         }
     }
 
+    #[must_use]
+    pub fn terrain_canopy_layers(&self, id: usize, layer: usize) -> [[f32; 2]; 2] {
+        self.canopy
+            .terrain
+            .get(&id)
+            .and_then(|v| v.get(layer))
+            .copied()
+            .unwrap_or_default()
+            .map(|s| [s.cover, s.weighted_height])
+    }
+
+    fn samples(
+        &self,
+        stroke: Stroke,
+        palette: &super::palette::Palette,
+        coverage: f32,
+    ) -> [Sample; 2] {
+        let total = palette.entries().map(|(_, w, _)| f64::from(w)).sum::<f64>();
+        let density = f64::from(coverage) * f64::from(stroke.density.min(forest::FULL))
+            / f64::from(forest::FULL);
+        let [a, b] = stroke.length;
+        let mut layers = [Sample::default(); 2];
+        for (mesh, weight, [lo, hi]) in palette.entries() {
+            if mesh.starts_with("grass:") {
+                continue;
+            }
+            let layer = &mut layers[usize::from(self.is_tree_mesh(mesh))];
+            let cover = f32_from_f64(density * f64::from(weight) / total);
+            layer.cover += cover;
+            layer.weighted_height += cover * a.midpoint(b) * lo.midpoint(hi);
+        }
+        layers
+    }
+
     pub(super) fn index_canopy(&mut self, id: usize) {
         let stroke = self.strokes[id];
         if stroke.density == 0 || !self.mixes.contains_key(&id) {
             return;
         }
-        let mix = self.mix(id);
-        let total = mix.iter().map(|(_, w)| f64::from(*w)).sum::<f64>();
-        let density = f64::from(stroke.density.min(forest::FULL)) / f64::from(forest::FULL);
-        let [a, b] = stroke.length;
-        let mut layers = [Sample::default(); 2];
-        for ((mesh, weight), [lo, hi]) in mix.into_iter().zip(self.scales(id)) {
-            if mesh.starts_with("grass:") {
-                continue;
+        let terrains = self.terrain_layers(id);
+        let layers = if terrains.is_empty() {
+            self.samples(stroke, &self.mixes[&id], 1.)
+        } else {
+            let total = terrains.iter().map(|layer| layer.weight).sum::<f32>();
+            let mut mean = [Sample::default(); 2];
+            let mut samples = Vec::new();
+            for layer in terrains {
+                let local = self.samples(stroke, &layer.palette, layer.coverage);
+                for (sum, sample) in mean.iter_mut().zip(local) {
+                    sum.cover += sample.cover * layer.weight / total;
+                    sum.weighted_height += sample.weighted_height * layer.weight / total;
+                }
+                samples.push(local);
             }
-            let layer = &mut layers[usize::from(self.is_tree_mesh(&mesh))];
-            let cover = f32_from_f64(density * f64::from(weight) / total);
-            layer.cover += cover;
-            layer.weighted_height += cover * a.midpoint(b) * lo.midpoint(hi);
-        }
+            self.canopy.terrain.insert(id, samples);
+            mean
+        };
         if layers.iter().all(|s| s.cover == 0.) {
             return;
         }
@@ -231,7 +270,12 @@ impl View<'_> {
                 let painted = ids
                     .iter()
                     .find(|&&id| self.field.contains_point(id, [x + dx, z + dz]));
-                if let Some(values) = painted.and_then(|id| self.field.canopy.layers.get(id)) {
+                if let Some(values) = painted.and_then(|&id| {
+                    if let Some(local) = self.field.canopy.terrain.get(&id) {
+                        return local.get(self.field.layer_index(id, [x + dx, z + dz])?);
+                    }
+                    self.field.canopy.layers.get(&id)
+                }) {
                     for (sum, value) in layers.iter_mut().zip(values) {
                         sum.cover += value.cover;
                         sum.weighted_height += value.weighted_height;

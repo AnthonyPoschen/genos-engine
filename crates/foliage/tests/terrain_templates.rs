@@ -1,0 +1,91 @@
+use genos_foliage::grass::{Grass, Ground};
+use genos_math::Vec3;
+
+const PAINT: &str = r#"{
+"terrains":{
+  "soil":{"ground":"dirt","coverage":0},
+  "stand":{"ground":"litter","mix":[{"mesh":"tree","weight":2},{"mesh":"fern","weight":1,"scale":[2,3]}]}
+},
+"templates":{
+  "grove":[{"terrain":"soil","weight":3,"clump":[3,8]},{"terrain":"stand","weight":1,"clump":[6,10]}],
+  "trail":[{"terrain":"soil","weight":1,"clump":[1,1]}]
+},
+"strokes":[
+  {"template":"grove","center":[0,0],"radius":800,"density":225,"length":[1,1],"width":0.02,"seed":39},
+  {"template":"trail","center":[0,0],"radius":20,"density":225,"length":[1,1],"width":0.02,"seed":11}
+]}"#;
+
+fn field(text: &str) -> Result<Grass, String> {
+    Grass::terrain_from_json_with_trees(
+        &genos_json::parse(text)?,
+        Vec3::ZERO,
+        vec!["tree".into()],
+        |_, _| Some(0.),
+    )
+}
+
+#[test]
+fn weighted_patches_rescale_without_reshuffling() -> Result<(), String> {
+    let a = field(PAINT)?;
+    let b = field(&PAINT.replace("\"seed\":39", "\"seed\":39,\"patch_scale\":2"))?;
+    let mut litter = 0;
+    let mut edges = 0;
+    for z in -200i16..200 {
+        let mut previous = None;
+        for x in -200i16..200 {
+            let p = [f32::from(x), f32::from(z)];
+            let ground = a.ground_at(0, p);
+            assert_eq!(ground, b.ground_at(0, p.map(|v| 2. * v)));
+            litter += usize::from(ground == Ground::Litter);
+            edges += usize::from(previous.is_some_and(|v| v != ground));
+            previous = Some(ground);
+        }
+    }
+    // The target is one quarter litter, with long runs instead of independent metre samples.
+    assert!((35200..44800).contains(&litter), "{litter} litter samples");
+    assert!(edges < 20000, "{edges} changes along 160 km of transects");
+    Ok(())
+}
+
+#[test]
+fn bare_override_masks_both_tree_and_fern_roots_after_reload() -> Result<(), String> {
+    let field = field(PAINT)?;
+    let saved = field.to_json();
+    let replay =
+        Grass::terrain_from_json_with_trees(&saved, Vec3::ZERO, vec!["tree".into()], |_, _| {
+            Some(0.)
+        })?;
+    let trees = replay.painted_trees([0., 0.], 180.);
+    assert!(!trees.is_empty());
+    assert!(replay.clumps().next().is_some());
+    for c in replay.clumps().chain(trees) {
+        let p = [c.root.x, c.root.z];
+        assert!(!replay.contains_point(1, p));
+        assert_eq!(replay.ground_at(0, p), Ground::Litter);
+        match c.mesh.as_deref() {
+            Some("fern") => assert!((2.0..=3.0).contains(&c.height)),
+            Some("tree") => assert_eq!(c.height.to_bits(), 1f32.to_bits()),
+            _ => panic!("unexpected plant on litter"),
+        }
+    }
+    assert_eq!(
+        field.painted_trees([0., 0.], 180.),
+        replay.painted_trees([0., 0.], 180.)
+    );
+    assert!(field.clumps().eq(replay.clumps()));
+    Ok(())
+}
+
+#[test]
+fn reject_missing_links_and_invalid_patch_parameters() {
+    for (old, new) in [
+        ("\"template\":\"grove\"", "\"template\":\"bog\""),
+        ("\"terrain\":\"soil\"", "\"terrain\":\"missing\""),
+        ("[3,8]", "[8,3]"),
+        ("\"coverage\":0", "\"coverage\":1.1"),
+        ("\"weight\":3", "\"weight\":0"),
+        ("\"seed\":39", "\"seed\":39,\"patch_scale\":0"),
+    ] {
+        assert!(field(&PAINT.replace(old, new)).is_err(), "{new}");
+    }
+}

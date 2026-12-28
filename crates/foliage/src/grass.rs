@@ -1,5 +1,7 @@
 //! World-space paint strokes that regenerate static roots on resident ground.
 
+mod terrain;
+pub use terrain::{Ground, TerrainLayer};
 mod canopy;
 pub use canopy::{CanopyPatch, SHRUB_RADIUS_M, TREE_RADIUS_M};
 mod clumps;
@@ -37,6 +39,8 @@ pub struct Stroke {
 
 #[derive(Clone, Debug, Default)]
 pub struct Grass {
+    library: terrain::Library,
+    stamps: BTreeMap<usize, terrain::Stamp>,
     strokes: Vec<Stroke>,
     polygons: BTreeMap<usize, Vec<[f32; 2]>>,
     mixes: BTreeMap<usize, palette::Palette>,
@@ -350,7 +354,9 @@ impl Stroke {
         area: zone::Area<'_>,
     ) -> Result<(), String> {
         for root in self.candidates([x, z], 1., self.density) {
-            if !area.contains(root.position.x, root.position.z) {
+            if !area.contains(root.position.x, root.position.z)
+                || !area.grows(root.position.x, root.position.z)
+            {
                 continue;
             }
             *room = room.checked_sub(1).ok_or_else(|| {

@@ -33,6 +33,11 @@ enum Action {
     Polygons,
     Back,
     Ground,
+    Local,
+    Raise,
+    EditFlora,
+    MakeTemplate,
+    AddTerrain,
     Apply,
     DeleteZone,
     ConfirmDelete,
@@ -53,6 +58,14 @@ enum Action {
 #[derive(Clone, Copy)]
 enum Field {
     Density,
+    Template,
+    Seed,
+    PatchScale,
+    Terrain,
+    Share,
+    Coverage,
+    ClumpMin,
+    ClumpMax,
     Height,
     Radius,
     Weight,
@@ -64,6 +77,7 @@ pub(super) struct Panel {
     pub show: bool,
     pub browse: bool,
     pub focus: usize,
+    pub(super) has_templates: bool,
     replace: bool,
     page: usize,
     labels: std::collections::HashMap<String, String>,
@@ -115,6 +129,9 @@ impl Panel {
             show: true,
             browse: false,
             focus: 0,
+            has_templates: live
+                .terrain_grass()
+                .is_some_and(|g| g.template_names().next().is_some()),
             replace: false,
             page: 0,
             labels,
@@ -185,7 +202,12 @@ impl Panel {
                         },
                         |(id, _)| self.label(&id),
                     );
-                let label: String = species.chars().take(14).collect();
+                let label: String = grass
+                    .template(i)
+                    .unwrap_or(&species)
+                    .chars()
+                    .take(14)
+                    .collect();
                 let range = if d >= 1000. {
                     format!("{:.1} km", d / 1000.)
                 } else {
@@ -232,6 +254,9 @@ fn inside(r: &Rect, [x, y]: Point) -> bool {
 fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
     Rect { x, y, w, h }
 }
+fn cycle(i: usize, len: usize, next: bool) -> usize {
+    (i + if next { 1 } else { len - 1 }) % len
+}
 fn number(i: usize) -> f32 {
     f32::from(u16::try_from(i).unwrap_or_default())
 }
@@ -252,6 +277,39 @@ impl Brush {
         };
         let s = &mut self.draft.stroke;
         match field {
+            Field::Coverage => {
+                if let Some(row) = self.draft.link.as_mut().and_then(Link::editing_mut) {
+                    row.coverage = ((row.coverage * 10000. + f64::from(shift) * 100.).round()
+                        / 10000.)
+                        .clamp(0., 1.);
+                }
+            }
+            Field::Seed => {
+                s.seed = if increase {
+                    s.seed.wrapping_add(step.into())
+                } else {
+                    s.seed.wrapping_sub(step.into())
+                }
+            }
+            Field::PatchScale | Field::Share | Field::ClumpMin | Field::ClumpMax => {
+                let Some(link) = self.draft.link.as_mut() else {
+                    return;
+                };
+                let Some(row) = link.rows.get_mut(self.panel.focus) else {
+                    return;
+                };
+                match field {
+                    Field::PatchScale => link.scale = (link.scale + shift * 0.1).clamp(0.1, 10.),
+                    Field::Share => row.weight = change(row.weight),
+                    Field::ClumpMin => {
+                        row.clump[0] = (row.clump[0] + shift).clamp(1., row.clump[1])
+                    }
+                    Field::ClumpMax => {
+                        row.clump[1] = (row.clump[1] + shift).clamp(row.clump[0], 10000.)
+                    }
+                    _ => unreachable!(),
+                }
+            }
             Field::Density => s.density = change(s.density).min(225),
             Field::Radius => s.radius = (s.radius + shift * 0.1).clamp(0.1, 32768.),
             Field::Height => {
@@ -259,7 +317,7 @@ impl Brush {
                 s.length = [s.length[0] * h / s.length[1], h];
             }
             _ => {
-                let Some(plant) = self.draft.plants.get_mut(self.panel.focus) else {
+                let Some(plant) = self.draft.plants_mut().get_mut(self.panel.focus) else {
                     return;
                 };
                 match field {
@@ -281,7 +339,7 @@ impl Brush {
         let focus = self.panel.focus;
         match a {
             Action::ClearMix => {
-                self.draft.plants.clear();
+                self.draft.plants_mut().clear();
                 self.panel.focus = 0;
             }
             Action::Block => return Ok(()),
@@ -366,21 +424,81 @@ impl Brush {
             }
             Action::Apply => return self.apply(live),
             Action::Undo => return self.undo_last(live),
-            Action::Ground => self.draft.litter = !self.draft.litter,
+            Action::Change(Field::Terrain, up) => {
+                if let Some(link) = &self.draft.link {
+                    self.panel.focus = cycle(focus, link.rows.len(), up);
+                }
+                return Ok(());
+            }
+            Action::Local | Action::Change(Field::Template, _) => {
+                if self.draft.link.as_ref().is_some_and(Link::changed) {
+                    return Err("Apply or cancel template edits first".into());
+                }
+                self.draft.link = if matches!(a, Action::Local) {
+                    None
+                } else {
+                    let grass = live.terrain_grass().ok_or("No terrain")?;
+                    let names: Vec<_> = grass.template_names().collect();
+                    let current = self.draft.link.as_ref();
+                    let index = current
+                        .and_then(|l| names.iter().position(|&name| name == l.name))
+                        .map_or(0, |i| {
+                            cycle(i, names.len(), matches!(a, Action::Change(_, true)))
+                        });
+                    let name = names.get(index).ok_or("No templates in this scene")?;
+                    Some(Link::load(grass, name, current.map_or(1., |l| l.scale)))
+                };
+                self.panel.focus = 0;
+            }
+            Action::MakeTemplate => {
+                let grass = live.terrain_grass().ok_or("No terrain")?;
+                self.draft.link = Some(Link::from_zone(grass, &self.draft)?);
+                self.panel.focus = 0;
+            }
+            Action::AddTerrain => {
+                let grass = live.terrain_grass().ok_or("No terrain")?;
+                let link = self.draft.link.as_mut().ok_or("Select a template first")?;
+                link.add_soil(grass);
+                self.panel.focus = link.rows.len() - 1;
+            }
+            Action::Raise => self.draft.raise = !self.draft.raise,
+            Action::EditFlora => {
+                let link = self.draft.link.as_mut().ok_or("Select a template first")?;
+                if let Some(index) = link.editor.take() {
+                    self.panel.focus = index;
+                } else {
+                    link.editor = Some(focus);
+                    self.panel.focus = 0;
+                    self.panel.remember(self.draft.plants());
+                }
+                return Ok(());
+            }
+            Action::Ground => {
+                if let Some(row) = self.draft.link.as_mut().and_then(Link::editing_mut) {
+                    row.ground = match row.ground.as_str() {
+                        "grass" => "litter",
+                        "litter" => "dirt",
+                        _ => "grass",
+                    }
+                    .into();
+                } else {
+                    self.draft.litter = !self.draft.litter;
+                }
+            }
             Action::Focus(i) => {
                 self.panel.focus = i;
                 return Ok(());
             }
             Action::Duplicate => {
-                if let Some(p) = self.draft.plants.get(focus).cloned() {
-                    self.draft.plants.insert(focus + 1, p);
+                if let Some(p) = self.draft.plants().get(focus).cloned() {
+                    self.draft.plants_mut().insert(focus + 1, p);
                     self.panel.focus += 1;
                 }
             }
             Action::Remove => {
-                if focus < self.draft.plants.len() {
-                    self.draft.plants.remove(focus);
-                    self.panel.focus = focus.min(self.draft.plants.len().saturating_sub(1));
+                if focus < self.draft.plants().len() {
+                    self.draft.plants_mut().remove(focus);
+                    self.panel.focus = focus.min(self.draft.plants().len().saturating_sub(1));
                 }
             }
             Action::Browse(replace) => {
@@ -388,7 +506,7 @@ impl Brush {
                 self.panel.browse = true;
                 self.panel.page = if replace {
                     self.draft
-                        .plants
+                        .plants()
                         .get(focus)
                         .and_then(|p| self.panel.library.iter().position(|id| id == &p.id))
                         .unwrap_or_default()
@@ -414,7 +532,7 @@ impl Brush {
                 };
                 let scale = if tree(&id) {
                     let base = self.draft.stroke.length[1];
-                    if self.mode == Mode::Paint && self.draft.plants.is_empty() {
+                    if self.mode == Mode::Paint && self.draft.plants().is_empty() {
                         self.draft.stroke.radius = self.draft.stroke.radius.max(10.);
                     }
                     if base < 3. {
@@ -425,14 +543,14 @@ impl Brush {
                 } else {
                     [0.85, 1.2]
                 };
-                if self.panel.replace && focus < self.draft.plants.len() {
-                    if tree(&self.draft.plants[focus].id) != tree(&id) {
-                        self.draft.plants[focus].scale = scale;
+                if self.panel.replace && focus < self.draft.plants().len() {
+                    if tree(&self.draft.plants()[focus].id) != tree(&id) {
+                        self.draft.plants_mut()[focus].scale = scale;
                     }
-                    self.draft.plants[focus].id = id;
+                    self.draft.plants_mut()[focus].id = id;
                 } else {
-                    self.panel.focus = self.draft.plants.len();
-                    self.draft.plants.push(Plant {
+                    self.panel.focus = self.draft.plants().len();
+                    self.draft.plants_mut().push(Plant {
                         id,
                         weight: 1,
                         scale,
@@ -518,6 +636,201 @@ struct Ui<'a> {
     panel: &'a mut Panel,
 }
 impl Ui<'_> {
+    fn template(&mut self, x: f32, y: f32, w: f32, d: &Draft, link: &Link) {
+        self.step(
+            x,
+            y + 115.,
+            w,
+            &format!("Template   {}", link.name),
+            Field::Template,
+        );
+        self.step(
+            x,
+            y + 151.,
+            w,
+            &format!("Zone seed   {}", d.stroke.seed),
+            Field::Seed,
+        );
+        self.step(
+            x,
+            y + 187.,
+            w,
+            &format!("Zone patch size   {:.2}x", link.scale),
+            Field::PatchScale,
+        );
+        let Some(row) = link.rows.get(self.panel.focus) else {
+            return;
+        };
+        self.text(
+            rect(x, y + 228., w, 28.),
+            if d.id.is_some() {
+                "Shared settings affect all linked zones"
+            } else {
+                "Select a saved zone to edit this template"
+            },
+            GOLD,
+            BG,
+        );
+        self.step(
+            x,
+            y + 260.,
+            w,
+            &format!(
+                "{}/{}   {}",
+                self.panel.focus + 1,
+                link.rows.len(),
+                row.terrain
+            ),
+            Field::Terrain,
+        );
+        if d.id.is_some() {
+            self.step(
+                x,
+                y + 296.,
+                200.,
+                &format!("Weight {}", row.weight),
+                Field::Share,
+            );
+            self.button(
+                rect(x + 206., y + 296., 134., 30.),
+                "Edit terrain",
+                Action::EditFlora,
+                false,
+            );
+            self.step(
+                x,
+                y + 332.,
+                w,
+                &format!("Min clump   {:.1} m", row.clump[0]),
+                Field::ClumpMin,
+            );
+            self.step(
+                x,
+                y + 368.,
+                w,
+                &format!("Max clump   {:.1} m", row.clump[1]),
+                Field::ClumpMax,
+            );
+        } else {
+            self.text(
+                rect(x, y + 300., w, 30.),
+                &format!(
+                    "Weight {}    /    {:.1} to {:.1} m",
+                    row.weight, row.clump[0], row.clump[1]
+                ),
+                TEXT,
+                BG,
+            );
+        }
+    }
+    fn mix(&mut self, x: f32, y: f32, w: f32, d: &Draft) {
+        let focus = self.panel.focus;
+        let count = d.plants().len();
+        if self.panel.has_templates && d.link.is_none() {
+            self.button(
+                rect(x, y + 115., 106., 30.),
+                "Template",
+                Action::Change(Field::Template, true),
+                false,
+            );
+        } else {
+            self.text(
+                rect(x, y + 115., 112., 32.),
+                &format!("Plant mix   /   {count}"),
+                DIM,
+                BG,
+            );
+        }
+        self.button(
+            rect(x + 211., y + 115., 129., 30.),
+            "+ Browse",
+            Action::Browse(false),
+            false,
+        );
+        self.button(
+            rect(x + 112., y + 115., 93., 30.),
+            "Clear mix",
+            Action::ClearMix,
+            false,
+        );
+        let first = focus.saturating_sub(1).min(count.saturating_sub(3));
+        for (i, plant) in d.plants().iter().enumerate().skip(first).take(3) {
+            let row = rect(x, y + 151. + number(i - first) * 54., w, 50.);
+            let bg = if i == focus { KEY } else { ROW };
+            self.panel.hits.push((row, Action::Focus(i)));
+            self.fill(row, bg);
+            if i == focus {
+                self.fill(rect(row.x, row.y, 3., row.h), MINT);
+            }
+            self.panel
+                .gallery
+                .draw(self.out, &plant.id, x + 7., row.y + 2., 46., 46.);
+            self.text(
+                rect(x + 60., row.y + 2., w - 64., 22.),
+                &self.panel.label(&plant.id),
+                TEXT,
+                bg,
+            );
+            self.text(
+                rect(x + 60., row.y + 24., w - 64., 22.),
+                &format!(
+                    "Weight {}     {:.2} - {:.2}x",
+                    plant.weight, plant.scale[0], plant.scale[1]
+                ),
+                DIM,
+                bg,
+            );
+        }
+        if let Some(plant) = d.plants().get(focus) {
+            for (i, (label, act)) in [
+                ("Replace", Action::Browse(true)),
+                ("Duplicate", Action::Duplicate),
+                ("Remove", Action::Remove),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                self.button(
+                    rect(x + number(i) * 115., y + 314., 110., 28.),
+                    label,
+                    act,
+                    false,
+                );
+            }
+            self.step(
+                x,
+                y + 351.,
+                167.,
+                &format!("Weight {}", plant.weight),
+                Field::Weight,
+            );
+            self.text(
+                rect(x + 177., y + 351., 163., 30.),
+                &format!(
+                    "{:.2} - {:.2} m",
+                    d.stroke.length[0] * plant.scale[0],
+                    d.stroke.length[1] * plant.scale[1]
+                ),
+                MINT,
+                BG,
+            );
+            self.step(
+                x,
+                y + 387.,
+                167.,
+                &format!("Min {:.2}x", plant.scale[0]),
+                Field::Min,
+            );
+            self.step(
+                x + 173.,
+                y + 387.,
+                167.,
+                &format!("Max {:.2}x", plant.scale[1]),
+                Field::Max,
+            );
+        }
+    }
+
     fn fill(&mut self, r: Rect, color: Colour) {
         self.out.push(ScreenRect {
             x: r.x,
@@ -847,6 +1160,39 @@ impl Brush {
                     false,
                 );
             }
+        } else if let Some(row) = d.link.as_ref().and_then(Link::editing) {
+            ui.text(
+                rect(x, y + 41., w, 30.),
+                &format!("Shared terrain   /   {}", row.terrain),
+                GOLD,
+                BG,
+            );
+            ui.button(
+                rect(x, y + 77., 115., 30.),
+                &format!("Floor  {}", row.ground),
+                Action::Ground,
+                false,
+            );
+            ui.step(
+                x + 121.,
+                y + 77.,
+                219.,
+                &format!("Coverage {:.1}%", row.coverage * 100.),
+                Field::Coverage,
+            );
+            ui.mix(x, y, w, d);
+            ui.button(
+                rect(x, y + 422., 145., 28.),
+                "To template",
+                Action::EditFlora,
+                false,
+            );
+            ui.text(
+                rect(x + 152., y + 422., w - 152., 28.),
+                "Shared by all templates",
+                GOLD,
+                BG,
+            );
         } else {
             ui.step(
                 x,
@@ -864,12 +1210,18 @@ impl Brush {
             );
             ui.button(
                 rect(x, y + 77., 167., 30.),
-                if d.litter {
+                if d.link.is_some() {
+                    "Use local mix"
+                } else if d.litter {
                     "Floor: Leaf litter"
                 } else {
                     "Floor: Grass"
                 },
-                Action::Ground,
+                if d.link.is_some() {
+                    Action::Local
+                } else {
+                    Action::Ground
+                },
                 false,
             );
             if self.mode == Mode::Draw {
@@ -895,116 +1247,44 @@ impl Brush {
                     BG,
                 );
             }
-            let focus = ui.panel.focus;
-            let count = d.plants.len();
-            ui.text(
-                rect(x, y + 115., 112., 32.),
-                &format!("Plant mix   /   {count}"),
-                DIM,
-                BG,
-            );
-            ui.button(
-                rect(x + 211., y + 115., 129., 30.),
-                "+ Browse",
-                Action::Browse(false),
-                false,
-            );
-            ui.button(
-                rect(x + 112., y + 115., 93., 30.),
-                "Clear mix",
-                Action::ClearMix,
-                false,
-            );
-            let first = focus.saturating_sub(1).min(count.saturating_sub(3));
-            for (i, plant) in d.plants.iter().enumerate().skip(first).take(3) {
-                let row = rect(x, y + 151. + number(i - first) * 54., w, 50.);
-                let bg = if i == focus { KEY } else { ROW };
-                ui.panel.hits.push((row, Action::Focus(i)));
-                ui.fill(row, bg);
-                if i == focus {
-                    ui.fill(rect(row.x, row.y, 3., row.h), MINT);
-                }
-                ui.panel
-                    .gallery
-                    .draw(ui.out, &plant.id, x + 7., row.y + 2., 46., 46.);
-                ui.text(
-                    rect(x + 60., row.y + 2., w - 64., 22.),
-                    &ui.panel.label(&plant.id),
-                    TEXT,
-                    bg,
-                );
-                ui.text(
-                    rect(x + 60., row.y + 24., w - 64., 22.),
-                    &format!(
-                        "Weight {}     {:.2} - {:.2}x",
-                        plant.weight, plant.scale[0], plant.scale[1]
-                    ),
-                    DIM,
-                    bg,
-                );
+            if let Some(link) = &d.link {
+                ui.template(x, y, w, d, link);
+            } else {
+                ui.mix(x, y, w, d);
             }
-            if let Some(plant) = d.plants.get(focus) {
-                for (i, (label, act)) in [
-                    ("Replace", Action::Browse(true)),
-                    ("Duplicate", Action::Duplicate),
-                    ("Remove", Action::Remove),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    ui.button(
-                        rect(x + number(i) * 115., y + 314., 110., 28.),
-                        label,
-                        act,
-                        false,
-                    );
-                }
-                ui.step(
-                    x,
-                    y + 351.,
-                    167.,
-                    &format!("Weight {}", plant.weight),
-                    Field::Weight,
+            if d.id.is_some() {
+                ui.button(
+                    rect(x, y + 422., 145., 26.),
+                    "Bring to front",
+                    Action::Raise,
+                    d.raise,
                 );
+                let slot = rect(x + 154., y + 422., w - 154., 26.);
+                match &d.link {
+                    None => ui.button(slot, "Make template", Action::MakeTemplate, false),
+                    Some(link) if link.rows.len() < 16 => {
+                        ui.button(slot, "+ Terrain", Action::AddTerrain, false)
+                    }
+                    Some(_) => ui.text(slot, "16 terrains", DIM, BG),
+                }
+            } else {
                 ui.text(
-                    rect(x + 177., y + 351., 163., 30.),
-                    &format!(
-                        "{:.2} - {:.2} m",
-                        d.stroke.length[0] * plant.scale[0],
-                        d.stroke.length[1] * plant.scale[1]
-                    ),
-                    MINT,
+                    rect(x, y + 423., w, 26.),
+                    if self.mode == Mode::Paint {
+                        "Drag to paint. Shift erases."
+                    } else {
+                        "Click terrain to add at least three corners."
+                    },
+                    DIM,
                     BG,
                 );
-                ui.step(
-                    x,
-                    y + 387.,
-                    167.,
-                    &format!("Min {:.2}x", plant.scale[0]),
-                    Field::Min,
-                );
-                ui.step(
-                    x + 173.,
-                    y + 387.,
-                    167.,
-                    &format!("Max {:.2}x", plant.scale[1]),
-                    Field::Max,
-                );
             }
-            ui.text(
-                rect(x, y + 423., w, 26.),
-                if self.mode == Mode::Paint {
-                    "Drag to paint. Shift erases."
-                } else if self.mode == Mode::Draw {
-                    "Click terrain to add at least three corners."
-                } else {
-                    "Right-click an edge to add or remove corners."
-                },
-                DIM,
-                BG,
-            );
         }
-        if let Some(id) = self.draft.id.filter(|_| !self.dirty) {
+        if let Some(id) = self
+            .draft
+            .id
+            .filter(|_| !self.dirty && d.link.as_ref().and_then(Link::editing).is_none())
+        {
             if self.confirming_delete {
                 ui.fill(rect(x, y + 420., w, 62.), BG);
                 ui.text(
@@ -1048,12 +1328,18 @@ impl Brush {
         }
         let note = if !self.note.is_empty() {
             &self.note
+        } else if d.link.as_ref().is_some_and(Link::flora_changed) {
+            "Apply updates all uses of this terrain"
+        } else if d.link.as_ref().is_some_and(Link::changed) {
+            "Apply updates every zone with this template"
         } else if self.mode == Mode::Draw {
             "Create zone closes the outline."
         } else if self.dirty {
             "Unapplied changes"
         } else if select {
             "Scroll the list. Hover to preview a boundary."
+        } else if !d.polygon.is_empty() {
+            "Right-click an edge to add or remove corners."
         } else {
             "Ctrl adjusts in larger steps."
         };

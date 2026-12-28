@@ -2,7 +2,7 @@ mod forest;
 use super::Ground;
 use genos_debug::foliage::{count, read_vec, stats, update_wind};
 use genos_foliage::{
-    grass::{parse_mix, Grass, Stroke},
+    grass::{Grass, Stroke},
     tree::Tree,
     Contact, Wind,
 };
@@ -292,8 +292,8 @@ impl Foliage {
                 .height([x, self.floor, z])
                 .ok_or("grass brush needs resident terrain")?;
         }
-        let mix = parse_mix(value)?;
-        self.ensure_meshes(mix.iter().map(|(id, _)| id.as_str()))?;
+        let ids = self.grass.stroke_meshes(value)?;
+        self.ensure_meshes(ids.iter().map(String::as_str))?;
         self.grass.apply_json(value, |x, z| ground.height([x, self.floor, z]))?;
         self.replant(world);
         self.project_forest(world, ground, true);

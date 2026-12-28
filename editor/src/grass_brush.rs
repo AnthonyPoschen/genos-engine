@@ -2,6 +2,8 @@
 mod boundary;
 mod gallery;
 mod panel;
+mod template;
+use template::Link;
 
 use genos_editor_dock::{EditorInput, EditorKey};
 use genos_foliage::grass::{Grass, Stroke};
@@ -33,6 +35,8 @@ struct Draft {
     polygon: Vec<Point>,
     plants: Vec<Plant>,
     litter: bool,
+    link: Option<Link>,
+    raise: bool,
 }
 fn default_mix() -> Vec<Plant> {
     (0..8)
@@ -43,6 +47,24 @@ fn default_mix() -> Vec<Plant> {
         })
         .collect()
 }
+fn mix_json(plants: &[Plant]) -> Value {
+    array(
+        plants
+            .iter()
+            .map(|plant| {
+                object([
+                    ("mesh", Value::String(plant.id.clone())),
+                    ("weight", int(plant.weight.into())),
+                    (
+                        "scale",
+                        array(plant.scale.map(|f| float(f.into())).to_vec()),
+                    ),
+                ])
+            })
+            .collect(),
+    )
+}
+
 impl Default for Draft {
     fn default() -> Self {
         Self {
@@ -58,6 +80,8 @@ impl Default for Draft {
             polygon: vec![],
             plants: default_mix(),
             litter: false,
+            link: None,
+            raise: false,
         }
     }
 }
@@ -83,6 +107,10 @@ impl Draft {
             polygon: grass.polygon(id).unwrap_or_default().to_vec(),
             plants,
             litter: grass.is_litter(id),
+            link: grass
+                .template(id)
+                .map(|name| Link::load(grass, name, grass.patch_scale(id))),
+            raise: false,
         }
     }
     fn json(&self, stamp: Option<Point>, erase: bool) -> Result<Value, String> {
@@ -105,6 +133,11 @@ impl Draft {
             ));
         }
         if !erase {
+            if let Some(link) = &self.link {
+                fields.push(("template".into(), Value::String(link.name.clone())));
+                fields.push(("patch_scale".into(), float(link.scale.into())));
+                return Ok(value);
+            }
             if self.plants.is_empty() {
                 return Err("Add a plant first".into());
             }
@@ -112,21 +145,7 @@ impl Draft {
                 fields.push(("ground".into(), Value::String("litter".into())));
             }
             if self.plants != default_mix() {
-                fields.push((
-                    "mix".into(),
-                    array(
-                        self.plants
-                            .iter()
-                            .map(|plant| {
-                                object([
-                                    ("mesh", Value::String(plant.id.clone())),
-                                    ("weight", int(plant.weight.into())),
-                                    ("scale", pair(plant.scale)),
-                                ])
-                            })
-                            .collect(),
-                    ),
-                ));
+                fields.push(("mix".into(), mix_json(&self.plants)));
             }
         }
         Ok(value)
@@ -226,11 +245,11 @@ impl Brush {
     // priority, and removing a zone exposes any layer underneath.
     fn edit_zone(
         live: &mut LiveScene,
-        old: &Value,
+        mut history: Value,
         i: usize,
         replacement: Option<Value>,
-    ) -> Result<(), String> {
-        let mut history = old.clone();
+        raise: bool,
+    ) -> Result<usize, String> {
         let Value::Object(fields) = &mut history else {
             return Err("Invalid paint history".into());
         };
@@ -239,12 +258,20 @@ impl Brush {
             return Err("No zones".into());
         };
         let entry = entries.get_mut(i).ok_or("Pick the zone again")?;
+        let mut id = i;
         if let Some(zone) = replacement {
-            *entry = zone;
+            if raise {
+                entries.remove(i);
+                entries.push(zone);
+                id = entries.len() - 1;
+            } else {
+                *entry = zone;
+            }
         } else {
             entries.remove(i);
         }
-        live.restore_grass(&history)
+        live.restore_grass(&history)?;
+        Ok(id)
     }
     fn delete_zone(&mut self, live: &mut LiveScene) -> Result<(), String> {
         if !std::mem::take(&mut self.confirming_delete) || self.dirty {
@@ -256,7 +283,7 @@ impl Brush {
             return Err("Zone changed. Pick it again.".into());
         }
         let old = grass.to_json();
-        Self::edit_zone(live, &old, id, None)?;
+        Self::edit_zone(live, old.clone(), id, None, false)?;
         self.undo = Some(old);
         self.reset();
         self.export(live);
@@ -273,8 +300,11 @@ impl Brush {
         let old = grass.to_json();
         let zone = self.draft.json(None, false)?;
         let id = if let Some(i) = self.draft.id {
-            Self::edit_zone(live, &old, i, Some(zone))?;
-            i
+            let mut history = old.clone();
+            if let Some(link) = &self.draft.link {
+                link.update_template(grass, &mut history)?;
+            }
+            Self::edit_zone(live, history, i, Some(zone), self.draft.raise)?
         } else {
             let i = grass.strokes().len();
             live.paint_flora_json(&zone)?;
@@ -282,8 +312,8 @@ impl Brush {
         };
         self.undo = Some(old);
         self.mode = Mode::Select;
-        self.draft.id = Some(id);
-        self.draft.stroke = live.terrain_grass().ok_or("No terrain")?.strokes()[id];
+        self.draft = Draft::load(live.terrain_grass().ok_or("No terrain")?, id);
+        self.panel.focus = 0;
         self.dirty = false;
         self.boundary = boundary::Boundary::default();
         self.export(live);
@@ -312,6 +342,9 @@ impl Brush {
     ) {
         let prev = std::mem::replace(&mut self.previous, p.buttons);
         self.panel.enabled = enabled;
+        self.panel.has_templates = live
+            .terrain_grass()
+            .is_some_and(|g| g.template_names().next().is_some());
         self.boundary.lines.clear();
         if !p.buttons[0] && self.last.take().is_some() {
             self.export(live);

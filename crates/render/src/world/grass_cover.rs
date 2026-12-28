@@ -2,7 +2,7 @@
 //! draws. New paint wins even where discs on opposite sides of a split overlap.
 
 use super::{BoneDualQuat, Bounds, World};
-use genos_foliage::grass::{Grass, Stroke};
+use genos_foliage::grass::{Grass, Ground, Stroke};
 use genos_math::{f32_from_f64, floor_i32};
 use std::{collections::HashSet, sync::Arc};
 
@@ -50,8 +50,7 @@ impl GrassCover {
             })
             .map(|(i, stroke)| Disc {
                 rank: index(i + 1),
-                canopy: canopy(stroke, grass, i),
-                litter: grass.is_some_and(|g| g.is_litter(i)),
+                grass,
                 polygon: grass.and_then(|g| g.polygon(i)),
                 stroke,
             })
@@ -83,8 +82,7 @@ impl GrassCover {
 
 struct Disc<'a> {
     rank: u32,
-    canopy: [u8; 3],
-    litter: bool,
+    grass: Option<&'a Grass>,
     stroke: &'a Stroke,
     polygon: Option<&'a [[f32; 2]]>,
 }
@@ -93,11 +91,11 @@ struct Disc<'a> {
 // Approximate the projected area of each class at full planting density.
 // Tree candidates occupy a 7 m grid, shrubs use two candidates per m²,
 // and a clipped lawn uses an additional dense layer of overlapping tufts.
-fn canopy(stroke: &Stroke, grass: Option<&Grass>, i: usize) -> [u8; 3] {
+fn canopy(stroke: &Stroke, layers: [[f32; 2]; 2], coverage: f32) -> [u8; 3] {
     if stroke.density == 0 {
         return [0; 3];
     }
-    let [shrubs, trees] = grass.map(|g| g.canopy_layers(i)).unwrap_or_default();
+    let [shrubs, trees] = layers;
     let occupancy = |area: f64| {
         let covered = 1. - (-area).exp();
         u8::try_from(floor_i32(covered * 255. + 0.5)).unwrap_or_default()
@@ -112,7 +110,7 @@ fn canopy(stroke: &Stroke, grass: Option<&Grass>, i: usize) -> [u8; 3] {
     let lawn = if stroke.length[1] < 0.35 {
         let density = f64::from(stroke.density);
         let woody = f64::from(shrubs[0] + trees[0]) / (density / 225.).min(1.);
-        occupancy((1. - woody).max(0.) * (density / 110.).min(1.) * 2.5)
+        occupancy((f64::from(coverage) - woody).max(0.) * (density / 110.).min(1.) * 2.5)
     } else {
         0
     };
@@ -121,6 +119,57 @@ fn canopy(stroke: &Stroke, grass: Option<&Grass>, i: usize) -> [u8; 3] {
 
 fn index(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+fn write_ground(d: &Disc<'_>, nodes: &mut Vec<BoneDualQuat>) -> (f32, u32) {
+    // Terrain layers follow any polygon edges. Their count replaces the
+    // single material when bit 1 is set, keeping plain brushes one record.
+    let mut material = 0.;
+    let mut flags = u8::from(d.polygon.is_some());
+    let mut projected = [0; 3];
+
+    let id = (d.rank - 1) as usize;
+    let layers = d.grass.map(|g| g.terrain_layers(id)).unwrap_or_default();
+    let clipped = if d.stroke.length[1] < 0.35 { 1. } else { 0. };
+    if d.stroke.density > 0 && layers.is_empty() {
+        material = if d.grass.is_some_and(|g| g.is_litter(id)) {
+            -1.
+        } else {
+            clipped
+        };
+        projected = canopy(
+            d.stroke,
+            d.grass.map(|g| g.canopy_layers(id)).unwrap_or_default(),
+            1.,
+        );
+    } else if d.stroke.density > 0 {
+        flags |= 2;
+        material = f32::from_bits(index(layers.len()));
+        for (n, layer) in layers.iter().enumerate() {
+            let kind: f32 = match layer.ground {
+                Ground::Grass => clipped,
+                Ground::Litter => -1.,
+                Ground::Dirt => -2.,
+            };
+            let crowns = d
+                .grass
+                .map(|g| g.terrain_canopy_layers(id, n))
+                .unwrap_or_default();
+            let [lawn, shrubs, trees] = canopy(d.stroke, crowns, layer.coverage);
+            nodes.push(BoneDualQuat {
+                real: [layer.clump[0], layer.clump[1], layer.weight, kind],
+                dual: [
+                    f32::from_bits(layer.seed),
+                    f32::from_bits(u32::from_le_bytes([0, lawn, shrubs, trees])),
+                    0.,
+                    0.,
+                ],
+            });
+        }
+    }
+    let [lawn, shrubs, trees] = projected;
+    let flags = u32::from_le_bytes([flags, lawn, shrubs, trees]);
+    (material, flags)
 }
 
 // Binding 8 has a pair of vec4s per record. The first holds bounds or one
@@ -165,13 +214,6 @@ fn write_tree(discs: &mut [Disc<'_>], nodes: &mut Vec<BoneDualQuat>) -> [f32; 4]
         write_tree(second, nodes);
         extent
     };
-    // The third link carries a signed material mask. Internal nodes and
-    // erasers have no material. Explicit litter overrides clipped turf.
-    let material = match discs {
-        [d] if d.stroke.density > 0 && d.litter => -1.,
-        [d] if d.stroke.density > 0 && d.stroke.length[1] < 0.35 => 1.,
-        _ => 0.,
-    };
     // Polygon leaves carry their edges inline. The same skip link jumps over
     // either all children of a branch or all edges of a polygon.
     let polygon = match discs {
@@ -186,13 +228,10 @@ fn write_tree(discs: &mut [Disc<'_>], nodes: &mut Vec<BoneDualQuat>) -> [f32; 4]
             });
         }
     }
-    // Keep the existing 32-byte node. The low byte marks polygon leaves
-    // and the remaining three bytes hold projected cover in grass_mask.glsl.
-    let [lawn, shrubs, trees] = match discs {
-        [d] => d.canopy,
-        _ => [0; 3],
+    let (material, flags) = match discs {
+        [d] => write_ground(d, nodes),
+        _ => (0., 0),
     };
-    let flags = u32::from_le_bytes([u8::from(polygon.is_some()), lawn, shrubs, trees]);
     nodes[start] = BoneDualQuat {
         real,
         dual: [

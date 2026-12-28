@@ -203,6 +203,7 @@ impl Grass {
                             continue;
                         }
                         let palette = self.mixes.get(&id);
+                        let layers = self.terrain_layers(id);
                         // Scale a stable candidate prefix. Changing a mesh list
                         // cannot change how much ground the stroke occupies.
                         let full = if stroke.length[1] < MOWN { 110 } else { 225 };
@@ -221,6 +222,16 @@ impl Grass {
                             };
                             root.y = y;
                             let hash = mix(root.x.to_bits() ^ mix(root.z.to_bits()) ^ stroke.seed);
+                            let palette = if layers.is_empty() {
+                                palette
+                            } else {
+                                let Some(local) =
+                                    super::terrain::planted(layers, [root.x, root.z], hash)
+                                else {
+                                    continue;
+                                };
+                                Some(local)
+                            };
                             let Some((mesh, scale)) = self.ground_mesh(palette, hash) else {
                                 continue;
                             };

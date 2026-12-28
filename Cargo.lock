@@ -924,6 +924,7 @@ dependencies = [
  "genos-cook",
  "genos-fog-ref",
  "genos-foliage",
+ "genos-json",
  "genos-load",
  "genos-math",
  "genos-mesh",

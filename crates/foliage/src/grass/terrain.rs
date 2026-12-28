@@ -1,0 +1,321 @@
+//! World-space terrain patches. Keep the sampler in sync with grass coverage in GLSL.
+use super::{mix, palette::Palette, Grass};
+use genos_json::Value;
+use genos_math::{f32_from_f64, floor_i32};
+use std::collections::BTreeMap;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ground {
+    Grass,
+    Litter,
+    Dirt,
+}
+
+#[derive(Clone, Debug)]
+pub struct TerrainLayer {
+    pub ground: Ground,
+    pub weight: f32,
+    pub clump: [f32; 2],
+    pub seed: u32,
+    pub coverage: f32,
+    pub(super) palette: Palette,
+}
+
+// Sum four uniform bytes for an approximately normal corner value.
+// Normalise the interpolated variance so grid intersections do not stand out.
+fn noise(point: [f32; 2], size: f32, seed: u32) -> f32 {
+    let grid = point.map(|x| x / size);
+    let [x, z] = grid.map(|x| floor_i32(f64::from(x)).cast_unsigned());
+    let [along, across] = grid.map(|x| {
+        let t = x - x.floor();
+        t * t * (3. - 2. * t)
+    });
+    let corner = |i: u32, j: u32| {
+        let h = mix(i.wrapping_mul(0x9e37_79b9) ^ j.wrapping_mul(0x85eb_ca6b) ^ seed);
+        let sum = h.to_le_bytes().into_iter().map(u16::from).sum::<u16>();
+        (f32::from(sum) - 510.) / 147.8
+    };
+    let row = |j| corner(x, j) * (1. - along) + corner(x.wrapping_add(1), j) * along;
+    let variance = |t: f32| t * t + (1. - t) * (1. - t);
+    (row(z) * (1. - across) + row(z.wrapping_add(1)) * across)
+        / (variance(along) * variance(across)).sqrt()
+}
+
+impl TerrainLayer {
+    fn score(&self, point: [f32; 2]) -> f32 {
+        let [small, large] = self.clump;
+        let mut n = noise(point, large, self.seed);
+        if small < large {
+            n = (n + noise(point, small, self.seed ^ 0xa511_e9b3))
+                * std::f32::consts::FRAC_1_SQRT_2;
+        }
+        // Approximate the normal CDF with a logistic curve, then draw an
+        // exponential time per terrain. The lowest time wins in proportion to weight.
+        (1. + (-n * (1.5976 + 0.07056 * n * n)).exp()).ln() / self.weight
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Row {
+    name: String,
+    weight: u32,
+    layer: TerrainLayer,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct Library {
+    definitions: Vec<(String, Value)>,
+    groups: BTreeMap<String, Vec<Row>>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Stamp {
+    pub name: String,
+    pub scale: f32,
+    pub layers: Vec<TerrainLayer>,
+}
+
+fn fields<'a>(doc: &'a Value, key: &str) -> Result<&'a [(String, Value)], String> {
+    match doc.get(key) {
+        None => Ok(&[]),
+        Some(Value::Object(entries)) => Ok(entries),
+        _ => Err(format!("expected {key} object")),
+    }
+}
+
+fn number(doc: &Value, key: &str, min: f32, max: f32) -> Result<f32, String> {
+    let Some(value) = doc.get(key) else {
+        return Ok(1.);
+    };
+    value
+        .as_f64()
+        .map(f32_from_f64)
+        .filter(|v| (min..=max).contains(v))
+        .ok_or_else(|| format!("expected {key} in {min}..{max}"))
+}
+
+impl Library {
+    pub fn read(doc: &Value) -> Result<Self, String> {
+        let mut library = Self::default();
+        let mut terrains = BTreeMap::new();
+        for (name, value) in fields(doc, "terrains")? {
+            if name.trim().is_empty() || terrains.contains_key(name) {
+                return Err(format!("empty or duplicate terrain '{name}'"));
+            }
+            let ground = match value.get("ground").and_then(Value::as_str) {
+                Some("dirt") => Ground::Dirt,
+                Some("grass") => Ground::Grass,
+                Some("litter") => Ground::Litter,
+                _ => return Err(format!("terrain {name}: expected grass, litter or dirt")),
+            };
+            let coverage = number(value, "coverage", 0., 1.)?;
+            let palette =
+                Palette::new(super::parse_mix(value)?, super::palette::scales(value)?, 1.)?;
+            terrains.insert(name.clone(), (ground, coverage, palette));
+        }
+        for (name, value) in fields(doc, "templates")? {
+            if name.trim().is_empty() || library.groups.contains_key(name) {
+                return Err(format!("empty or duplicate template '{name}'"));
+            }
+            let mut rows = Vec::new();
+            for item in value
+                .as_array()
+                .filter(|a| (1..=16).contains(&a.len()))
+                .ok_or_else(|| format!("template {name}: expected 1 to 16 terrains"))?
+            {
+                let terrain = item
+                    .get("terrain")
+                    .and_then(Value::as_str)
+                    .ok_or("expected terrain name")?;
+                let (ground, coverage, palette) = terrains
+                    .get(terrain)
+                    .ok_or_else(|| format!("template {name}: unknown terrain {terrain}"))?;
+                let weight = item
+                    .get("weight")
+                    .and_then(Value::as_u64)
+                    .and_then(|v| u32::try_from(v).ok())
+                    .filter(|&v| v > 0)
+                    .ok_or("expected positive terrain weight")?;
+                let clump =
+                    super::zone::pair(item.get("clump").ok_or("expected terrain clump range")?)?;
+                if !(clump[0] >= 1. && clump[0] <= clump[1] && clump[1] <= 10000.) {
+                    return Err(format!(
+                        "terrain {terrain}: expected ascending clump sizes in 1..10000 m"
+                    ));
+                }
+                if rows.iter().any(|r: &Row| r.name == terrain) {
+                    return Err(format!("template {name}: repeated terrain {terrain}"));
+                }
+                let seed = terrain.bytes().fold(0x811c_9dc5u32, |a, b| {
+                    (a ^ u32::from(b)).wrapping_mul(0x0100_0193)
+                });
+                rows.push(Row {
+                    name: terrain.into(),
+                    weight,
+                    layer: TerrainLayer {
+                        ground: *ground,
+                        coverage: *coverage,
+                        weight: f32_from_f64(weight.into()),
+                        clump,
+                        seed,
+                        palette: palette.clone(),
+                    },
+                });
+            }
+            library.groups.insert(name.clone(), rows);
+        }
+        for key in ["terrains", "templates"] {
+            if let Some(value) = doc.get(key) {
+                library.definitions.push((key.into(), value.clone()));
+            }
+        }
+        Ok(library)
+    }
+
+    pub fn write(&self, doc: &mut Value) {
+        if let Value::Object(entries) = doc {
+            entries.extend(self.definitions.iter().cloned());
+        }
+    }
+}
+
+impl Grass {
+    #[must_use]
+    pub fn terrain_definition(&self, name: &str) -> Option<&Value> {
+        self.library
+            .definitions
+            .iter()
+            .find(|(key, _)| key == "terrains")?
+            .1
+            .get(name)
+    }
+
+    pub fn template_names(&self) -> impl Iterator<Item = &str> {
+        self.library.groups.keys().map(String::as_str)
+    }
+
+    pub fn template_rows(&self, name: &str) -> impl Iterator<Item = (&str, u32, [f32; 2])> {
+        self.library
+            .groups
+            .get(name)
+            .into_iter()
+            .flatten()
+            .map(|r| (r.name.as_str(), r.weight, r.layer.clump))
+    }
+
+    #[must_use]
+    pub fn template(&self, id: usize) -> Option<&str> {
+        self.stamps.get(&id).map(|s| s.name.as_str())
+    }
+    #[must_use]
+    pub fn patch_scale(&self, id: usize) -> f32 {
+        self.stamps.get(&id).map_or(1., |s| s.scale)
+    }
+    #[must_use]
+    pub fn has_terrain(&self, id: usize) -> bool {
+        self.stamps.contains_key(&id)
+    }
+    #[must_use]
+    pub fn terrain_layers(&self, id: usize) -> &[TerrainLayer] {
+        self.stamps.get(&id).map_or(&[], |s| &s.layers)
+    }
+
+    /// Resolve one candidate stroke before importing its mesh assets.
+    /// # Errors
+    /// Unknown templates or invalid mesh lists.
+    pub fn stroke_meshes(&self, value: &Value) -> Result<Vec<String>, String> {
+        if let Some(name) = value.get("template") {
+            let group = self
+                .library
+                .groups
+                .get(name.as_str().ok_or("expected template name")?)
+                .ok_or("unknown grass template")?;
+            return Ok(group
+                .iter()
+                .flat_map(|row| row.layer.palette.meshes().map(str::to_owned))
+                .collect());
+        }
+        Ok(super::parse_mix(value)?
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect())
+    }
+
+    pub(super) fn bind(
+        &mut self,
+        id: usize,
+        value: &Value,
+        stroke: super::Stroke,
+    ) -> Result<(), String> {
+        let Some(name) = value.get("template") else {
+            if value.get("patch_scale").is_some() {
+                return Err("patch_scale needs a template".into());
+            }
+            return Ok(());
+        };
+        if value.get("ground").is_some() || value.get("mix").is_some() {
+            return Err("template supplies ground and mix".into());
+        }
+        let name = name.as_str().ok_or("expected template name")?;
+        let group = self
+            .library
+            .groups
+            .get(name)
+            .ok_or_else(|| format!("unknown grass template {name}"))?;
+        let scale = number(value, "patch_scale", 0.1, 10.)?;
+        let layers: Vec<_> = group
+            .iter()
+            .map(|r| {
+                let mut layer = r.layer.clone();
+                layer.seed ^= stroke.seed;
+                layer.clump = layer.clump.map(|s| s * scale);
+                layer
+            })
+            .collect();
+        let palette = Palette::combined(&layers, stroke.length[1])?;
+        self.mixes.insert(id, palette);
+        self.stamps.insert(
+            id,
+            Stamp {
+                name: name.into(),
+                scale,
+                layers,
+            },
+        );
+        Ok(())
+    }
+
+    pub(super) fn layer_index(&self, id: usize, point: [f32; 2]) -> Option<usize> {
+        winner(self.terrain_layers(id), point)
+    }
+
+    /// Ground inside a particular stroke, before later paint masks it.
+    #[must_use]
+    pub fn ground_at(&self, id: usize, point: [f32; 2]) -> Ground {
+        if let Some(i) = self.layer_index(id, point) {
+            self.terrain_layers(id)[i].ground
+        } else if self.is_litter(id) {
+            Ground::Litter
+        } else {
+            Ground::Grass
+        }
+    }
+}
+
+fn winner(layers: &[TerrainLayer], point: [f32; 2]) -> Option<usize> {
+    match layers.len() {
+        0 => None,
+        1 => Some(0),
+        _ => layers
+            .iter()
+            .enumerate()
+            .map(|(i, l)| (i, l.score(point)))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| i),
+    }
+}
+
+pub(super) fn planted(layers: &[TerrainLayer], point: [f32; 2], hash: u32) -> Option<&Palette> {
+    let layer = &layers[winner(layers, point)?];
+    (super::meadow::random(hash ^ 0x328f_921b) < layer.coverage).then_some(&layer.palette)
+}

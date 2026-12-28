@@ -23,7 +23,8 @@ impl Grass {
     /// Tree-only paint masks prior ground cover without spawning grass guides.
     pub(super) fn ground_cover(&self, id: usize) -> Stroke {
         let mut stroke = self.strokes[id];
-        if !self.tree_meshes.is_empty()
+        if !self.has_terrain(id)
+            && !self.tree_meshes.is_empty()
             && self
                 .mixes
                 .get(&id)
@@ -77,6 +78,15 @@ impl Grass {
                     {
                         continue;
                     }
+                    let layers = self.terrain_layers(id);
+                    let palette = if layers.is_empty() {
+                        palette
+                    } else {
+                        let Some(local) = super::terrain::planted(layers, [x, z], seed) else {
+                            continue;
+                        };
+                        local
+                    };
                     let Some((mesh, scale)) = palette.pick(mix(seed ^ 0xc4ab_3111)) else {
                         continue;
                     };

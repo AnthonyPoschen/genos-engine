@@ -103,8 +103,11 @@ impl Grass {
             .get("strokes")
             .and_then(Value::as_array)
             .ok_or("expected grass strokes")?;
+        self.library = super::terrain::Library::read(value)?;
         for (id, value) in strokes.iter().enumerate() {
-            self.strokes.push(Stroke::from_json(value)?);
+            let stroke = Stroke::from_json(value)?;
+            self.bind(id, value, stroke)?;
+            self.strokes.push(stroke);
             let points = super::zone::parse(value)?;
             if !points.is_empty() {
                 self.polygons.insert(id, points);
@@ -261,9 +264,11 @@ impl Grass {
                         ids.sort_unstable();
                         paint.clear();
                         let polygons = &self.polygons;
+                        let stamps = &self.stamps;
                         paint.extend(ids.iter().map(|&id| super::zone::Area {
                             stroke: self.ground_cover(id),
                             polygon: polygons.get(&id).map(Vec::as_slice),
+                            layers: stamps.get(&id).map_or(&[], |s| &s.layers),
                         }));
                         if paint.is_empty() {
                             continue;
@@ -345,6 +350,7 @@ fn scatter(
         for mut root in stroke.candidates([x, z], size, candidates) {
             let (px, pz) = (root.position.x, root.position.z);
             if !area_ref.contains(px, pz)
+                || !area_ref.grows(px, pz)
                 || paint[index + 1..]
                     .iter()
                     .any(|later| later.contains(px, pz))

@@ -190,6 +190,17 @@ Keep landscape brush centers within ±131,072 m on both axes. Static grass field
 Choose a terrain level whose active height range covers the whole flight.
 The [foliage system](foliage.md) owns the brush format and simulation.
 
+To make a [linked terrain group](foliage.md#link-terrain-and-plants), select
+a saved zone with a local mix. **Make template** copies that mix into a
+numbered group. **+ Terrain** adds bare dirt. Use **Edit terrain** to choose
+its floor, coverage and weighted plants. These settings affect every group
+that shares the terrain. Click **Apply** to preview changes in the world.
+Choose **Template** on a new zone or brush. Cycle the group name and draw.
+Select a linked zone to change its density, seed or patch size locally.
+The shared weight and clump controls update every zone using that group
+when you choose **Apply**. Use **Bring to front** and **Apply** to give a
+zone priority over earlier paint. **Save scene** preserves the links.
+
 Press **B** or click **Flora** in the terrain viewport, including while Cells is open. Click painted terrain to edit the top zone. An eraser hides earlier paint from a normal click.
 
 * **Shift-click** a point to list overlapping zones, newest first. Pick a row to edit an underlying zone. Later strokes still take precedence on the ground. **All zones** clears the point filter.

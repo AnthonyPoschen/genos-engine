@@ -249,6 +249,70 @@ cargo test -p genos-foliage short_lawns_feather
 cargo test -p genos-foliage --test grass_mix
 ```
 
+## Link terrain and plants
+
+Define named terrain types in the brush history. Each one pairs a ground
+surface with its plant choices. A group template gives those terrains
+relative area weights and patch sizes. A stroke places the group by name.
+The same terrain can belong to several groups.
+
+```json
+{
+  "terrains": {
+    "Clearing": {"ground": "dirt", "coverage": 0},
+    "Grove": {
+      "ground": "litter",
+      "coverage": 0.8,
+      "mix": [
+        {"mesh": "tree.glb", "weight": 5, "scale": [12, 16]},
+        {"mesh": "fern.glb", "weight": 4, "scale": [0.5, 1]},
+        {"mesh": "fern.glb", "weight": 1, "scale": [1.4, 2]}
+      ]
+    }
+  },
+  "templates": {
+    "Forest edge": [
+      {"terrain": "Clearing", "weight": 3, "clump": [3, 8]},
+      {"terrain": "Grove", "weight": 7, "clump": [6, 16]}
+    ]
+  },
+  "strokes": [
+    {"template": "Forest edge", "center": [0, 0], "radius": 60,
+     "length": [0.8, 1], "width": 0.03, "density": 180, "seed": 9}
+  ]
+}
+```
+
+Use scene mesh paths and register interactive trees in the scene flora
+catalogue. Trees use a separate seven-metre grid. Their weight controls
+selection at tree candidates, so a high weight still leaves room for ferns.
+
+* Choose `grass`, `litter` or `dirt`. Coverage retains a fraction of candidate
+  plants from 0 to 1 and defaults to 1. Set it to 0 for bare ground.
+  An omitted mix otherwise uses the built-in grass.
+* Give each group 1 to 16 distinct terrains with positive integer weights.
+  The example targets 30% dirt over a large area. A small stamp can fall
+  entirely inside one patch.
+* Give each terrain two ascending clump scales in metres, from 1 to 10000.
+  The larger scale shapes broad stands and the smaller one breaks up their
+  edges. Equal values use one scale. Connected patches can merge, and a
+  zone boundary can cut a patch short.
+* Use a disc or polygon with a `template` in place of `mix` and `ground`.
+  The optional stroke multiplier `patch_scale` ranges from 0.1 to 10.
+  For matching patches across neighbouring zones, use the same seed and scale.
+  Change the seed to vary placement. The latest stroke wins even on bare soil.
+
+The [sampler](../../crates/foliage/src/grass/terrain.rs) evaluates a smooth
+field per terrain name and seed at world XZ. Each field produces a score
+inversely proportional to its weight. The lowest score selects the ground,
+plant mix and distant canopy. The [shader](../../crates/render/shaders/grass_mask.glsl)
+feathers close scores. No per-tile random state or generated plant list is saved.
+
+Run `cargo test -p genos-foliage --test terrain_templates` to check proportions,
+patch continuity, tree and fern placement, overrides and reload.
+Run `cargo test -p genos-render --test gate_presented terrain_templates -- --nocapture`
+to compare the rendered ground with the placement sampler.
+
 ## Flight over a painted landscape
 
 When a grid moves, new and dirty patches query a [spatial index](../../crates/foliage/src/grass/index.rs)

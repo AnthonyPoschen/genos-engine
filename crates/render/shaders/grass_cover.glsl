@@ -90,14 +90,14 @@ void meadow(vec3 world, vec3 from_eye, vec2 span, float footprint, float narrow,
     albedo = mix(albedo, grass * vec3(.72, .84, .38), lawn);
 }
 
-void grass_cover(uint base, vec3 world, vec3 from_eye, vec3 dx, vec3 dy, inout vec3 albedo, out vec2 turf) {
+void grass_cover(uint base, vec3 world, vec3 from_eye, vec3 dx, vec3 dy, inout vec3 albedo, out vec3 turf) {
     // At grazing angles preserve detail across the short axis of a pixel.
     const float min_axis_ratio = 0.15;
     vec2 span = vec2(length(dx), length(dy));
     float footprint = max(min(span.x, span.y), max(span.x, span.y) * min_axis_ratio);
     turf.y = footprint;
     vec3 canopy;
-    float cover = grass_coverage(base, world.xz, turf.x, canopy);
+    float cover = grass_coverage(base, world.xz, turf.x, turf.z, canopy);
     if (cover <= 0.0 && !any(greaterThan(canopy, vec3(0.)))) {
         return;
     }
@@ -105,8 +105,9 @@ void grass_cover(uint base, vec3 world, vec3 from_eye, vec3 dx, vec3 dy, inout v
     // slope into canopy just because a pixel straddles a distant valley.
     float narrow = length(cross(dx, dy)) / max(max(span.x, span.y), .001);
     vec3 unresolved = canopy * smoothstep(vec3(.004, .08, .55), vec3(.04, .65, 4.), vec3(narrow));
-    if (turf.x < 0. && unresolved.y + unresolved.z == 0.) return;
-    if (turf.x >= 0.) meadow(world, from_eye, span, footprint, narrow, cover, unresolved.x, albedo);
+    bool meadow_visible = turf.z - min(turf.x, 0.) < 1.;
+    if (!meadow_visible && unresolved.y + unresolved.z == 0.) return;
+    if (meadow_visible) meadow(world, from_eye, span, footprint, narrow, cover, unresolved.x, albedo);
     if (unresolved.y + unresolved.z > 0.) {
         // Keep canopy patches anchored to the map. Integrate the crown
         // and stand scales separately as each falls below a pixel.
@@ -115,13 +116,13 @@ void grass_cover(uint base, vec3 world, vec3 from_eye, vec3 dx, vec3 dy, inout v
         float brightness = 1. + .36 * crowns + .21 * stands;
         albedo = mix(albedo, vec3(.092, .202, .042) * brightness, unresolved.y);
         albedo = mix(albedo, vec3(.056, .144, .036) * brightness, unresolved.z);
-        // Leaf litter is applied later. Keep it visible through gaps.
-        turf.x *= (1. - unresolved.y) * (1. - unresolved.z);
+        // Leaf litter and dirt are applied later. Keep them visible through gaps.
+        turf.xz *= (1. - unresolved.y) * (1. - unresolved.z);
     }
 }
 
 #ifndef GRASS_COMPUTE
-void grass_cover(uint base, vec3 world, vec3 from_eye, inout vec3 albedo, out vec2 turf) {
+void grass_cover(uint base, vec3 world, vec3 from_eye, inout vec3 albedo, out vec3 turf) {
     grass_cover(base, world, from_eye, dFdx(v_pos), dFdy(v_pos), albedo, turf);
 }
 #endif

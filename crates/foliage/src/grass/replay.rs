@@ -24,20 +24,28 @@ impl Grass {
         value: &Value,
         ground: impl Fn(f32, f32) -> Option<f32>,
     ) -> Result<(), String> {
-        self.apply_zone(
-            Stroke::from_json(value)?,
+        let stroke = Stroke::from_json(value)?;
+        let id = self.strokes.len();
+        self.bind(id, value, stroke)?;
+        let result = self.apply_zone(
+            stroke,
             super::parse_mix(value)?,
             parse_litter(value)?,
             super::palette::scales(value)?,
             super::zone::parse(value)?,
             ground,
-        )
+        );
+        if result.is_err() {
+            self.stamps.remove(&id);
+            self.mixes.remove(&id);
+        }
+        result
     }
 
     /// Save the brush history. Ground heights and spring state stay local.
     #[must_use]
     pub fn to_json(&self) -> Value {
-        object([(
+        let mut doc = object([(
             "strokes",
             array(
                 self.strokes
@@ -45,7 +53,14 @@ impl Grass {
                     .enumerate()
                     .map(|(id, stroke)| {
                         let mut value = stroke.to_json();
-                        if let (Some(mix), Value::Object(fields)) =
+                        if let (Some(stamp), Value::Object(fields)) =
+                            (self.stamps.get(&id), &mut value)
+                        {
+                            fields.push(("template".into(), Value::String(stamp.name.clone())));
+                            if stamp.scale.to_bits() != 1f32.to_bits() {
+                                fields.push(("patch_scale".into(), float(stamp.scale.into())));
+                            }
+                        } else if let (Some(mix), Value::Object(fields)) =
                             (self.mixes.get(&id), &mut value)
                         {
                             fields.push(("mix".into(), mix.to_json()));
@@ -67,7 +82,9 @@ impl Grass {
                     })
                     .collect(),
             ),
-        )])
+        )]);
+        self.library.write(&mut doc);
+        doc
     }
 
     /// Rebuild the same distribution on the supplied ground.
@@ -82,7 +99,10 @@ impl Grass {
             .get("strokes")
             .and_then(Value::as_array)
             .ok_or("expected grass strokes")?;
-        let mut grass = Self::default();
+        let mut grass = Self {
+            library: super::terrain::Library::read(value)?,
+            ..Self::default()
+        };
         for (index, value) in strokes.iter().enumerate() {
             grass
                 .apply_json(value, &height_at)
