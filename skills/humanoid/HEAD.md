@@ -524,3 +524,12 @@ partial blink and closure on both the cage and subdivided surface.
 Record ray coverage as well as turns. Check the back of the lid
 when peak strain moves away from the rim. For a recessed feature
 count the walls and floor separately, then inspect it along its axis.
+
+In [B14](../../docs/plans/dunlin-b14.md), keeping one quad at each socket
+corner let the outer loop turn sooner. Move the inset points inward with
+the new poles. A regular ellipse on the stepped border folded a cheek quad
+through 168°. Follow opposite edges around the lip opening until the walk
+returns through the other lip. Check where the outer bands join the nasal
+wing and turn under the chin. Budget the rear wall separately. Test a small
+jaw opening and corner lift before adding teeth. Record the actual gap,
+since reducing motion can hide excessive strain.

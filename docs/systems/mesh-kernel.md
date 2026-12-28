@@ -871,3 +871,17 @@ verify-dunlin-cage.py takes the generated directory after `--`. It
 checks 17 samples at two subdivision levels and prints level, sample,
 intersections and minimum and maximum edge length ratios. Eye rows
 give level, sample, side and frontal hits on the globe.
+
+Use `--anatomical` on both the builder and test script for [B14](../plans/dunlin-b14.md).
+Choose a separate output directory. This version writes three additional
+targets (smile, jaw and combined), each with 4,092 quads including globes.
+The verifier walks the upper lip back through the lower lip, checks both
+corner lifts and the centre gap in mm, then samples eight more steps per
+expression. The combined target interpolates directly from rest.
+
+Run `blender -b --python-exit-code 1 -P tools/mesh/compare-portraits.py -- HEAD.json`
+with a native portrait in B11 coordinates and the B11 scan samples, B12
+and B13 installed. Use `--out DIR` after the input to redirect residuals.csv
+from genos-debug/portrait-comparison. The four views get equal weight.
+The table gives absolute depth error in mm capped at 12, misses scored
+at that cap, and ray counts. Inspect each view before accepting the mean.

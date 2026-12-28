@@ -1,4 +1,4 @@
-"""Check Dunlin's five sparse blink poses and interpolated frames in Blender."""
+"""Check Dunlin's sparse facial poses and interpolated frames in Blender."""
 
 import json
 import sys
@@ -24,6 +24,38 @@ def verify(directory):
     targets = [rest] + [
         xyz(mesh(k)) for k in ["blink25", "blink50", "blink75", "blink"]
     ]
+    if len(faces) == 4092:
+        targets.extend(xyz(mesh(k)) for k in ["smile", "jaw", "combined"])
+        # Test the center gap separately from the global edge ratios.
+        lip = (
+            (abs(rest[:, 0]) < 0.1)
+            & (abs(rest[:, 1] - 1614) < 1.5)
+            & (rest[:, 2] > 135)
+        )
+        assert lip.sum() == 2
+        # Walk opposite edges through regular vertices, starting on the upper lip.
+        adjacency = [set() for _ in rest]
+        for cycle in faces:
+            for a, b in zip(cycle, np.roll(cycle, -1), strict=True):
+                adjacency[a].add(b)
+        start = max(np.flatnonzero(lip), key=lambda i: rest[i, 1])
+        loop = [start, max(adjacency[start], key=lambda i: rest[i, 0])]
+        while loop[-1] != start:
+            prev, cur = loop[-2:]
+            assert len(loop) <= 44 and len(adjacency[cur]) == 4
+            neighbors = faces[(faces == cur).any(1) & (faces == prev).any(1)]
+            (nxt,) = adjacency[cur].difference(neighbors.ravel())
+            loop.append(nxt)
+        assert len(set(loop)) == 44 and lip[loop[:-1]].sum() == 2
+        for corner in [
+            min(loop, key=lambda i: rest[i, 0]),
+            max(loop, key=lambda i: rest[i, 0]),
+        ]:
+            assert targets[5][corner, 1] - rest[corner, 1] > 3
+        for j in [0, 6, 7]:
+            gap = np.ptp(targets[j][lip, 1])
+            print("lip gap", j, gap)
+            assert gap > 4 if j else gap < 2
     data = bpy.data.meshes.new("Dunlin")
     data.from_pydata(rest.tolist(), [], faces.tolist())
     data.update()
@@ -43,11 +75,16 @@ def verify(directory):
     sub = o.modifiers.new("Review", "SUBSURF")
     for level in (0, 1):
         sub.levels = level
-        for frame in range(17):
+        for frame in range(41 if len(targets) > 5 else 17):
             i = min(frame // 4, 3)
             t = frame / 4 - i
+            start, end = targets[i : i + 2]
+            if frame > 16:
+                start = rest
+                end = targets[5 + (frame - 17) // 8]
+                t = ((frame - 17) % 8 + 1) / 8
             data.vertices.foreach_set(
-                "co", ((1 - t) * targets[i] + t * targets[i + 1]).astype("f").ravel()
+                "co", ((1 - t) * start + t * end).astype("f").ravel()
             )
             data.update()
             surface = o.evaluated_get(bpy.context.evaluated_depsgraph_get()).data
@@ -74,7 +111,7 @@ def verify(directory):
             )
             assert not hits
             assert ratio.min() > 0.45 and ratio.max() < 1.55
-            if frame in (0, 16):
+            if frame in (0, 16, 40):
                 for sign in [-1, 1]:
                     seen = sum(
                         int(eye[tree.ray_cast((sign * x, y, 200), (0, 0, -1))[2]])

@@ -9,7 +9,7 @@ from portrait_surface import relax_angles
 from scipy.spatial import cKDTree
 
 
-def build(doc, source, blink):
+def build(doc, source, blink, anatomical=False, pose="head"):
     m = doc["mesh"]
     p = np.array(m["vertices"])[:, 1:] * 1000 - [0, 1684, 0]
     f = np.array([q for _, q in m["faces"]]) - 1
@@ -31,7 +31,7 @@ def build(doc, source, blink):
         return np.arange(start, len(vertices))
 
     # The B1 loft has four fewer vertices on rows that cross the ear cutouts.
-    def patch(rows, cols):
+    def patch(rows, cols, inset=False):
         grid = np.array(
             [
                 [
@@ -42,7 +42,13 @@ def build(doc, source, blink):
             ]
         )
         cut.update(grid[1:-1, 1:-1].ravel())
-        return np.r_[grid[0, :-1], grid[:-1, -1], grid[-1, :0:-1], grid[:0:-1, 0]]
+        ring = np.r_[grid[0, :-1], grid[:-1, -1], grid[-1, :0:-1], grid[:0:-1, 0]]
+
+        if inset:
+            corners = grid[[1, 1, -2, -2], [1, -2, -2, 1]]
+            cut.difference_update(corners)
+            ring[[0, 8, 14, 22]] = corners
+        return ring
 
     def bridge(r, s, reverse=False):
         quads = np.c_[r, np.roll(r, -1), np.roll(s, -1), s]
@@ -88,9 +94,26 @@ def build(doc, source, blink):
                             loop.append(cache[key])
                         faces.append(loop if side > 0 else loop[::-1])
 
+    if anatomical:
+        import portrait_flow as flow
+
+        for row in (156, 1728):
+            strip = np.arange(row, row + 52)
+            cut.update(strip)
+            bridge(strip - 52, strip + 52)
+        flow.shape(p, high)
+        vertices = p.tolist()
     for sign, start, eye in [(1, 45559, "eye_l"), (-1, 52257, "eye_r")]:
         rev = sign < 0
-        r = patch([1324, 1372, 1420, 1468, 1520, 1572, 1624], sign * np.arange(2, 11))
+        r = patch(
+            [1324, 1372, 1420, 1468, 1520, 1572, 1624],
+            sign * np.arange(2, 11),
+            anatomical,
+        )
+        if anatomical:
+            flow.orbit(p, r, sign, high)
+            for idx in r:
+                vertices[idx] = p[idx].tolist()
         center = np.array([sign * 31.5, 0, 98.05])
         # Fourteen vertices on each lid. The two short corner edges span the opening.
         angle = (np.arange(28) - 10.5) * np.pi / 14
@@ -108,6 +131,8 @@ def build(doc, source, blink):
         outer = p[r] - center
         for k in [0.32, 0.61, 0.83, 1]:
             pos = outer * (1 - k) + rim * k
+            if anatomical and k == 0.61:
+                pos[:, 1] -= 0.16 * blink * np.maximum(h, 0) * np.maximum(t, 0)
             pos[:, 2] += np.sin(np.pi * k) * (
                 1.9 - 3.1 * np.maximum(h, 0) * np.exp(-(((k - 0.61) / 0.18) ** 2))
             )
@@ -153,50 +178,58 @@ def build(doc, source, blink):
             ring = target[np.round(np.arange(12) * 44 / 12 + 4).astype(int) % 44]
             r = bridge(r, add(ring), rev)
         cap(r, rev)
-    r = patch([676, 728, 780, 832, 884, 936, 988], range(-6, 7))
-    # Match the tooth arch with a wider grid across than through the lips.
-    t = np.arange(36)
-    u = np.cos((t - 15) * np.pi / 18)
-    v = np.sin((t - 15) * np.pi / 18)
-    a = np.interp(t, [0, 12, 18, 30, 36], [-1, 1, 1, -1, -1])
-    b = np.interp(t, [0, 12, 18, 30, 36], [-1, -1, 1, 1, -1])
-    for w, h, depth, curve, blend in [
-        (27, 11, 139, 14, 0.45),
-        (25, 6, 142, 16, 0.22),
-        (23, 3.3, 143, 17, 0.12),
-        (22, 0.72, 139, 15, 0.05),
-        (20, 3.5, 131, 12, 0.2),
-        (18, 7, 114, 5, 0.48),
-        (17, 8, 100, 0, 1),
-    ]:
-        xx = u + (a - u) * blend
-        yy = v + (b - v) * blend
-        pts = np.c_[
-            w * xx,
-            -70 + h * yy + (1 - blend) * (-2.1 * u * u - 0.65 * np.cos(3 * np.pi * u)),
-            depth - curve * xx * xx,
-        ]
-        if depth > 100:
-            pts[:, 1] += 2.1 * u**4
-        r = bridge(r, add(pts))
-    grid = np.zeros((7, 13), int)
-    grid[0, :-1], grid[:-1, -1], grid[-1, :0:-1], grid[:0:-1, 0] = np.split(
-        r, [12, 18, 30]
-    )
-    grid[1:-1, 1:-1] = add(
-        np.array(
-            [
-                [17 * i / 6, -70 + 8 * j / 3, 100]
-                for j in range(-2, 3)
-                for i in range(-5, 6)
-            ]
+    if anatomical:
+        r = patch(
+            [520, 572, 624, 676, 728, 780, 832, 884, 936, 988, 1036], range(-6, 7)
         )
-    ).reshape(5, 11)
-    faces.extend(
-        np.stack([grid[:-1, :-1], grid[:-1, 1:], grid[1:, 1:], grid[1:, :-1]], 2)
-        .reshape(-1, 4)
-        .tolist()
-    )
+        mouth = flow.lips(r, add, bridge, faces, high)
+    else:
+        r = patch([676, 728, 780, 832, 884, 936, 988], range(-6, 7))
+        # Match the tooth arch with a wider grid across than through the lips.
+        t = np.arange(36)
+        u = np.cos((t - 15) * np.pi / 18)
+        v = np.sin((t - 15) * np.pi / 18)
+        a = np.interp(t, [0, 12, 18, 30, 36], [-1, 1, 1, -1, -1])
+        b = np.interp(t, [0, 12, 18, 30, 36], [-1, -1, 1, 1, -1])
+        for w, h, depth, curve, blend in [
+            (27, 11, 139, 14, 0.45),
+            (25, 6, 142, 16, 0.22),
+            (23, 3.3, 143, 17, 0.12),
+            (22, 0.72, 139, 15, 0.05),
+            (20, 3.5, 131, 12, 0.2),
+            (18, 7, 114, 5, 0.48),
+            (17, 8, 100, 0, 1),
+        ]:
+            xx = u + (a - u) * blend
+            yy = v + (b - v) * blend
+            pts = np.c_[
+                w * xx,
+                -70
+                + h * yy
+                + (1 - blend) * (-2.1 * u * u - 0.65 * np.cos(3 * np.pi * u)),
+                depth - curve * xx * xx,
+            ]
+            if depth > 100:
+                pts[:, 1] += 2.1 * u**4
+            r = bridge(r, add(pts))
+        grid = np.zeros((7, 13), int)
+        grid[0, :-1], grid[:-1, -1], grid[-1, :0:-1], grid[:0:-1, 0] = np.split(
+            r, [12, 18, 30]
+        )
+        grid[1:-1, 1:-1] = add(
+            np.array(
+                [
+                    [17 * i / 6, -70 + 8 * j / 3, 100]
+                    for j in range(-2, 3)
+                    for i in range(-5, 6)
+                ]
+            )
+        ).reshape(5, 11)
+        faces.extend(
+            np.stack([grid[:-1, :-1], grid[:-1, 1:], grid[1:, 1:], grid[1:, :-1]], 2)
+            .reshape(-1, 4)
+            .tolist()
+        )
     kept = f[~np.isin(f, list(cut)).any(1)]
     q = np.vstack([kept, faces])
     ids, q = np.unique(q.ravel(), return_inverse=True)
@@ -204,6 +237,8 @@ def build(doc, source, blink):
     xyz = np.array(vertices)[ids]
     names = np.array(parts)[ids]
     relax_angles(xyz, q, names == "face")
+    if anatomical:
+        flow.deform(xyz, np.searchsorted(ids, mouth), pose)
     m["vertices"] = [
         [i, *v]
         for i, v in enumerate(((xyz + [0, 1684, 0]) / 1000).round(9).tolist(), 1)
@@ -222,8 +257,8 @@ def build(doc, source, blink):
     ]
     m["next_face"] = len(q) + 1
     m["next_vertex"] = len(ids) + 1
-    if len(q) != 4096 or len(ids) != 4102:
-        raise ValueError("unexpected B1 patch boundaries")
+    if len(q) != (4092 if anatomical else 4096) or len(ids) != len(q) + 6:
+        raise ValueError(f"unexpected B1 patch boundaries {len(q)} {len(ids)}")
     return doc
 
 
@@ -235,6 +270,11 @@ def main():
         default=Path("genos-debug/dunlin-cage"),
         help="directory for rest and four blink targets (genos-debug/dunlin-cage)",
     )
+    parser.add_argument(
+        "--anatomical",
+        action="store_true",
+        help="build B14 with extra expression poses instead of B13",
+    )
     args = parser.parse_args()
     assets = Path(__file__).resolve().parents[2] / "assets/built"
     base = assets / "dunlin-b1/head.json"
@@ -242,9 +282,18 @@ def main():
     args.out.mkdir(parents=True, exist_ok=True)
     print(base, base.stat().st_mtime, source, source.stat().st_mtime)
     high = json.loads(source.read_text())
-    for j, name in enumerate(["head", "blink25", "blink50", "blink75", "blink"]):
-        doc = build(json.loads(base.read_text()), high, j / 4)
-        doc["key"] = f"bb13ac01ab22100{j}"
+    poses = ["head", "blink25", "blink50", "blink75", "blink"]
+    if args.anatomical:
+        poses.extend(["smile", "jaw", "combined"])
+    for j, name in enumerate(poses):
+        doc = build(
+            json.loads(base.read_text()),
+            high,
+            j / 4 if j <= 4 else float(name == "combined"),
+            args.anatomical,
+            name,
+        )
+        doc["key"] = f"bb{14 if args.anatomical else 13}ac01ab22100{j}"
         target = args.out / (name + ".json")
         if (
             target.is_symlink()
