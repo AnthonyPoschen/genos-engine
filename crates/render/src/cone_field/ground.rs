@@ -159,6 +159,7 @@ impl GroundSnapshot {
         // A repeated building needs only one set of those arrays in the job.
         let mut meshes = std::collections::HashMap::new();
         let casters = world.landscape.iter().filter_map(|caster| {
+            if caster.plant.is_some() { return None; }
             let o = world.objects.get(caster.object)?;
             if !needed(o) { return None; }
             let DrawKind::Mesh { vertices, colors, texcoords, pose, color, surface, .. } = &o.kind else {
@@ -208,6 +209,7 @@ impl GroundRaster {
     pub(crate) fn roofs(world: &World) -> Vec<(crate::Bounds, f32)> {
         let mut candidates = Vec::new();
         for caster in &world.landscape {
+            if caster.plant.is_some() { continue; }
             let Some(obj) = world.objects.get(caster.object).filter(|o| !o.hidden) else {
                 continue;
             };
@@ -677,6 +679,7 @@ pub(crate) fn geometry_key(world: &World, eye: Option<V3>, distant: &[V3]) -> u6
     hidden_floor(world).hash(&mut hash);
     world.color_atlas.key.hash(&mut hash);
     for caster in &world.landscape {
+        if caster.plant.is_some() { continue; }
         // Match GroundSnapshot::capture_cached. A remote animated prop
         // outside every sampled region cannot affect this ground field.
         let Some(object) = world.objects.get(caster.object).filter(|o| {

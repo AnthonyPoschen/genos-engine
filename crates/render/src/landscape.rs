@@ -14,6 +14,7 @@ const INSTANCE_WORDS: usize = 13;
 #[derive(Clone, Debug)]
 pub(crate) struct Caster {
     pub(crate) object: usize,
+    pub(crate) plant: Option<u16>,
     pub(crate) key: u64,
     pub(crate) roof: std::sync::OnceLock<crate::cone_field::RoofArea>,
     pub(crate) detail: bool,
@@ -229,6 +230,7 @@ impl World {
         for tint in colors.iter() { tint.map(f32::to_bits).hash(&mut hash); }
         Some(Caster {
             object,
+            plant: None,
             key: hash.finish(),
             roof: std::sync::OnceLock::new(),
             detail: false,
@@ -347,7 +349,13 @@ impl<'a> Landscape<'a> {
         let DrawKind::Mesh { pose, .. } = &object.kind else {
             return None;
         };
-        (!object.hidden).then_some(*pose)
+        if object.hidden {
+            return None;
+        }
+        match part.plant {
+            Some(id) => plants::pose(self.world, object, id),
+            None => Some(*pose),
+        }
     }
 
     fn trees(
@@ -431,6 +439,7 @@ impl<'a> Landscape<'a> {
 /// the static tree once, on first motion, until the geometry changes.
 mod changes;
 mod paging;
+mod plants;
 pub(crate) use paging::Tree;
 pub use paging::ShadowStream;
 
@@ -575,6 +584,7 @@ impl InstanceTrees {
 fn repeated_casters_share_only_identical_triangle_words() {
     let caster = |object, triangles: &[u32]| Caster {
         object,
+        plant: None,
         key: u64::from(word(object)),
         tree_key: 7,
         roof: std::sync::OnceLock::new(),

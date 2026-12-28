@@ -234,6 +234,11 @@ and other windows keep their own metric configuration.
 
 ## Static plant batches
 
+For small previews, call `World::refresh_plant_shadows()` after planting or
+removing batches. Flora Studio traces the tallest 2,048 placements at least
+0.5 m high, sharing each mesh across placements. The shadows follow the
+sun and use the resting shape of the plant. Wind only moves the visible leaves.
+
 [World::add_plants](../../crates/render/src/foliage/plants.rs) stores a unit-height, vertex-coloured mesh
 and 1 to 65,535 placements with root, uniform scale and yaw. Each variant owns a surface slot.
 Remove the objects and restore the surface mark to release the placements. The

@@ -214,6 +214,7 @@ fn distant_casters_reupload_the_same_shadow_words_after_eviction() -> std::io::R
         });
         world.landscape.push(Caster {
             object,
+            plant: None,
             key: 0,
             tree_key: 1,
             roof: Default::default(),
