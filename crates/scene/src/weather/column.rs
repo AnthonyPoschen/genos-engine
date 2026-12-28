@@ -43,6 +43,9 @@ pub struct Forcing {
     pub mixing_per_h: f64,
     pub fallout_per_h: f64,
     pub runoff_mm_h: f64,
+    /// Grid-only downhill speeds for ponded water and snow water equivalent.
+    pub pond_speed_m_s: f64,
+    pub snow_speed_m_s: f64,
     pub rain_mm_h: f64,
     pub seasonal_target_c: Option<f64>,
 }
@@ -53,6 +56,9 @@ pub struct WaterFlux {
     pub snowfall_mm: f64,
     pub evaporation_mm: f64,
     pub runoff_mm: f64,
+    /// Internal transfers to a lower neighbour, excluded from exported runoff.
+    pub pond_sent_mm: f64,
+    pub snow_sent_mm: f64,
     pub external_mm: f64,
     pub intercepted_mm: f64,
     pub infiltrated_mm: f64,

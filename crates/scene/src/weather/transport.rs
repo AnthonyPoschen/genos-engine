@@ -1,3 +1,5 @@
+mod downhill;
+
 use super::{Air, Column, Forcing, WaterFlux, WeatherGrid};
 
 #[derive(Debug, Default)]
@@ -137,18 +139,26 @@ impl WeatherGrid {
         covered: &[bool],
     ) -> Transport {
         let dt = self.tick_seconds();
-        report.fluxes = self
-            .columns
-            .iter_mut()
-            .enumerate()
-            .map(|(i, c)| {
-                if covered.get(i) == Some(&true) {
-                    WaterFlux::default()
-                } else {
-                    c.advance(dt, forcing(i))
-                }
-            })
-            .collect();
+        report.fluxes.reserve(self.columns.len());
+        let mut receipts = Vec::new();
+        for i in 0..self.columns.len() {
+            if covered.get(i) == Some(&true) {
+                report.fluxes.push(WaterFlux::default());
+                continue;
+            }
+            let input = forcing(i);
+            let mut flux = self.columns[i].advance(dt, input);
+            if let Some(target) = self.route_downhill(i, input, covered, &mut flux) {
+                receipts.push((target, flux.pond_sent_mm, flux.snow_sent_mm));
+            }
+            report.fluxes.push(flux);
+        }
+        // All donors finish first so new arrivals cannot move twice or
+        // undergo phase change in the same tick based on iteration order.
+        for (i, pond, snow) in receipts {
+            self.columns[i].surface.pond_mm += pond;
+            self.columns[i].surface.snow_mm += snow;
+        }
         self.tick += 1;
         report
     }

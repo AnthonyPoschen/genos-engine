@@ -12,6 +12,19 @@ The grid rejects queries outside its bounds or at a different tick. Keep snapsho
 The grid uses 1 s steps at spacing up to 256 m and 10 s otherwise. A caller can supply a boundary column.
 Monitor external precipitation, transport fluxes, runoff and total water in mm. Separate grids do not exchange fluxes automatically.
 
+Set `Forcing::pond_speed_m_s` and `snow_speed_m_s` to move surface stores downhill.
+Both default to zero. After vertical exchange and drainage, each grid cell sends
+a fraction of each store to its lowest adjacent ground cell. The fraction is speed
+times tick duration divided by spacing, capped at one. Equal drops prefer west,
+east, north and south in that order. Flats and basins retain their stores.
+Each parcel moves at most one cell per tick. The receiver processes it on the next tick.
+
+`WaterFlux::pond_sent_mm` and `snow_sent_mm` track internal transfers in millimetres
+of water equivalent. Exclude them from the external runoff budget. Standalone
+columns have no neighbours. Surface flow stops at grid boundaries and skips
+covered regional cells. Fine sites still contribute their updated stores to
+the regional averages. Air exchange across the perimeter continues as usual.
+
 `optics_between` clips a line at column and layer boundaries. Each segment reports its contribution from aerosols, dust, liquid and ice.
 Use `optics_with_sites` for the renderer's aligned, disjoint fine grids.
 Supply all sites in upload order and the regional tick. Regional and fine
