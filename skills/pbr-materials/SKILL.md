@@ -151,6 +151,10 @@ done
 
 For an explicit normal bake study, pair source and target by part name so nearby surfaces cannot contaminate the projection. Freeze the target triangles, shading splits and UVs first. Keep the tangent map as non-colour data. Recheck the splits after packing and inspect the same glancing highlights with the map off and on. Compare against the high source. If the silhouette needs work, edit the cage and bake again.
 
+For native verification in an engine checkout, run `python tools/mesh/bake_native_pairs.py --help`. Use a current build. Confirm the miss map and report agree. Separate pairs prevent transfer between touching parts and omit inter-part AO. Apply location-dependent wear after restoring the part positions. Use the native UV layout for native maps. If you also deliver a GLB, cook and render that file separately.
+
+Keep a fixed side render of the old geometry. Apply the new finish to it before changing the geometry. Measure the same small interior regions on the photo and both renders. Report per-region colour error alongside the pictures. Highlights depend on lighting. A lower colour error alone cannot prove that roughness or metallic values are correct.
+
 In an engine checkout with Blender 5, run `blender -b --python-exit-code 1 -P tools/mesh/bake_pairs.py -- --help` for the named-part studio test. Use the packed low mesh for this comparison. Confirm tangent conventions and lighting separately in the destination renderer. See [weapon and material checks](../mesh-critique/GATES.md#weapons-and-materials).
 
 ## 4. Read the maps

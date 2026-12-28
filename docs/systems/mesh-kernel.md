@@ -353,3 +353,24 @@ blender -b --python-exit-code 1 -P tools/mesh/bake_pairs.py -- \
 Supply two native mesh JSON files with matching unique part names and disjoint part ownership. Each low part receives normals from its own high source. The command freezes triangulation, splits at 40°, unwraps the low mesh, checks sharp seams and counts strictly interior UV texel centres. Shared sharp UV edges or multiply covered centres fail the study. Subpixel overlap and ray misses can still escape this check.
 
 The example shows the defaults. `--size` is the square atlas width (minimum 256), `--cage` sets the positive projection distance in metres on each side and `--samples` sets the positive Cycles sample count per review pixel. `--out` receives `normal.png` (non-colour tangent +Y), packed `low.blend`, and matching `high.png`, `low.png` and `baked.png`. The log compares each low render to the high on common opaque pixels in 8-bit RGB. Use the saved low mesh with its UVs, triangle order and shading normals. The native JSON keeps its editable quads. See the [V5 comparison](../plans/on-mars-3d-revolver-v5.md).
+
+### Native paired bake and viewer check
+
+Use Python 3 with Pillow and a current `genos-mesh-build` binary. Run from the engine checkout. Give native JSON files with the same nonempty, unique part names. Every vertex belongs to one part and every face stays inside that part. The tool separates high and low pairs along X before invoking `genos-mesh-build --mode cage`, then restores the original cage vertices on the baked mesh. This isolates normals and AO. Position-dependent recipes see the shifted coordinates. Apply location-sensitive finishes on the restored mesh.
+
+```sh
+python tools/mesh/bake_native_pairs.py --low v6.json --high high.json \
+  --material '*=blued_steel' --material grip=polymer_tan --out genos-debug/pairs6
+```
+
+- `--low` and `--high` are required. `--out` must be empty or new (default `genos-debug/native-pairs`). `--tool` selects the binary (default `target/debug/genos-mesh-build`). `--materials` selects the recipe directory (default `assets/materials`). Repeat `--material PART=RECIPE` to replace a material on both meshes. An explicit name overrides the quoted wildcard. Without an override the mesh retains its assignments.
+- `--size` sets the square atlas width (default 1,024). `--distance` sets the projection reach (0.006 mesh units). `--ao-radius` sets the range for eight AO samples (0.02 mesh units). Use `--joined` only to diagnose cross-part transfer or inter-part AO. It disables separation.
+- Inspect `coverage.json` and `lit/prop_miss.png`. The tool checks sampled and missed texel counts against the miss map. The native baker includes closest-point fallback in its hit count. `--max-misses` sets the allowed number of misses (default zero). If the count exceeds the limit, the command leaves diagnostics and exits with an error. Coverage alone cannot prove correct shading.
+- The `source` folder holds the bake inputs. Load `lit/prop.json` with its sibling maps, then `flat/prop.json` at the same viewer pose. Save a capture in each folder. The control keeps all files starting with `prop` identical except for a neutral tangent map. Keep the output name `prop.json` and its matching map prefixes together.
+
+```sh
+python tools/mesh/check_normal_views.py genos-debug/pairs6 editor.png close/editor.png \
+  --crop 0 40 1060 585 --threshold 5 --minimum 500
+```
+
+Give the root and one or more relative capture paths. The checker rejects unequal inputs, an altered control, mismatched sizes and too little change in any view. Use `--crop LEFT TOP RIGHT BOTTOM` to omit UI (right and bottom exclusive, default full frame). `--threshold` ignores differences up to that value in all three channels (default 5, range 0–254). `--minimum` sets the minimum changed pixels in each view (default 1). Choose a limit with a stationary camera and stable lighting. Check the same captures against themselves first. A zero difference must fail. See the [V6 comparison](../plans/on-mars-3d-revolver-v6.md).
