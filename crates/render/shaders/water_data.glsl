@@ -28,6 +28,7 @@ layout(std430, set = 0, binding = 0) readonly buffer WaterData {
     vec4 sun;      // unit vector towards the scene sun, w enables terrain curvature
     vec4 sunlight; // incident light on a horizontal patch
     vec4 ambient;  // scaled sky RGB, crest foam enabled
+    vec4 clouds;
     vec4 lens;   // local surface normal, near distance (0 outside the crossing)
     vec4 scope_mask;   // NDC centre, height-relative radius, magnification
     vec4 scope_offset;

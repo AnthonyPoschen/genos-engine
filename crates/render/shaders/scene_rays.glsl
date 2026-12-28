@@ -21,6 +21,7 @@
 // repeat the same shapes. The floor plane and the roof plane stay single tests.
 // A ray that leaves the box misses.
 
+#include "clouds.glsl"
 const uint SCENE_FLOOR_HIT = ~1u;
 struct SceneHit {
     uint occ_id; // Index in scene_occ, SCENE_FLOOR_HIT, or ~0u for other hits.
@@ -722,6 +723,7 @@ vec3 lamp_light(Lamp lamp, vec3 origin, vec3 normal, bool two_sided, out vec3 ta
     if (nd <= 0.0) {
         return vec3(0.0);
     }
+    if (lamp.pos.w > 0.5) nd *= cloud_sun(scene.clouds, origin, toward);
     return lamp.color.rgb * nd * LAMP_UNIT / max(dist2, LAMP_RADIUS * LAMP_RADIUS);
 }
 

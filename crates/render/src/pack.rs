@@ -221,6 +221,8 @@ pub struct Pack {
     pub ceiling: [f32; 4],
     /// Radiance of the sky around the scene (genos_scene::Sky); zero for none.
     pub sky: [f32; 3],
+    pub atmosphere_per_km: f32,
+    pub clouds: [f32; 4],
     pub fire: FireLight,
     pub puffs: Vec<Puff>,
     pub(crate) view_right: [f32; 3],
@@ -901,6 +903,8 @@ pub(crate) fn pack_frame_with_lens(
         floor_color: world.scene.floor.color,
         ceiling: ceiling_of(&world.scene),
         sky: sky_of(&world.scene),
+        atmosphere_per_km: world.scene.lighting.atmosphere_per_km,
+        clouds: world.scene.lighting.clouds,
         fire,
         puffs,
         view_right: [0.0; 3],
@@ -1431,7 +1435,7 @@ pub(crate) fn shape_corners(world: &World, view_proj: &[f32; 16]) -> Vec<[f32; 3
 
 /// Byte offset of the tail in the scene block (scene_data.glsl): the fixed fields end
 /// here and the lamps, occluders and grid words follow.
-pub const SCENE_TAIL: usize = 288 + 10 * 16;
+pub const SCENE_TAIL: usize = 288 + 11 * 16;
 
 pub(crate) fn apply_view(pack: &mut Pack, camera: &genos_scene::Camera, aspect: f32) {
     let (right, up, forward) = camera.basis();

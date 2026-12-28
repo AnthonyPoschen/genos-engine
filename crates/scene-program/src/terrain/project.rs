@@ -33,6 +33,8 @@ impl ProjectTerrain {
         let mut world = outdoor_world(sun.as_ref(), *sky, lamps);
         world.scene.water.clone_from(&entry.water);
         crate::adopt_hdr_preset(&mut world.scene);
+        world.scene.lighting.clouds = entry.clouds;
+        world.scene.lighting.atmosphere_per_km = entry.atmosphere_per_km;
         crate::apply_entry_hdr(&mut world.scene.hdr, entry);
         let mut environment = world.scene.clone();
         let stream = Stream::open(dir, entry, &mut world, &mut environment)?.ok_or("Missing terrain stream")?;
@@ -50,6 +52,8 @@ impl ProjectTerrain {
         scene.set_lights(old.lights_cloned());
         scene.sky.clone_from(&old.sky);
         scene.water.clone_from(&old.water);
+        scene.lighting.clouds = old.lighting.clouds;
+        scene.lighting.atmosphere_per_km = old.lighting.atmosphere_per_km;
         scene.hdr.clone_from(&old.hdr);
         scene.floor.clone_from(&old.floor);
         scene.sync_floor();

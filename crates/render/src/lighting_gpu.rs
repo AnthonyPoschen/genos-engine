@@ -6217,6 +6217,8 @@ pub(crate) fn lighting_scene_key(pack: &crate::pack::Pack, bytes: &[u8]) -> u64 
     floats.extend(pack.floor_color);
     floats.extend(pack.ceiling);
     floats.extend(pack.sky);
+    floats.push(pack.atmosphere_per_km);
+    floats.extend(pack.clouds);
     for f in floats {
         f.to_bits().hash(&mut hasher);
     }

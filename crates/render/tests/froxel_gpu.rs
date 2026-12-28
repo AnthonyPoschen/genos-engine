@@ -504,3 +504,92 @@ fn f2_gate(reference: f32, got: f32) -> f32 {
         0.0
     }
 }
+
+
+#[test]
+fn fog_transmission_stops_at_the_visible_wall() -> Result<(), String> {
+    use genos_scene::{
+        AmbientMode, FogShape, FogVolume, HdrSettings, Light, LightingPreset, Vec3, Wall,
+    };
+    let mut owner = open(64, 64)?;
+    let mut camera = composed_frame_camera();
+    camera.far = 3000.0;
+    camera.set_pose(Vec3::new(0.0, 1.0, 0.0), 0.0, 0.0);
+    for (distance, uniform, expected) in [
+        (5.0, Some(0.1), 0.60653),
+        (100.0, Some(0.001), 0.90484),
+        (1000.0, Some(0.001), 0.36788),
+        (99.0, None, 1.0),
+        (150.0, None, 0.60653),
+        (300.0, None, 0.36788),
+    ] {
+        let mut scene = composed_frame_scene(true).replace_parts(
+            vec![Wall {
+                position: Vec3::new(0.0, 0.0, -distance - 0.1),
+                half_x: distance * 0.4,
+                half_z: 0.1,
+                height: distance * 0.8,
+                base: 1.0 - distance * 0.4,
+                color: [1.0; 3],
+                absorption: 0.0,
+                reflectance: -1.0,
+                color_mix: -1.0,
+            }],
+            vec![],
+            vec![Light {
+                position: Vec3::ZERO,
+                color: [1.0; 3],
+                direction: Vec3::new(0.0, -0.1, -1.0),
+            }],
+        );
+        scene.hdr = HdrSettings::for_preset(LightingPreset::High);
+        scene.lighting.gi.enabled = false;
+        scene.lighting.bounce.count = 0;
+        scene.lighting.ambient.mode = AmbientMode::Off;
+        scene.lighting.probes.enabled = false;
+        scene.lighting.world_cache.enabled = false;
+        scene.lighting.compose_reuse = false;
+        scene.lighting.direct.resolution_scale = 1;
+        scene.lighting.direct.specular = false;
+        scene.lighting.restir_di = false;
+        scene.fog.thickness = 0.0;
+        scene.fog.albedo = 0.0;
+        scene.fog.density = uniform.unwrap_or(0.0);
+        if uniform.is_none() {
+            scene.fog.volumes = vec![FogVolume {
+                shape: FogShape::Box,
+                position: [0.0, 1.0, -150.0],
+                extents: [50.0; 3],
+                density: 0.01,
+                albedo: 0.0,
+                phase_g: 0.0,
+                falloff: 0.0,
+            }];
+        }
+        let mut draw = |enabled: bool, far: f32| -> Result<f64, String> {
+            camera.far = far;
+            scene.fog.enabled = enabled;
+            let _ = owner.window.pump();
+            owner
+                .device
+                .draw(&World::from_scene(scene.clone()), &camera, true)?
+                .ok_or("no readback")?;
+            let image = owner.device.read_scene()?;
+            let index = usize::try_from((image.height / 2) * image.width + image.width / 2)
+                .map_err(|e| e.to_string())?;
+            assert!((image.distance_m[index] - f64::from(distance)).abs() < 1.0);
+            Ok(image.rgb[3 * index])
+        };
+        draw(false, 3000.0)?;
+        let clear = draw(false, 3000.0)?;
+        assert!(clear > 0.1);
+        for far in [3000.0, 6000.0] {
+            let transmission = draw(true, far)? / clear;
+            eprintln!(
+                "wall {distance} m far {far} transmission {transmission} expected {expected}"
+            );
+            assert!((transmission - expected).abs() < 0.01);
+        }
+    }
+    Ok(())
+}

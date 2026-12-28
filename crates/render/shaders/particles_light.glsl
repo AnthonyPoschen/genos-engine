@@ -27,24 +27,15 @@ vec3 bounce_at(vec3 p, vec3 n) {
 #endif
 }
 
-// A particle replaces the remote background. Restore only the air between
-// the eye and this corner, using the lit froxel column as the source color.
+#include "froxel_compose.glsl"
+
 vec3 foreground(vec3 value, vec3 offset) {
     if (scene.pad0 == 0u) return value;
     float z = dot(offset,fog.forward.xyz);
     if (z <= 0.) return value;
     vec2 ndc = vec2(dot(offset,fog.right.xyz)/fog.forward.w,
                     -dot(offset,fog.up.xyz)/fog.right.w)/z;
-    uvec2 cell = min(uvec2(clamp(ndc*.5+.5,0.,1.)*vec2(fog.size.xy)),fog.size.xy-1u);
-    vec4 column = uintBitsToFloat(scene.tail[scene.pad0+1u+cell.y*fog.size.x+cell.x]);
-    float tau = 0.;
-    for (int i=0;i<8;i++) {
-        vec3 delta = offset*.125;
-        vec3 start = fog.origin.xyz+delta*float(i);
-        tau += froxel_sigma(start,delta,length(delta),start+.5*delta)*length(delta);
-    }
-    float absorb = min(1.-column.a,1.-exp(-tau));
-    return value*(1.-absorb) + column.rgb*(absorb/max(1.-column.a,1.e-6));
+    return froxel_lookup(value, ndc * .5 + .5, length(offset));
 }
 
 void main() {

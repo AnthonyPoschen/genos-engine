@@ -27,7 +27,7 @@ layout(std430, set = 0, binding = 0) readonly buffer SceneData {
     vec4 eye; // xyz position, w terrain horizon in metres (zero disables the fade)
     // xyz the fire's place, w its strength; rgb its colour.
     vec4 fire_pos;
-    vec4 fire_color;
+    vec4 fire_color; // w is atmospheric extinction per km (zero for legacy scenes)
     // xyz is the floor center. w is half extent on X.
     vec4 floor_center;
     // x is half extent on Z. yzw is the floor color.
@@ -61,6 +61,7 @@ layout(std430, set = 0, binding = 0) readonly buffer SceneData {
     vec4 monitor_right;
     vec4 monitor_down;
     vec4 monitor_inverse[6]; // three inverse homography rows per display
+    vec4 clouds; // xz displacement, base altitude, coverage
     uvec4 tail[];
 } scene;
 

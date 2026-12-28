@@ -1,3 +1,4 @@
+#include "atmosphere.glsl"
 // RGB approximation for a homogeneous water column. All distances in metres.
 // The light falls off vertically before it reaches a point in the column.
 // The view ray then carries the remaining light and the scattered sunlight.
@@ -15,7 +16,7 @@ vec3 water_light(vec3 ray) {
     float forward = pow(max(0.0, dot(ray, water.sun.xyz)), phase_exponent);
     float angle = fill + sky_gain * clamp(ray.y + grazing_fill, 0.0, 1.0);
     float direct = diffuse_sun + up_gain * max(ray.y, 0.0) + forward_gain * forward;
-    return v_appearance.rgb * (water.ambient.rgb * angle + water.sunlight.rgb * direct);
+    return v_appearance.rgb * (water.ambient.rgb * angle + water.sunlight.rgb * direct * cloud_sun(water.clouds, water.eye.xyz + v_pos, water.sun.xyz));
 }
 
 // Analytic integral of exp(-extinction*t - downward*depth(t)) along
@@ -34,6 +35,11 @@ vec3 through_water(vec3 background, float distance, float start_depth, vec3 ray,
 // Approximate the bright horizon and the wider halo around the reflected
 // sun. The wave and ripple normals already supply the changing direction.
 vec3 sky_reflection(vec3 reflected) {
+    if (water.sunlight.w > 0.0) {
+        vec3 direct = water.sunlight.rgb / max(water.sun.y, 0.01);
+        vec3 sky = sky_radiance(reflected, water.sun.xyz, direct, water.ambient.rgb, water.sunlight.w, true);
+        return cloud_view(water.clouds, water.eye.xyz + v_pos, reflected, 1e30, sky, direct, water.ambient.rgb);
+    }
     const vec3 horizon = vec3(1.08, 0.94, 0.83);
     const vec3 zenith = vec3(0.46, 0.61, 0.86);
     const float halo_power = 14.0;

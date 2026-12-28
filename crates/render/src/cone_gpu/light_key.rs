@@ -65,6 +65,8 @@ pub(super) fn cone_light_key(world: &World, settings: &genos_scene::LightingSett
         .hash(&mut h);
     (world.terrain_horizon_m > 0.0).hash(&mut h);
     settings.ambient.ground.map(f32::to_bits).hash(&mut h);
+    settings.clouds.map(f32::to_bits).hash(&mut h);
+    settings.atmosphere_per_km.to_bits().hash(&mut h);
     settings.sky_ambient_scale().map(f32::to_bits).hash(&mut h);
     [
         settings.sky,

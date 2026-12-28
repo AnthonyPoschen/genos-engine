@@ -1,7 +1,7 @@
 #version 450
 // Column integral. Reads the extinction image and the resident scene. One shadow
 // ray per shaded cell uses scene_occluded (the same occluder grid as the picture).
-// The integral is T * (S / σ) * (1 - exp(-σ Δs)). The tail past 64 m is height
+// The integral is T * (S / σ) * (1 - exp(-σ Δs)). The tail past the grid is height
 // fog only. History is not read. World-cache in-scattering is zero.
 #extension GL_GOOGLE_include_directive : require
 #extension GL_EXT_control_flow_attributes : require
@@ -22,6 +22,10 @@ layout(std430, set = 0, binding = 3) buffer FroxelColumns {
     vec4 col[];
 } froxel_out;
 
+layout(std430, set = 0, binding = 4) writeonly buffer FroxelDepth {
+    uvec4 words[];
+} depth_grid;
+
 const float FROXEL_LAMP_UNIT = 72.0;
 
 float froxel_visibility(vec3 from, vec3 to) {
@@ -41,7 +45,9 @@ float froxel_scatter(float sigma_height, vec3 p0, vec3 centre, vec3 p1, float mu
     [[dont_unroll]] for (uint i = 0u; i < n; i++) {
         FroxelVolume volume = fog.volumes[i];
         float local = 0.0;
-        [[dont_unroll]] for (uint tap = 0u; tap < 8u; tap++) {
+        if (froxel_frame()) {
+            local = FROXEL_TAP_COUNT * froxel_segment_weight(volume,p0,p1-p0);
+        } else [[dont_unroll]] for (uint tap = 0u; tap < 8u; tap++) {
             float t = (float(tap) + FROXEL_HALF) / FROXEL_TAP_COUNT;
             local += froxel_falloff(volume, froxel_align(volume.position.xyz, mix(p0, p1, t)));
         }
@@ -55,7 +61,8 @@ float froxel_scatter(float sigma_height, vec3 p0, vec3 centre, vec3 p1, float mu
 vec3 froxel_source(float sigma_height, vec3 p0, vec3 centre, vec3 p1, vec3 dir) {
     vec3 source = vec3(0.0);
     float sun_mu = clamp(dot(dir, fog.sun_toward.xyz), -1.0, 1.0);
-    float sun_v = froxel_visibility(centre, centre + fog.sun_toward.xyz * FROXEL_SUN_REACH);
+    float sun_v = froxel_visibility(centre, centre + fog.sun_toward.xyz * FROXEL_SUN_REACH)
+        * cloud_sun(scene.clouds, centre, fog.sun_toward.xyz);
     source += fog.sun_color.rgb * froxel_scatter(sigma_height, p0, centre, p1, sun_mu) * sun_v;
     uint n = min(fog.counts.y, 8u);
     [[dont_unroll]] for (uint i = 0u; i < n; i++) {
@@ -110,6 +117,10 @@ void main() {
     float transmittance = 1.0;
     vec3 inscatter = vec3(0.0);
     uint slices = fog.size.z;
+    bool publish = froxel_frame();
+    uint count = fog.size.x * fog.size.y;
+    uint index = c.y * fog.size.x + c.x;
+    uvec2 first = uvec2(0u);
     uint stop = fog.counts.z == 0u ? slices : min(fog.counts.z, slices);
     [[dont_unroll]] for (uint z = 0u; z < stop; z++) {
         float z0 = froxel_slice_edge(z, slices);
@@ -150,20 +161,34 @@ void main() {
         }
         inscatter += added;
         transmittance *= step_t;
+        if (publish) {
+            vec4 lit = min(vec4(inscatter, transmittance), vec4(65504.0));
+            uvec2 packed = uvec2(packHalf2x16(lit.rg), packHalf2x16(lit.ba));
+            if ((z & 1u) == 0u) first = packed;
+            if ((z & 1u) != 0u || z + 1u == slices) {
+                depth_grid.words[17u + (2u + z / 2u) * count + index] = uvec4(first, packed);
+            }
+        }
     }
     if (fog.counts.z == 0u) {
-        vec3 far = froxel_point(c, FROXEL_Z_FAR);
+        vec3 far = froxel_point(c, froxel_far());
         float mu = clamp(dot(dir, fog.sun_toward.xyz), -1.0, 1.0);
         float tau = froxel_tail_tau(far.y, dir.y);
         float absorb = tau >= FROXEL_TAU_SAT ? 1.0 : 1.0 - media_transmittance(tau);
         float tail_t = tau >= FROXEL_TAU_SAT ? 0.0 : media_transmittance(tau);
-        float visible = froxel_visibility(far, far + fog.sun_toward.xyz * FROXEL_SUN_REACH);
+        float visible = froxel_visibility(far, far + fog.sun_toward.xyz * FROXEL_SUN_REACH)
+        * cloud_sun(scene.clouds, far, fog.sun_toward.xyz);
         float phase = media_phase_hg(froxel_phase_g(fog.medium.w), mu);
         float albedo = clamp(fog.sun_color.w, 0.0, 1.0);
         vec3 ratio = fog.sun_color.rgb * (albedo * phase * visible);
+        if (publish) {
+            float sigma = media_height_density(fog.medium.x, fog.medium.z, far.y, fog.medium.y);
+            depth_grid.words[17u + index] = floatBitsToUint(vec4(ratio, sigma));
+            depth_grid.words[17u + count + index] = floatBitsToUint(vec4(
+                length(froxel_offset(c)), dir.y, fog.medium.z, froxel_far()));
+        }
         inscatter += transmittance * ratio * absorb;
         transmittance *= tail_t;
     }
-    uint index = c.y * fog.size.x + c.x;
     froxel_out.col[index] = vec4(inscatter, transmittance);
 }

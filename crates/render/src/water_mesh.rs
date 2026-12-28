@@ -90,6 +90,7 @@ pub(crate) struct WaterDraw {
 pub(crate) struct WaterLight {
     pub sun: [f32; 4],
     pub sunlight: [f32; 4],
+    pub clouds: [f32; 4],
     pub ambient: [f32; 4],
 }
 
@@ -113,11 +114,14 @@ impl WaterLight {
             {
                 let dir = -sun.direction.normalize();
                 light.sun = [dir.x, dir.y, dir.z, 0.0];
-                for (i, color) in sun.color.iter().enumerate() {
+                let direct = scene.lighting.solar_irradiance(sun.color, dir.y);
+                for (i, color) in direct.iter().enumerate() {
                     light.sunlight[i] = color.max(0.0) * dir.y.max(0.0);
                 }
             }
         }
+        light.clouds = scene.lighting.clouds;
+        light.sunlight[3] = scene.lighting.atmosphere_per_km;
         light.sun[3] = f32::from(u8::from(world.terrain_horizon_m > 0.));
         light
     }

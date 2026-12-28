@@ -55,7 +55,7 @@ pub(crate) fn encode_scene(pack: &Pack, mut bytes: Vec<u8>) -> Vec<u8> {
     push_f32(&mut bytes, pack.fire.color[0]);
     push_f32(&mut bytes, pack.fire.color[1]);
     push_f32(&mut bytes, pack.fire.color[2]);
-    push_f32(&mut bytes, 0.0);
+    push_f32(&mut bytes, pack.atmosphere_per_km);
     push_f32(&mut bytes, pack.floor_center[0]);
     push_f32(&mut bytes, pack.floor_center[1]);
     push_f32(&mut bytes, pack.floor_center[2]);
@@ -103,6 +103,9 @@ pub(crate) fn encode_scene(pack: &Pack, mut bytes: Vec<u8>) -> Vec<u8> {
         push_f32(&mut bytes, value);
     }
     for value in pack.monitor.unwrap_or_default().into_iter().flatten() {
+        push_f32(&mut bytes, value);
+    }
+    for value in pack.clouds {
         push_f32(&mut bytes, value);
     }
     debug_assert_eq!(bytes.len(), SCENE_TAIL);

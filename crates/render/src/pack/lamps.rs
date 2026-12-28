@@ -15,7 +15,7 @@ pub(super) fn lamps_of(world: &World) -> Vec<GpuLamp> {
             let len = span.sqrt();
             lamps.push(GpuLamp {
                 pos: [direction.x / len, direction.y / len, direction.z / len],
-                color,
+                color: world.scene.lighting.solar_irradiance(color, -direction.y / len),
                 directional: true,
                 range: 0.0,
             });

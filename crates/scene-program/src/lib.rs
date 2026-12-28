@@ -2203,6 +2203,8 @@ fn world_mut(show: &mut Show) -> &mut World {
 fn adopt_show(show: &mut Show, entry: &Entry) {
     let scene = &mut world_mut(show).scene;
     adopt_hdr_preset(scene);
+    scene.lighting.atmosphere_per_km = entry.atmosphere_per_km;
+    scene.lighting.clouds = entry.clouds;
     apply_entry_hdr(&mut scene.hdr, entry);
 }
 

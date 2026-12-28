@@ -6168,7 +6168,7 @@ impl Gpu {
         self.write_buffer(&self.page_readback, &[0, 0, 0, 0])?;
         // S70C: one resident scene, written by deltas in the frame's command stream.
         self.frame_scene[0] =
-            self.make_buffer(pack::SCENE_CAPACITY as u64, 0x20 | 0x2, Memory::Device)?;
+            self.make_buffer(fog::frame_scene_bytes(), 0x20 | 0x2, Memory::Device)?;
         self.frame_scene[1] = copy_buffer(&self.frame_scene[0]);
         self.scene_shadow.clear();
         self.write_buffer(&self.particle_buf, &vec![0u8; 16])?;
