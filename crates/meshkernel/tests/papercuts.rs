@@ -229,3 +229,30 @@ fn a_reversed_relief_rim_is_refused_without_changing_the_mesh() -> Result<(), St
     assert_eq!(before.faces, after.faces);
     Ok(())
 }
+
+#[test]
+fn cylindrical_rim_uses_arc_length_and_radial_depth() -> Result<(), String> {
+    // One side of the cube spans a quarter turn around Y.
+    let mut docs = open();
+    run(&mut docs, r#"{"command":"select","mode":"face","by":"box","min":[-1,-1,0.4],"max":[1,1,1]}"#)?;
+    let before = docs.value("c")?.model.clone();
+    for (axis,width) in [("[0,0,0]",0.1),("[0,1,0]",0.51),("[1,1,0]",0.1)] {
+        let cmd = format!(r#"{{"command":"select_inset","region":true,"cylinder":{{"axis":{axis}}},"thickness":{width}}}"#);
+        assert!(run(&mut docs,&cmd).is_err());
+        assert_eq!(docs.value("c")?.model.vertices,before.vertices);
+    }
+    run(&mut docs, r#"{"command":"select_inset","region":true,"cylinder":{"axis":[0,-2,0]},"thickness":0.1,"relief":-0.04}"#)?;
+    let after = &docs.value("c")?.model;
+    assert_eq!(after.vertices.len(),12);
+    let radius = 0.5_f64.sqrt();
+    for (id, &[x,y,z]) in &after.vertices {
+        if !before.vertices.contains_key(id) {
+            assert!((y.abs()-0.4).abs()<1e-9);
+            assert!((x.hypot(z)-radius+0.04).abs()<1e-9);
+            assert!(((std::f64::consts::FRAC_PI_4-x.abs().atan2(z))*radius-0.1).abs()<1e-9);
+        }
+    }
+    docs.undo("c","agent")?;
+    assert_eq!(docs.value("c")?.model.faces,before.faces);
+    Ok(())
+}

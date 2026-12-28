@@ -201,6 +201,8 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
 
 ### Weapons and materials
 
+- **Curved panel widths.** Check the same vertex pairs before and after subdivision. V5 had no slivers and a 3 mm cage rim, yet a smoothed corner spanned 4.50 mm. For axis-aligned cylindrical panels in an engine checkout, run `python tools/mesh/rim_width.py --help`. Use separate tolerances for the cage and the smooth result. Preserve the original rim IDs.
+
 - **Selective smoothing.** Run the actual part and crease commands on one copy, then the same levels without creases on a second copy. Keep the whole-mesh stress test separate. Check untouched parts by vertex coordinates and face IDs. Compare each version with the same cage at the same camera, then check intended contacts. In V4 the controlled creases raised side overlap from 96.19% to 97.35% at the same triangle count.
 - **Reversed inset rim.** Check the base before trusting the smooth preview. A deep inset across skewed rows in V4 produced four folds over 160° that disappeared at level two. Nonzero `select_inset.relief` now rejects collapsed or reversed rim edges. Run `cargo test -p genos-meshkernel --test papercuts relief` in the engine checkout. This check does not detect every possible self-intersection.
 

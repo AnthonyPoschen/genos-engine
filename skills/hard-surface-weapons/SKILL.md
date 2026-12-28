@@ -5,6 +5,10 @@ description: Use when you model a firearm, a weapon attachment, or other machine
 
 # Hard-surface weapons
 
+When refining a traced profile, freeze the camera and compare both the cage and smooth master with the original mask. Check vertical runs at the largest errors. A thin gap along a long edge can dominate the score. Report the mask with openings first and a filled outline separately. Keep depth provisional with one view.
+
+For panels on a round wall, use the cylindrical option in [select_inset](../mesh-editing/TOOLS.md). Measure the rim across each edge on the parent surface. A corner-to-corner diagonal includes two offsets. Check radial depth separately, then inspect the highlight after subdivision. Keep crease strength separate from width in mesh units.
+
 The M4A1 (`assets/meshes/m4_rifle.json`, attachments in `assets/meshes/m4/`) and the M17-class pistol (`assets/meshes/pistol.json`) are the worked examples, built by the scripts in `assets/source/m4/build/`. The M4 references and dimension sheet are in `assets/source/m4/`, the pistol's in `assets/source/pistol/`. Read the `DIMENSIONS.md` before you start a weapon.
 
 Place a new weapon in its family folder (`assets/weapons/<name>/`: only what is unique to it) and each attachment or magazine in its library (`assets/attachments/<category>/<name>/`, `assets/magazines/<name>/`), even when one weapon uses it today. Give each a manifest: an attachment provides a mount standard and its footprint, a weapon slot accepts one; check them with `genos-assets fits`. Run `genos-assets catalogue` and `search` first: reuse an optic or magazine that exists. `genos-engine/LAYOUT.md` has the steps. The M4 files still sit in the old type folders; `assets/meshes/m4_rifle.manifest` is the worked example of slots and mounts.

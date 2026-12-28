@@ -174,6 +174,10 @@ impl Mesh {
             }
             self.model.vertices.insert(id, point);
         }
+        self.check_inset_rim(rim)
+    }
+
+    pub(crate) fn check_inset_rim(&self, rim: &[u64]) -> Result<(), String> {
         for &id in rim {
             let [a, b, c, d] = self.face(id)?.as_slice() else {
                 return Err(format!("expected a quad at inset rim face {id}"));

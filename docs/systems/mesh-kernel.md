@@ -322,3 +322,18 @@ In native `render_view`, two triangles can cover the same pixel center on a shar
 - `select_inset` accepts a signed `relief` in mesh units. Zero keeps the inset on the surface. For a recess use a negative value. The offset follows normals computed from the inset faces alone. A nonzero offset requires a normal at every selected vertex. A rim whose inner edge collapses or turns 90° or more relative to the outer edge is refused. Other self-intersections remain possible.
 - `subdivide` accepts a nonempty array of part names in `parts`. Descendants are included. Faces spanning the boundary are refused. Untouched faces still count toward `max_faces`. The optional `crease_angle` applies in scope. Explicit crease edges must belong to that scope. `select_subdivide` still splits faces on the old surface.
 - Run `cargo test -p genos-meshkernel --test grid_caps --test papercuts --test subdivide_scope` to check these behaviours. See the [V4 comparison](../plans/on-mars-3d-revolver-v4.md).
+
+### Cylindrical panels
+
+For an outward-facing region on a circular cylinder, add `"cylinder":{"axis":[0,0,1],"origin":[0,0,0]}` to `select_inset` with `region: true`. Give a nonzero axis and a point on it (default origin zero). Use mesh coordinates. The command infers one radius for the selection with a relative tolerance of 1e-6. Each corner uses the shortest signed arcs to its neighbours and the height along the axis. The miter offsets each boundary line by `thickness` in this unrolled plane. The panel then moves by signed `relief` along the new radial directions. This controls the cage before subdivision.
+
+Use disjoint simple outlines. Exclude cap faces, tapers, reversed faces and half-turn edges. Omit `round_outline` because it can change the radius. Check tight corners and self-intersections after the edit. Run `cargo test -p genos-meshkernel --test papercuts cylindrical_rim` for the quarter-turn width, depth, invalid input, rollback and undo cases.
+
+For rectangular panels parallel to a coordinate axis, check the remaining width after smoothing with this probe from the engine checkout.
+
+```sh
+python tools/mesh/rim_width.py v5.json --smooth high.json --faces 1411 1446 \
+  --origin 0 .06 0 --axis z --width .003 --relief -.0024 --tolerance .0004
+```
+
+Give the cage JSON and inclusive range of consecutive rim quad IDs in `--faces`. The probe pairs the first and fourth corners of each quad. It projects their separation perpendicular to the original edge in cylindrical coordinates. It reports the range and largest deviation from `--width` and signed `--relief` in mesh units. It exits nonzero if either exceeds `--tolerance`. Use `--axis x|y|z` and a point on that line in `--origin` (default zero). Omit `--smooth` to check the cage or supply a subdivided document with the original vertex IDs. The result samples retained corners. It cannot measure the whole continuous bevel or the width of a reflection.

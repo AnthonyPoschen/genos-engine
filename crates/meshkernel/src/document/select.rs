@@ -492,7 +492,7 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
             with_selection(mesh, &change)
         }
         "select_inset" => {
-            only(command, &["command", "thickness", "amount", "region", "round_outline", "relief"])?;
+            only(command, &["command", "thickness", "amount", "region", "round_outline", "relief", "cylinder"])?;
             let region = command.get("region").and_then(Value::as_bool) == Some(true);
             let rounds = count(command, "round_outline", 0)?;
             if rounds > 0 && !region {
@@ -508,6 +508,14 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
             };
             let depth = number(command, thickness, 0.0)?;
             let relief = number(command, "relief", 0.0)?;
+            if let Some(surface) = command.get("cylinder") {
+                if !region || rounds > 0 {
+                    return Err("cylinder needs region true without round_outline".into());
+                }
+                only(surface, &["origin", "axis"])?;
+                let change = mesh.cylinder_inset(depth, relief, vec3(surface, "origin", [0.0; 3])?, vec3(surface, "axis", [0.0; 3])?)?;
+                return Ok(Some(with_selection(mesh, &change)));
+            }
             let change = if region { mesh.inset_region(depth)? } else { mesh.inset_selection(depth)? };
             if relief != 0.0 {
                 mesh.offset_inset(relief, &change.added_faces)?;
