@@ -729,7 +729,10 @@ fn opaque_cloud_hides_the_far_bank_as_well_as_the_wall() -> Result<(), String> {
     let (fine, nested) = draw(cloud, haze, true)?;
     assert!(visible.abs_diff(fogged) > 8, "guard {WEATHER_GRID}");
     assert!(fogged.abs_diff(distant) <= 2 && fogged.abs_diff(nested) <= 2);
-    assert!((fine - inside).abs() < 0.003, "fine {fine}, uniform {inside}");
+    assert!(
+        (fine - inside).abs() < 0.003,
+        "fine {fine}, uniform {inside}"
+    );
     eprintln!("wall={wall} cloud={inside} cloud with distant haze={behind}");
     assert!((inside - wall).abs() > 0.01);
     assert!((inside - behind).abs() < 0.003);
@@ -816,7 +819,8 @@ fn cloud_shadow_tracks_receiver_height_and_matches_the_air_column() -> Result<()
         weather::{Band, Column, WeatherGrid},
         Vec3,
     };
-    let mut owner = open(64, 64)?;
+    // The centre pixel must hit at camera height even 1800 m away.
+    let mut owner = open(65, 65)?;
     let mut camera = composed_frame_camera();
     camera.far = 3000.;
     let mut scene = wall_scene(1800.);
@@ -836,9 +840,14 @@ fn cloud_shadow_tracks_receiver_height_and_matches_the_air_column() -> Result<()
         assert!((image.distance_m[i] - 1800.).abs() < 2.);
         Ok(image.rgb[3 * i])
     };
-    // Base is 200 m terrain plus 800 m AGL. At 45 degrees the ray
-    // enters 1000 m from the lower receiver or 700 m from the upper.
-    for (height, start, shadow) in [(6., -750., true), (6., -1000., false), (300., -1000., true)] {
+    // The transition centres on 200 m terrain plus 800 m AGL. At 45
+    // degrees the last ray clips only the feathered base of the cloud.
+    for (height, start, shadow) in [
+        (6., -750., true),
+        (6., -1000., false),
+        (300., -1000., true),
+        (6., -900., true),
+    ] {
         let clear = draw(height, start, 0.)?;
         let shaded = draw(height, start, 0.04)?;
         let mut sky = Column::new(200., 12., 4., [0.; 2]);

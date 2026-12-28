@@ -91,13 +91,17 @@ impl WeatherGrid {
             let column = self.index(x, z)?;
             let mut layers = span.to_vec();
             if delta[1] != 0. {
-                for edge in LAYER_EDGES_M {
+                for edge in LAYER_EDGES_M
+                    .into_iter()
+                    .chain(super::CLOUD_KNOTS.map(|(h, _)| h))
+                {
                     let t = (self.columns[column].ground_m + edge - start[1]) / delta[1];
                     if t > span[0] && t < span[1] {
                         layers.push(t);
                     }
                 }
                 layers.sort_unstable_by(f64::total_cmp);
+                layers.dedup();
             }
             for slice in layers.windows(2) {
                 let air = self.weather_at(point(f64::midpoint(slice[0], slice[1])), tick)?;

@@ -22,6 +22,27 @@ float particle_sample(uint grid, ivec2 size, vec2 p, int layer, float fallback) 
     return mix(mix(a,b,f.x),mix(c,d,f.x),f.y);
 }
 
+// Average of a clamped linear ramp on [a,b]. Clip the ramp first to
+// avoid subtracting two large antiderivatives on near-horizontal rays.
+float mean_ramp(float a, float b, float lo, float hi) {
+    if (b <= lo) return 0.0;
+    if (a >= hi) return 1.0;
+    vec2 limits = clamp(vec2(a,b),lo,hi);
+    float centre = ((limits.x-lo)+(limits.y-lo)) * (0.5/(hi-lo));
+    if (a == b) return centre;
+    return (centre*(limits.y-limits.x) + (b-limits.y))/(b-a);
+}
+
+// Same piecewise linear basis as CLOUD_KNOTS in genos-scene. Each
+// shoulder returns the mass removed at the corresponding outer edge.
+float particle_profile(int layer, float a, float b) {
+    float blend = mean_ramp(a,b,720.0,880.0);
+    if (layer == 0) return 1.5*mean_ramp(a,b,200.0,300.0)
+                         - 0.5*mean_ramp(a,b,300.0,400.0) - blend;
+    return blend + 0.5*mean_ramp(a,b,2600.0,2800.0)
+                 - 1.5*mean_ramp(a,b,2800.0,3000.0);
+}
+
 // Integrate the five ground-relative layers over this column's ray interval.
 // Return total optical depth and the contribution of the two elevated
 // layers' condensate and dust. The latter changes the source of scattered
@@ -35,20 +56,22 @@ vec2 weather_column(uint at, vec4 edges, float ceiling, vec2 heights, float metr
     vec4 first = vec4(unpackUnorm2x16(fraction.x), unpackUnorm2x16(fraction.y));
     vec2 cloud = high * vec2(first.w, unpackUnorm2x16(fraction.z).x);
     vec2 h = heights - low.x;
-    vec2 heights_lo = edges.zw;
-    vec2 heights_hi = vec2(edges.w,ceiling);
+    vec2 heights_lo = vec2(edges.z,edges.w-80.0);
+    vec2 heights_hi = vec2(edges.w+80.0,ceiling);
     high -= cloud;
+    float elevated = 0.0;
     for (int j=0; j<2; ++j) {
         float bottom = max(heights_lo[j],min(h.x,h.y));
         float top = min(heights_hi[j],max(h.x,h.y));
         if (bottom > top || bottom >= heights_hi[j]) continue;
         float t = h.x == h.y ? 0.5 : (0.5*(bottom+top)-h.x)/(h.y-h.x);
-        cloud[j] = particle_sample(grid,size,start+t*delta,j,cloud[j]);
+        float weight = particle_profile(j,bottom,top);
+        if (h.x != h.y) weight *= (top-bottom)/abs(h.y-h.x);
+        elevated += weight * particle_sample(grid,size,start+t*delta,j,cloud[j]);
     }
-    high += cloud;
     if (solar) {
         low.yzw *= first.xyz;
-        high = cloud;
+        high = vec2(0.0);
     }
     // Continue the bottom layer down to detailed terrain below the mean.
     float base = min(h.x,h.y);
@@ -57,15 +80,13 @@ vec2 weather_column(uint at, vec4 edges, float ceiling, vec2 heights, float metr
         if (h.x >= ceiling) return vec2(0.0);
         float sigma = h.x < edges.x ? low.y : h.x < edges.y ? low.z :
                       h.x < edges.z ? low.w : h.x < edges.w ? high.x : high.y;
-        float elevated = h.x < edges.z ? 0.0 : h.x < edges.w ? cloud.x : cloud.y;
-        return metres * vec2(sigma,elevated);
+        return metres * vec2(sigma+elevated,elevated);
     }
     if (top <= base) return vec2(0.0);
     vec4 cut = clamp(edges, base, top);
     float vertical_tau = dot(cut - vec4(base,cut.xyz), vec4(low.yzw,high.x))
                        + (top - cut.w) * high.y;
-    float elevated = dot(vec2(cut.w-cut.z,top-cut.w),cloud);
-    return vec2(vertical_tau,elevated) * (metres / abs(h.y - h.x));
+    return metres * vec2(vertical_tau/abs(h.y-h.x)+elevated,elevated);
 }
 
 // Walk tile boundaries in distance order, including rays entering from outside.

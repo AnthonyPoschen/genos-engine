@@ -126,7 +126,9 @@ fn encode(grid: &WeatherGrid) -> Result<Vec<u8>, String> {
             let part = u16::try_from(genos_math::floor_i32(fraction * 65535. + 0.5))
                 .map_err(|e| e.to_string())?;
             if shadows && part != 0 {
-                shadow_top = shadow_top.max(f32_from_f64(column.ground_m + ceiling));
+                // Lower cloud particles overlap the upper layer by 80 m.
+                let top = if *ceiling == d { d + 80. } else { *ceiling };
+                shadow_top = shadow_top.max(f32_from_f64(column.ground_m + top));
             }
             bytes.extend_from_slice(&part.to_le_bytes());
         }

@@ -377,3 +377,38 @@ fn cloud_concentrations_meet_at_the_cell_face() -> Result<(), &'static str> {
     }
     Ok(())
 }
+
+#[test]
+fn elevated_profiles_preserve_particle_depth_and_meet_at_layer_faces() -> Result<(), &'static str> {
+    let mut c = Column::new(100., 12., 4., [0.; 2]);
+    c.layers[3].ice_g_kg = 0.05;
+    c.layers[4].liquid_g_kg = 0.04;
+    let grid = WeatherGrid::new([0.; 2], [1, 1], 100., vec![c])?;
+    let sigma = |h| {
+        grid.air_above_ground([50.; 2], h, 0)
+            .ok_or("air")
+            .map(|a| a.visible_extinction_per_m())
+    };
+    for h in [200., 800.] {
+        assert!(
+            (sigma(h - 0.001)? - sigma(h + 0.001)?).abs() < 1e-7,
+            "jump at {h}"
+        );
+    }
+    assert!(sigma(2999.999)? < 1e-7);
+    let lower = c.layers[3].visible_extinction_per_m();
+    let upper = c.layers[4].visible_extinction_per_m();
+    assert!((sigma(800.)? - 0.5 * (lower + upper)).abs() < 1e-10);
+    let a = [50., 100., 50.];
+    let b = [50., 3099.999, 50.];
+    for (start, end) in [(a, b), (b, a)] {
+        let ray = grid
+            .optics_between(start, end, 0, Band::Visible)
+            .ok_or("ray")?;
+        let ice = ray.segments.iter().map(|s| s.ice_depth).sum::<f64>();
+        let liquid = ray.segments.iter().map(|s| s.liquid_depth).sum::<f64>();
+        assert!((ice - lower * 600.).abs() < 1e-8);
+        assert!((liquid - upper * 2200.).abs() < 1e-8);
+    }
+    Ok(())
+}

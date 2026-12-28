@@ -77,10 +77,17 @@ when the terrain dips below the mean. Zero the covered regional columns
 before appending the fine grids. This keeps the deposited water and optical
 depth of a fine cell from adding to those of its parent.
 
-For the layers above 200 m, blend the four neighbouring particle concentrations
-at the middle of each ray interval inside each layer. Use density to convert
-mixing ratios to concentrations before interpolation. Keep pressure and
-temperature local. Mark masked cells so the parent cannot blend back into
+Above 200 m the stored values are layer averages. For optics, taper the
+particle concentrations to zero at 200 and 3000 m and blend the layers
+from 720 to 880 m. The piecewise linear profiles in `CLOUD_KNOTS` have
+integrals of 600 and 2200 m. This preserves the vertical optical depth
+of each source layer. Leave the water stores, pressure and temperature
+unchanged. Convert mixing ratios to concentrations before interpolation.
+
+The CPU splits rays at each profile knot. The GPU integrates the ramps
+analytically and samples the four neighbouring concentrations at the
+midpoint of each intersected profile. Slanted rays in a horizontal gradient
+can differ because those midpoints differ. Mark masked cells so the parent cannot blend back into
 an active site. The two grids clamp reconstruction at their boundaries.
 Layer heights still use the local mean elevation. A steep change in ground
 height can produce a visible step in a cloud base.
@@ -131,6 +138,11 @@ the CPU. The surface check compares dry, wet, sheltered and snowy geometry.
 The shadow check lights a wall with a 45° sun through an elevated cloud.
 Moving the cloud clears the lower receiver while the higher one stays in
 shadow. Compare the ratio against the CPU integral on the sunlight path.
+Use an odd image size so the middle ray hits the wall at camera height.
+At a grid origin of −900 m the sun ray clips the transition. The old hard
+edge gave unit transmission. The new GPU ratio was 0.8210 against 0.8208
+from the CPU. The test fails with `GENOS_KNOCKOUT=weather_shadows` and
+the `knockout` feature.
 The knockout script registers weather_grid, weather_surface, weather_shadows and fog_depth
 guards. For visual comparisons use the game launcher's Hill Drive controls.
 

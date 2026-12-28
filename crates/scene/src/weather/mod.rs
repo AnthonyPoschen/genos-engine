@@ -35,6 +35,28 @@ pub struct ClimateSample {
     pub sources: [(usize, f64); 4],
 }
 
+// Piecewise linear optical reconstruction. Each basis has the same integral
+// as its source layer (600 and 2200 m). The shoulders return the mass lost
+// to the outer tapers. Keep in sync with weather_grid.glsl and shadow_top.
+const CLOUD_KNOTS: [(f64, [f64; 2]); 8] = [
+    (200., [0., 0.]),
+    (300., [1.5, 0.]),
+    (400., [1., 0.]),
+    (720., [1., 0.]),
+    (880., [0., 1.]),
+    (2600., [0., 1.]),
+    (2800., [0., 1.5]),
+    (3000., [0., 0.]),
+];
+
+fn cloud_weights(height: f64) -> [f64; 2] {
+    let i = CLOUD_KNOTS.partition_point(|&(edge, _)| edge <= height);
+    let (lo, a) = CLOUD_KNOTS[i - 1];
+    let (hi, b) = CLOUD_KNOTS[i];
+    let t = (height - lo) / (hi - lo);
+    std::array::from_fn(|j| a[j] + (b[j] - a[j]) * t)
+}
+
 impl WeatherGrid {
     /// Rows run along +x, followed by +z. The origin is the minimum corner.
     /// # Errors
@@ -217,12 +239,18 @@ impl WeatherGrid {
             air.liquid_g_kg = 0.;
             air.ice_g_kg = 0.;
             air.dust_mg_kg = 0.;
+            let weights = cloud_weights(height);
             for (index, weight) in self.climate_at(x, z)?.sources {
-                let sample = self.columns[index].layers[layer];
-                let scale = weight * sample.density_kg_m3() / density;
-                air.liquid_g_kg += scale * sample.liquid_g_kg;
-                air.ice_g_kg += scale * sample.ice_g_kg;
-                air.dust_mg_kg += scale * sample.dust_mg_kg;
+                for (offset, vertical) in weights.into_iter().enumerate() {
+                    if vertical == 0. {
+                        continue;
+                    }
+                    let sample = self.columns[index].layers[3 + offset];
+                    let scale = vertical * weight * sample.density_kg_m3() / density;
+                    air.liquid_g_kg += scale * sample.liquid_g_kg;
+                    air.ice_g_kg += scale * sample.ice_g_kg;
+                    air.dust_mg_kg += scale * sample.dust_mg_kg;
+                }
             }
         }
         Some(air)
