@@ -1,5 +1,7 @@
 //! Vehicle preview on the editor's resident heightfield.
 mod contact;
+mod chassis;
+pub use chassis::RoadVehicle;
 mod handling;
 mod impact;
 mod payload;
@@ -27,6 +29,7 @@ type Ground<'a> = dyn Fn(Vec3) -> Option<f32> + 'a;
 
 #[derive(Clone)]
 struct Axles {
+    rear_steer: bool,
     wheelbase: f32,
     track: f32,
     radius: f32,
@@ -76,7 +79,8 @@ impl Axles {
     fn wheel_paths(&self, curvature: f32) -> [Vec2; 4] {
         self.offsets().map(|offset| {
             let forward = 1.0 - offset.x * curvature;
-            let lateral = (0.5 * self.wheelbase - offset.z) * curvature;
+            let fixed_z = if self.rear_steer { -0.5 } else { 0.5 } * self.wheelbase;
+            let lateral = (fixed_z - offset.z) * curvature;
             Vec2::new(forward, lateral)
         })
     }
@@ -135,6 +139,7 @@ impl RoadCar {
             return None;
         }
         let axles = Axles {
+            rear_steer: false,
             wheelbase,
             track,
             radius,
@@ -174,6 +179,10 @@ impl RoadCar {
             pending_s: 0.,
             foliage: Vec::new(),
         })
+    }
+
+    pub(super) fn set_rear_steering(&mut self, rear: bool) {
+        self.axles.rear_steer = rear;
     }
 
     pub(super) fn set_steering(&mut self, rack: Steering) {

@@ -311,7 +311,13 @@ impl RoadCar {
         let engine = self.output_torque(rim_speed) * axle / self.axles.radius;
         // In low range a coupled axle can send torque to whichever
         // wheel is carrying load. Above walking speed use the centre split.
-        let carried = load / ride.loads.iter().sum::<f32>().max(1.);
+        // A single driven axle cannot transfer torque to the free wheels.
+        let carried = if self.drive.rear == 0. || self.drive.rear == 1. {
+            let first = index & 2;
+            share * load / (ride.loads[first] + ride.loads[first + 1]).max(1.)
+        } else {
+            load / ride.loads.iter().sum::<f32>().max(1.)
+        };
         let coupling = (1. - self.speed.abs() / 4.).clamp(0., 1.);
         let split = 0.5 * share * (1. - coupling) + carried * coupling;
         split * engine

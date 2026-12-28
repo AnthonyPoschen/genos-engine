@@ -188,6 +188,29 @@ steps and decks below each wheel. Missing ground stops travel. With
 suspension enabled, a 120 Hz step integrates linear and angular velocity,
 including during flight and rollovers. The chase camera pulls in near walls and overhangs.
 
+#### Project-owned wheeled vehicles
+
+Use `PreviewVehicle` for a complete vehicle preview. Use
+[`RoadVehicle`](../../../editor/src/road_motion/chassis.rs) for a project
+that already owns its draws, attachments and camera. Both use the same
+`RoadCar` and settings parser. The latter requires suspension. Set
+`steering.axle` to `front` (default) or `rear`. Steering input still
+describes the desired turn. On a rear-steered vehicle the back wheels
+turn away from the bend. Set `drivetrain.rear_share` independently.
+Zero drives only the front wheels, including at low speed.
+
+Supply terrain height at each contact and pass the current obstacle index
+and parked hulls to `contacts`. Pass `loads` the complete list of supported
+masses before the next step. For a rigid attachment use its local mass
+centre as both the support and centre. This keeps the weight moment about
+the combined centre correct. Pass an empty slice after unloading.
+Use `body()` for all attachments and `wheels()` in front left, front right,
+rear left, rear right order. Check `readout("motion")` and
+`readout("wheels")` to compare mass, centre of gravity and tyre forces.
+
+Run `cargo test -p genos-editor rear_steering_keeps` to check steering
+geometry and launch torque on the two axles.
+
 #### Vehicle contacts
 
 Set `collision_width_m` between track and full model width to centre the

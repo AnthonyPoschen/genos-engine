@@ -302,6 +302,51 @@ fn tyre_spring(w: &Value, mass: f32, unsprung: f32) -> Result<super::road_motion
     TyreSpring::sampled(step, &loads, limit)
 }
 
+pub(super) fn configured_car(
+    command: &Value,
+    eye: Vec3,
+    yaw: f32,
+    ground: &dyn Fn(Vec3) -> Option<f32>,
+) -> Result<(RoadCar, f32, f32, f32), String> {
+    let track = positive(command, "track")?;
+    let wheelbase = positive(command, "wheelbase")?;
+    let radius = positive(command, "radius")?;
+    let mut car = RoadCar::new(eye, yaw, wheelbase, track, radius, ground)
+        .ok_or("vehicle needs resident terrain at spawn and all four wheels")?;
+    if let Some(settings) = command.get("steering") {
+        car.set_rear_steering(match settings.get("axle") {
+            None => false,
+            Some(value) => match value.as_str() {
+                Some("front") => false,
+                Some("rear") => true,
+                _ => return Err("steering axle must be front or rear".into()),
+            },
+        });
+        car.set_steering(Steering {
+            inner_degrees: setting(settings, "inner_degrees", 1., 70.)?,
+            lock_seconds: setting(settings, "lock_seconds", 0.1, 5.)?,
+            return_seconds: settings
+                .get("return_seconds")
+                .map(|_| setting(settings, "return_seconds", 0.05, 5.))
+                .transpose()?,
+        });
+    }
+    if let Some(settings) = command.get("suspension") {
+        car.suspend(suspension(settings, track, wheelbase, radius)?);
+    }
+    if let Some(config) = command.get("tyres") {
+        if let Some(surfaces) = command.get("surfaces") {
+            car.set_rolling(config, surfaces)?;
+        } else {
+            car.set_tyres(config)?;
+        }
+    }
+    if let Some(config) = command.get("drivetrain") {
+        car.set_drive(config)?;
+    }
+    Ok((car, track, wheelbase, radius))
+}
+
 fn suspension(config: &Value, track: f32, wheelbase: f32, radius: f32) -> Result<Tuning, String> {
     let field = |key, low, high| setting(config, key, low, high);
     let mass = field("mass_kg", 20., 100_000.)?;
@@ -563,35 +608,7 @@ impl Preview {
             _ => None,
         }
         .ok_or("vehicle driver must be [x,y,z]")?;
-        let track = positive(command, "track")?;
-        let wheelbase = positive(command, "wheelbase")?;
-        let radius = positive(command, "radius")?;
-        let mut car = RoadCar::new(eye, yaw, wheelbase, track, radius, &|eye| {
-            live.terrain_height(eye)
-        })
-        .ok_or("vehicle needs resident terrain at spawn and all four wheels")?;
-        if let Some(settings) = command.get("steering") {
-            car.set_steering(Steering {
-                inner_degrees: setting(settings, "inner_degrees", 1., 70.)?,
-                lock_seconds: setting(settings, "lock_seconds", 0.1, 5.)?,
-                return_seconds: settings.get("return_seconds")
-                    .map(|_| setting(settings, "return_seconds", 0.05, 5.))
-                    .transpose()?,
-            });
-        }
-        if let Some(settings) = command.get("suspension") {
-            car.suspend(suspension(settings, track, wheelbase, radius)?);
-        }
-        if let Some(config) = command.get("tyres") {
-            if let Some(surfaces) = command.get("surfaces") {
-                car.set_rolling(config, surfaces)?;
-            } else {
-                car.set_tyres(config)?;
-            }
-        }
-        if let Some(config) = command.get("drivetrain") {
-            car.set_drive(config)?;
-        }
+        let (mut car, track, wheelbase, radius) = configured_car(command, eye, yaw, &|p| live.terrain_height(p))?;
         let (exposure, tuning) = Self::inspection(command)?;
         let mut body = load("body", live)?;
         if let Some(mut impact) = command.get("impact").cloned() {

@@ -497,3 +497,24 @@ fn airborne_road_speed_reduces_drop_relative_to_the_map() -> Result<(), String> 
     assert!((0.00006..0.00009).contains(&gain), "{gain}");
     Ok(())
 }
+
+#[test]
+fn rear_steering_keeps_front_wheels_straight_and_front_drive_leaves_rear_unpowered() -> Result<(), String> {
+    let mut car = runway("pavement", "pavement")?;
+    car.set_rear_steering(true);
+    car.drive.rear = 0.;
+    car.step(DT, 1., 0., false, &FLAT);
+    let [fl, fr, rl, rr] = car.suspension().ok_or("missing suspension")?.patches;
+    assert!(fl.drive > 0. && fr.drive > 0.);
+    assert_eq!((rl.drive, rr.drive), (0., 0.));
+    for _ in 0..120 {
+        car.step(DT, 0., 1., true, &FLAT);
+    }
+    let local = Mat4::from_cols(car.body()).inverse();
+    let [fl, fr, rl, rr] = car.wheels().map(|m| {
+        local.transform_vector(Mat4::from_cols(m).transform_vector(Vec3::X)).z.abs()
+    });
+    assert!(fl < 0.001 && fr < 0.001);
+    assert!(rr > rl && rl > 0.2);
+    Ok(())
+}
