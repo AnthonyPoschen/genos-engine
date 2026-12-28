@@ -494,6 +494,38 @@ obstructed or outside the scan. Exit 2 means input or execution error.
 The B3 example measures 20.75 by 8.75 mm. The same ray at the centre
 hits solid skin on B2. Run `tools/mesh/test-eye-span.sh` for regression tests.
 
+## Measure horizontal facial sections
+
+```sh
+tools/mesh/face-section.sh DOCUMENT FIXTURE [--inner MM] [--outer MM] [--mesh-do PATH]
+tools/mesh/face-section.sh assets/built/dunlin-b3/head.json assets/source/dunlin-review/sections.json
+```
+
+Run `--help` for usage. Use a native document in metres facing +Z.
+The fixture uses the aperture format above, with zero yaw and pitch.
+Include one sample at X = 0 and mirrored X positions for each height.
+The two distances from the centre must occur on both sides. The inner
+distance defaults to 15 mm and the outer to 25 mm. Both must be positive
+and the inner must be smaller. The probe runs one aperture batch with
+`target/release/examples/mesh_do` unless `--mesh-do` supplies another path.
+
+The JSON `rows` array gives each `y_mm` with `negative` and `positive`
+sides by X sign. Read each side from the centre out. `centre_drop_mm`
+measures Z at the centre minus Z at the inner distance. `drop_mm` measures
+Z at the inner distance minus Z at the outer distance. In `segments`,
+each slope is the signed drop divided by the interval width. A negative
+value means the surface comes forward. `steepest` has the largest absolute
+slope on that entire side, including samples beyond the outer distance.
+
+On B3 the mouth corner met its point target within 0.61 mm, yet the
+positive side at Y = 1615 mm receded 15.06 mm between X = 15 and 25 mm.
+Most of that drop occurs in the last 5 mm. Inspect the section and
+adjacent rows for a ray that entered the mouth or hit a different fold.
+The probe reports measurements without grading likeness. Exit 0 gives
+a complete report, 1 indicates failed aperture checks and 2 indicates
+invalid input or execution errors. Run `tools/mesh/test-face-section.sh`
+for the asymmetric plate and invalid sample cases.
+
 ## Compare ear relief
 
 Use `tools/mesh/ear-relief.sh DOCUMENT LANDMARKS [--part NAME]... [--side left|right]`.
