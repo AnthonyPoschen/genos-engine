@@ -8,6 +8,7 @@ cd "$root"
 
 # binary:test:guard
 tests=(
+  "froxel_gpu:temporal_history_follows_a_sudden_weather_change:weather_history"
   "froxel_gpu:cloud_shadow_tracks_receiver_height_and_matches_the_air_column:weather_shadows"
   "froxel_gpu:weather_surface_distinguishes_water_snow_and_shelter:weather_surface"
   "froxel_gpu:opaque_cloud_hides_the_far_bank_as_well_as_the_wall:weather_grid"
@@ -63,6 +64,7 @@ tests=(
   "gate_presented:landscape_walls_stop_sun_and_sky_bounce_when_closed:landscape_visibility"
   "gate_presented:hangar::dense_landscape_keeps_the_near_walls_closed:landscape_visibility"
   "gate_presented:a_near_lamp_survives_a_crowded_landscape_and_still_casts_shadows:landscape_sun"
+  "gate_presented:transient_snow_releases_the_background_in_one_frame:transient_history"
   "gate_presented:temporal_aa_stabilises_a_pan_across_thin_ribs:temporal_aa"
   "gate_presented:landscape_props_block_the_sun_until_hidden:landscape_sun"
   "gate_presented:approaching_a_surface_keeps_its_normal_map:normal_distance"

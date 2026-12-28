@@ -1034,7 +1034,7 @@ fn cloud_over_the_floor_dims_reflected_sun_and_releases_it() -> Result<(), Strin
     let sky_only = sample(&mut world, 0.)?;
     let diffuse = sample(&mut world, 0.2)?;
     eprintln!("cloud bounce {before:?} -> {shade:?} -> {after:?}, sky {sky_only:?} -> {diffuse:?}");
-    assert!(before[0] > shade[0] + 20, "guard {}", genos_render::WEATHER_SHADOWS);
+    assert!(before[0] > shade[0] + 20, "(guard {})", genos_render::WEATHER_SHADOWS);
     assert!(after[0].abs_diff(before[0]) <= 5);
     assert!(shade[0].abs_diff(sky_only[0]) <= 5);
     assert!(sky_only[0] > 10 && sky_only[0].abs_diff(diffuse[0]) <= 5);
@@ -2723,5 +2723,85 @@ fn leaves_transmit_backlight() {
     assert!(
         front > 10. && back > front + 4.,
         "front {front}, back {back} (guard leaf_light)"
+    );
+}
+
+#[allow(dead_code, reason = "reuse the fixed exposure backdrop and quad")]
+mod scope_fixture;
+
+#[test]
+fn transient_snow_releases_the_background_in_one_frame() {
+    use scope_fixture as sf;
+    let (_gpu, mut owner) = open();
+    owner.device.set_antialias(genos_render::Antialias::Taa);
+    let mut camera = Camera::new(0., 0., 0.);
+    camera.view_tan = sf::BASE_TAN;
+    let (right, up, forward) = genos_render::scope::basis(&camera);
+    let mut world = sf::dark_world();
+    let quad = |distance, offset, half, emission| {
+        sf::mesh(
+            sf::quad(
+                camera.position + forward * distance + right * offset,
+                right,
+                up,
+                [half; 2],
+            ),
+            [0.; 3],
+            [emission; 3],
+            genos_render::identity_pose(),
+            None,
+        )
+    };
+    world.objects.push(quad(20., 0., 30., 0.03));
+    let mut sample = |world: &World| {
+        let frame = PresentedFrame::from_draw(&mut owner.window, &mut owner.device, world, &camera);
+        let y = frame.luma();
+        let center = |x: usize| {
+            (88..92)
+                .map(|row| y[row * 320 + x - 2..row * 320 + x + 2].iter().sum::<f64>())
+                .sum::<f64>()
+                / 16.
+        };
+        [center(160), center(192)]
+    };
+    for _ in 0..8 {
+        sample(&world);
+    }
+    let clear = sample(&world);
+    let flake = world.objects.len();
+    world.objects.push(quad(5., 0., 0.18, 1.));
+    world.mark_transient_mesh(flake);
+    let first = sample(&world);
+    world.objects[flake] = quad(5., 1.025, 0.18, 1.);
+    world.mark_transient_mesh(flake);
+    let moved = sample(&world);
+    world.objects.pop();
+    let after = sample(&world);
+    eprintln!("snow clear {clear:?} first {first:?} moved {moved:?} after {after:?}");
+    assert!(
+        first[0] > clear[0] + 50. && moved[1] > clear[1] + 50.,
+        "(guard transient_history)"
+    );
+    assert!(
+        (moved[0] - clear[0]).abs() <= 1.,
+        "(guard transient_history)"
+    );
+    assert!(
+        (after[1] - clear[1]).abs() <= 1.,
+        "(guard transient_history)"
+    );
+
+    // Keep the flake over one pixel long enough to exhaust the single
+    // preserved sample. Change the backdrop while the pixel is hidden.
+    world.objects.push(quad(5., 0., 0.18, 1.));
+    world.mark_transient_mesh(flake);
+    sample(&world);
+    world.objects[flake - 1] = quad(20., 0., 30., 0.);
+    sample(&world);
+    world.objects.pop();
+    let uncovered = sample(&world);
+    assert!(
+        uncovered[0] <= 1.,
+        "old backdrop {uncovered:?} (guard transient_history)"
     );
 }

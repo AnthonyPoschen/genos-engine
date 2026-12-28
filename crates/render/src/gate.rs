@@ -9,6 +9,12 @@ pub const PARTICLE_BOUNCE: &str = "particle_bounce";
 pub const PARTICLE_SORT: &str = "particle_sort";
 pub const PARTICLE_TRANSPORT: &str = "particle_transport";
 
+/// Reset the temporal resolve when the atmospheric field changes.
+pub const WEATHER_HISTORY: &str = "weather_history";
+
+/// Keep transient meshes out of temporal colour history.
+pub const TRANSIENT_HISTORY: &str = "transient_history";
+
 /// Reproject native-resolution colour across frames.
 pub const TEMPORAL_AA: &str = "temporal_aa";
 
@@ -319,6 +325,8 @@ mod tests {
         assert!(super::guard(super::WEATHER_SHADOWS));
         assert!(super::guard(super::FOG_DEPTH));
         assert!(super::guard(super::TEMPORAL_AA));
+        assert!(super::guard(super::TRANSIENT_HISTORY));
+        assert!(super::guard(super::WEATHER_HISTORY));
         assert!(super::guard(super::DEFOCUS));
         assert!(super::guard(super::DIRECT_IN_COMPOSE));
         assert!(super::guard(super::BOUNCE_IN_COMPOSE));

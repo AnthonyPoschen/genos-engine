@@ -747,7 +747,7 @@ fn opaque_cloud_hides_the_far_bank_as_well_as_the_wall() -> Result<(), String> {
     haze.layers[4].aerosol_per_m = 0.2;
     let (behind, distant) = draw(cloud, haze, false)?;
     let (fine, nested) = draw(cloud, haze, true)?;
-    assert!(visible.abs_diff(fogged) > 8, "guard {WEATHER_GRID}");
+    assert!(visible.abs_diff(fogged) > 8, "(guard {WEATHER_GRID})");
     assert!(fogged.abs_diff(distant) <= 2 && fogged.abs_diff(nested) <= 2);
     assert!(
         (fine - inside).abs() < 0.003,
@@ -930,5 +930,63 @@ fn cloud_shadow_tracks_receiver_height_and_matches_the_air_column() -> Result<()
             "(guard {WEATHER_SHADOWS})"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn temporal_history_follows_a_sudden_weather_change() -> Result<(), String> {
+    use genos_scene::{
+        weather::{Column, WeatherGrid},
+        Vec3,
+    };
+    let mut owner = open(96, 96)?;
+    let mut camera = composed_frame_camera();
+    camera.far = 1000.;
+    camera.set_pose(Vec3::new(0., 6., 0.), 0., 0.);
+    let mut scene = wall_scene(250.);
+    scene.fog.enabled = false;
+    scene.hdr.exposure_mode = genos_scene::ExposureMode::Fixed;
+    scene.hdr.ev100 = 0.;
+    let mut world = World::from_scene(scene);
+    let clear = Column::new(0., 10., 5., [0.; 2]);
+    let mut bank = clear;
+    bank.layers[0].aerosol_per_m = 0.07;
+    let grid = |c| WeatherGrid::new([-50., -275.], [1, 3], 100., vec![clear, c, clear]);
+    let air = grid(clear)?;
+    let fog = grid(bank)?;
+    let mut draw = |grid, mode| -> Result<f64, String> {
+        world.set_weather(Some(grid))?;
+        owner.device.set_antialias(mode);
+        let frame =
+            PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+        Ok(frame
+            .luma()
+            .chunks_exact(96)
+            .skip(40)
+            .take(16)
+            .map(|row| row[40..56].iter().sum::<f64>())
+            .sum::<f64>()
+            / 256.)
+    };
+    use genos_render::Antialias::{Off, Taa};
+    // Let the renderer settle before comparing two single-frame resolves.
+    for _ in 0..96 {
+        draw(&air, Off)?;
+    }
+    draw(&air, Off)?;
+    let clear_ref = draw(&air, Taa)?;
+    draw(&fog, Off)?;
+    let bank_ref = draw(&fog, Taa)?;
+    for _ in 0..8 {
+        draw(&fog, Taa)?;
+    }
+    let clearing = draw(&air, Taa)?;
+    let closing = draw(&fog, Taa)?;
+    eprintln!("fresh {clear_ref} {bank_ref}, switched {clearing} {closing}");
+    assert!((clear_ref - bank_ref).abs() > 10.);
+    assert!(
+        (clearing - clear_ref).abs() < 1. && (closing - bank_ref).abs() < 1.,
+        "(guard weather_history)"
+    );
     Ok(())
 }

@@ -163,6 +163,37 @@ transmission from the eye to the segment. Scattering colour within each
 segment remains an approximation. Solar transmission depends on the sum
 of the optical depths, so it can visit the grids in storage order.
 
+## Temporal filtering
+
+Call `World::mark_transient_mesh(index)` after submitting a new set of rain
+or snow vertices. The marker belongs to that object slot and vertex
+allocation. Replacing the mesh ends its lifetime. Both raster paths write
+the transient ID into the motion field. The built-in temporal filter uses
+the current colour of these pixels. At a stationary camera it can preserve
+the last background for one frame, so moving flakes uncover the same dim
+surface without restarting the dither. Longer coverage or camera motion
+discards the obscured sample. Two unused bits above RGB10 carry the flags.
+
+Changing the packed weather field resets temporal accumulation on the next
+frame. Identical uploads keep the previous samples. A failed submission
+leaves the last presented field as the reference. Camera cuts and changes
+of at least two metres per frame also reset history. Native upscalers
+receive the frame reset signal. The per-pixel test covers built-in TAA.
+
+Run these tests from the engine root.
+
+```sh
+cargo test --locked -p genos-render --test gate_presented transient_snow -- --nocapture
+cargo test --locked -p genos-render --test froxel_gpu temporal_history -- --nocapture
+```
+
+The first test moves a bright flake across a dim panel and then changes
+the panel while covered. The uncovered area must return within one display
+code of the background on the first frame. The second test switches a
+fog bank in and out in front of a wall 250 m away. It compares each first
+frame to a fresh resolve at fixed exposure. The corresponding knockout
+guards are `transient_history` and `weather_history`.
+
 ## Reproduce the render checks
 
 Run `cargo test --locked -p genos-render --test froxel_gpu -- --test-threads=1 --nocapture`.

@@ -21,6 +21,11 @@ const float DEPTH_FLOOR = 0.06;
 const float CLIP_PAD = 0.012;
 const float HISTORY_SCALE = 1023.0;
 const uint STRIDE = 6u;
+// Bit 30 is free above packed RGB10. A moving flake has no valid
+// correspondence to the surface that replaces it in the next frame.
+const uint TRANSIENT_ID = 0x40000000u;
+const uint SKIP_HISTORY = 1u << 30;
+const uint HELD_BACKGROUND = 1u << 31;
 
 uint index_at(ivec2 p) {
     p = clamp(p, ivec2(0), ivec2(frame.size) - 1);
@@ -72,6 +77,7 @@ vec3 resolve(ivec2 p, uint i, float depth, vec3 current, vec3 neighbours) {
         float weight = wx[x + 1] * wy[y + 1];
         if (weight == 0.0) continue;
         uvec2 tap = history.pixel[index_at(ivec2(old) + ivec2(x,y))];
+        if ((tap.x & SKIP_HISTORY) != 0u) continue;
         float priorDepth = uintBitsToFloat(tap.y);
         if (abs(priorDepth - expected) > tolerance) {
             float inversePrior = priorDepth > 0.0 ? 1.0 / priorDepth : 0.0;
@@ -110,7 +116,20 @@ void main() {
                      + read_color(src.pixels[index_at(p - ivec2(0,1))])) * 0.25;
     vec3 rgb = resolve(p, i, depth, read_color(src.pixels[i]), neighbours);
     uvec3 h = uvec3(round(rgb * HISTORY_SCALE));
-    next_frame.pixel[i] = uvec2(h.x | h.y << 10 | h.z << 20, floatBitsToUint(depth));
+    uint flags = depth > 0.0 && surface.words[i * STRIDE + 5u] == TRANSIENT_ID ? SKIP_HISTORY : 0u;
+    uvec2 next = uvec2(h.x | h.y << 10 | h.z << 20 | flags, floatBitsToUint(depth));
+    // A stationary camera can keep the last clean background through one
+    // frame of coverage. This preserves the accumulated dither on dim walls.
+    // Never pin a stale background behind a long-lived effect or a camera cut.
+    if (flags != 0u && frame.delta.w > 0.0 && frame.delta.xyz == vec3(0)
+        && frame.right == frame.old_right && frame.up.xyz == frame.old_up.xyz
+        && frame.forward.xyz == frame.old_forward.xyz) {
+        uvec2 previous = history.pixel[i];
+        if ((previous.x & (HELD_BACKGROUND | SKIP_HISTORY)) == 0u) {
+            next = uvec2(previous.x | HELD_BACKGROUND, previous.y);
+        }
+    }
+    next_frame.pixel[i] = next;
     // Restore local contrast only on output. Feeding sharpening into history
     // would amplify ringing on each subsequent reprojection.
     const float DETAIL = 0.14;

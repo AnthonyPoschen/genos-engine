@@ -633,6 +633,8 @@ const NO_TEXTURE_GROUP: usize = usize::MAX;
 
 #[derive(Clone, Debug)]
 pub struct World {
+    // A reused object slot must not inherit an effect's history policy.
+    transient_meshes: std::collections::HashMap<usize, std::sync::Weak<Vec<[f32; 3]>>>,
     pub(crate) weather_light_key: u64,
     pub(crate) weather: Option<std::sync::Arc<[u8]>>,
     /// Upper bound on resident shape blocks and particle images. This is
@@ -816,6 +818,23 @@ pub struct SurfaceMark {
 }
 
 impl World {
+    /// Exclude the current mesh geometry from temporal colour history.
+    /// Call after replacing an effect's vertices. Ordinary meshes that later
+    /// occupy this slot resume normal filtering.
+    pub fn mark_transient_mesh(&mut self, index: usize) {
+        self.transient_meshes.retain(|_, mesh| mesh.strong_count() != 0);
+        if let Some(DrawKind::Mesh { vertices, .. }) = self.objects.get(index).map(|o| &o.kind) {
+            self.transient_meshes.insert(index, std::sync::Arc::downgrade(vertices));
+        }
+    }
+
+    pub(crate) fn transient_mesh(&self, index: usize) -> bool {
+        self.transient_meshes.get(&index).is_some_and(|mesh| {
+            matches!(self.objects.get(index).map(|o| &o.kind), Some(DrawKind::Mesh { vertices, .. })
+                if std::ptr::eq(mesh.as_ptr(), std::sync::Arc::as_ptr(vertices)))
+        })
+    }
+
     pub fn mark_surfaces(&self) -> SurfaceMark {
         SurfaceMark {
             count: self.surfaces.len(),
@@ -885,6 +904,7 @@ impl World {
             })
             .collect();
         Self {
+            transient_meshes: Default::default(),
             weather_light_key: 0,
             weather: None,
             frame_budget_bytes: crate::budget::DEFAULT_BUDGET,

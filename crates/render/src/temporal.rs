@@ -5,6 +5,7 @@ struct Temporal {
     mode: Antialias,
     history: [Buffer; 2],
     previous: Option<Camera>,
+    previous_weather: u64,
     phase: usize,
     active: bool,
     push: [u32; 32],
@@ -18,6 +19,7 @@ impl Temporal {
             mode: Antialias::Off,
             history: [Buffer::empty(), Buffer::empty()],
             previous: None,
+            previous_weather: 0,
             phase: 0,
             active: false,
             push: [0; 32],
@@ -48,7 +50,7 @@ impl Temporal {
         }
     }
 
-    fn begin(&mut self, camera: &Camera, active: bool) -> [f32; 2] {
+    fn begin(&mut self, camera: &Camera, active: bool, weather: u64) -> [f32; 2] {
         self.active = active;
         if !active {
             self.previous = None;
@@ -58,7 +60,10 @@ impl Temporal {
         let old = self.previous.as_ref().unwrap_or(camera);
         let (r, u, f) = old.basis();
         let delta = camera.position - old.position;
+        // A new packed field can change every sight line even at rest.
+        // The hash is computed at upload, so identical resends keep history.
         let valid = self.previous.is_some()
+            && (weather == self.previous_weather || !crate::gate::guard(crate::gate::WEATHER_HISTORY))
             && delta.length() < 2.0
             && forward.dot(f) > 0.95
             && up.dot(u) > 0.95
@@ -83,9 +88,10 @@ impl Temporal {
         jitter
     }
 
-    fn submitted(&mut self, camera: &Camera) {
+    fn submitted(&mut self, camera: &Camera, weather: u64) {
         if self.active {
             self.previous = Some(camera.clone());
+            self.previous_weather = weather;
             self.phase = (self.phase + 1) % self.pattern().0.len();
         }
     }
@@ -123,15 +129,42 @@ fn temporal_modes_repeat_centred_offsets_after_the_requested_frame_count() -> Re
         state.mode = Antialias::parse(name)?;
         let mut cycle = Vec::new();
         for _ in 0..count {
-            let offset = state.begin(&camera, state.mode.is_temporal());
+            let offset = state.begin(&camera, state.mode.is_temporal(), 0);
             assert!(!cycle.contains(&offset));
             cycle.push(offset);
-            state.submitted(&camera);
+            state.submitted(&camera, 0);
         }
         for axis in 0..2 {
             assert!(cycle.iter().map(|p| p[axis]).sum::<f32>().abs() < f32::EPSILON);
         }
-        assert_eq!(state.begin(&camera, true), cycle[0]);
+        assert_eq!(state.begin(&camera, true, 0), cycle[0]);
     }
     Ok(())
+}
+
+#[test]
+fn camera_cuts_altitude_jumps_and_weather_changes_restart_history() {
+    let mut camera = Camera::new(0., 0., 0.);
+    let mut state = Temporal::new();
+    state.mode = Antialias::Taa;
+    let mut frame = |camera: &Camera, weather, submit| {
+        state.begin(camera, true, weather);
+        if submit {
+            state.submitted(camera, weather);
+        }
+        // Word 31 controls history weight in TAA and reset for native AA.
+        f32::from_bits(state.push[31])
+    };
+    assert_eq!(frame(&camera, 5, true), 0.);
+    assert!(frame(&camera, 5, true) > 0.);
+    assert_eq!(frame(&camera, 6, false), 0.);
+    assert_eq!(frame(&camera, 6, true), 0.);
+    camera.position.y += 0.1;
+    assert!(frame(&camera, 6, true) > 0.);
+    camera.position.y += 3.;
+    assert_eq!(frame(&camera, 6, true), 0.);
+    camera.set_pose(camera.position, 1.5, 0.);
+    assert_eq!(frame(&camera, 6, true), 0.);
+    assert!(frame(&camera, 6, true) > 0.);
+    assert_eq!(frame(&camera, 0, true), 0.);
 }

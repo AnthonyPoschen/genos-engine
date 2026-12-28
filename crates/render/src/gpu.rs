@@ -1318,7 +1318,7 @@ impl Renderer {
             self.gpu.temporal.previous = None;
             self.gpu.temporal.mode = self.gpu.antialias;
         }
-        let jitter = self.gpu.temporal.begin(camera, temporal);
+        let jitter = self.gpu.temporal.begin(camera, temporal, world.weather_light_key);
         let shift = if temporal { jitter } else { lens.jitter };
         let matrix = crate::scope::jitter_view_proj(projection, camera, shift, self.width, self.height);
         let request = if prepared.is_none() {
@@ -1473,7 +1473,15 @@ impl Renderer {
                     // field KEEP index + 10001. Static / non-KEEP stays 0.
                     let occ = pack.draw_occluder.get(draw_i).copied().flatten();
                     let obj = pack.draw_object.get(draw_i).copied();
-                    let object_id = self.gpu.mover_object_id_for_draw(occ, obj);
+                    // Reserve an ID outside the mover ranges for transient
+                    // geometry. Both raster paths carry it to taa.comp.
+                    let object_id = if obj.is_some_and(|i| world.transient_mesh(i))
+                        && crate::gate::guard(crate::gate::TRANSIENT_HISTORY)
+                    {
+                        0x4000_0000
+                    } else {
+                        self.gpu.mover_object_id_for_draw(occ, obj)
+                    };
                     let (skin_base, skin_count) =
                         pack.draw_skin.get(draw_i).copied().unwrap_or((0, 0));
                     let object = obj.and_then(|i| world.objects.get(i));
@@ -1854,7 +1862,7 @@ impl Renderer {
         if !self.gpu.record_and_submit(world, &matrix, eye)? {
             return Ok(None);
         }
-        self.gpu.temporal.submitted(camera);
+        self.gpu.temporal.submitted(camera, world.weather_light_key);
         self.kept_picture = self.keep_pictures.then_some(slot);
         let pixels = if readback {
             self.gpu.wait_gpu()?;
