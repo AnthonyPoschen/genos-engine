@@ -94,6 +94,12 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
 
 ### Body and head
 
+- Check [eye and nostril openings](../humanoid/HEAD.md#verify-the-eye-and-nostril-openings)
+  with the part visible at each sample and the floor depth relative to
+  the rim. Dunlin B2 gave a plausible eye depth on solid skin. An early
+  B3 passed the angle check with two overlapping pairs inside the nose.
+  Inspect native sections and test overlaps again after smoothing.
+
 - Check both axes of [paired portrait landmarks](../humanoid/HEAD.md#compare-the-surface-inside-the-silhouette).
   A front ray can improve while the side ray hits a different region
   of the same part. Check the horizontal section before moving the

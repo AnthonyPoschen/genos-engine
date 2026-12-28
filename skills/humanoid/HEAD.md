@@ -134,6 +134,28 @@ actual lid contact only after constructing a separate globe and returns.
 Keep a generated third angle labelled as an interpretation. Reserve
 independent photographs for a test of likeness.
 
+### Verify the eye and nostril openings
+
+Cut the skin grid back far enough to fit new loops around each opening.
+Keep the upper fold separate from the lid margin. Follow the globe with
+the inner lid, then turn the margin into the socket. Check the tear duct
+and outer corner from below. Use an iris guide on the globe to judge
+coverage with the head at rest. Keep a clay view for comparison.
+
+Shape the nasal tip, wing and central column together. Roll each nostril
+rim inward and up into a closed recess. Cut a vertical section through
+each opening. Trace parallel rays from below across the column, floor,
+rim and cheek. Pick the local rim peak before measuring depth. On Dunlin,
+a sample 1.8 mm beyond the rim hit the slope toward the cheek.
+
+In the engine checkout run `tools/mesh/aperture.sh HEAD.json SAMPLES.json`.
+Use `--help` for the fixture format. A project can supply its own probe
+executable with `--mesh-do`. Give each eye centre and flank the expected
+globe part and each lid the skin part. Use parallel rim and floor rays
+with a depth range specific to this head. Run the same fixture on a
+solid blockout to show that the test can fail. Check margin clearances
+and intersections on the cage and the smoothed result separately.
+
 ## Moving eyes and lips
 
 A ray at the centre of a painted eye once hit skin only 0.46 mm from
