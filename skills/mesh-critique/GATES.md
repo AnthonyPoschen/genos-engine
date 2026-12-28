@@ -139,6 +139,10 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
   [blockout](../humanoid/HEAD.md#review-the-blockout-before-adding-features)
   from below and behind the jaw even when both outlines pass.
 
+- A side depth fit misses the back of the ear. In B9 the second fit
+  reduced mean error by 63% but still left a wide rear gap. Compare the
+  underside and rear with a scan and measure the lower lobe span in
+  [the ear workflow](../humanoid/EARS.md).
 - B7 preserved facial sections while the ear read as a smooth oval. At
   B8 target positions only 2 of 14 relief comparisons passed. Repeat the
   [portrait check](../../docs/systems/mesh-kernel.md#check-a-portrait-against-a-registered-baseline)

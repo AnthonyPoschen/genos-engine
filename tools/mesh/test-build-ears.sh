@@ -47,3 +47,40 @@ if "${build[@]}" --out "$tmp" --part eye_l; then exit 1; fi
 if "${build[@]}" --out "$tmp" --height 0; then exit 1; fi
 if python tools/mesh/build-ears.py "$head" "$src/design.json" --key bb08ac01ab220002 --out "$tmp"; then exit 1; fi
 cmp "$head" assets/built/dunlin-b8/head.json
+
+# Different sitters use the same cut and independent design controls.
+study=assets/source/dunlin-b9
+for fit in dunlin second; do
+    if [[ $fit == dunlin ]]; then
+        options=(--key bb09ac01ab220001 --height 1.025 --lobe 1)
+        expected=head
+    else
+        options=(--key bb09ac01ab220002 --projection 3.2)
+        expected=second
+    fi
+    python tools/mesh/build-ears.py "$base" "$study/$fit.json" "${options[@]}" --out "$tmp/$fit"
+    result=$tmp/$fit/head.json
+    cmp "$result" "assets/built/dunlin-b9/$expected.json"
+    "$probe" "$result" '{"command":"junk_report","part":"ear_mass"}' --no-save --full |
+        jq -e '.clean and .faces == 10528'
+done
+python - "$head" "$tmp/dunlin/head.json" "$tmp/second/head.json" <<'PY'
+import json
+import sys
+import numpy as np
+
+def tip_span(path):
+    with open(path) as stream:
+        mesh = json.load(stream)["mesh"]
+    ids = next(p["vertices"] for p in mesh["parts"] if p["name"] == "ear_mass")
+    x, y, _ = np.array(mesh["vertices"])[np.array(ids)-1,1:].T * 1000
+    for side in (1,-1):
+        half = x * side > 0
+        near = half & (abs(y - y[half].min() - 1) < .5)
+        assert near.sum() > 20
+        yield np.ptp(x[near])
+
+old, dunlin, second = [list(tip_span(path)) for path in sys.argv[1:]]
+print("Lower lobe spans (mm)", old, dunlin, second)
+assert max(old) < 6 and min(dunlin + second) > 7
+PY

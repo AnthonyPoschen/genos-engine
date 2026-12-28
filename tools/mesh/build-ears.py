@@ -82,6 +82,21 @@ def ear(root, design, opt):
     anchor = np.array([origin, -3.0])
     front = smooth((z - 8) / 10) * smooth((y + 26) / 14)
     low = smooth((-y - 14) / 16)
+    # Interpolate roll width along the outline before constructing the flange.
+    width = np.ones(n)
+    if "rim" in design:
+        samples = np.asarray(design["rim"], float)
+        if (
+            samples.ndim != 2
+            or samples.shape[1] != 3
+            or len(samples) < 2
+            or not np.isfinite(samples).all()
+            or np.any(samples[:, 2] <= 0)
+        ):
+            raise ValueError("expected [Z,Y,width multiplier] rim controls")
+        dist = np.sum((outline[:, None] - samples[None, :, :2]) ** 2, axis=2)
+        weights = np.exp(-(dist - dist.min(axis=1, keepdims=True)) / 64)
+        width = weights @ samples[:, 2] / weights.sum(axis=1)
     plane = 81 - 0.285 * (z - origin) + 0.032 * y + 3.3 * low
     base = root[:, 2:0:-1]
     foot = 0.54 * outline + [3, -3.5]
@@ -115,6 +130,8 @@ def ear(root, design, opt):
     ]:
         t = (len(rings) - 16) / 10
         amount = roll * np.clip(t * 4, 0, 1)
+        scale = 1 + (scale - 1) * width
+        depth = depth * np.sqrt(width)
         rad = scale * amount + (0.903 + 0.112 * np.sin(t * np.pi) - 0.09 * t * t) * (
             1 - amount
         )
@@ -146,8 +163,20 @@ def ear(root, design, opt):
     bulge = relief(z, y, design)
     pad = 6.2 * np.exp(-(((y + 26) / 7) ** 2) - ((z - 15) / 9) ** 2)
     p[:, 0] += w * (81 - 0.325 * (z - origin) + 0.046 * y + bulge + pad - p[:, 0])
+    if "cushion" in design:
+        u, v, rz, ry, thickness = design["cushion"]
+        if min(rz, ry, thickness) <= 0:
+            raise ValueError("expected positive lobe radii and thickness")
+        pad_mask = np.exp(-(((z - u) / rz) ** 2) - ((y - v) / ry) ** 2)
+        p[:, 0] += (
+            pad_mask * thickness * smooth((t - 9) / 8) * (2 * smooth((t - 16) / 10) - 1)
+        )
     # Flatten the anterior transition into the cheek.
     blend = smooth((outline[:, 0] - 4) / 11) * smooth((outline[:, 1] + 43) / 14)
+    free_lobe = design.get("free_lobe", 0)
+    if not 0 <= free_lobe <= 1:
+        raise ValueError("free_lobe must be a fraction")
+    blend *= 1 - free_lobe * smooth((-outline[:, 1] - 15) / 14)
     for layer in range(1, 27):
         step = layer / 27
         dst = layer * n + np.arange(n)
@@ -156,6 +185,13 @@ def ear(root, design, opt):
         p[dst] += blend[:, None] * (target - p[dst])
     # Shape and transform only the free cartilage, keeping the cut fixed.
     influence = smooth(t / 15)
+    # Shift the whole shell locally without changing the attachment loop.
+    for u, v, rz, ry, delta in design.get("projection_fields", []):
+        if min(rz, ry) <= 0:
+            raise ValueError("expected positive projection radii")
+        p[:, 0] += (
+            influence * delta * np.exp(-(((z - u) / rz) ** 2) - ((y - v) / ry) ** 2)
+        )
     p[:, 0] += influence * (opt.projection - opt.lobe * smooth((-y - 15) / 14))
     dz = (z - origin) * (opt.width - 1) + y * np.tan(np.radians(opt.tilt))
     p[:, 2] += influence * dz
@@ -166,6 +202,18 @@ def ear(root, design, opt):
             v += np.where(t == 0, 0, np.where(t < 17, 0.79, 0.083)) * (
                 np.bincount(a, v[b]) / degree - v
             )
+    # Local relaxation spreads abrupt changes of normal across adjacent rows.
+    for u, v, radius, steps in design.get("soften", []):
+        if radius <= 0 or not isinstance(steps, int) or not 0 <= steps <= 100:
+            raise ValueError("expected positive radius and 0 to 100 smoothing steps")
+        mask = (
+            0.78
+            * smooth((t - 14) / 5)
+            * np.exp(-((p[:, 2] - u) ** 2 + (p[:, 1] - v) ** 2) / radius**2)
+        )
+        for _ in range(steps):
+            for col in p.T:
+                col += mask * (np.bincount(a, col[b]) / degree - col)
     # Keep the root fixed during triangle-angle correction.
     tri = faces[:, [[0, 1, 2], [2, 3, 0], [1, 2, 3], [3, 0, 1]]].reshape(-1, 3)
     i, j, k = np.vstack([np.roll(tri, r, axis=1) for r in range(3)]).T

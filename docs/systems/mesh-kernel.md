@@ -691,3 +691,22 @@ guarantee a usable patch.
 The smoke test needs the release mesh_do example and LFS assets. It checks
 the B8 rebuild, changes the free shell, checks both ear parts with rays,
 and tries missing cuts, invalid scale and overwriting the source.
+
+### Fit the roll and lobe independently
+
+The paired builder accepts these optional design entries. Both
+[B9 designs](../../docs/plans/dunlin-b9.md) use the same Z and relative
+Y coordinates as the outline. Lengths are in mm.
+
+| Entry | Data and effect |
+| --- | --- |
+| rim | Two or more [Z, Y, positive multiplier] samples. An 8 mm Gaussian interpolates the roll width along the outline. Roll depth scales with its square root. |
+| cushion | [Z, Y, Z radius, Y radius, displacement]. Moves the two sides of the lobe apart before smoothing. |
+| free_lobe | Fraction from 0 to 1 that reduces cheek blending toward the tip. |
+| projection_fields | List of [Z, Y, Z radius, Y radius, signed displacement]. Moves both surfaces locally, fading at the root. |
+| soften | Ordered [Z, Y, radius, iterations] rows. Relaxes neighbouring vertices on the free shell for 0–100 iterations per row. |
+
+Omitting these entries preserves B8. The test also rebuilds both B9 fits,
+requires zero ear warnings at default thresholds and compares lower lobe
+spans against B8. Width multipliers control the cross section during
+construction. Measure the smoothed result before accepting it.

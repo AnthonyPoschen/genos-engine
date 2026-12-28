@@ -67,3 +67,19 @@ Run ear-relief.sh with `--part ear_mass` on both sides to verify ray coverage.
 An unfiltered ray near the rim can return the skull. Recheck the full
 portrait and exercise jaw, cheek and combined motion. A sealed-mouth load
 only proves local attachment behaviour. See [B8](../../docs/plans/dunlin-b8.md).
+
+## Check transfer to another sitter
+
+Measure the lower edge from the lowest point of each lobe. In B8 the
+outer span in a 1 mm band centred 1 mm up was only 5.1 mm despite passing
+all relief checks. B9 reached 7.8 mm by separating the surfaces and
+tapering the cheek blend. Watch for the skull entering the band. Treat
+these figures as subject-specific. Use the [local ear controls](../../docs/systems/mesh-kernel.md#fit-the-roll-and-lobe-independently)
+to vary rim width along its arc. Soften the branch junction in isolation
+and verify that grazing light still separates the fork.
+
+Register a second sitter once. Measure the unchanged first design and
+the second fit at identical rays. Compare front and rear views even when
+the mean error falls. The [B9 comparison](../../docs/plans/dunlin-b9.md)
+misses the posterior return and parts of the inner shelf in the depth
+score. Keep scalp adaptation, asymmetry and a mirrored test distinct.
