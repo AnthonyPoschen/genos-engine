@@ -216,6 +216,9 @@ impl WeatherGrid {
                     if w == 0. {
                         continue;
                     }
+                    for edge in active.upper_edges(index) {
+                        cut(active.columns[index].ground_m + edge);
+                    }
                     for (edge, _) in super::CLOUD_KNOTS {
                         cut(active.columns[index].ground_m + edge);
                     }

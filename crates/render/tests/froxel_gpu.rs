@@ -727,7 +727,8 @@ fn opaque_cloud_hides_the_far_bank_as_well_as_the_wall() -> Result<(), String> {
     let mut scene = wall_scene(250.);
     scene.fog.enabled = false;
     let mut world = World::from_scene(scene);
-    let clear = Column::new(-1000., 10., 5., [0.; 2]);
+    // Aim through the deck centre, where both the fringe and the core are opaque.
+    let clear = Column::new(-1900., 10., 5., [0.; 2]);
     let mut cloud = clear;
     cloud.layers[4].liquid_g_kg = 0.45;
     let mut draw = |near: Column, far: Column, nested: bool| -> Result<(f64, u8), String> {
@@ -945,12 +946,17 @@ fn cloud_shadow_tracks_receiver_height_and_matches_the_air_column() -> Result<()
     }
     // The same ray is in the low column's deck but below its uphill
     // neighbour. Slide the cell face through the receiver's solar ray.
-    // Lower the clear column for the last case. The ray passes above the
-    // clear cell's ceiling and still intersects the neighbour's ice.
-    for (x, base) in [(-0.01, 0.), (0.01, 0.), (-0.01, -2200.)] {
+    // Above the clear cell's ceiling the ray first passes under the
+    // narrower ice edge, then through it when the hillside drops 300 m.
+    for (x, base, hill, shadow) in [
+        (-0.01, 0., 400., true),
+        (0.01, 0., 400., true),
+        (-0.01, -2200., 0., false),
+        (-0.01, -2200., -300., true),
+    ] {
         let mut low = Column::new(base, 12., 4., [0.; 2]);
         let mut high = low;
-        high.ground_m = if base < 0. { 0. } else { 400. };
+        high.ground_m = hill;
         let make = |a, b| WeatherGrid::new([-100. - x, -900.], [2, 1], 100., vec![a, b]);
         let clear = draw(6., &make(low, high)?)?;
         if base < 0. {
@@ -974,7 +980,7 @@ fn cloud_shadow_tracks_receiver_height_and_matches_the_air_column() -> Result<()
             "slope x={x} base={base} GPU {ratio} CPU {}",
             reference.transmission
         );
-        assert!(reference.transmission < 0.9);
+        assert_eq!(reference.transmission < 0.9, shadow);
         assert!(
             (ratio - reference.transmission).abs() < 0.01,
             "(guard {WEATHER_SHADOWS})"

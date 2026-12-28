@@ -32,7 +32,14 @@ float particle_at(uint grid, ivec2 size, ivec2 cell, vec2 heights, uint fallback
     vec2 profile = uintBitsToFloat(upper.xy) * fraction;
     if (all(equal(profile,vec2(0.0)))) return 0.0;
     vec2 h = heights - uintBitsToFloat(scene.tail[at].x);
-    return profile.x*particle_profile(0,h.x,h.y)+profile.y*particle_profile(1,h.x,h.y);
+    vec2 shape = unpackUnorm4x8(scene.tail[at+2u].x).zw;
+    float upper_weight = particle_profile(1,h.x,h.y);
+    if (profile.y > 0.0 && shape.x > 0.0 && shape.x < 1.0) {
+        vec2 y = 1900.0 + (h - 1900.0) / shape.x;
+        float cloud = particle_profile(1,y.x,y.y) / shape.x;
+        upper_weight = mix(cloud,upper_weight,shape.y);
+    }
+    return profile.x*particle_profile(0,h.x,h.y)+profile.y*upper_weight;
 }
 
 float particle_sample(uint grid, ivec2 size, vec2 p, vec2 heights, uint fallback) {

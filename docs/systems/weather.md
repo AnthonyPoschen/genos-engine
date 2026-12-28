@@ -115,12 +115,28 @@ when the terrain dips below the mean. Zero the covered regional columns
 before appending the fine grids. This keeps the deposited water and optical
 depth of a fine cell from adding to those of its parent.
 
-Above 200 m the stored values are layer averages. For optics, taper the
+Above 200 m the stored values are layer averages. For a full deck, taper the
 particle concentrations to zero at 200 and 3000 m and blend the layers
 from 720 to 880 m. The piecewise linear profiles in `CLOUD_KNOTS` have
 integrals of 600 and 2200 m. This preserves the vertical optical depth
 of each source layer. Leave the water stores, pressure and temperature
 unchanged. Convert mixing ratios to concentrations before interpolation.
+
+At a cloud edge, thin the upper droplet and ice profile around 1900 m
+above local ground. Estimate coverage from the combined liquid and ice
+mixing ratio, with 0.02 g/kg counting as full coverage. Average across
+five centres on each axis with weights [1, 2, 3, 2, 1] divided by nine,
+clamping at grid edges. The thickness scale runs from 0.25 to 1 with
+this average. These are visual calibration choices. Divide concentration
+by the scale to conserve the column integral. Dust keeps its original
+profile. Dry columns skip this calculation.
+
+CPU sight rays split at the shifted knots too. For the GPU, the last
+two bytes of the particle fraction word hold the scale and the dust
+share of upper particle extinction as normalized bytes. Camera and sun
+rays use both values. The original bounds remain conservative. In the
+sloped ice test the ray below the edge transmitted 100% on both paths.
+Lowering the hillside by 300 m gave 43.77% on CPU and 43.73% on RTX 4070.
 
 Sample each neighbouring profile at the same absolute altitude before
 blending. Choosing one ground height for all four profiles made a level

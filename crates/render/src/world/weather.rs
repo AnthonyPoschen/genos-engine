@@ -162,9 +162,23 @@ fn encode(grid: &WeatherGrid) -> Result<Vec<u8>, String> {
                 }
             }
         }
+        // The two spare bytes in the final fraction word carry the
+        // upper cloud thickness and the fraction that stays as dust.
+        let upper = column.layers[4];
+        let particles = upper.visible_extinction_per_m() - upper.aerosol_per_m;
+        let dust = if particles > 0. {
+            upper.dust_per_m() / particles
+        } else {
+            0.
+        };
+        for ratio in [grid.upper_cloud_scale(index), dust] {
+            bytes.push(
+                u8::try_from(genos_math::floor_i32(ratio.clamp(0., 1.) * 255. + 0.5))
+                    .map_err(|e| e.to_string())?,
+            );
+        }
         // Mark live columns. A masked regional cell must not interpolate
         // its neighbours back into a fine grid's ray integral.
-        bytes.extend_from_slice(&[0; 2]);
         bytes.extend_from_slice(&1_u32.to_ne_bytes());
         if !surfaces {
             bytes.extend_from_slice(&[0; 8]);

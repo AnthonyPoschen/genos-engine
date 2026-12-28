@@ -367,7 +367,9 @@ fn cloud_concentrations_meet_at_the_cell_face() -> Result<(), &'static str> {
     cloud.layers[4].liquid_g_kg = 0.05;
     cloud.layers[4].ice_g_kg = 0.025;
     let grid = WeatherGrid::new([-100., 0.], [2, 1], 100., vec![clear, cloud])?;
-    let peak = cloud.layers[4].visible_extinction_per_m();
+    // The wet half-plane covers 6/9 of the horizontal kernel. Its
+    // vertical extent is 1/4 + 3/4 * 6/9 and 1200 m is on the plateau.
+    let peak = cloud.layers[4].visible_extinction_per_m() / 0.75;
     for x in [-50., -0.001, 0., 0.001, 50.] {
         let p = [x, 1200., 1.];
         let ray = grid
@@ -448,12 +450,15 @@ fn oblique_cloud_crossing_integrates_horizontal_and_vertical_gradients() -> Resu
         100.,
         vec![clear(), clear(), clear(), cloud],
     )?;
-    let a = [50., 720., 50.];
-    let b = [150., 880., 150.];
-    // Bilinear interpolation gives t^2, the vertical ramp gives t.
-    // The integrated concentration along this ray is one quarter of peak.
-    let expected =
-        (100_f64.hypot(100.).hypot(160.)) * cloud.layers[4].visible_extinction_per_m() / 4.;
+    // A wet quadrant covers (6/9)^2 of the kernel. Its profile
+    // contracts to 7/12 thickness about 1900 m. Follow the entire ramp.
+    let scale = 7. / 12.;
+    let a = [50., 1900. - 1180. * scale, 50.];
+    let b = [150., 1900. - 1020. * scale, 150.];
+    // The product of t^2 and t/scale integrates to 1/(4*scale).
+    let expected = 100_f64.hypot(100.).hypot(160. * scale)
+        * cloud.layers[4].visible_extinction_per_m()
+        / (4. * scale);
     for (start, end) in [(a, b), (b, a)] {
         let ray = grid
             .optics_between(start, end, 0, Band::Visible)
@@ -472,7 +477,9 @@ fn a_high_neighbours_cloud_extends_above_the_local_ceiling() -> Result<(), &'sta
     let a = [x, 3100., 1.];
     assert!(grid.weather_at(a, 0).is_none());
     let sigma = grid.visible_extinction_at(a, 0., 0).ok_or("optical")?;
-    let expected = 0.499 * 1.25 * hill.layers[4].visible_extinction_per_m();
+    // The edge now tops out at 2725 m AGL. At 2700 m the last
+    // 150 m ramp has 1/6 of its 1.5/0.75 peak left.
+    let expected = 0.499 / 3. * hill.layers[4].visible_extinction_per_m();
     assert!((sigma - expected).abs() < 1e-10);
     let ray = grid
         .optics_between(a, [x, 3100., 99.], 0, Band::Visible)
@@ -517,5 +524,38 @@ fn nested_ray_replaces_a_masked_parent_and_keeps_absolute_distances() -> Result<
     assert!(parent
         .optics_with_sites([0., 1., 1.], [1., 1., 1.], 0, Band::Visible, &[&site])
         .is_none());
+    Ok(())
+}
+
+#[test]
+fn contracting_a_cloud_edge_preserves_water_and_leaves_dust_in_place() -> Result<(), &'static str> {
+    let mut wet = clear();
+    wet.layers[4].liquid_g_kg = 0.01;
+    wet.layers[4].ice_g_kg = 0.01;
+    wet.layers[4].dust_mg_kg = 0.1;
+    let mut columns = vec![clear(); 25];
+    columns[12] = wet;
+    let edge = WeatherGrid::new([0.; 2], [5, 5], 100., columns)?;
+    let full = WeatherGrid::new([0.; 2], [5, 5], 100., vec![wet; 25])?;
+    let at = |grid: &WeatherGrid, y| grid.weather_at([250., y, 250.], 0).ok_or("missing air");
+    let edge_air = at(&edge, 1200.)?;
+    assert_eq!(edge_air.liquid_g_kg + edge_air.ice_g_kg, 0.);
+    assert_eq!(edge_air.dust_mg_kg, at(&full, 1200.)?.dust_mg_kg);
+    assert!(at(&edge, 1900.)?.liquid_g_kg > at(&full, 1900.)?.liquid_g_kg);
+    let ray = |grid: &WeatherGrid| {
+        grid.optics_between([250., 0., 250.], [250., 3100., 250.], 0, Band::Visible)
+            .ok_or("column")
+    };
+    let reference = ray(&full)?;
+    let actual = ray(&edge)?;
+    assert!((reference.depth - actual.depth).abs() < 1e-8);
+    for component in [
+        |s: &Segment| s.liquid_depth,
+        |s: &Segment| s.ice_depth,
+        |s: &Segment| s.dust_depth,
+    ] {
+        let integral = |ray: &Optics| ray.segments.iter().map(component).sum::<f64>();
+        assert!((integral(&reference) - integral(&actual)).abs() < 1e-8);
+    }
     Ok(())
 }

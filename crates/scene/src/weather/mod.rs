@@ -60,7 +60,46 @@ fn cloud_weights(height: f64) -> [f64; 2] {
     std::array::from_fn(|j| a[j] + (b[j] - a[j]) * t)
 }
 
+// Compress the upper layer about its midpoint without moving the lower
+// deck or dust. The reciprocal scale preserves the vertical optical depth.
+const UPPER_MID_M: f64 = 1900.;
+
 impl WeatherGrid {
+    /// Reconstruct a narrower vertical extent where the surrounding air
+    /// contains little cloud water. A separable tent over five cell centres
+    /// limits the effect of a single saturated edge column. Clamp at the
+    /// grid boundary, as in horizontal interpolation.
+    #[must_use]
+    pub fn upper_cloud_scale(&self, index: usize) -> f64 {
+        let Some(column) = self.columns.get(index) else {
+            return 1.;
+        };
+        let upper = column.layers[4];
+        if upper.liquid_g_kg + upper.ice_g_kg == 0. {
+            return 1.;
+        }
+        let [w, h] = self.size;
+        let x = index % w;
+        let z = index / w;
+        let weights = [1., 2., 3., 2., 1.];
+        let mut fill = 0.;
+        for (j, wz) in weights.into_iter().enumerate() {
+            let row = (z + j).saturating_sub(2).min(h - 1) * w;
+            for (i, wx) in weights.into_iter().enumerate() {
+                let a = self.columns[row + (x + i).saturating_sub(2).min(w - 1)].layers[4];
+                fill += wx * wz * ((a.liquid_g_kg + a.ice_g_kg) / 0.02).min(1.);
+            }
+        }
+        0.25 + 0.75 * (fill / 81.)
+    }
+
+    fn upper_edges(&self, index: usize) -> impl Iterator<Item = f64> {
+        let scale = self.upper_cloud_scale(index);
+        CLOUD_KNOTS[3..].iter().filter_map(move |&(y, _)| {
+            (scale < 1.).then_some(UPPER_MID_M + (y - UPPER_MID_M) * scale)
+        })
+    }
+
     /// Rows run along +x, followed by +z. The origin is the minimum corner.
     /// # Errors
     /// Rejects an invalid extent, incomplete rows or nonphysical initial stores.
@@ -273,8 +312,8 @@ impl WeatherGrid {
             if weight == 0. {
                 continue;
             }
-            let source = if masked.is_empty() {
-                &self.columns[index]
+            let source_index = if masked.is_empty() {
+                index
             } else {
                 let centre = |axis: usize, i: usize| -> Option<f64> {
                     Some(
@@ -285,20 +324,33 @@ impl WeatherGrid {
                 let cx = centre(0, index % self.size[0])?;
                 let cz = centre(1, index / self.size[0])?;
                 if masked.iter().any(|site| site.index(cx, cz).is_some()) {
-                    column
+                    self.index(x, z)?
                 } else {
-                    &self.columns[index]
+                    index
                 }
             };
-            for (offset, vertical) in cloud_weights(y - source.ground_m).into_iter().enumerate() {
-                if vertical == 0. {
+            let source = &self.columns[source_index];
+            let h = y - source.ground_m;
+            let extent = if h >= CLOUD_KNOTS[3].0 && h < CLOUD_KNOTS[7].0 {
+                self.upper_cloud_scale(source_index)
+            } else {
+                1.
+            };
+            let base = cloud_weights(h);
+            let upper = if extent == 1. {
+                base[1]
+            } else {
+                cloud_weights(UPPER_MID_M + (h - UPPER_MID_M) / extent)[1] / extent
+            };
+            for (offset, vertical) in [base[0], upper].into_iter().enumerate() {
+                if vertical == 0. && base[offset] == 0. {
                     continue;
                 }
                 let sample = source.layers[3 + offset];
-                let scale = vertical * weight * sample.density_kg_m3() / density;
-                air.liquid_g_kg += scale * sample.liquid_g_kg;
-                air.ice_g_kg += scale * sample.ice_g_kg;
-                air.dust_mg_kg += scale * sample.dust_mg_kg;
+                let scale = weight * sample.density_kg_m3() / density;
+                air.liquid_g_kg += scale * vertical * sample.liquid_g_kg;
+                air.ice_g_kg += scale * vertical * sample.ice_g_kg;
+                air.dust_mg_kg += scale * base[offset] * sample.dust_mg_kg;
             }
         }
         Some(air)
