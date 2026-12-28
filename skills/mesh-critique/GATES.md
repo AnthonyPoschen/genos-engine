@@ -94,6 +94,12 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
 
 ### Body and head
 
+- A wider eye can still look startled. Compare lid coverage at the pupil
+  and both flanks with an open-eyed reference, then check socket depth
+  in profile. The first Dunlin B5 trial exposed 24.75 mm of globe but
+  overshot the eye depth by 4.42 mm. Repeat the [lid checks](../humanoid/HEAD.md#verify-the-eye-and-nostril-openings)
+  after correcting the fold. A resting gap alone cannot validate gaze.
+
 - Compare the [mouth and cheek sections](../humanoid/HEAD.md#check-the-turn-from-the-mouth-into-the-cheek)
   under side light. B3 passed every aperture sample with paired dents
   beside the nose and a flat patch above the lip. Require an oblique

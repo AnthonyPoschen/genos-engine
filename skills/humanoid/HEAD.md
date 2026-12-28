@@ -193,6 +193,20 @@ distance between lid corners separately. Include the inner corner
 tissue in the latter. Increasing the globe radius to reach a tear
 duct can spoil the lid fit.
 
+For the lid arc, add `--columns -6,6` to that command. Choose offsets
+inside the visible globe for the specific head. X is signed in model
+space, so the inward offset changes sign across the face. Record both
+upper and lower offsets at each column. Keep the comparison row fixed
+across revisions. If the centre of a column hits skin, inspect the crop
+before interpreting the failed measurement.
+
+Dunlin B5 gained 3 mm of visible width with a slightly lower central
+height. The outer socket depth error also increased. Check the profile
+and an oblique iris view before accepting a wider aperture. Preserve the
+globe's rotational shape for moving eyes. A horizontal stretch can fit a
+static lid yet change clearance when the eye turns. Check the full gaze
+range and blink on the evaluated mesh before rigging the final head.
+
 ## Moving eyes and lips
 
 A ray at the centre of a painted eye once hit skin only 0.46 mm from
