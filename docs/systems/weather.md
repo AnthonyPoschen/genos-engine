@@ -180,6 +180,14 @@ the `knockout` feature.
 The knockout script registers weather_grid, weather_surface, weather_shadows and fog_depth
 guards. For visual comparisons use the game launcher's Hill Drive controls.
 
+Run `cargo test --locked -p genos-render --test gate_presented cloud_over_the_floor -- --nocapture`
+to check reflected sunlight. Keep the floor and light fixed. After 16 frames
+per state the red channel on the wall measured 121 in clear air, 55 under
+the cloud and 121 after clearing. With sunlight off the wall measured 55
+in both states. Disabling weather shadows left all three sunlit readings at 121.
+The renderer hashes the packed field at upload time. Changing it refreshes
+the bounce field while preserving the geometry used for shadow rays.
+
 The opaque cloud test places a haze bank behind the cloud and repeats
 the view with the foreground in a nested grid. Both should match the
 unobstructed view of the same cloud within 0.003 scene-linear units.

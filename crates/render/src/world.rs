@@ -633,6 +633,7 @@ const NO_TEXTURE_GROUP: usize = usize::MAX;
 
 #[derive(Clone, Debug)]
 pub struct World {
+    pub(crate) weather_light_key: u64,
     pub(crate) weather: Option<std::sync::Arc<[u8]>>,
     /// Upper bound on resident shape blocks and particle images. This is
     /// an admission limit, not an up-front allocation.
@@ -884,6 +885,7 @@ impl World {
             })
             .collect();
         Self {
+            weather_light_key: 0,
             weather: None,
             frame_budget_bytes: crate::budget::DEFAULT_BUDGET,
             terrain_horizon_m: 0.0,

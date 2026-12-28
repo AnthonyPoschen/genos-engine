@@ -65,6 +65,7 @@ pub(super) fn cone_light_key(world: &World, settings: &genos_scene::LightingSett
         .hash(&mut h);
     (world.terrain_horizon_m > 0.0).hash(&mut h);
     settings.ambient.ground.map(f32::to_bits).hash(&mut h);
+    world.weather_light_key.hash(&mut h);
     settings.clouds.map(f32::to_bits).hash(&mut h);
     settings.atmosphere_per_km.to_bits().hash(&mut h);
     settings.sky_ambient_scale().map(f32::to_bits).hash(&mut h);
@@ -108,4 +109,42 @@ fn moving_spotlight_preserves_cached_lamps() {
     assert_ne!(rays, point_positions(&world));
     world.scene.light_mut(0).color = [0.; 3];
     assert_ne!(cached, key(&world));
+}
+
+#[test]
+fn weather_changes_bounce_but_preserves_shadow_geometry() -> Result<(), String> {
+    use genos_scene::{
+        weather::{Column, WeatherGrid},
+        Floor, Light, Scene, Vec3,
+    };
+    let floor = Floor {
+        position: Vec3::ZERO,
+        half_x: 10.,
+        half_z: 10.,
+        color: [1.; 3],
+    };
+    let sun = Light {
+        position: Vec3::ZERO,
+        direction: -Vec3::Y,
+        color: [1.; 3],
+    };
+    let mut world = World::from_scene(Scene::from_lists(floor, vec![], vec![], vec![sun]));
+    let key = |w: &World| cone_light_key(w, &w.scene.lighting);
+    let geometry = |w: &World| (cone_sun_key(&w.scene), point_positions(w));
+    let initial = (key(&world), geometry(&world));
+    let column = Column::new(0., 12., 4., [0.; 2]);
+    let grid = WeatherGrid::new([0.; 2], [1, 1], 512., vec![column])?;
+    world.set_weather(Some(&grid))?;
+    let clear = key(&world);
+    world.set_weather(Some(&grid))?;
+    assert_eq!(clear, key(&world));
+    let mut cloud = Column::new(0., 12., 4., [0.; 2]);
+    cloud.layers[4].liquid_g_kg = 0.2;
+    let site = WeatherGrid::new([0.; 2], [2, 2], 256., vec![cloud; 4])?;
+    world.set_nested_weather(&grid, [&site])?;
+    assert_ne!(clear, key(&world));
+    assert_eq!(initial.1, geometry(&world));
+    world.set_weather(None)?;
+    assert_eq!(initial.0, key(&world));
+    Ok(())
 }

@@ -6,6 +6,18 @@ use std::sync::Arc;
 const COLUMN_BYTES: usize = 48;
 
 impl World {
+    fn replace_weather(&mut self, next: Option<Arc<[u8]>>) {
+        use std::hash::{Hash, Hasher};
+        // Cloud shadows change the sunlight reflected by terrain. Hash the
+        // packed field once per upload so draws only compare a single word.
+        self.weather_light_key = next.as_deref().map_or(0, |bytes| {
+            let mut key = std::collections::hash_map::DefaultHasher::new();
+            bytes.hash(&mut key);
+            key.finish()
+        });
+        self.weather = next;
+    }
+
     /// Replace the regional extinction field at the current simulation tick.
     /// Pass `None` to restore the scene's analytical atmosphere.
     ///
@@ -14,7 +26,7 @@ impl World {
     /// renderer's finite range. A rejected update leaves the prior field intact.
     pub fn set_weather(&mut self, grid: Option<&WeatherGrid>) -> Result<(), String> {
         let grid = grid.filter(|_| crate::gate::guard(crate::gate::WEATHER_GRID));
-        self.weather = grid.map(encode).transpose()?.map(Arc::from);
+        self.replace_weather(grid.map(encode).transpose()?.map(Arc::from));
         Ok(())
     }
 
@@ -78,7 +90,7 @@ impl World {
             count += 1;
         }
         bytes[28..32].copy_from_slice(&count.to_ne_bytes());
-        self.weather = crate::gate::guard(crate::gate::WEATHER_GRID).then(|| bytes.into());
+        self.replace_weather(crate::gate::guard(crate::gate::WEATHER_GRID).then(|| bytes.into()));
         Ok(())
     }
 }

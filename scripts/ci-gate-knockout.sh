@@ -52,6 +52,7 @@ tests=(
   "gate_presented:terrain_depth_separates_nearby_surfaces_far_from_the_origin:terrain_depth"
   "gate_presented:a_landscape_occlusion_map_only_attenuates_bounce:gltf_occlusion"
   "gate_presented:terrain_sky_lights_a_lid_more_than_its_shaded_side:terrain_sky"
+  "gate_presented:cloud_over_the_floor_dims_reflected_sun_and_releases_it:weather_shadows"
   "gate_presented:terrain_bounces_sunlight_in_the_colour_of_the_sampled_texels:terrain_bounce"
   "gate_presented:terrain_under_a_roof_reflects_its_colour_in_shade:terrain_overhang"
   "gate_presented:landscape_side_reflects_its_texture_onto_the_wall:landscape_faces"

@@ -1013,6 +1013,35 @@ fn terrain_under_a_roof_reflects_its_colour_in_shade() {
 }
 
 #[test]
+fn cloud_over_the_floor_dims_reflected_sun_and_releases_it() -> Result<(), String> {
+    use genos_scene::weather::{Column, WeatherGrid};
+    let (_gpu, mut owner) = open();
+    let mut wall = wall_bounce(&mut owner);
+    let mut world = ground_bounce_scene(0., 3., BounceScene::Open);
+    let mut sample = |world: &mut World, water| -> Result<[u32; 3], String> {
+        let mut sky = Column::new(0., 12., 4., [0.; 2]);
+        sky.layers[4].liquid_g_kg = water;
+        let grid = WeatherGrid::new([-256.; 2], [1, 1], 512., vec![sky])?;
+        world.set_weather(Some(&grid))?;
+        Ok(wall(world))
+    };
+    // Only the weather upload changes. Do not reset the bounce history
+    // or rebuild the floor between the clear, cloudy and recovery samples.
+    let before = sample(&mut world, 0.)?;
+    let shade = sample(&mut world, 0.2)?;
+    let after = sample(&mut world, 0.)?;
+    world.scene.light_mut(0).color = [0.; 3];
+    let sky_only = sample(&mut world, 0.)?;
+    let diffuse = sample(&mut world, 0.2)?;
+    eprintln!("cloud bounce {before:?} -> {shade:?} -> {after:?}, sky {sky_only:?} -> {diffuse:?}");
+    assert!(before[0] > shade[0] + 20, "guard {}", genos_render::WEATHER_SHADOWS);
+    assert!(after[0].abs_diff(before[0]) <= 5);
+    assert!(shade[0].abs_diff(sky_only[0]) <= 5);
+    assert!(sky_only[0] > 10 && sky_only[0].abs_diff(diffuse[0]) <= 5);
+    Ok(())
+}
+
+#[test]
 fn terrain_bounces_sunlight_in_the_colour_of_the_sampled_texels() {
     use genos_render::{Bounds, DrawKind, Object, Surface, TerrainPatch, TerrainSample, TerrainVertex};
     let (_gpu, mut owner) = open();
