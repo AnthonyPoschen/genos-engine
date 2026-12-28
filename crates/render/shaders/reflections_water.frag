@@ -14,6 +14,9 @@ layout(location = 7) flat in int v_zoom;
 layout(location = 0) out vec4 out_color;
 
 #include "water_data.glsl"
+#define GENOS_SCENE_BINDING 3
+#include "scene_data.glsl"
+#include "weather_grid.glsl"
 
 layout(set = 0, binding = 1) uniform sampler2D scene_depth;
 layout(set = 0, binding = 2) uniform sampler2D scene_color;
@@ -372,8 +375,29 @@ vec3 sampled_surface(vec2 uv, float depth) {
         }
         result = mix(transmission, reflection, fresnel);
     }
-    return below ? through_water(result, range, max(0.0, water.surface.w), incident, water_light(incident))
-                 : mix(result, vec3(1.0), foam);
+    if (below) return through_water(result, range, max(0.0, water.surface.w), incident, water_light(incident));
+    result = mix(result, vec3(1.0), foam);
+    // The water surface is composited after opaque geometry. Reflection
+    // rays already include their own sky. Integrate the remaining eye leg.
+    if (water.sunlight.w > 0.0 || scene.weather_at != 0u) {
+        // The background already contains integrated scattering in the
+        // framebuffer's display space. Reduce the surface contribution as
+        // the foreground becomes opaque, matching the adjacent coastline.
+        float cloud_trans;
+        cloud_integral(water.clouds, water.eye.xyz, incident, range, vec3(0.0),
+                       vec3(0.0), vec3(0.0), water.sun.xyz, cloud_trans);
+        float trans;
+        if (scene.weather_at != 0u) {
+            trans = exp(-weather_depth(water.eye.xyz, incident, range));
+        } else {
+            float rise = clamp(v_pos.y / 1500.0, -30.0, 30.0);
+            float average = abs(rise) < 0.001 ? 1.0 - rise*0.5 : (1.0-exp(-rise))/rise;
+            float density = min(1.0, exp(-water.eye.y/1500.0) * average);
+            trans = exp(-water.sunlight.w * 0.001 * range * density);
+        }
+        result = mix(texture(scene_color, uv).rgb, result, trans * cloud_trans);
+    }
+    return result;
 }
 
 void main() {

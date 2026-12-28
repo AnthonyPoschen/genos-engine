@@ -1266,6 +1266,8 @@ impl Gpu {
             self.reflection.depth_copy.view,
         );
         self.write_combined(self.reflection.water_set, 2, self.reflection.color.view);
+        // Both flights use the same resident scene and weather tail.
+        self.write_storage(self.reflection.water_set, 3, &self.frame_scene[0]);
         Ok(())
     }
 
@@ -1547,7 +1549,7 @@ impl Gpu {
     }
 
     fn storage_sampler_layout(&self) -> Result<Handle, String> {
-        self.binding_layout(&[(0, 7, 0x11), (1, 1, 0x10), (2, 1, 0x10)])
+        self.binding_layout(&[(0, 7, 0x11), (1, 1, 0x10), (2, 1, 0x10), (3, 7, 0x10)])
     }
 
     fn binding_layout(&self, bindings: &[(u32, u32, u32)]) -> Result<Handle, String> {
@@ -1835,7 +1837,7 @@ impl Gpu {
             size_count: u32,
             sizes: *const Size,
         }
-        let sizes = [Size { kind: 7, count: 1 }, Size { kind: 1, count: 2 }];
+        let sizes = [Size { kind: 7, count: 2 }, Size { kind: 1, count: 2 }];
         let pool = PoolInfo {
             s_type: 33,
             next: std::ptr::null(),

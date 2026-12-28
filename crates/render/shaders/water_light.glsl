@@ -64,5 +64,5 @@ vec3 crest_light(vec3 incident, vec3 normal) {
     float alignment = max(0.0, dot(incident.xz, water.sun.xz));
     float side = max(0.0, dot(normal, water.sun.xyz));
     float grazing = mix(1.0, overhead, clamp(dot(normal, -incident), 0.0, 1.0));
-    return v_appearance.rgb * tint * water.sunlight.rgb * crest * grazing * (alignment + wrap * side);
+    return v_appearance.rgb * tint * water.sunlight.rgb * cloud_sun(water.clouds, water.eye.xyz + v_pos, water.sun.xyz) * crest * grazing * (alignment + wrap * side);
 }

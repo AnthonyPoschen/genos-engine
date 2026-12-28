@@ -17,12 +17,12 @@ vec3 sky_radiance(vec3 ray, vec3 sun, vec3 direct, vec3 ambient, float extinctio
 }
 
 #include "clouds.glsl"
-vec3 cloud_view(vec4 layer, vec3 eye, vec3 ray, float limit, vec3 sky, vec3 direct, vec3 ambient, vec3 sun) {
+vec3 cloud_integral(vec4 layer, vec3 eye, vec3 ray, float limit, vec3 sky, vec3 direct, vec3 ambient, vec3 sun, out float trans) {
+    trans = 1.0;
     if (layer.w <= 0.0) return sky;
     vec2 span = cloud_bounds(layer,eye.y,ray.y,min(limit,60000.0));
     if (span.y <= span.x) return sky;
     float t = span.x;
-    float trans = 1.0;
     vec3 radiance = vec3(0.0);
     float rim = pow(max(dot(ray,sun),0.0),8.0);
     for (int i=0; i<20 && t<span.y && trans>0.008; ++i) {
@@ -41,4 +41,9 @@ vec3 cloud_view(vec4 layer, vec3 eye, vec3 ray, float limit, vec3 sky, vec3 dire
         t += stride;
     }
     return radiance + trans*sky;
+}
+
+vec3 cloud_view(vec4 layer, vec3 eye, vec3 ray, float limit, vec3 sky, vec3 direct, vec3 ambient, vec3 sun) {
+    float trans;
+    return cloud_integral(layer,eye,ray,limit,sky,direct,ambient,sun,trans);
 }
