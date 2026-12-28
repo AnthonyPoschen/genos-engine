@@ -459,9 +459,9 @@ fn primitive_mesh(spec: &Value, face_budget: usize) -> Result<Mesh, String> {
             primitives::loft(&rows, count(spec, "segments", 24)?, face_budget)
         }
         "strip" => {
-            only(spec, &["kind", "sections", "depth"])?;
+            only(spec, &["kind", "sections", "depth", "bevel"])?;
             let rows = sections(spec, "strip", "ax, ay, bx, by")?;
-            primitives::strip(&rows, number(spec, "depth", 1.0)?, face_budget)
+            primitives::beveled_strip(&rows, number(spec, "depth", 1.0)?, number(spec, "bevel", 0.0)?, face_budget)
         }
         "prism" => {
             only(spec, &["kind", "outline", "depth", "bevel", "segments", "min_angle_deg", "triangle_budget"])?;

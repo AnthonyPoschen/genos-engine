@@ -11,7 +11,7 @@ This is stage 7 of the native mesh authoring plan. A `Mesh` is the checks' `Mode
 | `primitives::cuboid`, `cylinder`, `uv_sphere` | Closed meshes, wound counter-clockwise from outside. |
 | `primitives::grid` | A flat open grid facing +y. |
 | `primitives::lathe` | A solid of revolution about y from a `profile` of `[radius, height]` points and `segments` steps. A radius of 0 is a pole; an open profile is capped at each end off the axis; `closed: true` joins the last point to the first (a ring, or a tube with its bore). Barrels, muzzle devices, scope tubes, castle nuts. |
-| `primitives::strip` | Extrude an open band of paired XY rails by a positive `depth` centered on z = 0. Give at least two `sections` of `[ax, ay, bx, by]`. Each convex interval adds four quads. Two quads close the ends. The default depth is 1. The kernel checks adjacent cells for consistent winding and convexity, so inspect distant rows for overlap. See the [command example](../../skills/mesh-editing/TOOLS.md). |
+| `primitives::strip` | Extrude an open band of paired XY rails by a positive `depth` centered on z = 0. Give at least two `sections` of `[ax, ay, bx, by]`. With `bevel` omitted or zero, each interval adds four quads and each end adds one. A positive bevel cuts the four longitudinal corners along the section and z by the supplied distance. It must be less than half the depth and half every row width. Each interval then adds eight quads and each flat end adds three. The default depth is 1. The kernel checks adjacent cells for consistent winding and convexity, so inspect distant rows for overlap. See the [command example](../../skills/mesh-editing/TOOLS.md). |
 | `primitives::loft` | Join horizontal ellipses with quad strips and cap both ends. Each row of `sections` gives `[height, center_x, center_z, radius_x, radius_z]` in local space. Use at least 2 finite rows in strictly increasing y order with positive radii. `segments` defaults to 24 and must be at least 3. The first vertex lies on the +x side of each ellipse. |
 | `primitives::prism` | A polygon `outline` (`[x, y]` points, either winding) extruded `depth` along z. A concave outline is capped with ear-clipped triangles. `bevel` (a width under half the depth) rounds the cap edges in `segments` steps by insetting the outline (mitred corners). Receivers, grips, stocks, sight bases, magazines from a side photograph. |
 | `delete_faces` | Removes faces and the vertices only they used. |
@@ -38,7 +38,7 @@ Every operation reports a `Change` (vertices and faces added and removed, by id)
 
 ### Prevent thin faces in a prism or lathe
 
-`junk_report` counts a face once if any of its fan triangles falls below `sliver_deg`. Set `by_part: true` to rank `slivers_by_part` by count. The smallest direct part containing all corners owns the face. Ties use the name. Unassigned faces use `null`. The `top` limit applies only to examples. Run the same query before and after an edit.
+`junk_report` counts a face once if any of its fan triangles falls below `sliver_deg`. The `sliver_triangles` field counts individual failing fan triangles. The `min_angle_deg` field reports the least angle across all fan triangles of nondegenerate faces in scope, or null for no samples. Set `by_part: true` to rank `slivers_by_part` by count. The smallest direct part containing all corners owns the face. Ties use the name. Unassigned faces use `null`. The `top` limit applies only to examples. Run the same query before and after an edit.
 
 For a new lathe or prism, set both `min_angle_deg` (above 0 through 60) and `triangle_budget` (positive integer) inside `primitive`. The limit applies to this primitive. The remaining document face budget also caps the triangle count. Without these options the construction stays unchanged.
 
@@ -310,3 +310,8 @@ Run `cargo run -p genos-character --bin NAME -- --help` for the exact options.
   `--max-t` limits distance. `--front` orients the local frame.
   `--profile` supplies rows of distance, side and front scales, then side
   and front offsets. `--out` names the output command list.
+
+
+## Shared edge pixels
+
+In native `render_view`, two triangles can cover the same pixel center on a shared edge. The rasterizer interpolates depth along that edge in a fixed endpoint order. A front face wins an exact depth tie against a back face. A closer back face still counts. Run `cargo test -p genos-meshkernel --test shade` to check silhouette pixels and reversed faces.

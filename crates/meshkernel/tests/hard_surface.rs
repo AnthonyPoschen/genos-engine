@@ -319,3 +319,37 @@ fn a_strip_refuses_bad_cells_before_adding_geometry() {
         assert_eq!(described(&mut docs, "arch").0, 0);
     }
 }
+
+#[test]
+fn a_strip_bevel_clips_four_long_edges_and_keeps_both_end_caps_closed() -> Result<(), String> {
+    for rows in [
+        "[[0,0,6,0],[0,3,4,3],[1,6,4,6]]",
+        "[[6,0,0,0],[4,3,0,3],[4,6,1,6]]",
+    ] {
+        let mut docs = Documents::new();
+        empty(&mut docs, "band");
+        let command = |bevel: &str| format!(
+            r#"{{"command":"add_primitive","primitive":{{"kind":"strip","depth":4,"sections":{rows},"bevel":{bevel}}}}}"#
+        );
+        for (width, reason) in [("-1", "bevel"), ("2", "depth"), ("1.5", "sections[2]")] {
+            assert!(run(&mut docs, "band", &command(width)).is_err_and(|e| e.contains(reason)));
+        }
+        run(&mut docs, "band", r#"{"command":"set_mesh_settings","max_faces":21}"#)?;
+        assert!(run(&mut docs, "band", &command("1")).is_err_and(|e| e.contains("max_faces")));
+        assert_eq!(described(&mut docs, "band").0, 0);
+        run(&mut docs, "band", r#"{"command":"set_mesh_settings","max_faces":22}"#)?;
+        run(&mut docs, "band", &command("1"))?;
+        assert_eq!(described(&mut docs, "band"), (22, 0));
+        let mesh = docs.value("band")?;
+        assert!(mesh.model.faces.values().all(|f| f.len() == 4));
+        assert_eq!(mesh.model.vertices.len(), 24);
+        for z in [-1.0, 1.0] {
+            for (x, height) in [(0.0, z), (1.0, 2.0*z), (5.0, 2.0*z), (6.0, z)] {
+                assert!(mesh.model.vertices.values().any(|p| {
+                    (p[0]-x).abs() + p[1].abs() + (p[2]-height).abs() < 1e-12
+                }));
+            }
+        }
+    }
+    Ok(())
+}
