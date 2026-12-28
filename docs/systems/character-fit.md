@@ -241,3 +241,51 @@ mirror pairs, matching body and clothing positions, rigid parts and neck
 gaps. The latter covers adjacency order. A changed summation order once
 moved one fitted vertex by 2.35 mm even though the contact counts matched.
 Compare positions and corrective offsets as well as summary counts.
+
+### Fit a neck corrective across action poses
+
+`soldier-skel4-neck-correctives` accepts a Genos clip set of single-frame
+poses as well as tables of production and look poses. It samples time zero.
+Use the aim gate to export the nine evaluated grid poses and the fire and
+reload poses sampled every six ticks. Capture the actual arm, clavicle and
+torso rotations alongside the neck. An isolated head turn misses the
+garment strain.
+
+The fitter now projects edge lengths across all selected poses in the
+driver's parent frame. Each pose applies its own smooth trigger weight.
+Poses under 5% activation stay in the final comparison but do not drive
+the projection. The measured band starts at a combined neck weight of
+0.10, matching the runtime threshold. The fitter includes some hidden
+edges. The dressed runtime gate checks the visible selection. Keep all
+measured endpoints available to the solver and constrain the surrounding
+band too. Pinning the edge of the measured region left the original
+1.225× stretch in place. The projection limits extension. It does not
+guarantee a lower compression bound, clearance or a natural head posture.
+
+To reproduce A1 from the engine root with the original LFS object available,
+use the current carrier clips. The authored down-left key rolls the chest
+about the bore by 1.4 degrees and releases half a degree of right ankle
+flexion. In `humanoid_carrier.clips` the `aim_dl` chest rotation is
+[3.7098, 8.3429, 2.8418] and foot_r is [−37.8957, −17.8113, 0.9262].
+A fresh grid solve overwrites this art adjustment. Recheck the actual
+evaluated pose after every regeneration.
+
+```sh
+d=genos-debug/humanoid-h2/aim
+mkdir -p "$d"
+git show d0d37a45:assets/source/soldier/dressed_cage.gmesh | git lfs smudge > "$d/before.gmesh"
+cargo build --release -p genos-meshkernel --example mesh_do
+cargo test -p genos-scene-program --features mesh --lib -- aim_stance_gates --nocapture
+jq -s '{clips:(.[0].clips+[.[1].clips[]|select(.name=="m4_rifle_reload@60")])}' \
+  genos-debug/soldier/a7/editor_aim.clips genos-debug/soldier/a7/editor_actions.clips > "$d/fit.clips"
+cargo run -p genos-character --bin soldier-skel4-neck-correctives -- \
+  "$d/before.gmesh" "$d/fit.clips" "$d/fit.gmesh" --max 1.13 --rounds 1
+cmp "$d/fit.gmesh" assets/source/soldier/dressed_cage.gmesh
+cargo test -p genos-scene-program --features mesh --lib -- aim_stance_gates held_carry_gates --nocapture
+```
+
+The nine grid poses alone passed at 1.130× while reload reached 1.170×.
+Adding reload tick 60 to the fit brought the grid, shot and reload samples
+to 1.130× or less at printed precision. The independent carry samples
+peaked at 1.121× on the skin and 1.116× on the collar. Keep the runtime
+limit of 1.15× separate from the tighter fit target.

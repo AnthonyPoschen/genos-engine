@@ -288,6 +288,7 @@ fn the_rifle_aim_is_bladed_upright_and_planted() {
         clips.push(object([("name", string(format!("m4_rifle_{name}"))), ("duration", float(0.0)), ("tracks", array(tracks))]));
     }
     // The shot and the reload from the centre aim: the worst of each measure.
+    let mut samples = Vec::new();
     for (label, param, ticks) in [("fire", "firing", 15_u32), ("reload", "reloading", 132)] {
         let mut animator = b.animator.clone();
         for (k, v) in [("aiming", 1.0), ("hold", 1.0)] {
@@ -311,6 +312,10 @@ fn the_rifle_aim_is_bladed_upright_and_planted() {
                 if (tick - SETTLE).is_multiple_of(6) {
                     let posed = probe.posed(&pose);
                     let now = probe.neck_stretch(&posed);
+                    let tracks = names.iter().zip(keys_of(&b, &pose, 0.0)).map(|(n, k)| object([("bone", string(n.as_str())), ("keys", array(vec![k]))])).collect();
+                    let sample = format!("m4_rifle_{label}@{}", tick - SETTLE);
+                    println!("SAMPLE {sample}: skin {:.4} collar {:.4}", now.0, now.1);
+                    samples.push(object([("name", string(sample)), ("duration", float(0.0)), ("tracks", array(tracks))]));
                     stretch = (stretch.0.max(now.0), stretch.1.max(now.1));
                 }
             }
@@ -328,5 +333,7 @@ fn the_rifle_aim_is_bladed_upright_and_planted() {
     let dir = genos_scene_lib::repo_root().join("genos-debug/soldier/a7");
     std::fs::create_dir_all(&dir).expect("the a7 folder");
     std::fs::write(dir.join("editor_aim.clips"), genos_mcp::json::encode(&doc)).expect("write the posed clips");
+    let actions = object([("format", string("genos-clip-set")), ("version", genos_mcp::json::int(1)), ("clips", array(samples))]);
+    std::fs::write(dir.join("editor_actions.clips"), genos_mcp::json::encode(&actions)).expect("write the action samples");
     assert!(fails.is_empty(), "the rifle aim stance fails: {fails:?}");
 }

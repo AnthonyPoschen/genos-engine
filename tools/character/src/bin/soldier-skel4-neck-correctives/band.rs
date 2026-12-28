@@ -1,17 +1,12 @@
 use super::{Mesh, Result, Value, Vec3};
-use genos_character::{
-    geometry::edges,
-    layer_gaps::{vertex_normals, Vertices},
-    skin::weights,
-    Mat3,
-};
-use std::collections::{HashMap, HashSet};
+use genos_character::{geometry::edges, layer_gaps::Vertices, skin::weights};
+use std::collections::HashSet;
 type Edge = (usize, usize, f64);
 pub struct Band {
     pub ids: Vertices,
     pub free: Vertices,
     pub measure: Vec<Edge>,
-    links: Vec<Edge>,
+    pub links: Vec<Edge>,
 }
 impl Band {
     pub fn new(mesh: &Mesh, doc: &Value, part: &str) -> Result<Self> {
@@ -57,7 +52,7 @@ impl Band {
             if strength > 0.02 {
                 ids.insert(i);
             }
-            if strength >= 0.3 {
+            if strength >= 0.1 {
                 tested.insert(i);
             }
         }
@@ -76,17 +71,21 @@ impl Band {
                 }
             }
         }
+        free.extend(tested.iter().copied());
         let links: Vec<_> = edges(&faces)
             .into_iter()
             .filter(|(i, j)| ids.contains(i) && ids.contains(j))
             .map(|(i, j)| (i, j, mesh.pos[i].distance(mesh.pos[j])))
             .filter(|e| e.2 > 1e-6)
             .collect();
-        let measure = links
+        let measure: Vec<Edge> = links
             .iter()
             .filter(|(i, j, _)| tested.contains(i) && tested.contains(j))
             .copied()
             .collect();
+        if measure.is_empty() {
+            return Err(format!("no measured neck edges on {part}").into());
+        }
         Ok(Self {
             ids,
             free,
@@ -101,89 +100,59 @@ impl Band {
             .reduce(f64::max)
             .unwrap_or(1.)
     }
-    // Block Gauss-Seidel with a line search for the strain, normal and motion residuals.
-    fn relax(&self, pos: &mut [Vec3], normals: &HashMap<usize, Vec3>, target: f64) {
-        let start = pos.to_vec();
-        let mut adj = HashMap::<usize, Vec<(usize, f64)>>::new();
-        for &(i, j, len) in &self.links {
-            adj.entry(i).or_default().push((j, len));
-            adj.entry(j).or_default().push((i, len));
-        }
-        for _ in 0..300 {
-            let mut peak = 0_f64;
-            for &i in &self.free {
-                let Some(&normal) = normals.get(&i) else {
-                    continue;
-                };
-                let Some(links) = adj.get(&i) else { continue };
-                let offset = pos[i] - start[i];
-                let mut grad = offset * 100. + normal * normal.dot(offset) * 62500.;
-                let outer = |v: Vec3| Mat3::from_cols(v * v.x, v * v.y, v * v.z);
-                let mut hess = Mat3::IDENTITY * 100. + outer(normal) * 62500.;
-                for &(j, len) in links {
-                    let diff = pos[i] - pos[j];
-                    let ratio = diff.length() / len;
-                    let over = ratio - ratio.clamp(target.recip(), target);
-                    let jac = diff.normalize_or_zero() * (10. / len);
-                    grad += jac * (over * 10.);
-                    hess += outer(jac) * if over == 0. { 0.005 } else { 1. };
-                }
-                let step = hess.inverse() * grad;
-                let energy = |p: Vec3| {
-                    let d = p - start[i];
-                    d.length_squared() * 100.
-                        + d.dot(normal).powi(2) * 62500.
-                        + links
-                            .iter()
-                            .map(|&(j, len)| {
-                                let r = p.distance(pos[j]) / len;
-                                100. * (r - r.clamp(target.recip(), target)).powi(2)
-                            })
-                            .sum::<f64>()
-                };
-                let cost = energy(pos[i]);
-                let mut scale = 1.;
-                while scale > 1e-6 {
-                    let trial = pos[i] - step * scale;
-                    if energy(trial) < cost {
-                        pos[i] = trial;
-                        peak = peak.max(step.length() * scale);
-                        break;
-                    }
-                    scale *= 0.5;
-                }
-            }
-            if peak < 1e-9 {
-                break;
-            }
-        }
-    }
 }
-pub fn solve(mesh: &Mesh, pos: &[Vec3], skin: &Band, top: &Band, target: f64) -> Vec<Vec3> {
-    let keep = skin.ids.union(&top.ids).copied().collect::<Vertices>();
-    let faces = mesh
-        .faces
-        .iter()
-        .filter(|f| f.iter().all(|i| keep.contains(i)))
-        .cloned()
-        .collect::<Vec<_>>();
-    let (keys, n) = vertex_normals(pos, &faces, &keep);
-    let normals = keys
-        .into_iter()
-        .zip(n)
-        .filter(|(_, v)| v.length_squared() > 0.)
-        .collect();
-    let mut out = pos.to_vec();
-    skin.relax(&mut out, &normals, target);
-    for &i in &top.ids {
-        if let Some(&j) = skin.ids.iter().min_by(|&&a, &&b| {
-            mesh.pos[i]
-                .distance_squared(mesh.pos[a])
-                .total_cmp(&mesh.pos[i].distance_squared(mesh.pos[b]))
-        }) {
-            out[i] = pos[i] + out[j] - pos[j];
+
+/// An edge in the parent frame of the corrective's joint.
+pub struct Constraint {
+    pub edge: (usize, usize),
+    pub offset: Vec3,
+    pub limit: f64,
+    pub weight: f64,
+    pub mobile: (bool, bool),
+}
+
+/// Project onto the edge length bounds in every sampled pose. The same
+/// corrective delta is applied at different weights in each pose.
+pub fn solve(size: usize, edges: &[Constraint]) -> Vec<Vec3> {
+    let mut delta = vec![Vec3::ZERO; size];
+    for _ in 0..300 {
+        let mut peak = 0_f64;
+        for c in edges {
+            let (a, b) = c.edge;
+            let posed = c.offset + (delta[a] - delta[b]) * c.weight;
+            let excess = posed.length() - c.limit;
+            if excess > 0. {
+                let shift = posed.normalize()
+                    * (excess * if c.mobile == (true, true) { 0.5 } else { 1. } / c.weight);
+                if c.mobile.0 {
+                    delta[a] -= shift;
+                }
+                if c.mobile.1 {
+                    delta[b] += shift;
+                }
+                peak = peak.max(excess);
+            }
+        }
+        if peak < 1e-7 {
+            break;
         }
     }
-    top.relax(&mut out, &normals, target);
-    out
+    delta
+}
+
+#[test]
+fn a_shared_shape_bounds_two_pose_directions_at_different_weights() {
+    let edges = [Vec3::X, Vec3::Y].map(|direction| Constraint {
+        edge: (0, 1),
+        offset: direction * 1.2,
+        limit: 1.1,
+        weight: if direction == Vec3::X { 0.5 } else { 1. },
+        mobile: (true, false),
+    });
+    let result = solve(2, &edges);
+    assert_eq!(result[1], Vec3::ZERO);
+    for edge in edges {
+        let length = (edge.offset + result[0] * edge.weight).length();
+        assert!(length <= edge.limit + 1e-6, "{length}");
+    }
 }

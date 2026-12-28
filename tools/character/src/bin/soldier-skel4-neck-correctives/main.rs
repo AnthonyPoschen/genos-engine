@@ -85,12 +85,9 @@ impl Judge {
                 .split('@')
                 .next()
                 .unwrap_or_default();
-            let pair = families.entry(name).or_insert((0., 0.));
-            *pair = if (score.skin, score.top) > *pair {
-                (score.skin, score.top)
-            } else {
-                *pair
-            };
+            let pair = families.entry(name).or_insert((0.0_f64, 0.0_f64));
+            pair.0 = pair.0.max(score.skin);
+            pair.1 = pair.1.max(score.top);
         }
         families
             .iter()
@@ -98,21 +95,40 @@ impl Judge {
             .collect::<Vec<_>>()
             .join(" ")
     }
-    fn shape(
-        &self,
-        pos: &[Vec3],
-        local: &HashMap<String, Quat>,
-        driver: &Driver,
-        max: f64,
-    ) -> Result<Value> {
-        let adjusted = band::solve(&self.mesh, pos, &self.skin, &self.top, max);
-        let inverse = parent(&self.bones, local, driver.bone)?.inverse();
+    fn shape(&self, doc: &Path, tool: &Path, driver: &Driver, max: f64) -> Result<Value> {
+        let mut edges = vec![];
+        for clip in &self.clips {
+            let local = rotations(clip)?;
+            let turn = local.get(driver.bone).copied().unwrap_or(Quat::IDENTITY);
+            let u = (angle(turn, driver.axis) / driver.angle).clamp(0., 1.);
+            let weight = u * u * (3. - 2. * u);
+            if weight < 0.05 {
+                continue;
+            }
+            let inverse = parent(&self.bones, &local, driver.bone)?.inverse();
+            let pos = self.pose(doc, tool, clip)?;
+            for band in [&self.skin, &self.top] {
+                for &(a, b, length) in &band.links {
+                    let mobile = (band.free.contains(&a), band.free.contains(&b));
+                    if mobile != (false, false) {
+                        edges.push(band::Constraint {
+                            edge: (a, b),
+                            offset: inverse * (pos[a] - pos[b]),
+                            limit: length * max,
+                            weight,
+                            mobile,
+                        });
+                    }
+                }
+            }
+        }
+        let adjusted = band::solve(self.mesh.pos.len(), &edges);
         let mut deltas = json!({});
         for i in self.skin.ids.union(&self.top.ids).copied() {
-            let delta = adjusted[i] - pos[i];
-            if delta.length() > 2e-5 {
+            let delta = adjusted[i];
+            if delta.length() > 5e-7 {
                 deltas[self.mesh.ids[i].to_string()] =
-                    json!((inverse * delta).map(|x| (x * 1e6).round_ties_even() / 1e6));
+                    json!(delta.map(|x| (x * 1e6).round_ties_even() / 1e6));
             }
         }
         let trigger = (driver.angle * 1000.).round_ties_even() / 1000.;
@@ -156,7 +172,7 @@ fn choose(local: &HashMap<String, Quat>, previous: &HashMap<String, f64>) -> Opt
 }
 fn selected(args: &Args) -> Result<Vec<Value>> {
     let table: Value = serde_json::from_slice(&fs::read(&args.clips)?)?;
-    let clips: Vec<_> = ["production", "look"]
+    let clips: Vec<_> = ["production", "look", "clips"]
         .iter()
         .filter_map(|k| table[k].as_array())
         .flatten()
@@ -245,8 +261,7 @@ fn main() -> Result<()> {
             say!("round {round}: {} has no free driver", clip["name"]);
             continue;
         };
-        let pos = judge.pose(&current, tool, clip)?;
-        let shape = judge.shape(&pos, &local, &driver, args.max)?;
+        let shape = judge.shape(&current, tool, &driver, args.max)?;
         let trial = work.join(format!("trial_{round}.gmesh"));
         fs::copy(&current, &trial)?;
         run(tool, &trial, std::slice::from_ref(&shape), true)?;
