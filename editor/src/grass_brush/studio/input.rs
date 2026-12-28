@@ -20,16 +20,22 @@ impl Studio {
             .map(|(_, a)| *a);
         let mut action = hit.filter(|_| p.buttons[0] && !previous[0]);
         if !p.buttons[0] {
-            self.sliding = false;
+            self.sliding = None;
         }
-        if action == Some(Action::Slider) {
-            self.sliding = true;
+        if let Some(Action::Slide(slider)) = action {
+            self.sliding = Some(slider);
         }
-        if self.sliding {
-            if let Some((r, _)) = self.hits.iter().find(|(_, a)| *a == Action::Slider) {
-                let blend = (((p.x - r.x) / r.w).clamp(0., 1.) * 100.).round() / 100.;
-                if blend.to_bits() != self.edge().blend.to_bits() {
-                    self.change_edge(|e| e.blend = blend);
+        if let Some(slider) = self.sliding {
+            if let Some((r, _)) = self.hits.iter().find(|(_, a)| *a == Action::Slide(slider)) {
+                let t = ((p.x - r.x) / r.w).clamp(0., 1.);
+                match slider {
+                    Slider::Time => self.set_hour((t * 1440.).round().min(1439.) / 60.),
+                    Slider::Blend => {
+                        let blend = (t * 100.).round() / 100.;
+                        if blend.to_bits() != self.edge().blend.to_bits() {
+                            self.change_edge(|e| e.blend = blend);
+                        }
+                    }
                 }
             }
             return None;

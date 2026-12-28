@@ -198,6 +198,16 @@ beneath trees, lower **Grass density**. A type needs at least one entry
 in the mix. **Weight** sets a species’ share within its type.
 The preview’s **Density** sets the overall planting rate for both types.
 
+Drag **Time of day** to move the sun or moon in both the planted and ground
+views. The studio opens at 09:00. The slider leaves the map and planting
+unchanged. Scenes that follow a solar clock use their latitude and season.
+Other scenes use sunrise at 06:00, a 60° noon sun and sunset at 18:00.
+
+For repeatable captures, combine `--flora-studio` with `--flora-hour 16.5`
+for 16:30 and `--flora-clean` to hide the controls. Set the same viewpoint
+with `--flora-camera X,Y,Z,YAW,PITCH,TAN`. Angles use radians and TAN is
+the tangent of half the vertical field of view.
+
 Create a group, add terrains and tune their weights and clump sizes in metres.
 Click a number to type a value. Drag to orbit and scroll to zoom.
 The flat 32 × 32 m preview samples the world origin. Its proportions

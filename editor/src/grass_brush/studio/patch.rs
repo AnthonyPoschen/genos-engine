@@ -5,10 +5,31 @@ use genos_render::{
     foliage::GrassDraw, Bounds, DrawKind, Object, Surface, TerrainPatch, TerrainSample,
     TerrainVertex, World, MAT_TERRAIN,
 };
-use genos_scene::{Floor, Light, Scene, Sky, Vec3};
+use genos_scene::{solar_angles, sun_direction, Floor, Light, Scene, Sky, SunClock, Vec3};
 use std::path::Path;
 
 const HALF: f32 = 16.;
+
+pub(super) struct Daylight {
+    pub hour: f32,
+    clock: SunClock,
+    sun: [f32; 3],
+    sky: [f32; 3],
+}
+
+impl Daylight {
+    pub fn new(scene: &Scene) -> Self {
+        Self {
+            hour: 9.,
+            clock: scene.sun_clock,
+            sun: scene
+                .lights()
+                .find(|l| genos_scene::is_sun(l))
+                .map_or([5.12, 4.88, 4.56], |l| l.color),
+            sky: scene.sky.as_ref().map_or([0.36, 0.48, 0.62], |s| s.color),
+        }
+    }
+}
 
 pub(in crate::grass_brush) struct Patch {
     world: World,
@@ -23,9 +44,10 @@ pub(in crate::grass_brush) struct Patch {
 }
 
 impl Patch {
-    pub(in crate::grass_brush) fn new(
+    pub(super) fn new(
         history: &Value,
         tree_ids: Vec<String>,
+        daylight: &Daylight,
     ) -> Result<Self, String> {
         let mut preview = Self {
             world: stage(),
@@ -38,8 +60,54 @@ impl Patch {
             shares: vec![],
             extent: 640.,
         };
+        preview.relight(daylight);
         preview.refresh(history)?;
         Ok(preview)
+    }
+
+    pub(super) fn relight(&mut self, daylight: &Daylight) {
+        let Daylight {
+            hour,
+            clock,
+            sun,
+            sky,
+        } = *daylight;
+        // Scenes with a solar clock follow their latitude and season. Fixed
+        // rigs use a twelve-hour arc with sunrise at 06:00 and noon at 60°.
+        let (azimuth, elevation) = if clock.follow {
+            solar_angles(clock.latitude, clock.day_of_year, hour)
+        } else {
+            let arc = (hour - 6.).rem_euclid(24.) / 12.;
+            (90. + 180. * arc, 60. * (arc * std::f32::consts::PI).sin())
+        };
+        let height = (elevation.abs() / 60.).min(1.);
+        let mix =
+            |a: [f32; 3], b: [f32; 3], t: f32| std::array::from_fn(|i| a[i] * (1. - t) + b[i] * t);
+        let twilight = [0.16, 0.095, 0.085];
+        let fade = (height * 5.).min(1.);
+        let (direction, color, sky) = if elevation >= 0. {
+            (
+                sun_direction(azimuth, elevation, 1.),
+                mix([2.8, 1.05, 0.42], sun, height.sqrt()).map(|c| c * fade),
+                mix(twilight, sky, height.sqrt()),
+            )
+        } else {
+            (
+                sun_direction(azimuth + 180., -elevation, 1.),
+                [0.075, 0.105, 0.175].map(|c| c * height),
+                mix(twilight, [0.006, 0.011, 0.026], fade),
+            )
+        };
+        for world in [&mut self.world, &mut self.ground] {
+            world.scene.lighting.time_of_day = hour;
+            world.scene.sun_clock = clock;
+            world.scene.sky = Some(Sky { color: sky });
+            *world.scene.light_mut(0) = Light {
+                position: Vec3::ZERO,
+                direction,
+                color,
+            };
+        }
     }
 
     pub(super) fn ground(&self) -> &World {
@@ -127,6 +195,7 @@ impl Patch {
         self.ground.set_painted_cover(&field);
         self.plants.replant(&mut self.world, &field);
         self.trees.replant_trees(&mut self.world, trees.iter());
+        self.world.refresh_plant_shadows();
         self.counts = [0, 0, trees.len()];
         for clump in field.clumps_for_view(self.world.vegetation_focal_px) {
             let kind = clump
@@ -146,23 +215,26 @@ fn stage() -> World {
         half_z: 240.,
         color: [0.052, 0.083, 0.105],
     });
-    scene.sky = Some(Sky {
-        color: [0.36, 0.48, 0.62],
-    });
     scene.push_light(Light {
         position: Vec3::ZERO,
-        direction: Vec3::new(0.78, -1., 0.57).normalize(),
-        color: [5.12, 4.88, 4.56],
+        direction: -Vec3::Y,
+        color: [0.; 3],
     });
-    scene.lighting.cone.enabled = false;
-    scene.lighting.ambient.mode = genos_scene::AmbientMode::Hemisphere;
-    scene.lighting.ambient.color = [0.60, 0.69, 0.79];
-    scene.lighting.ambient.ground = [0.28, 0.24, 0.20];
-    scene.lighting.ambient.intensity = 3.6;
+    scene.lighting.cone.enabled = true;
+    scene.lighting.cone.sun = true;
+    scene.lighting.shadows.enabled = true;
+    scene.lighting.sky = true;
     scene.hdr.legacy_bytes = false;
     scene.hdr.display = genos_scene::DisplayTransform::Agx;
-    scene.lighting.shadows.enabled = false;
     let mut world = World::from_scene(scene);
+    // The preview tile is the ground. The placeholder floor would extend
+    // the light field hundreds of metres beyond the planting.
+    for object in &mut world.objects {
+        if matches!(object.kind, DrawKind::Fixed(genos_render::FixedPart::Floor)) {
+            object.hidden = true;
+            object.affects_light = false;
+        }
+    }
     world.terrain_horizon_m = 512.;
     let tile = TerrainSample {
         height: 0.,
@@ -205,7 +277,8 @@ mod tests {
                 "seed":13,"density":110,"length":[0.1,0.2],"width":0.025}]
         }"#;
         let turf = genos_json::parse(paint)?;
-        let mut patch = Patch::new(&turf, vec![])?;
+        let daylight = Daylight::new(&stage().scene);
+        let mut patch = Patch::new(&turf, vec![], &daylight)?;
         let visible = |p: &Patch| {
             p.world()
                 .objects

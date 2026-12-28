@@ -62,6 +62,9 @@ genos-editor: the scene editor
   --press X,Y       a left click at that window pixel, one per ten frames after the
                     first thirty (repeatable). Pointer edits save to the scene file.
   --flora-studio    open the terrain template library with a live 32 m preview
+  --flora-hour H    local solar hour in Flora Studio (0 to below 24)
+  --flora-camera X,Y,Z,YAW,PITCH,TAN  studio eye, radians and half-FOV tangent
+  --flora-clean     hide the studio controls for captures
   --grass-brush     start with terrain painting active (B toggles). Wheel sets radius,
                     Ctrl+wheel sets length, Shift erases. Drags save <out>/foliage/grass.json.
   --headless        open the proof window without focus or background model cooking
@@ -86,6 +89,14 @@ enum Capture {
     Sequence,
 }
 
+#[derive(Clone, Default)]
+struct FloraPreview {
+    enabled: bool,
+    camera: Option<Camera>,
+    hour: Option<f32>,
+    clean: bool,
+}
+
 struct Options {
     size: (u32, u32),
     mcp_port: Option<u16>,
@@ -93,7 +104,7 @@ struct Options {
     capture: Capture,
     headless: bool,
     grass_brush: bool,
-    flora_studio: bool,
+    flora_studio: FloraPreview,
     viewer_gpu: bool,
     out: PathBuf,
     audio_bank: Option<PathBuf>,
@@ -116,7 +127,7 @@ fn options() -> Result<Option<Options>, String> {
         capture: Capture::Last,
         headless: false,
         grass_brush: false,
-        flora_studio: false,
+        flora_studio: FloraPreview::default(),
         viewer_gpu: false,
         audio_bank: None,
         out: PathBuf::from("genos-debug").join("editor"),
@@ -173,7 +184,34 @@ fn options() -> Result<Option<Options>, String> {
                     y.parse().map_err(|_| "--press y is not a number")?,
                 ]);
             }
-            "--flora-studio" => opts.flora_studio = true,
+            "--flora-studio" => opts.flora_studio.enabled = true,
+            "--flora-clean" => opts.flora_studio.clean = true,
+            "--flora-hour" => {
+                let hour = value("--flora-hour")?
+                    .parse::<f32>()
+                    .map_err(|_| "Invalid hour")?;
+                if !(0.0..24.0).contains(&hour) {
+                    return Err("--flora-hour must be in [0, 24)".into());
+                }
+                opts.flora_studio.hour = Some(hour);
+            }
+            "--flora-camera" => {
+                let pose = value("--flora-camera")?
+                    .split(',')
+                    .map(str::parse::<f32>)
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|_| "Invalid camera coordinate")?;
+                let [x, y, z, yaw, pitch, tan] = pose[..] else {
+                    return Err("--flora-camera expects X,Y,Z,YAW,PITCH,TAN".into());
+                };
+                if tan <= 0. || !pose.iter().all(|x| x.is_finite()) {
+                    return Err("Camera needs finite coordinates and positive TAN".into());
+                }
+                let mut camera = Camera::opening();
+                camera.set_pose(genos_scene::Vec3::new(x, y, z), yaw, pitch);
+                camera.view_tan = tan;
+                opts.flora_studio.camera = Some(camera);
+            }
             "--grass-brush" => opts.grass_brush = true,
             "--headless" => opts.headless = true,
             "--viewer-gpu" => opts.viewer_gpu = true,
@@ -184,6 +222,10 @@ fn options() -> Result<Option<Options>, String> {
     }
     if opts.capture == Capture::Sequence && opts.frames.unwrap_or_default() == 0 {
         return Err("--capture-frames requires a positive --frames count".into());
+    }
+    let preview = &opts.flora_studio;
+    if !preview.enabled && (preview.camera.is_some() || preview.hour.is_some() || preview.clean) {
+        return Err("Flora preview options require --flora-studio".into());
     }
     Ok(Some(opts))
 }
@@ -271,7 +313,7 @@ fn follow(editor: &mut Editor, camera: &Camera) {
 /// The editor, the scene it edits, and the debug pages around it.
 struct Rig {
     brush: grass_brush::Brush,
-    open_flora: bool,
+    open_flora: FloraPreview,
     grades: grades::Panel,
     groups: group_refresh::Watch,
     editor: Editor,
@@ -471,7 +513,7 @@ fn start(opts: &Options, play: Option<preview::Play>) -> Result<Option<Session>,
         groups,
         documents: documents::Documents::new(&editor),
         grades: grades::Panel::new(),
-        open_flora: opts.flora_studio,
+        open_flora: opts.flora_studio.clone(),
         brush: grass_brush::Brush::new(opts.grass_brush && live.terrain_grass().is_some(), &opts.out, &live)?,
         editor,
         vehicle,
@@ -843,9 +885,10 @@ fn step(
     let mut pointer = editor_input(at, left, gated, input, now_ms);
     pointer.motion = rig.motion;
     refresh_components(rig);
-    if rig.open_flora && !rig.live.loading() {
-        rig.open_flora = false;
+    if rig.open_flora.enabled && !rig.live.loading() {
+        let preview = std::mem::take(&mut rig.open_flora);
         rig.brush.open_studio(&rig.live)?;
+        rig.brush.studio_preview(preview.camera, preview.hour, preview.clean)?;
     }
     if rig.brush.in_studio() {
         if input.keyboard.pressed(InputCode::key_period) {

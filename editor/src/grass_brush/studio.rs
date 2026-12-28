@@ -10,7 +10,13 @@ use genos_foliage::grass::{Edge, EdgePattern};
 use genos_scene::Camera;
 use genos_ui::Rect;
 use library::{Kind, Library, Row};
-use patch::Patch;
+use patch::{Daylight, Patch};
+
+#[derive(Clone, Copy, PartialEq)]
+enum Slider {
+    Blend,
+    Time,
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Field {
@@ -49,7 +55,7 @@ enum Action {
     Edges,
     Source(bool),
     Target(Option<usize>),
-    Slider,
+    Slide(Slider),
     Pattern(EdgePattern),
     Inherit,
     Ground(usize),
@@ -102,7 +108,9 @@ pub(super) struct Studio {
     regions: bool,
     edges: bool,
     edge_target: Option<usize>,
-    sliding: bool,
+    sliding: Option<Slider>,
+    daylight: Daylight,
+    hide_overlay: bool,
     edge_offset: usize,
     hits: Vec<(Rect, Action)>,
     view: Rect,
@@ -115,7 +123,12 @@ pub(super) struct Studio {
 pub(super) const FLOORS: [&str; 3] = ["grass", "litter", "dirt"];
 
 impl Studio {
-    fn new(grass: &Grass, panel: &mut panel::Panel, selected: Option<usize>) -> Self {
+    fn new(
+        grass: &Grass,
+        panel: &mut panel::Panel,
+        selected: Option<usize>,
+        scene: &genos_scene::Scene,
+    ) -> Self {
         let data = Library::load(grass);
         for terrain in &data.terrains {
             panel.remember(&terrain.plants);
@@ -168,7 +181,9 @@ impl Studio {
             regions: false,
             edges: false,
             edge_target: None,
-            sliding: false,
+            sliding: None,
+            daylight: Daylight::new(scene),
+            hide_overlay: false,
             edge_offset: 0,
             hits: vec![],
             view: Rect {
@@ -204,9 +219,18 @@ impl Studio {
         };
         self.pose();
     }
-    fn pose(&mut self) {
+    fn set_hour(&mut self, hour: f32) {
+        self.daylight.hour = hour;
+        if let Some(patch) = &mut self.patch {
+            patch.relight(&self.daylight);
+        }
+    }
+    fn shift(&self) -> Vec3 {
         let right = Vec3::new(self.orbit.yaw.cos(), 0., self.orbit.yaw.sin());
-        let shift = right * (self.orbit.distance * self.camera.view_tan * 0.11);
+        right * (self.orbit.distance * self.camera.view_tan * 0.11)
+    }
+    fn pose(&mut self) {
+        let shift = self.shift();
         self.camera
             .set_pose(self.orbit.eye() + shift, self.orbit.yaw, self.orbit.pitch);
     }
@@ -230,7 +254,8 @@ impl Studio {
             )
             .and_then(|history| match self.patch.as_mut() {
                 Some(p) => p.refresh(&history),
-                None => Patch::new(&history, self.trees.clone()).map(|p| self.patch = Some(p)),
+                None => Patch::new(&history, self.trees.clone(), &self.daylight)
+                    .map(|p| self.patch = Some(p)),
             });
         if let Err(e) = result {
             self.failure = e;
@@ -313,11 +338,45 @@ impl Brush {
             .terrain_grass()
             .ok_or("Flora Studio needs a terrain scene")?;
         self.active = true;
-        self.studio = Some(Box::new(Studio::new(grass, &mut self.panel, self.draft.id)));
+        self.studio = Some(Box::new(Studio::new(
+            grass,
+            &mut self.panel,
+            self.draft.id,
+            live.scene(),
+        )));
+        Ok(())
+    }
+    pub fn studio_preview(
+        &mut self,
+        camera: Option<Camera>,
+        hour: Option<f32>,
+        hide_overlay: bool,
+    ) -> Result<(), String> {
+        let s = self.studio.as_mut().ok_or("Open Flora Studio first")?;
+        if let Some(hour) = hour {
+            if !(0.0..24.0).contains(&hour) {
+                return Err("Flora preview hour must be in [0, 24)".into());
+            }
+            s.set_hour(hour);
+        }
+        if let Some(camera) = camera {
+            s.orbit.yaw = camera.yaw;
+            s.orbit.pitch = camera.pitch;
+            s.orbit.distance = camera.position.length().clamp(2., 75.);
+            s.camera = camera;
+            s.orbit.target = s.camera.position + s.orbit.forward() * s.orbit.distance - s.shift();
+        }
+        s.hide_overlay = hide_overlay;
         Ok(())
     }
     pub fn studio_overlay(&mut self, size: Point) -> Option<Vec<ScreenRect>> {
-        self.studio.as_mut().map(|s| s.draw(&mut self.panel, size))
+        self.studio.as_mut().map(|s| {
+            if s.hide_overlay {
+                vec![]
+            } else {
+                s.draw(&mut self.panel, size)
+            }
+        })
     }
     pub fn studio_view(&self) -> Option<(&genos_render::World, &Camera)> {
         let s = self.studio.as_ref()?;
@@ -338,7 +397,7 @@ impl Brush {
         let prev = std::mem::replace(&mut self.previous, p.buttons);
         if !focused {
             s.drag = false;
-            s.sliding = false;
+            s.sliding = None;
             return true;
         }
         let Some(action) = s.input(p, prev, &self.panel) else {

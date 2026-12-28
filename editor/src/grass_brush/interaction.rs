@@ -411,3 +411,59 @@ fn studio_saves_a_named_group_before_placing_any_zones() -> Result<(), Box<dyn s
     fs::remove_dir_all(dir)?;
     Ok(())
 }
+
+#[test]
+fn studio_clock_moves_both_lights_without_editing_the_map() -> Result<(), Box<dyn std::error::Error>>
+{
+    let dir = meadow(
+        "clock",
+        r#"{
+        "terrains":{"Turf":{"ground":"grass","coverage":1,"mix":[{"mesh":"grass:0","weight":1}]}},
+        "strokes":[]
+    }"#,
+    )?;
+    let mut live = LiveScene::open_game(&dir, Path::new("meadow.scene"), &dir)?;
+    let original = live.scene().clone();
+    let mut brush = Brush::new(false, &dir, &live)?;
+    brush.open_studio(&live)?;
+    let mut camera = genos_scene::Camera::new(0., 0., 0.);
+    camera.set_pose(Vec3::new(2., 3., 4.), 0.1, -0.4);
+    camera.view_tan = 0.16;
+    brush.studio_preview(Some(camera.clone()), Some(8.), false)?;
+    let (world, view) = brush.studio_view().unwrap();
+    assert_eq!(view.position, camera.position);
+    assert_eq!(view.view_tan.to_bits(), camera.view_tan.to_bits());
+    assert!(world.scene.light(0).direction.x < 0.);
+    let planted = world.objects.len();
+    let mut click = |brush: &mut Brush, x, y| {
+        for down in [true, false] {
+            brush.studio_overlay([1280., 720.]);
+            brush.studio_input(
+                &mut live,
+                &EditorInput {
+                    x,
+                    y,
+                    buttons: [down, false, false],
+                    ..Default::default()
+                },
+                true,
+            );
+        }
+    };
+    click(&mut brush, 775., 615.);
+    let (world, _) = brush.studio_view().unwrap();
+    assert_eq!(world.objects.len(), planted);
+    let afternoon = world.scene.light(0).clone();
+    assert!(afternoon.direction.x > 0. && afternoon.color[0] > afternoon.color[2]);
+    click(&mut brush, 556., 80.);
+    let (ground, _) = brush.studio_view().unwrap();
+    assert!(ground.objects.len() < planted);
+    assert_eq!(ground.scene.light(0), &afternoon);
+    brush.studio_preview(None, Some(0.), true)?;
+    assert!(brush.studio_overlay([1280., 720.]).unwrap().is_empty());
+    let moon = brush.studio_view().unwrap().0.scene.light(0);
+    assert!(moon.color[0] < moon.color[2] && moon.color[2] < afternoon.color[2]);
+    assert_eq!(live.scene(), &original);
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}

@@ -693,9 +693,15 @@ impl Studio {
             Action::Zoom(true),
             false,
         );
-        self.view = box_at(left * scale, 109. * scale, mid * scale, (h - 201.) * scale);
+        let bottom = if self.regions { h - 92. } else { h - 126. };
+        self.view = box_at(
+            left * scale,
+            109. * scale,
+            mid * scale,
+            (bottom - 109.) * scale,
+        );
         if self.patch.is_none() || !self.failure.is_empty() {
-            ui.fill(box_at(left, 109., mid, h - 201.), BAR);
+            ui.fill(box_at(left, 109., mid, bottom - 109.), BAR);
             let message = if self.failure.is_empty() {
                 "Create a terrain to preview a patch"
             } else {
@@ -708,7 +714,26 @@ impl Studio {
                 BAR,
             );
         }
-        ui.fill(box_at(left, h - 92., mid, 92.), BAR);
+        ui.fill(box_at(left, bottom, mid, h - bottom), BAR);
+        if !self.regions {
+            let minutes = (self.daylight.hour * 60.).round().min(1439.);
+            let label = format!(
+                "Time of day   {:02.0}:{:02.0}",
+                (minutes / 60.).floor(),
+                minutes % 60.
+            );
+            ui.text(
+                box_at(left + 14., bottom + 5., 181., 30.),
+                &label,
+                WHITE,
+                BAR,
+            );
+            ui.slider(
+                box_at(left + 197., bottom + 5., mid - 218., 30.),
+                Slider::Time,
+                minutes / 1440.,
+            );
+        }
         let [grass, shrubs, trees] = self.patch.as_ref().map_or([0; 3], Patch::counts);
         ui.text(
             box_at(left + 14., h - 86., mid - 235., 30.),
@@ -734,7 +759,7 @@ impl Studio {
             if self.regions && self.failure.is_empty() {
                 if let Some(p) = &self.patch {
                     let name = &self.data.terrains[self.data.groups[g].rows[self.row].terrain].name;
-                    ui.regions(p, self.row, name, box_at(left, 109., mid, h - 201.));
+                    ui.regions(p, self.row, name, box_at(left, 109., mid, bottom - 109.));
                     self.view.w = 0.;
                 }
             }
@@ -781,6 +806,13 @@ impl Studio {
 }
 
 impl Ui<'_> {
+    fn slider(&mut self, track: Rect, slider: Slider, value: f32) {
+        self.hits.push((track, Action::Slide(slider)));
+        let thumb = track.w * value;
+        self.fill(box_at(track.x, track.y + 13., track.w, 5.), KEY);
+        self.fill(box_at(track.x, track.y + 13., thumb, 5.), MINT);
+        self.fill(box_at(track.x + thumb - 5., track.y + 4., 10., 23.), WHITE);
+    }
     fn edges(&mut self, s: &mut Studio, x: f32, w: f32, h: f32) {
         let source = s.selected_terrain();
         let t = &s.data.terrains[source];
@@ -880,11 +912,7 @@ impl Ui<'_> {
             PANEL,
         );
         let track = box_at(x + 6., y + 38., w - 12., 30.);
-        self.hits.push((track, Action::Slider));
-        let thumb = track.w * edge.blend;
-        self.fill(box_at(track.x, y + 51., track.w, 5.), KEY);
-        self.fill(box_at(track.x, y + 51., thumb, 5.), MINT);
-        self.fill(box_at(track.x + thumb - 5., y + 42., 10., 23.), WHITE);
+        self.slider(track, Slider::Blend, edge.blend);
         self.text(box_at(x, y + 67., 104., 22.), low, MUTED, PANEL);
         self.text(box_at(x + w - 48., y + 67., 48., 22.), high, MUTED, PANEL);
         let part = (w - 12.) / 4.;
