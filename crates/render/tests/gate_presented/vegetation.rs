@@ -326,6 +326,54 @@ fn terrain_templates_shade_the_ground_below_each_planting_region() -> Result<(),
     eprintln!("Pure patch pixels matching planted terrain {matching}/{changed}");
     assert!(changed > 300);
     assert!(matching * 10 > changed * 9);
+
+    // Compare with bare soil well beyond the reach of a leaf tip at the seam.
+    camera.position.y = 3.;
+    let mut floor = |kind: &str| -> Result<_, String> {
+        let doc = r#"{
+          "terrains":{
+            "soil":{"ground":"dirt","edge":{"pattern":"patches","blend":1}},
+            "fall":{"ground":"KIND","edge":{"pattern":"patches","blend":1}}
+          },
+          "templates":{"mix":[
+            {"terrain":"soil","weight":1,"clump":[1,2]},
+            {"terrain":"fall","weight":1,"clump":[1,2]}
+          ]},
+          "strokes":[{"center":[0,0],"radius":220,"density":80,"length":[0.1,0.2],
+                      "width":0.018,"seed":42,"template":"mix"}]
+        }"#.replace("KIND", kind);
+        let field = Grass::terrain_from_json(&genos_json::parse(&doc)?, camera.position, |_, _| None)?;
+        world.set_painted_cover(&field);
+        let frame = PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+        Ok((field, frame))
+    };
+    let (_, bare) = floor("dirt")?;
+    let (field, fall) = floor("litter")?;
+    let mut samples = [0; 2];
+    let mut exposed = [0; 2];
+    let mut darkened = [0; 2];
+    for y in (0..height).step_by(3) {
+        for x in (0..width).step_by(3) {
+            let offset = |i, n| (2. * f32::from(i) + 1. - f32::from(n)) * span;
+            let ray = forward + Vec3::X * offset(x, width) - up * offset(y, height);
+            let p = camera.position - ray * (camera.position.y / ray.y);
+            let at = |dx, dz| field.layer_index(0, [p.x + dx, p.z + dz]).unwrap();
+            let layer = at(0., 0.);
+            let offsets = [-0.14, 0., 0.14];
+            if offsets.iter().any(|&a| offsets.iter().any(|&b| at(a, b) != layer)) {
+                continue;
+            }
+            let i = (usize::from(y) * usize::from(width) + usize::from(x)) * 4 + 2;
+            samples[layer] += 1;
+            exposed[layer] += i32::from(bare.pixels[i].abs_diff(fall.pixels[i]) <= 2);
+            darkened[layer] += i32::from(bare.pixels[i].saturating_sub(fall.pixels[i]) > 35);
+        }
+    }
+    eprintln!("Ground interiors {samples:?}, exposed soil {exposed:?}, dark cover {darkened:?}");
+    assert!(samples.iter().all(|&n| n > 100));
+    assert!(darkened[0] * 100 > samples[0]);
+    assert!(exposed[1] * 100 > samples[1]);
+    assert!(darkened[1] * samples[0] > darkened[0] * samples[1]);
     Ok(())
 }
 

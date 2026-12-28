@@ -211,7 +211,7 @@ viewer remains silent. To check the mix, use the [grove replay](audio.md#compare
 
 Build one reusable mesh from a **group of blades**. It may include several
 root points. Fan leaves out from the roots and vary their height and lean.
-The built-in [tuft](../../crates/render/src/foliage/grass.rs) uses twelve
+The built-in [tuft](../../crates/render/src/foliage/grass.rs) uses sixteen
 crowns of seven blades for nearby short grass and six crowns for other forms. Choose the grouping that suits
 the species. Keep the base at ground level and instance the whole mesh.
 Check that adjacent groups overlap at walking height, with smaller leaves
@@ -370,9 +370,14 @@ lets neighbouring terrain extend farther into the source terrain.
 The source is the terrain with the lowest score before the patch mask.
 Every neighbour within its permitted width can compete for a point.
 World-space noise at 36, 10.5 and 3.5 cm breaks the boundary into groups.
-Its influence falls to zero at the limit of the width. The shader samples
-each fallen leaf at its centre so its tips can cover adjacent ground.
+Its influence falls to zero at the limit of the width.
 Later strokes still take priority over earlier strokes.
+
+Where litter meets dirt, both share a soil bed. The shader darkens the
+soil under accumulated litter. It samples the placement probability at
+each leaf centre across ten overlapping layers. Sparse leaves can land
+on open soil and bare pockets can show through dense litter. Patch width
+controls how far this scatter reaches. Each leaf keeps its own colour.
 
 The [sampler](../../crates/foliage/src/grass/terrain.rs) evaluates a smooth
 field per terrain name and seed at world XZ. Each field produces a score
@@ -382,7 +387,9 @@ uses the same scores and patch mask for the ground and distant canopy. No per-ti
 Run `cargo test -p genos-foliage --test terrain_templates` to check proportions,
 patch continuity, tree and fern placement, overrides and reload.
 Run `cargo test -p genos-render --test gate_presented terrain_templates -- --nocapture`
-to compare the rendered ground with the placement sampler.
+to compare the rendered ground with the placement sampler. The close view
+also checks for exposed soil inside litter and dark cover inside dirt.
+A correct planting mask alone can still leave a hard seam.
 
 ### Rigid ground detail
 

@@ -1,4 +1,4 @@
-// World-space leaf fall. Hash each cell in six rotated grids so leaves
+// World-space leaf fall. Hash each cell in rotated grids so leaves
 // overlap and collect in pockets. No textures or per-leaf instances.
 vec3 litter_random(vec2 cell) {
     vec3 v = fract(cell.xyx * vec3(.1031, .1030, .0973));
@@ -17,6 +17,13 @@ float soil_noise(vec2 p, float rate) {
                mix(litter_random(vec2(a.x,b.y)).y, litter_random(b).y, t.x), t.y) - .5;
 }
 
+// Sparse outliers reach past the dark humus. Shared hollows open bare
+// pockets through several overlapping layers of leaves.
+float litter_fill(vec2 point, float amount) {
+    float drift = .21 * patch_noise(point, .41, 827u) + .09 * patch_noise(point, .13, 233u);
+    return clamp(amount + drift * smoothstep(0., .42, amount), 0., 1.);
+}
+
 void forest_floor(vec2 p, float footprint, float mask, PatchMap patches, inout vec3 albedo, inout vec3 normal) {
     float grain = litter_random(floor(p * 180.)).x - .5;
     float fine = 1. - smoothstep(.002, .012, footprint);
@@ -24,20 +31,22 @@ void forest_floor(vec2 p, float footprint, float mask, PatchMap patches, inout v
     vec3 earth = vec3(.073,.042,.022) * (.54 + .8 * patchiness + fine * grain * .65);
     bool discrete = patches.layers.y != 0u;
     if (!discrete) earth += albedo * .085;
-    vec3 underlying = discrete ? mix(albedo, earth, mask) : earth;
+    float fill = discrete ? litter_fill(patches.point, patches.litter) : mask;
+    float humus = discrete ? smoothstep(.29, .94, fill) : 1.;
+    vec3 underlying = mix(albedo, earth, humus);
     float resolved = 1. - smoothstep(.016, .095, footprint);
     vec2 slope = vec2(0.);
     if (resolved > 0.) {
-        vec3 duff = discrete ? mix(albedo, earth * .65, mask) : earth * .65;
-        for (int i = 0; i < 6; ++i) {
+        vec3 duff = mix(albedo, earth * .65, humus);
+        for (int i = 0; i < (discrete ? 10 : 6); ++i) {
             float layer = float(i);
             // Integer axes keep the repeat continuous across origin shifts.
-            const vec2 axes[6] = vec2[6](vec2(4,1), vec2(-2,5), vec2(5,4),
-                vec2(7,-3), vec2(3,9), vec2(9,6));
+            const vec2 axes[10] = vec2[10](vec2(4,1), vec2(-2,5), vec2(5,4),
+                vec2(7,-3), vec2(3,9), vec2(9,6), vec2(-5,2), vec2(4,-5), vec2(8,1), vec2(-3,7));
             vec2 r = axes[i];
             vec2 uv = vec2(dot(p,r), dot(p,vec2(-r.y,r.x))) + layer * vec2(2.41,.77);
             vec3 h = litter_random(floor(uv) + layer * 213.);
-            if (h.x > .33 + .66 * patchiness) continue;
+            if (!discrete && h.x > .33 + .66 * patchiness) continue;
             vec2 q = fract(uv) - .5 - (h.yz - .5) * .18;
             float a = 6.283185 * fract(h.y * 5. + h.z);
             vec2 axis = vec2(cos(a),sin(a));
@@ -56,9 +65,11 @@ void forest_floor(vec2 p, float footprint, float mask, PatchMap patches, inout v
                 vec2 center = round((patches.point - p) / 8.) * 8. + (p - delta);
                 uint runner;
                 float gap;
-                bool unused;
-                uint index = surface_layer(center, patches.layers.x, patches.layers.y, runner, gap, unused);
-                if (cover_index.nodes[index].bounds_or_disc.w != -1.) continue;
+                float amount;
+                surface_layer(center, patches.layers.x, patches.layers.y, runner, gap, amount);
+                float density = litter_fill(center, amount);
+                float roll = litter_random(floor(uv) + layer * 97. + 31.).z;
+                if (roll >= density) continue;
             }
             vec3 colour = mix(vec3(.055,.022,.009),vec3(.285,.132,.048),h.z*h.z);
             if (h.x < .1) colour = vec3(.07,.145,.033) * (.45 + h.y);
@@ -157,8 +168,9 @@ void turf_material(vec2 p, float footprint, float mask, float dirt, PatchMap pat
     if (mask < 0. && patches.layers.y == 0u && dirt < 1.) {
         forest_floor(p, footprint, -mask / (1. - dirt), patches, albedo, normal);
     }
-    if (dirt > 0.) dirt_floor(p, footprint, dirt, albedo, normal);
-    if (patches.layers.y != 0u && (mask < 0. || footprint < .095)) {
+    float soil = dirt + (patches.layers.y != 0u ? max(-mask, 0.) : 0.);
+    if (soil > 0.) dirt_floor(p, footprint, soil, albedo, normal);
+    if (patches.layers.y != 0u && (patches.litter > 0. || footprint < .095)) {
         forest_floor(p, footprint, max(-mask, 0.), patches, albedo, normal);
     }
 }

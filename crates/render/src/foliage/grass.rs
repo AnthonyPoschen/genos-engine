@@ -17,7 +17,7 @@ pub fn grass_preview(form: usize) -> PlantMesh {
 /// The same geometry supplies both Nanite and conventional instanced draws.
 fn tuft(variant: usize) -> PlantMesh {
     let mown = variant >= MOWN;
-    let crowns = if mown { 12_u16 } else { 6 };
+    let crowns = if mown { 16_u16 } else { 6 };
     let blades = crowns * 7;
     let vertices = usize::from(blades) * 3;
     let mut mesh = PlantMesh {
@@ -30,7 +30,7 @@ fn tuft(variant: usize) -> PlantMesh {
         0 => (2.38, 0.012),
         1 => (1.8, 0.27),
         2 => (9.5, 1.9),
-        _ => (2.26, 0.062),
+        _ => (2.34, 0.075),
     };
     let canopy = crate::gate::guard(crate::gate::GRASS_CANOPY);
     for i in 0..blades {
