@@ -377,13 +377,23 @@ Give the root and one or more relative capture paths. The checker rejects unequa
 
 ## Measure a registered facial profile
 
-Use `tools/mesh/profile-error.sh DOCUMENT REFERENCE [--part NAME]... [--limit MM]`
+Use `tools/mesh/profile-error.sh DOCUMENT REFERENCE [--view side|front] [--part NAME]... [--limit MM]`
 with Bash, jq, awk and GNU date. Run `--help` for usage. The native JSON
 document uses metres. The reference maps absolute Y heights in millimetres
 to the frontmost expected Z in millimetres. For each height the tool
 interpolates all crossing polygon edges and takes the greatest Z. Repeating
 `--part` keeps complete faces within the union of the named parts.
 Without this option it includes every face, including equipment.
+
+With `--view front`, supply both X coordinates at each height, for example
+`{"1684":[-75,72.6]}`. The report gives errors in the same order, minimum
+X then maximum X. Both borders contribute equally to the mean. Two positive
+errors indicate a shift towards +X. A negative first error and positive
+second error indicate excess width. Use `--view side` for the default Z check.
+Keep camera scale and origin fixed between subjects' revisions. Exclude
+ears, hair and clothing from the selected geometry when measuring the
+face. Omit rows where the neck extends past the jaw or a hidden boundary
+cannot be estimated reliably. Report uncertainty on estimated rows.
 
 The JSON report gives modification times, signed errors (actual minus target)
 and the mean absolute error. A mean above the optional limit returns 1.
