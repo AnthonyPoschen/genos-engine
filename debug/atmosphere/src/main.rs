@@ -122,6 +122,7 @@ fn line(grid: &WeatherGrid, start: [f64; 3], end: [f64; 3]) -> Result<Value, Str
                 ("start_m", float(s.start_m)),
                 ("end_m", float(s.end_m)),
                 ("aerosol_depth", float(s.aerosol_depth)),
+                ("dust_depth", float(s.dust_depth)),
                 ("liquid_depth", float(s.liquid_depth)),
                 ("ice_depth", float(s.ice_depth)),
             ])
@@ -153,5 +154,30 @@ fn target_ladder_measures_the_requested_distance() -> Result<(), String> {
         assert!((value - expected).abs() < 0.001);
     }
     assert!(dispatch(&["targets".into(), "NaN".into()]).is_err());
+    Ok(())
+}
+
+#[test]
+fn all_reported_particles_account_for_the_total_depth() -> Result<(), String> {
+    let mut c = Column::new(0., 20., 5., [0.; 2]);
+    c.layers[0].aerosol_per_m = 0.001;
+    c.layers[0].dust_mg_kg = 0.1;
+    c.layers[0].liquid_g_kg = 0.005;
+    c.layers[0].ice_g_kg = 0.01;
+    let grid = WeatherGrid::new([-100., 0.], [2, 1], 100., vec![c, c])?;
+    let report = line(&grid, [-99., 1., 1.], [99., 1., 1.])?;
+    let mut depth = 0.;
+    for segment in report
+        .get("segments")
+        .and_then(Value::as_array)
+        .ok_or("segments")?
+    {
+        for name in ["aerosol_depth", "dust_depth", "liquid_depth", "ice_depth"] {
+            let value = segment.get(name).and_then(Value::as_f64).ok_or(name)?;
+            assert!(value > 0.);
+            depth += value;
+        }
+    }
+    assert!((report.get("depth").and_then(Value::as_f64).ok_or("depth")? - depth).abs() < 1e-10);
     Ok(())
 }

@@ -12,7 +12,7 @@ The grid rejects queries outside its bounds or at a different tick. Keep snapsho
 The grid uses 1 s steps at spacing up to 256 m and 10 s otherwise. A caller can supply a boundary column.
 Monitor external precipitation, transport fluxes, runoff and total water in mm. Separate grids do not exchange fluxes automatically.
 
-`optics_between` clips a line at column and layer boundaries. Each segment reports its contribution from aerosols, liquid and ice.
+`optics_between` clips a line at column and layer boundaries. Each segment reports its contribution from aerosols, dust, liquid and ice.
 Visible transmission is exp(−optical depth). The droplet radii and the saturation approximation in `column.rs`
 are provisional. The wavelength parameter scales aerosol extinction and does not model a complete thermal sensor.
 
