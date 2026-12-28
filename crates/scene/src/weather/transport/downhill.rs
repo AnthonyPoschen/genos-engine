@@ -6,6 +6,7 @@ impl WeatherGrid {
         i: usize,
         input: Forcing,
         covered: &[bool],
+        external: bool,
         flux: &mut WaterFlux,
     ) -> Option<usize> {
         let s = &self.columns[i].surface;
@@ -14,6 +15,21 @@ impl WeatherGrid {
         {
             return None;
         }
+        let lowest = self.lowest_neighbour(i, covered);
+        if !external && lowest == i {
+            return None;
+        }
+        let scale = self.tick_seconds() / self.spacing_m;
+        let fraction = |speed: f64| (speed.max(0.) * scale).min(1.);
+        let s = &mut self.columns[i].surface;
+        flux.pond_sent_mm = s.pond_mm * fraction(input.pond_speed_m_s);
+        flux.snow_sent_mm = s.snow_mm * fraction(input.snow_speed_m_s);
+        s.pond_mm -= flux.pond_sent_mm;
+        s.snow_mm -= flux.snow_sent_mm;
+        (!external).then_some(lowest)
+    }
+
+    pub(super) fn lowest_neighbour(&self, i: usize, covered: &[bool]) -> usize {
         let width = self.size[0];
         let x = i % width;
         let mut lowest = i;
@@ -34,17 +50,7 @@ impl WeatherGrid {
                 lowest = j;
             }
         }
-        if lowest == i {
-            return None;
-        }
-        let scale = self.tick_seconds() / self.spacing_m;
-        let fraction = |speed: f64| (speed.max(0.) * scale).min(1.);
-        let s = &mut self.columns[i].surface;
-        flux.pond_sent_mm = s.pond_mm * fraction(input.pond_speed_m_s);
-        flux.snow_sent_mm = s.snow_mm * fraction(input.snow_speed_m_s);
-        s.pond_mm -= flux.pond_sent_mm;
-        s.snow_mm -= flux.snow_sent_mm;
-        Some(lowest)
+        lowest
     }
 }
 
@@ -66,7 +72,7 @@ mod tests {
             pond_speed_m_s: 10.,
             ..Default::default()
         };
-        let report = grid.advance_open(flow, None, &mask);
+        let report = grid.advance_open(flow, None, &mask, &[]);
         assert_eq!(report.fluxes[3].pond_sent_mm, 0.);
         assert_eq!(grid.columns[3].surface.pond_mm, 10.);
         grid.step_local(flow, None);

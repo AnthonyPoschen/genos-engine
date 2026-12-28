@@ -1,4 +1,5 @@
 mod downhill;
+mod outlets;
 
 use super::{Air, Column, Forcing, WaterFlux, WeatherGrid};
 
@@ -6,6 +7,9 @@ use super::{Air, Column, Forcing, WaterFlux, WeatherGrid};
 pub struct Transport {
     pub incoming_mm: f64,
     pub outgoing_mm: f64,
+    /// Surface water equivalents already counted in incoming_mm and outgoing_mm.
+    pub incoming_surface_mm: f64,
+    pub outgoing_surface_mm: f64,
     pub outgoing_dust_mg_m2: f64,
     pub incoming_dust_mg_m2: f64,
     pub fluxes: Vec<WaterFlux>,
@@ -41,7 +45,7 @@ impl WeatherGrid {
         forcing: impl Fn(usize) -> Forcing,
         regional: &Self,
     ) -> Transport {
-        self.advance(forcing, &self.faces(regional, None), &[])
+        self.advance(forcing, &self.faces(regional, None), &[], &[])
     }
 
     fn faces<'a>(&self, regional: &'a Self, inflow: Option<&'a Column>) -> Boundary<'a> {
@@ -76,7 +80,7 @@ impl WeatherGrid {
         forcing: impl Fn(usize) -> Forcing,
         inflow: Option<&Column>,
     ) -> Transport {
-        self.advance_open(forcing, inflow, &[])
+        self.advance_open(forcing, inflow, &[], &[])
     }
 
     fn advance_open(
@@ -84,13 +88,14 @@ impl WeatherGrid {
         forcing: impl Fn(usize) -> Forcing,
         inflow: Option<&Column>,
         covered: &[bool],
+        outlets: &[bool],
     ) -> Transport {
         let face = inflow.map(|column| Face {
             column,
             parent: None,
         });
         let edges = std::array::from_fn(|axis| vec![[face; 2]; self.size[1 - axis]]);
-        self.advance(forcing, &edges, covered)
+        self.advance(forcing, &edges, covered, outlets)
     }
 
     fn substeps(&self, edges: &Boundary<'_>) -> i32 {
@@ -117,6 +122,7 @@ impl WeatherGrid {
         forcing: impl Fn(usize) -> Forcing,
         edges: &Boundary<'_>,
         covered: &[bool],
+        outlets: &[bool],
     ) -> Transport {
         let mut report = Transport::default();
         let dt = self.tick_seconds();
@@ -130,13 +136,14 @@ impl WeatherGrid {
                 std::mem::swap(&mut next, &mut self.columns);
             }
         }
-        self.finish(forcing, report, covered)
+        self.finish(forcing, report, covered, outlets)
     }
     fn finish(
         &mut self,
         forcing: impl Fn(usize) -> Forcing,
         mut report: Transport,
         covered: &[bool],
+        outlets: &[bool],
     ) -> Transport {
         let dt = self.tick_seconds();
         report.fluxes.reserve(self.columns.len());
@@ -148,7 +155,9 @@ impl WeatherGrid {
             }
             let input = forcing(i);
             let mut flux = self.columns[i].advance(dt, input);
-            if let Some(target) = self.route_downhill(i, input, covered, &mut flux) {
+            if let Some(target) =
+                self.route_downhill(i, input, covered, outlets.get(i) == Some(&true), &mut flux)
+            {
                 receipts.push((target, flux.pond_sent_mm, flux.snow_sent_mm));
             }
             report.fluxes.push(flux);

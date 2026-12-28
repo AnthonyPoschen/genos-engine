@@ -21,9 +21,18 @@ Each parcel moves at most one cell per tick. The receiver processes it on the ne
 
 `WaterFlux::pond_sent_mm` and `snow_sent_mm` track internal transfers in millimetres
 of water equivalent. Exclude them from the external runoff budget. Standalone
-columns have no neighbours. Surface flow stops at grid boundaries and skips
-covered regional cells. Fine sites still contribute their updated stores to
-the regional averages. Air exchange across the perimeter continues as usual.
+columns have no neighbours. The map edge and read-only `step_nested` studies
+have closed surface boundaries.
+
+`step_refined` compares elevations on both sides of a mission perimeter.
+It skips covered regional cells and prefers a same-grid neighbour on equal
+drops. Where the lowest regional outlet spans several fine faces, they share
+the discharge in proportion to their widths. One regional donor can supply
+several sites. The solver takes its discharge once and delivers a tenth after
+each fine step. Fine outflow reaches the adjacent regional store after each
+fine step. The ratio of cell areas converts depths in both directions.
+Fine reports include `incoming_surface_mm` and `outgoing_surface_mm` in
+`incoming_mm` and `outgoing_mm`. Count each transfer once.
 
 `optics_between` clips a line at column and layer boundaries. Each segment reports its contribution from aerosols, dust, liquid and ice.
 Use `optics_with_sites` for the renderer's aligned, disjoint fine grids.

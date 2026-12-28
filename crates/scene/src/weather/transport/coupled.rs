@@ -1,3 +1,4 @@
+use super::outlets::Outlets;
 use super::{Column, Forcing, Transport, WeatherGrid, receive};
 
 impl WeatherGrid {
@@ -59,10 +60,14 @@ impl WeatherGrid {
             }
             regions.push(bounds);
         }
-        let report = self.advance_open(forcing, inflow, &covered);
+        let (exits, links) = Outlets::connect(self, sites, &covered);
+        let report = self.advance_open(forcing, inflow, &covered, &exits);
         for _ in 0..10 {
             for (id, site) in sites.iter_mut().enumerate() {
-                observe(id, site.coupled_tick(self, inflow, |i| fine(id, i)));
+                let link = &links[id];
+                let mut step = site.coupled_tick(self, inflow, |i| fine(id, i), &link.exits);
+                link.exchange(self, site, &report, &mut step);
+                observe(id, step);
             }
         }
         for (site, [xs, zs]) in sites.iter().zip(regions) {
@@ -83,6 +88,7 @@ impl WeatherGrid {
         parent: &mut Self,
         inflow: Option<&Column>,
         forcing: impl Fn(usize) -> Forcing,
+        exits: &[bool],
     ) -> Transport {
         let mut report = Transport::default();
         let count = self.substeps(&self.faces(parent, inflow));
@@ -118,7 +124,7 @@ impl WeatherGrid {
                 }
             }
         }
-        self.finish(forcing, report, &[])
+        self.finish(forcing, report, &[], exits)
     }
 
     fn restrict(&self, target: &mut Column, start: usize, n: usize, parent_spacing: f64) {
@@ -225,6 +231,104 @@ mod tests {
         let mut site = WeatherGrid::new([128., 0.], [2, 2], 256., vec![air; 4])?;
         assert!(advance(&mut region, &mut site).is_err());
         assert_eq!((region.tick(), site.tick()), (0, 0));
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod surface_tests {
+    use super::*;
+
+    fn cell(height: f64, mm: f64) -> Column {
+        let mut c = Column::new(height, 0., 1., [0.; 2]);
+        for layer in &mut c.layers {
+            layer.temperature_c = 0.;
+        }
+        c.surface.pond_mm = mm;
+        c.surface.snow_mm = 2. * mm;
+        c
+    }
+
+    #[test]
+    fn two_sites_share_one_donor_by_face_width() -> Result<(), &'static str> {
+        let mut parent = WeatherGrid::new(
+            [0.; 2],
+            [1, 3],
+            512.,
+            vec![cell(0., 0.), cell(8., 12.), cell(0., 0.)],
+        )?;
+        let mut north = WeatherGrid::new([0.; 2], [2, 2], 256., vec![cell(0., 0.); 4])?;
+        let mut south = WeatherGrid::new([0., 1024.], [4, 4], 128., vec![cell(0., 0.); 16])?;
+        let flow = |_| Forcing {
+            pond_speed_m_s: 100.,
+            snow_speed_m_s: 100.,
+            ..Forcing::default()
+        };
+        let mut counts = [0; 2];
+        parent.step_refined(
+            flow,
+            None,
+            &mut [&mut north, &mut south],
+            |_, _| flow(0),
+            |id, t| {
+                counts[id] += 1;
+                let area = [0.25, 0.0625][id];
+                assert!((t.incoming_surface_mm * area - 1.8).abs() < 1e-9);
+                assert_eq!(t.outgoing_surface_mm, 0.);
+            },
+        )?;
+        assert_eq!(counts, [10, 10]);
+        for (c, expected) in parent.columns().iter().zip([6., 0., 6.]) {
+            assert!((c.surface.pond_mm - expected).abs() < 1e-9);
+            assert!((c.surface.snow_mm - 2. * expected).abs() < 1e-9);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn surface_flow_crosses_both_sides_of_a_site_in_native_units() -> Result<(), &'static str> {
+        // A covered duplicate is deliberately lower and wetter than the site.
+        let mut region = WeatherGrid::new(
+            [-512., 0.],
+            [3, 1],
+            512.,
+            vec![cell(3., 10.), cell(-10., 99.), cell(0., 0.)],
+        )?;
+        let mut site = WeatherGrid::new(
+            [0.; 2],
+            [2, 2],
+            256.,
+            vec![cell(1., 0.), cell(2., 3.), cell(1., 0.), cell(2., 3.)],
+        )?;
+        let mut received = 0.;
+        let mut exported = 0.;
+        let speed = |v| Forcing {
+            pond_speed_m_s: v,
+            snow_speed_m_s: v,
+            ..Forcing::default()
+        };
+        let report = region.step_refined(
+            |_| speed(25.6),
+            None,
+            &mut [&mut site],
+            |_, _| speed(256.),
+            |_, t| {
+                received += t.incoming_mm;
+                exported += t.outgoing_mm;
+            },
+        )?;
+        // 5 mm of pond and 10 mm of snow across a parent area of four child cells.
+        assert!((received - 60.).abs() < 1e-9);
+        assert!((exported - 18.).abs() < 1e-9);
+        assert_eq!(report.incoming_mm + report.outgoing_mm, 0.);
+        assert_eq!(report.fluxes[0].pond_sent_mm, 5.);
+        for (c, mm) in region.columns().iter().zip([5., 5., 1.5]) {
+            assert!((c.surface.pond_mm - mm).abs() < 1e-9);
+            assert!((c.surface.snow_mm - 2. * mm).abs() < 1e-9);
+        }
+        for (c, mm) in site.columns().iter().zip([10., 0., 10., 0.]) {
+            assert!((c.surface.pond_mm - mm).abs() < 1e-9);
+        }
         Ok(())
     }
 }
