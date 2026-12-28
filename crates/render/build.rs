@@ -423,6 +423,7 @@ fn rerun_shader_pieces() {
         "clouds.glsl",
         "atmosphere.glsl",
         "atmosphere_compose.glsl",
+        "weather_grid.glsl",
         "lighting_check.comp",
         "lighting_sh_drain.comp",
         "lighting_cascade_pub.comp",

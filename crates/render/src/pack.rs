@@ -221,6 +221,7 @@ pub struct Pack {
     pub ceiling: [f32; 4],
     /// Radiance of the sky around the scene (genos_scene::Sky); zero for none.
     pub sky: [f32; 3],
+    pub(crate) weather: Option<std::sync::Arc<[u8]>>,
     pub atmosphere_per_km: f32,
     pub clouds: [f32; 4],
     pub fire: FireLight,
@@ -903,6 +904,7 @@ pub(crate) fn pack_frame_with_lens(
         floor_color: world.scene.floor.color,
         ceiling: ceiling_of(&world.scene),
         sky: sky_of(&world.scene),
+        weather: world.weather.clone(),
         atmosphere_per_km: world.scene.lighting.atmosphere_per_km,
         clouds: world.scene.lighting.clouds,
         fire,

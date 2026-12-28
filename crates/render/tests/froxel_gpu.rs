@@ -505,12 +505,43 @@ fn f2_gate(reference: f32, got: f32) -> f32 {
     }
 }
 
+fn wall_scene(distance: f32) -> genos_scene::Scene {
+    use genos_scene::{AmbientMode, HdrSettings, Light, LightingPreset, Vec3, Wall};
+    let mut scene = composed_frame_scene(true).replace_parts(
+        vec![Wall {
+            position: Vec3::new(0.0, 0.0, -distance - 0.1),
+            half_x: distance * 0.4,
+            half_z: 0.1,
+            height: distance * 0.8,
+            base: 1.0 - distance * 0.4,
+            color: [1.0; 3],
+            absorption: 0.0,
+            reflectance: -1.0,
+            color_mix: -1.0,
+        }],
+        vec![],
+        vec![Light {
+            position: Vec3::ZERO,
+            color: [1.0; 3],
+            direction: Vec3::new(0.0, -0.1, -1.0),
+        }],
+    );
+    scene.hdr = HdrSettings::for_preset(LightingPreset::High);
+    scene.lighting.gi.enabled = false;
+    scene.lighting.bounce.count = 0;
+    scene.lighting.ambient.mode = AmbientMode::Off;
+    scene.lighting.probes.enabled = false;
+    scene.lighting.world_cache.enabled = false;
+    scene.lighting.compose_reuse = false;
+    scene.lighting.direct.resolution_scale = 1;
+    scene.lighting.direct.specular = false;
+    scene.lighting.restir_di = false;
+    scene
+}
 
 #[test]
 fn fog_transmission_stops_at_the_visible_wall() -> Result<(), String> {
-    use genos_scene::{
-        AmbientMode, FogShape, FogVolume, HdrSettings, Light, LightingPreset, Vec3, Wall,
-    };
+    use genos_scene::{FogShape, FogVolume, Vec3};
     let mut owner = open(64, 64)?;
     let mut camera = composed_frame_camera();
     camera.far = 3000.0;
@@ -523,35 +554,7 @@ fn fog_transmission_stops_at_the_visible_wall() -> Result<(), String> {
         (150.0, None, 0.60653),
         (300.0, None, 0.36788),
     ] {
-        let mut scene = composed_frame_scene(true).replace_parts(
-            vec![Wall {
-                position: Vec3::new(0.0, 0.0, -distance - 0.1),
-                half_x: distance * 0.4,
-                half_z: 0.1,
-                height: distance * 0.8,
-                base: 1.0 - distance * 0.4,
-                color: [1.0; 3],
-                absorption: 0.0,
-                reflectance: -1.0,
-                color_mix: -1.0,
-            }],
-            vec![],
-            vec![Light {
-                position: Vec3::ZERO,
-                color: [1.0; 3],
-                direction: Vec3::new(0.0, -0.1, -1.0),
-            }],
-        );
-        scene.hdr = HdrSettings::for_preset(LightingPreset::High);
-        scene.lighting.gi.enabled = false;
-        scene.lighting.bounce.count = 0;
-        scene.lighting.ambient.mode = AmbientMode::Off;
-        scene.lighting.probes.enabled = false;
-        scene.lighting.world_cache.enabled = false;
-        scene.lighting.compose_reuse = false;
-        scene.lighting.direct.resolution_scale = 1;
-        scene.lighting.direct.specular = false;
-        scene.lighting.restir_di = false;
+        let mut scene = wall_scene(distance);
         scene.fog.thickness = 0.0;
         scene.fog.albedo = 0.0;
         scene.fog.density = uniform.unwrap_or(0.0);
@@ -591,5 +594,75 @@ fn fog_transmission_stops_at_the_visible_wall() -> Result<(), String> {
             assert!((transmission - expected).abs() < 0.01);
         }
     }
+    Ok(())
+}
+
+#[test]
+fn visible_weather_matches_the_cpu_through_a_distant_bank() -> Result<(), String> {
+    use genos_scene::{
+        weather::{Band, Column, WeatherGrid},
+        Vec3,
+    };
+    let mut owner = open(64, 64)?;
+    let mut camera = composed_frame_camera();
+    camera.far = 1000.0;
+    camera.set_pose(Vec3::new(0., 6., 0.), 0., 0.);
+    let mut scene = wall_scene(250.);
+    scene.fog.enabled = false;
+    let mut world = World::from_scene(scene);
+    let clear = Column::new(0., 10., 5., [0.; 2]);
+    let grid =
+        |middle: Column| WeatherGrid::new([-50., -275.], [1, 3], 100., vec![clear, middle, clear]);
+    let mut draw = |field: Option<&WeatherGrid>| -> Result<[f64; 2], String> {
+        world.set_weather(field)?;
+        let _ = owner.window.pump();
+        let pixels = owner
+            .device
+            .draw(&world, &camera, true)?
+            .ok_or("no readback")?;
+        let image = owner.device.read_scene()?;
+        let i = usize::try_from((image.height / 2) * image.width + image.width / 2)
+            .map_err(|e| e.to_string())?;
+        assert!((image.distance_m[i] - 250.).abs() < 1.);
+        Ok([image.rgb[3 * i], f64::from(pixels[4 * i])])
+    };
+    draw(None)?;
+    let baseline = draw(None)?;
+    let empty = draw(Some(&grid(clear)?))?;
+    let mut opaque = clear;
+    opaque.layers[0].aerosol_per_m = 1.;
+    let haze = draw(Some(&grid(opaque)?))?;
+    assert!(
+        (empty[0] - haze[0]).abs() > 0.1,
+        "clear {empty:?} opaque {haze:?}"
+    );
+    assert!((empty[1] - haze[1]).abs() > 5.);
+    let mut bank = clear;
+    bank.layers[0].aerosol_per_m = 0.003;
+    bank.layers[0].dust_mg_kg = 0.1;
+    bank.layers[0].liquid_g_kg = 0.015;
+    bank.layers[0].ice_g_kg = 0.02;
+    let mut below = 0.;
+    for ground in [0., -20.] {
+        bank.ground_m = ground;
+        let field = grid(bank)?;
+        let reference = field
+            .optics_between([0., 6., 0.], [0., 6., -250.], field.tick(), Band::Visible)
+            .ok_or("CPU ray")?;
+        let target = draw(Some(&field))?;
+        if ground == 0. {
+            below = target[0];
+        }
+        let transmission = (target[0] - haze[0]) / (empty[0] - haze[0]);
+        eprintln!(
+            "weather transmission {transmission}, CPU {}",
+            reference.transmission
+        );
+        assert!((transmission - reference.transmission).abs() < 0.01);
+    }
+    bank.ground_m = 35.;
+    let hollow = draw(Some(&grid(bank)?))?;
+    assert!((hollow[0] - below).abs() < 0.001);
+    assert!((draw(None)?[0] - baseline[0]).abs() < 0.001);
     Ok(())
 }

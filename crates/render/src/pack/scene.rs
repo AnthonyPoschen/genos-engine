@@ -19,7 +19,9 @@ pub(crate) fn encode_scene(pack: &Pack, mut bytes: Vec<u8>) -> Vec<u8> {
     } else {
         0
     };
-    let room = (SCENE_CAPACITY - SCENE_TAIL) / 16 - projectors * 3 - pack.spotlights.len() * 2;
+    let weather = pack.weather.as_deref().unwrap_or_default();
+    let room = (SCENE_CAPACITY - SCENE_TAIL - weather.len()) / 16
+        - projectors * 3 - pack.spotlights.len() * 2;
     let mut lamp_count = pack.lamps.len().min(MAX_LAMPS);
     let mut occ_count = pack.occs.len().min(MAX_OCCLUDERS);
     let fallback;
@@ -35,7 +37,7 @@ pub(crate) fn encode_scene(pack: &Pack, mut bytes: Vec<u8>) -> Vec<u8> {
     let spots = &pack.spotlights[..pack.spotlights.partition_point(|(i, _)| *i < lamp_count)];
     let words = tail_words(lamp_count, occ_count, grid.words.len()) + spots.len() * 2;
     bytes.clear();
-    bytes.reserve(SCENE_TAIL + (words + projectors * 3) * 16);
+    bytes.reserve(SCENE_TAIL + (words + projectors * 3) * 16 + weather.len());
     let mut lamp_grid = grid.lamp;
     if projectors != 0 {
         lamp_grid[3] = f32::from_bits(u32::try_from(words * 4 + projectors).unwrap_or(0));
@@ -99,9 +101,13 @@ pub(crate) fn encode_scene(pack: &Pack, mut bytes: Vec<u8>) -> Vec<u8> {
     for value in grid.at.into_iter().chain([pack.debug_view]) {
         push_u32(&mut bytes, value);
     }
-    for value in pack.scope_mask.map_or([0.; 8], crate::scope::ScopeMask::lighting_words) {
+    let scope = pack.scope_mask.map_or([0.; 8], crate::scope::ScopeMask::lighting_words);
+    debug_assert_eq!(scope[7].to_bits(), 0, "scope word 7 is reserved for weather");
+    for &value in &scope[..7] {
         push_f32(&mut bytes, value);
     }
+    let weather_offset = bytes.len();
+    push_u32(&mut bytes, 0);
     for value in pack.monitor.unwrap_or_default().into_iter().flatten() {
         push_f32(&mut bytes, value);
     }
@@ -172,6 +178,11 @@ pub(crate) fn encode_scene(pack: &Pack, mut bytes: Vec<u8>) -> Vec<u8> {
         ] {
             push_f32(&mut bytes, value);
         }
+    }
+    if !weather.is_empty() {
+        let offset = u32::try_from((bytes.len() - SCENE_TAIL) / 16).unwrap_or(0);
+        bytes[weather_offset..weather_offset + 4].copy_from_slice(&offset.to_ne_bytes());
+        bytes.extend_from_slice(weather);
     }
     debug_assert!(
         bytes.len() <= SCENE_CAPACITY,

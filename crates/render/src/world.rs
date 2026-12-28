@@ -16,6 +16,7 @@
 //! or a screen-space pass.
 
 mod grass_cover;
+mod weather;
 
 use genos_math::Mat4;
 use genos_scene::{Scene, SceneHandle, Shape, Solid, Vec3};
@@ -632,6 +633,7 @@ const NO_TEXTURE_GROUP: usize = usize::MAX;
 
 #[derive(Clone, Debug)]
 pub struct World {
+    pub(crate) weather: Option<std::sync::Arc<[u8]>>,
     /// Upper bound on resident shape blocks and particle images. This is
     /// an admission limit, not an up-front allocation.
     pub frame_budget_bytes: u64,
@@ -880,6 +882,7 @@ impl World {
             })
             .collect();
         Self {
+            weather: None,
             frame_budget_bytes: crate::budget::DEFAULT_BUDGET,
             terrain_horizon_m: 0.0,
             vegetation_focal_px: 624.,
