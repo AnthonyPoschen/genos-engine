@@ -29,6 +29,7 @@ pub mod audio_workstation;
 pub use road_motion::VehicleLoadPoint;
 pub use vehicle::{PreviewModel, PreviewVehicle};
 mod grass_brush;
+mod grades;
 mod group_refresh;
 mod road_motion;
 #[cfg(unix)]
@@ -267,6 +268,7 @@ fn follow(editor: &mut Editor, camera: &Camera) {
 /// The editor, the scene it edits, and the debug pages around it.
 struct Rig {
     brush: grass_brush::Brush,
+    grades: grades::Panel,
     groups: group_refresh::Watch,
     editor: Editor,
     vehicle: Option<vehicle::Preview>,
@@ -298,6 +300,7 @@ impl Rig {
             self.preview = None;
             self.editor.show_preview(None);
             self.brush.close();
+            self.grades.close();
             self.vehicle = vehicle::Preview::parked(&mut self.live).unwrap_or_else(|err| {
                 eprintln!("genos-editor: cannot park vehicle: {err}");
                 None
@@ -463,6 +466,7 @@ fn start(opts: &Options, play: Option<preview::Play>) -> Result<Option<Session>,
     let mut rig = Rig {
         groups,
         documents: documents::Documents::new(&editor),
+        grades: grades::Panel::new(),
         brush: grass_brush::Brush::new(opts.grass_brush && live.terrain_grass().is_some(), &opts.out, &live)?,
         editor,
         vehicle,
@@ -676,7 +680,7 @@ fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
         }
     } else {
         preview::draw_quads(renderer, session.rig.preview.as_deref(), viewport)?;
-        paint_frame(&mut session.rig.editor, &session.rig.live, &session.rig.tools, &mut session.rig.brush, renderer, plate)
+        paint_frame(&mut session.rig.editor, &session.rig.live, &session.rig.tools, &mut session.rig.brush, &mut session.rig.grades, renderer, plate)
     };
     finish_frame(opts, session, &overlay, read)
 }
@@ -858,26 +862,38 @@ fn step(
         rig.vehicle.as_ref().and_then(vehicle::Preview::parked_hull),
         rig.vehicle.as_ref().and_then(vehicle::Preview::driving_hit),
     );
-    let can_paint = !previewing && rig.live.terrain_grass().is_some() && rig.editor.viewport_keys()
+    let can_grade = !previewing && rig.live.terrain_cell_m().is_some() && rig.live.entry().path.is_some()
+        && !rig.live.loading() && rig.editor.viewport_keys()
         && !rig.vehicle.as_ref().is_some_and(vehicle::Preview::active)
         && rig.motion.is_none() && (frame.focused || scripted.is_some());
-    // Keep the two map tools mutually exclusive and retain the flora draft.
+    let can_paint = can_grade && rig.live.terrain_grass().is_some();
+    if rig.editor.cells_open() {
+        rig.grades.active = false;
+    }
     if rig.editor.cells_open() && rig.brush.active {
         rig.brush.toggle();
     }
     if can_paint && input.keyboard.pressed(InputCode::key_b) && !pointer.ctrl {
+        rig.grades.active = false;
         rig.brush.toggle();
         pointer.keys.retain(|k| !matches!(k, EditorKey::Char('b' | 'B')));
     }
     if let Some(play) = rig.play {
-        rig.editor.set_play_available(!rig.brush.active && !rig.live.loading() && (play.available)(&rig.live));
+        rig.editor.set_play_available(!rig.brush.active && !rig.grades.active && !rig.live.loading() && (play.available)(&rig.live));
     }
     let picture = rig.editor.camera().picture(f32_of(renderer.width()), f32_of(renderer.height()));
+    rig.grades.update(&mut rig.live, &mut pointer, picture, can_grade);
+    if rig.grades.active && rig.brush.active {
+        rig.brush.toggle();
+    }
     rig.brush.update(&mut rig.live, &mut pointer, picture, can_paint);
-    if can_paint && rig.brush.active && rig.editor.cells_open() {
+    if rig.brush.active {
+        rig.grades.active = false;
+    }
+    if can_grade && (rig.grades.active || rig.brush.active) && rig.editor.cells_open() {
         rig.editor.drive(r#"{"do":"command","id":"viewport"}"#)?;
     }
-    if let Some(eye) = rig.brush.take_frame(&rig.live, picture) {
+    if let Some(eye) = rig.grades.eye.take().or_else(|| rig.brush.take_frame(&rig.live, picture)) {
         rig.editor.look_from(eye, 0., -genos_scene::PITCH_LIMIT);
     }
     let height = |eye| rig.live.survey_height(eye);
@@ -1038,6 +1054,7 @@ fn paint_frame(
     live: &LiveScene,
     tools: &genos_debug::Tools,
     brush: &mut grass_brush::Brush,
+    grades: &mut grades::Panel,
     renderer: &mut Renderer,
     plate: FpsPlate<'_>,
 ) -> Vec<ScreenRect> {
@@ -1069,6 +1086,7 @@ fn paint_frame(
         .map(|s| ScreenLine { a: s.a, b: s.b, width: s.width, color: s.color })
         .collect();
     brush.overlay(&mut overlay, &mut lines, [view.w, view.h]);
+    grades.overlay(&mut overlay, &mut lines);
     renderer.set_overlay_lines(&lines);
     overlay
 }

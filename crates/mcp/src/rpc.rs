@@ -180,6 +180,65 @@ fn project_tool(
     tool(name, description, schema(&required, fields))
 }
 
+fn terrain_tool() -> Value {
+    let pair = || {
+        json::object([
+            ("type", json::string("array")),
+            ("minItems", json::int(2)),
+            ("maxItems", json::int(2)),
+            ("items", number_schema()),
+        ])
+    };
+    let points = json::object([
+        ("type", json::string("array")),
+        ("minItems", json::int(3)),
+        ("maxItems", json::int(4096)),
+        ("items", pair()),
+    ]);
+    let color = json::object([
+        (
+            "type",
+            json::array(vec![json::string("array"), json::string("null")]),
+        ),
+        ("minItems", json::int(3)),
+        ("maxItems", json::int(3)),
+        ("items", integer_range(0, 255)),
+    ]);
+    let modifier = schema(
+        &["id", "points", "height"],
+        vec![
+            ("id", string_schema()),
+            ("points", points),
+            ("height", number_schema()),
+            ("slope", pair()),
+            ("relative", json::object([("type", json::string("boolean"))])),
+            ("spacing", number_schema()),
+            ("priority", integer_range(i32::MIN.into(), i32::MAX.into())),
+            ("falloff", number_schema()),
+            ("color", color),
+            ("surface", string_schema()),
+            (
+                "follow",
+                schema(
+                    &["source", "anchor"],
+                    vec![("source", string_schema()), ("anchor", vec3_schema())],
+                ),
+            ),
+        ],
+    );
+    project_tool(
+        "editor.terrain",
+        "Read saved terrain modifiers for a project-relative .scene path, optionally filtered by id. To save, pass the returned revision string as expected_revision and upsert a complete modifier or delete by id. Use map [X,Z] metres, height at first point, slope [dY/dX,dY/dZ], spacing >= 0.078125 m, nonnegative falloff in metres, priority (higher last) and optional RGB bytes. Use Terrain > Refresh terrain after changes.",
+        vec!["scene", "action"],
+        vec![
+            ("action", enum_schema(&["read", "upsert", "delete"])),
+            ("modifier", modifier),
+            ("id", string_schema()),
+            ("expected_revision", string_schema()),
+        ],
+    )
+}
+
 fn cell_plan_tool() -> Value {
     let list = |items| json::object([("type", json::string("array")), ("items", items)]);
     let pair = || {
@@ -324,6 +383,7 @@ pub fn project_tools() -> Vec<Value> {
     let mut tools = vec![
         project_context_tool(),
         cell_plan_tool(),
+        terrain_tool(),
         project_history_tool(),
         project_tool(
             "read_scene",

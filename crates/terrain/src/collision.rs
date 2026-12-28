@@ -223,6 +223,7 @@ struct Index {
 /// Resident scenery shared by the driving and walking controls.
 #[derive(Default, Debug)]
 pub struct Obstacles {
+    grades: RwLock<std::sync::Arc<crate::grade::Grades>>,
     solid: Index,
     #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
     stream: Option<paging::Stream>,

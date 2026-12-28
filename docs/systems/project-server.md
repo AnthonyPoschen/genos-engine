@@ -348,6 +348,48 @@ The other menu entries act on the project.
   window cancels the queue. Resume before restarting the worker. Check
   `hold` and `held` in `mcp status --json`.
 
+## Edit terrain grades
+
+Call `editor.terrain` with `selection_id`, a project-relative terrain `scene`
+such as `assets/scenes/island.scene`, and `action: "read"`. The reply lists
+saved modifiers. Supply `id` to filter that list. An unknown ID returns an
+empty list. The `revision` string covers the entire grade set, even when
+filtered. Use that string as `expected_revision` on each write.
+
+Use `action: "upsert"` with a complete `modifier` object. This example
+sets a pad at 23.65 m and raises it by 5 mm per metre towards positive Z.
+
+```json
+{
+  "id": "Service pad",
+  "points": [[100,50],[120,50],[120,60],[100,60]],
+  "height": 23.65,
+  "slope": [0,0.005],
+  "falloff": 2,
+  "spacing": 0.3125,
+  "priority": 2
+}
+```
+
+Supply at least three map points in metres, ordered around the boundary.
+Height applies at the first point. Omit `color` to inherit the ground
+colour or supply three RGB bytes. An existing ID keeps its position in
+the list. To remove a grade, use `action: "delete"` with its top-level
+`id`. After a conflict, read again before retrying.
+
+Set `relative` to true to add the height to existing terrain. For an
+absolute grade, optional `surface` selects grass, pavement, gravel,
+loose_gravel, dirt, mud or metal. Optional `follow` takes an object
+with the terrain child's `source` string and the initial `anchor` in
+world [X,Y,Z] metres. The saved polygon stays in those original map
+coordinates. The runtime adds the child's translation since that anchor.
+See [local grading](terrain.md#grade-local-terrain).
+
+Each write saves the sibling `island.grades.json` immediately. The solid
+document's undo history and numeric revision are separate. Use **Terrain**
+then **Refresh terrain** to load changes. Coordinate with any open terrain editor
+before writing because reads only include saved grades.
+
 ## Plan terrain subgroups
 
 Call `editor.cell_plan` with a current `selection_id` and the scene's declared

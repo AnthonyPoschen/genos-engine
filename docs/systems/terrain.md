@@ -564,6 +564,55 @@ For the regional grid, only the nearest 5 × 5 cells keep their source samples a
 
 The far plane spans 3328 sample intervals. At 1 m spacing it reaches 3328 m. At 19.53125 m spacing it reaches 65 km. The full view fades into the sky over the last 40% of the [lighting range](lighting/README.md#terrain-range), which ends at the closer of the far plane and 64 km. This leaves room for the stream to advance one cell. A heightfield can end closer to the camera.
 
+### Grade local terrain
+
+Use **Terrain** next to Flora. Choose a row or click inside a polygon.
+At an overlap the highest priority wins. Use **Frame** to look down at the
+footprint, then drag corners to adjust it. **Save modifier** updates the
+scene's `.grades.json` file and replaces the nearby terrain in the open
+view. **Cancel** leaves the saved grade in place. **Delete** asks for
+confirmation. It restores the layers below, including the untouched
+packed terrain. **Refresh terrain** picks up [project bridge edits](project-server.md#edit-terrain-grades)
+without replacing the scene.
+
+- **Draw polygon** takes at least three map points. The first point
+  sets the starting elevation. Use **Plane** for a flat pad, a sloped
+  road or a drainage bed. Slopes are rise per metre along X and Z.
+  Click the mode to switch to **Offset**. A negative offset lowers the
+  existing terrain and a positive one raises it. Switching modes resets
+  the height. The height buttons step by 1 cm. Hold Ctrl for 10 cm.
+- **Model pad** takes a movable terrain child. Its initial rectangle
+  follows the world bounds. Check the height against the doorway because
+  the model may include a foundation below the floor. Saving a model
+  translation moves the grade and restores the old site. Rotation and
+  scale changes require manual footprint edits. **Detach** fixes the pad
+  in map coordinates.
+- **Falloff** sets the width of the smooth transition outside the polygon.
+  Put narrow transitions under solid kerbs. Set broad transitions in
+  open soil. Lower priorities apply first. Equal priorities follow file
+  order. **Tint ground** blends sRGB colour into the existing terrain.
+  **Grip** sets the contact surface on a plane. Explicit floors and road
+  surfaces take precedence. Use Flora to paint vegetation.
+- **Spacing** controls the smallest triangles along the boundary.
+  On a 20 m grid, successive halvings reach 1.25 m, 31.25 cm and
+  7.8125 cm. Flat interiors keep the regional triangles. A cell can
+  hold up to one million additional grade samples. Increase spacing on
+  long edges if the loader reports that limit.
+
+Grade in map metres. The stream bisects shared edges in the full-detail
+regional mesh and reuses the same midpoints for ground queries and
+foliage. Coarse distant draws and separately packed insets use their
+own heights. Keep large changes in the regional survey and avoid placing
+a local grade across an inset. Terrain levels sharing XZ also share
+the grade. The stream logs affected cells, layers and sample counts.
+
+Run `genos-terrain-view grade island.grades.json X Z BASE_Y` for the
+authored height at map coordinates given the original ground elevation.
+The result includes each contributing layer and its blend. It excludes
+model contact, current model translations and triangle interpolation.
+Check both sides of a road at walking height. A correct plane can still
+have a visible strip of bare ground if the Flora polygon ends too soon.
+
 ### Stream a detailed patch
 
 Pack a square of 1, 2 or 4 cells per side. The square covers 64 base intervals, so divide the base spacing by 4, 8 or 16 respectively. Specify the origin in fine cells. Each coordinate must be a multiple of the number of cells per side. For example, at 19.53125 m base spacing, a 4 × 4 inset with origin `-68 -68` covers 1250 m on each axis starting at −21,250 m. Use 1025 × 1025 samples at 1.220703125 m spacing. Two insets cannot replace the same patch.

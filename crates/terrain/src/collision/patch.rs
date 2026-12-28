@@ -30,7 +30,7 @@ impl Surface {
         }
     }
 
-    fn label(name: &str) -> Option<Self> {
+    pub(crate) fn label(name: &str) -> Option<Self> {
         match name.to_ascii_lowercase().as_str() {
             "asphalt" | "pavement" => Some(Self::Pavement),
             "metal" => Some(Self::Metal),
@@ -138,6 +138,30 @@ impl Triangle {
 }
 
 impl Obstacles {
+    pub fn set_grades(&self, grades: std::sync::Arc<crate::grade::Grades>) {
+        *self
+            .grades
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = grades;
+    }
+
+    fn grade_contact(&self, point: Vec3) -> SurfaceContact {
+        let grades = self
+            .grades
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let p = [point.x, point.z];
+        let hit = grades
+            .modifiers
+            .iter()
+            .filter(|m| (point.y - m.plane(p)).abs() <= 0.05 && m.distance(p) <= 0.)
+            .max_by_key(|m| m.priority);
+        SurfaceContact {
+            surface: hit.and_then(|m| m.surface),
+            layer: Layer::Terrain,
+        }
+    }
+
     /// Query with the actual contact point selected by the wheel solver.
     #[must_use]
     pub fn surface_at(&self, point: Vec3) -> Option<Surface> {
@@ -175,7 +199,7 @@ impl Obstacles {
                 closest = Some(candidate);
             }
         });
-        closest.map_or_else(SurfaceContact::default, |(_, _, id)| {
+        closest.map_or_else(|| self.grade_contact(point), |(_, _, id)| {
             self.patches.surfaces[id]
         })
     }

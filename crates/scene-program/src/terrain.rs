@@ -6,6 +6,7 @@ mod damage;
 mod foliage;
 mod imported_plants;
 pub use imported_plants::brush_mesh;
+pub(crate) mod grading;
 mod inset;
 mod project;
 pub use project::ProjectTerrain;
@@ -102,6 +103,7 @@ struct TerrainSurface {
 pub(super) struct Ground {
     pub(super) obstacles: Arc<Obstacles>,
     sources: Arc<Vec<Source>>,
+    grades: Arc<genos_terrain::grade::Grades>,
     spacing_m: f32,
     tiles: Tiles,
     survey: BTreeMap<(usize, Cell), survey::Survey>,
@@ -291,6 +293,7 @@ impl Stream {
         if let Kind::Terrain { models, .. } = &entry.kind {
             if self.children.changed(scene) {
                 self.ground.obstacles = Arc::new(child_collision::rebuild(dir, models, scene)?);
+                self.ground.obstacles.set_grades(self.ground.grades.clone());
                 self.children.committed(scene);
             }
         }
@@ -429,6 +432,15 @@ impl Stream {
             }
             Ok::<_, String>(())
         })?;
+        let mut grades = entry
+            .path
+            .as_ref()
+            .map(|p| genos_terrain::grade::Grades::load(&p.with_extension("grades.json")))
+            .transpose()?
+            .unwrap_or_default();
+        grading::anchor(&mut grades, &world.scene)?;
+        let grades = Arc::new(grades);
+        obstacles.set_grades(grades.clone());
         obstacles.build();
         if let Some(cells) = scenery_cells {
             obstacles.stream_collision(eye, *cells);
@@ -458,6 +470,7 @@ impl Stream {
             ground: Ground {
                 obstacles: Arc::new(obstacles),
                 sources: Arc::new(sources),
+                grades,
                 spacing_m,
                 tiles: Tiles::new(),
                 survey: BTreeMap::new(),
@@ -486,6 +499,7 @@ impl Stream {
         let wanted = stream.wanted(eye);
         let initial = load(
             &stream.ground.sources,
+            &stream.ground.grades,
             &stream.missing(&wanted),
             spacing_m,
             surface,
@@ -748,6 +762,7 @@ impl Stream {
                 self.install(&wanted, Batch::default(), world)?;
             } else {
                 let sources = Arc::clone(&self.ground.sources);
+                let grades = Arc::clone(&self.ground.grades);
                 let retained = self.ground.tiles.clone();
                 let surface = self.surface;
                 let spacing_m = self.ground.spacing_m;
@@ -755,7 +770,7 @@ impl Stream {
                 std::thread::Builder::new()
                     .name("terrain".into())
                     .spawn(move || {
-                        let _ = tx.send(load(&sources, &missing, spacing_m, surface, retained));
+                        let _ = tx.send(load(&sources, &grades, &missing, spacing_m, surface, retained));
                     })
                     .map_err(|e| format!("terrain worker: {e}"))?;
                 self.pending = Some(Job { wanted, rx });
@@ -781,6 +796,7 @@ fn neighbours(tiles: &Tiles, source: usize, [x, z]: Cell) -> [Option<&Grid>; 4] 
 
 fn load(
     sources: &[Source],
+    grades: &genos_terrain::grade::Grades,
     missing: &[Key],
     spacing_m: f32,
     surface: TerrainSurface,
@@ -789,7 +805,7 @@ fn load(
     let mut batch = Batch::default();
     for &Key { source, cell, .. } in missing.iter().filter(|k| k.nearby(sources)) {
         if !retained.contains_key(&(source, cell)) {
-            let tile = Grid::load(&sources[source], cell, &retained)
+            let tile = Grid::load(&sources[source], cell, &retained, spacing_m, grades)
                 .map_err(|e| format!("cell {cell:?}: {e}"))?;
             let grid = Arc::new(tile);
             batch.tiles.insert((source, cell), Arc::clone(&grid));
@@ -804,7 +820,7 @@ fn load(
         let tile = if key.nearby(sources) {
             retained[&(key.source, key.cell)].as_ref()
         } else {
-            distant = Grid::load(&sources[key.source], key.cell, &retained)?;
+            distant = Grid::load(&sources[key.source], key.cell, &retained, spacing_m, &Default::default())?;
             batch.survey.insert((key.source, key.cell), survey::Survey::sample(&distant, key.step));
             &distant
         };
@@ -913,6 +929,13 @@ fn mesh(
     let mut vertices = Vec::new();
     let mut indices = Vec::with_capacity(count);
     triangles(row, usize::from(key.step), key.rim.map(usize::from), |triangle| {
+        if key.step == 1 && !tile.grading.is_empty() {
+            let [x, z] = [triangle.map(|i| i % row), triangle.map(|i| i / row)]
+                .map(|a| a.into_iter().min().unwrap_or_default() as u16);
+            if tile.grading.covers(sx + x, sz + z) {
+                return;
+            }
+        }
         for index in triangle {
             let id = *samples[index].get_or_insert_with(|| {
                 let x = sx + u16::try_from(index % row).unwrap_or(0);
@@ -938,6 +961,19 @@ fn mesh(
             indices.push(id);
         }
     });
+    if key.step == 1 {
+        tile.grading.append(
+            [sx, sz],
+            width,
+            [ox, oy, oz],
+            spacing_m,
+            surface.textured,
+            &mut vertices,
+            &mut indices,
+            &mut low,
+            &mut high,
+        );
+    }
     let patch = TerrainPatch::regional(vertices, &indices)
         .ok_or_else(|| format!("invalid terrain indices at {:?}", key.cell))?;
     let r = f32::from(width) * spacing_m * 0.5;

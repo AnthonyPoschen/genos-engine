@@ -220,6 +220,10 @@ impl LiveScene {
         }
         entry.overrides = overrides;
         self.pending_edits = None;
+        if self.app.terrain.is_some() {
+            let (stream, world) = self.app.terrain_mut()?;
+            stream.move_grades(world, scene)?;
+        }
         Ok(())
     }
 
@@ -883,6 +887,22 @@ mod terrain_tests {
         assert!(blocked(&live, 111.) && !blocked(&live, 131.));
         let mut edited = live.scene().clone();
         let handle = edited.models().next().unwrap().0;
+        use genos_terrain::grade::{Grades, Modifier};
+        let grade_path = path.with_extension("grades.json");
+        let source = edited.models().next().unwrap().1.source.clone();
+        Grades {
+            modifiers: vec![Modifier {
+                id: "panel foundation".into(),
+                points: vec![[110., 99.], [114., 99.], [114., 101.], [110., 101.]],
+                follow: Some((source, [110., 0., 100.])),
+                height: 0.25,
+                ..Modifier::default()
+            }],
+        }
+        .save(&grade_path)?;
+        live.reload_grades()?;
+        let foundation = |scene: &LiveScene, x| scene.terrain_height(Vec3::new(x, 2., 100.));
+        assert_eq!(foundation(&live, 111.), Some(0.25));
         edited.set_field(handle, "x", "130")?;
         let mut edits = Overrides::default();
         edits.update(live.scene(), &edited)?;
@@ -890,8 +910,11 @@ mod terrain_tests {
         assert!(drawn(&live, 130.) && !drawn(&live, 110.) && drawn(&live, 120.));
         live.save_editor_edits("hall", &edited, &edits)?;
         assert!(blocked(&live, 131.) && !blocked(&live, 111.));
+        assert_eq!(foundation(&live, 111.), Some(0.));
+        assert_eq!(foundation(&live, 131.), Some(0.25));
         drop(live);
         let reopened = open()?;
+        assert_eq!(foundation(&reopened, 131.), Some(0.25));
         assert!(drawn(&reopened, 130.) && !drawn(&reopened, 110.) && drawn(&reopened, 120.));
         assert!(blocked(&reopened, 131.) && !blocked(&reopened, 111.) && blocked(&reopened, 121.));
         drop(reopened);
@@ -1357,3 +1380,28 @@ mod terrain_tests {
         Ok(())
     }
 }
+
+impl LiveScene {
+    /// Refresh only the terrain sidecar, preserving unsaved objects and the camera.
+    pub fn reload_grades(&mut self) -> Result<(), String> {
+        let path = self
+            .entry()
+            .path
+            .as_ref()
+            .ok_or("no scene file")?
+            .with_extension("grades.json");
+        let mut grades = genos_terrain::grade::Grades::load(&path)?;
+        crate::terrain::grading::anchor(&mut grades, self.scene())?;
+        let (stream, world) = self.app.terrain_mut()?;
+        stream.replace_grades(world, grades)
+    }
+}
+
+impl LiveScene {
+    pub fn anchor_grades(&self, grades: &mut genos_terrain::grade::Grades) -> Result<(), String> {
+        crate::terrain::grading::anchor(grades, self.scene())
+    }
+}
+
+#[cfg(test)]
+mod grades;

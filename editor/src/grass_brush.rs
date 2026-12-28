@@ -408,7 +408,7 @@ impl Brush {
     }
 }
 
-fn hit(ray: Ray, height: impl Fn(Vec3) -> Option<f32>) -> Option<Vec3> {
+pub(super) fn hit(ray: Ray, height: impl Fn(Vec3) -> Option<f32>) -> Option<Vec3> {
     let direction = ray.direction.normalize();
     let mut previous = None;
     for i in 0..=1024_u16 {

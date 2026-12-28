@@ -9,6 +9,8 @@
 mod captures;
 #[path = "project_server/edits.rs"]
 mod edits;
+#[path = "project_server/terrain.rs"]
+mod terrain;
 #[path = "project_server/history.rs"]
 mod history;
 #[path = "project_server/mesh.rs"]

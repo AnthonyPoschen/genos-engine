@@ -2,6 +2,7 @@
 
 pub mod collision;
 pub mod decals;
+pub mod grade;
 mod header;
 mod lod;
 pub use lod::InsetLod;

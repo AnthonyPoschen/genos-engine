@@ -22,7 +22,7 @@ genos-scene-lib = { path = "../../debug/scene-lib" }
 genos-scene = { path = "../../crates/scene" }
 genos-scene-program = { path = "../../crates/scene-program", features = ["mesh"] }
 genos-debug = { path = "../../crates/debug" }
+genos-terrain = { path = "../../crates/terrain" }
 
 [dev-dependencies]
-genos-terrain = { path = "../../crates/terrain" }
 genos-json = { path = "../../crates/json" }

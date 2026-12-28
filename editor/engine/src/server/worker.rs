@@ -2,6 +2,7 @@
 //! Only the active worker holds the writer lease or accepts scene commands.
 mod cell_plan;
 mod hold;
+mod terrain;
 use super::viewport::Views;
 use super::{artifact::Artifact, endpoint::Endpoint, nonce, CONTROL, PROTOCOL};
 use crate::{project::Project, wire};
@@ -269,8 +270,13 @@ impl Engine {
                     Err(error) => genos_mcp::tool_content(error, true),
                 },
             )
-        } else if method == "tools/call" && tool == "editor.cell_plan" {
-            Ok(match cell_plan::call(project, params) {
+        } else if method == "tools/call" && matches!(tool, "editor.cell_plan" | "editor.terrain") {
+            let call = if tool == "editor.terrain" {
+                terrain::call
+            } else {
+                cell_plan::call
+            };
+            Ok(match call(project, params) {
                 Ok(value) => genos_mcp::tool_content(json::encode(&value), false),
                 Err(error) => genos_mcp::tool_content(error, true),
             })
