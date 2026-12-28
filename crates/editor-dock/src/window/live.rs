@@ -527,7 +527,7 @@ impl Editor {
         }
         let mut subjects = Vec::new();
         for handle in self.selected() {
-            if self.world_of(handle).is_none() {
+            if self.world_of(handle).is_none() || (!self.light_gizmos && super::light_index(&self.scene, handle).is_some()) {
                 continue;
             }
             let local = self.scene.local_transform(handle);
@@ -853,7 +853,7 @@ impl Editor {
         } else {
             let ray = self.picture().ray(Pixel::new(x, y));
             let direction = ray.direction.normalize();
-            let hit = super::pick::pick_ray(&self.scene, ray.origin, direction);
+            let hit = self.viewport_pick(ray.origin, direction);
             if hit.handle.is_some() {
                 self.apply_pick(ray.origin, direction, toggle)?;
             } else {
@@ -876,7 +876,7 @@ impl Editor {
             return Some(handle);
         }
         let ray = self.picture().ray(Pixel::new(x, y));
-        super::pick::pick_ray(&self.scene, ray.origin, ray.direction.normalize()).handle
+        self.viewport_pick(ray.origin, ray.direction.normalize()).handle
     }
 
     fn turn_by(&mut self, dx: f32, dy: f32) {

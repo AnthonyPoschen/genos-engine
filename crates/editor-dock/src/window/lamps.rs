@@ -72,6 +72,17 @@ fn lamp_tint(color: [f32; 3]) -> [f32; 3] {
 }
 
 impl Editor {
+    /// Whether the viewport shows and picks lamp and sun handles.
+    #[must_use]
+    pub fn light_gizmos(&self) -> bool {
+        self.light_gizmos
+    }
+
+    /// Change the viewport overlay without modifying scene lighting.
+    pub fn set_light_gizmos(&mut self, enabled: bool) {
+        self.light_gizmos = enabled;
+    }
+
     /// Where a sun stands in the picture: on the line from the orbit target
     /// toward the sun, a fixed share of the camera distance away.
     pub(super) fn sun_world(&self, handle: SceneHandle) -> Option<Vec3> {
@@ -88,6 +99,9 @@ impl Editor {
     /// whose place is out of the picture stands in the viewport's top right
     /// corner, so it can always be seen and picked.
     pub(crate) fn indicators(&self, viewport: Rect) -> Vec<Indicator> {
+        if !self.light_gizmos {
+            return Vec::new();
+        }
         let mut out = Vec::new();
         let mut pinned = 0_u8;
         for index in 0..self.scene.light_len() {

@@ -26,7 +26,7 @@ struct Item {
 
 enum Kind {
     Link(Act),
-    Check(bool),
+    Check(bool, Act),
     Button(bool),
     Fold(bool),
     Slider(PanelSlider),
@@ -54,11 +54,12 @@ impl Menu {
             for check in &row.checks {
                 let label = match (row.label.as_str(), check.text.as_str()) {
                     ("FPS", "Show") => "FPS counter",
-                    ("FPS", "Lights") => "Light icons",
+                    ("FPS", "Lights") => "Light wireframes",
                     (_, "") => &row.label,
                     (_, text) => text,
                 };
-                self.push(label, check.id, Kind::Check(check.on));
+                let event = DebugEvent::Act(Action::Toggle { id: check.id, on: !check.on });
+                self.push(label, check.id, Kind::Check(check.on, Act::Setting(Setting::Event(event))));
             }
             if let Some(drop) = &row.dropdown {
                 self.push(&row.label, drop.id, Kind::List(drop.clone()));
@@ -186,6 +187,7 @@ impl Editor {
                 }
             }
         } else {
+            menu.push("Light gizmos", 0, Kind::Check(self.light_gizmos, Act::LightGizmos(!self.light_gizmos)));
             for tab in self.panel.tabs() {
                 if tab.title == "Limits" && self.limits_menu().items.len() <= 1 {
                     continue;
@@ -356,7 +358,7 @@ fn draw_item(editor: &Editor, ui: &mut Frame, r: Rect, item: Item) {
             }
             action
         }
-        Kind::Check(on) => {
+        Kind::Check(on, toggle) => {
             let track = rect(right - 34., cy - 10., 36., 20.);
             ui.round(track, 10., if on { MINT } else { LINE });
             ui.round(
@@ -365,7 +367,7 @@ fn draw_item(editor: &Editor, ui: &mut Frame, r: Rect, item: Item) {
                 if on { DARK } else { TEXT },
             );
             text.w -= 10.;
-            event(Action::Toggle { id, on: !on })
+            toggle
         }
         Kind::Slider(slider) => {
             let track = rect(r.x + r.w * 0.40, r.y, r.w * 0.33, r.h);

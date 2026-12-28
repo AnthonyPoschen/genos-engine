@@ -83,6 +83,7 @@ pub struct Editor {
     selection: Option<SceneHandle>,
     debug_tab: u32,
     palette: bool,
+    light_gizmos: bool,
     frame: [f32; 3],
     viewport: [f32; 2],
     stale_rejects: u32,
@@ -163,6 +164,7 @@ impl Editor {
             selection: None,
             debug_tab: 0,
             palette: false,
+            light_gizmos: true,
             frame: [0.0, 0.0, 0.0],
             viewport: VIEW,
             stale_rejects: 0,
@@ -297,6 +299,7 @@ impl Editor {
             ),
             ("debug_rows", genos_json::array(debug_rows)),
             ("palette", genos_json::bool(self.palette)),
+            ("light_gizmos", genos_json::bool(self.light_gizmos)),
             ("commands", command_json(self.play_command())),
             ("stale_rejects", genos_json::int(i64::from(self.stale_rejects))),
             ("changes", self.changes_json()),
@@ -432,6 +435,10 @@ impl Editor {
                     pairs.retain(|(key, _)| key != "do");
                 }
                 self.asset_tree_call(&args)?;
+            }
+            "light_gizmos" => {
+                let enabled = value.get("enabled").and_then(Value::as_bool).ok_or("light_gizmos needs enabled")?;
+                self.set_light_gizmos(enabled);
             }
             "gizmo" => {
                 let mode = value
@@ -1394,8 +1401,12 @@ impl Editor {
         Ok(())
     }
 
+    fn viewport_pick(&self, origin: Vec3, direction: Vec3) -> Pick {
+        pick::pick_ray_with_lights(&self.scene, origin, direction, self.light_gizmos)
+    }
+
     fn apply_pick(&mut self, origin: Vec3, direction: Vec3, toggle: bool) -> Result<(), String> {
-        let hit = pick::pick_ray(&self.scene, origin, direction);
+        let hit = self.viewport_pick(origin, direction);
         self.last_pick = hit;
         if let Some(handle) = hit.handle {
             if toggle {

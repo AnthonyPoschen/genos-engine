@@ -332,3 +332,27 @@ fn frame_key_and_a_single_click_leave_free_look_enabled() -> Result<(), String> 
     assert!((editor.camera().eye() - before.eye()).length() < 1e-5);
     Ok(())
 }
+
+#[test]
+fn settings_hide_lamp_picks_and_sun_icons_without_changing_lighting() -> Result<(), String> {
+    let mut editor = editor();
+    let lamp = editor.scene().light_handle(0).ok_or("lamp")?;
+    let sun = editor.scene().light_handle(1).ok_or("sun")?;
+    let before = editor.scene().light(0).clone();
+    let at = editor.icon_pixel(lamp).ok_or("visible lamp")?;
+    editor.drive(r#"{"do":"workspace","panel":"settings"}"#)?;
+    let toggle = editor.debug_widgets().into_iter()
+        .find(|widget| widget.text == "Light gizmos").ok_or("light gizmo setting")?;
+    click(&mut editor, toggle.centre(), 0);
+    assert!(!editor.light_gizmos());
+    editor.drive(r#"{"do":"command","id":"viewport"}"#)?;
+    assert!(editor.icon_pixel(sun).is_none());
+    assert!(editor.icon_pixel(lamp).is_none());
+    click(&mut editor, at, 500);
+    assert!(!editor.selection().contains(&lamp));
+    assert_eq!(editor.scene().light(0), &before);
+    editor.drive(r#"{"do":"light_gizmos","enabled":true}"#)?;
+    click(&mut editor, at, 1000);
+    assert_eq!(editor.selection(), vec![lamp]);
+    Ok(())
+}

@@ -312,7 +312,7 @@ impl Editor {
             Act::ClearMarks => Some("clear cells".to_owned()),
             Act::Range => Some("distance filter".to_owned()),
             Act::Meshes => Some("meshes".to_owned()),
-            Act::Setting(_) => Some("settings".to_owned()),
+            Act::Setting(_) | Act::LightGizmos(_) => Some("settings".to_owned()),
             Act::Page(forward) => Some(
                 if *forward {
                     "next page"

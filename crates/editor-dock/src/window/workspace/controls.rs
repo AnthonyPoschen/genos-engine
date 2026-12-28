@@ -37,6 +37,7 @@ pub(super) enum Act {
     Gizmo(&'static str),
     Meshes,
     Setting(crate::debug_panel::Setting),
+    LightGizmos(bool),
     Scope(bool),
     Sort,
     Range,
@@ -137,6 +138,7 @@ impl Editor {
                 }
             }
             Act::Panel(handle, action) => self.panel_action(handle, action, [x, y])?,
+            Act::LightGizmos(on) => self.set_light_gizmos(on),
             Act::Setting(setting) => {
                 if self.panel.activate(setting, x) {
                     self.workspace.scroll = 0;

@@ -29,6 +29,13 @@ pub struct Pick {
 /// Nearest object on `origin + t * direction`, `t >= 0`.
 #[must_use]
 pub fn pick_ray(scene: &Scene, origin: Vec3, direction: Vec3) -> Pick {
+    pick_ray_with_lights(scene, origin, direction, true)
+}
+
+/// Skip light spheres when their editor handles are hidden. This allows
+/// selection of the nearest visible object behind a hidden lamp.
+#[must_use]
+pub fn pick_ray_with_lights(scene: &Scene, origin: Vec3, direction: Vec3, include_lights: bool) -> Pick {
     if direction.length_squared() <= f32::MIN_POSITIVE {
         return Pick {
             handle: None,
@@ -56,14 +63,16 @@ pub fn pick_ray(scene: &Scene, origin: Vec3, direction: Vec3) -> Pick {
         &mut best,
         &mut tested,
     );
-    consider_lights(
-        scene,
-        origin,
-        direction,
-        &mut best_t,
-        &mut best,
-        &mut tested,
-    );
+    if include_lights {
+        consider_lights(
+            scene,
+            origin,
+            direction,
+            &mut best_t,
+            &mut best,
+            &mut tested,
+        );
+    }
     consider_models(
         scene,
         origin,
