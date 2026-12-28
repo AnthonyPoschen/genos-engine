@@ -51,6 +51,14 @@ impl Air {
 }
 
 impl WeatherGrid {
+    /// Visible extinction above detailed terrain, including clouds from higher
+    /// neighbours that extend past the local meteorological ceiling.
+    #[must_use]
+    pub fn visible_extinction_at(&self, point: [f64; 3], ground: f64, tick: u64) -> Option<f64> {
+        self.sample_air(point, ground, tick, true)
+            .map(Air::visible_extinction_per_m)
+    }
+
     #[must_use]
     pub fn optics_between(
         &self,
@@ -59,8 +67,11 @@ impl WeatherGrid {
         tick: u64,
         band: Band,
     ) -> Option<Optics> {
-        self.weather_at(start, tick)?;
-        self.weather_at(end, tick)?;
+        for [x, y, z] in [start, end] {
+            if !y.is_finite() || y < self.column_at(x, z, tick)?.ground_m {
+                return None;
+            }
+        }
         let aerosol_scale = match band {
             Band::Visible => 1.,
             Band::WavelengthNm(nm) if nm.is_finite() && nm > 0. => (550. / nm).powf(1.3),
@@ -74,9 +85,10 @@ impl WeatherGrid {
             if delta[i] == 0. {
                 continue;
             }
-            for edge in 1..i32::try_from(self.size[axis]).ok()? {
-                let t =
-                    (self.origin_xz[axis] + f64::from(edge) * self.spacing_m - start[i]) / delta[i];
+            // Interpolation stencils change at centres, local parcels at faces.
+            for edge in 1..i32::try_from(self.size[axis]).ok()?.checked_mul(2)? {
+                let t = (self.origin_xz[axis] + 0.5 * f64::from(edge) * self.spacing_m - start[i])
+                    / delta[i];
                 if t > 0. && t < 1. {
                     cuts.push(t);
                 }
@@ -90,31 +102,51 @@ impl WeatherGrid {
             let [x, _, z] = point(f64::midpoint(span[0], span[1]));
             let column = self.index(x, z)?;
             let mut layers = span.to_vec();
+            let ground = self.columns[column].ground_m;
             if delta[1] != 0. {
-                for edge in LAYER_EDGES_M
-                    .into_iter()
-                    .chain(super::CLOUD_KNOTS.map(|(h, _)| h))
-                {
-                    let t = (self.columns[column].ground_m + edge - start[1]) / delta[1];
+                let mut cut = |y: f64| {
+                    let t = (y - start[1]) / delta[1];
                     if t > span[0] && t < span[1] {
                         layers.push(t);
+                    }
+                };
+                for edge in LAYER_EDGES_M {
+                    cut(ground + edge);
+                }
+                for (index, w) in self.climate_at(x, z)?.sources {
+                    if w == 0. {
+                        continue;
+                    }
+                    for (edge, _) in super::CLOUD_KNOTS {
+                        cut(self.columns[index].ground_m + edge);
                     }
                 }
                 layers.sort_unstable_by(f64::total_cmp);
                 layers.dedup();
             }
             for slice in layers.windows(2) {
-                let air = self.weather_at(point(f64::midpoint(slice[0], slice[1])), tick)?;
-                let distance = (slice[1] - slice[0]) * length;
-                let segment = Segment {
+                // Along a line, bilinear weights times a linear altitude ramp
+                // are cubic. Two Gauss points integrate each piece exactly.
+                let mid = f64::midpoint(slice[0], slice[1]);
+                let half = 0.5 * (slice[1] - slice[0]);
+                let offset = half * 0.577_350_269_189_625_7;
+                let mut segment = Segment {
                     column,
                     start_m: slice[0] * length,
                     end_m: slice[1] * length,
-                    aerosol_depth: distance * air.aerosol_per_m * aerosol_scale,
-                    dust_depth: distance * air.dust_per_m(),
-                    liquid_depth: distance * air.liquid_extinction(),
-                    ice_depth: distance * air.ice_extinction(),
+                    aerosol_depth: 0.,
+                    dust_depth: 0.,
+                    liquid_depth: 0.,
+                    ice_depth: 0.,
                 };
+                for t in [mid - offset, mid + offset] {
+                    let air = self.sample_air(point(t), ground, tick, true)?;
+                    let distance = half * length;
+                    segment.aerosol_depth += distance * air.aerosol_per_m * aerosol_scale;
+                    segment.dust_depth += distance * air.dust_per_m();
+                    segment.liquid_depth += distance * air.liquid_extinction();
+                    segment.ice_depth += distance * air.ice_extinction();
+                }
                 depth += segment.aerosol_depth
                     + segment.dust_depth
                     + segment.liquid_depth

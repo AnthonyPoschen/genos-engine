@@ -1,27 +1,5 @@
 #ifndef GENOS_WEATHER_GRID
 #define GENOS_WEATHER_GRID
-// Match WeatherGrid::air_above_ground. Interpolate only the elevated
-// particle concentrations. Keep molecular extinction and surface fog local.
-float particle_at(uint grid, ivec2 size, ivec2 cell, int layer, float fallback) {
-    cell = clamp(cell,ivec2(0),size-1);
-    uint at = grid + 3u + 3u*uint(cell.y*size.x+cell.x);
-    if (scene.tail[at+2u].y == 0u) return fallback;
-    float ratio = layer == 0 ? unpackUnorm2x16(scene.tail[at+1u].w).y
-                             : unpackUnorm2x16(scene.tail[at+2u].x).x;
-    return uintBitsToFloat(scene.tail[at+1u][layer]) * ratio;
-}
-
-float particle_sample(uint grid, ivec2 size, vec2 p, int layer, float fallback) {
-    vec2 q = p - 0.5;
-    ivec2 lo = ivec2(floor(q));
-    vec2 f = fract(q);
-    float a = particle_at(grid,size,lo,layer,fallback);
-    float b = particle_at(grid,size,lo+ivec2(1,0),layer,fallback);
-    float c = particle_at(grid,size,lo+ivec2(0,1),layer,fallback);
-    float d = particle_at(grid,size,lo+ivec2(1,1),layer,fallback);
-    return mix(mix(a,b,f.x),mix(c,d,f.x),f.y);
-}
-
 // Average of a clamped linear ramp on [a,b]. Clip the ramp first to
 // avoid subtracting two large antiderivatives on near-horizontal rays.
 float mean_ramp(float a, float b, float lo, float hi) {
@@ -43,6 +21,31 @@ float particle_profile(int layer, float a, float b) {
                  - 1.5*mean_ramp(a,b,2800.0,3000.0);
 }
 
+// Evaluate each contributing profile at the same absolute altitude.
+// Blending mixing ratios first would lift the whole bank at a cell face.
+float particle_at(uint grid, ivec2 size, ivec2 cell, vec2 heights, uint fallback) {
+    cell = clamp(cell,ivec2(0),size-1);
+    uint at = grid + 3u + 3u*uint(cell.y*size.x+cell.x);
+    if (scene.tail[at+2u].y == 0u) at = fallback;
+    uvec4 upper = scene.tail[at+1u];
+    vec2 fraction = vec2(unpackUnorm2x16(upper.w).y,unpackUnorm2x16(scene.tail[at+2u].x).x);
+    vec2 profile = uintBitsToFloat(upper.xy) * fraction;
+    if (all(equal(profile,vec2(0.0)))) return 0.0;
+    vec2 h = heights - uintBitsToFloat(scene.tail[at].x);
+    return profile.x*particle_profile(0,h.x,h.y)+profile.y*particle_profile(1,h.x,h.y);
+}
+
+float particle_sample(uint grid, ivec2 size, vec2 p, vec2 heights, uint fallback) {
+    vec2 q = p - 0.5;
+    ivec2 lo = ivec2(floor(q));
+    vec2 f = fract(q);
+    float a = particle_at(grid,size,lo,heights,fallback);
+    float b = particle_at(grid,size,lo+ivec2(1,0),heights,fallback);
+    float c = particle_at(grid,size,lo+ivec2(0,1),heights,fallback);
+    float d = particle_at(grid,size,lo+ivec2(1,1),heights,fallback);
+    return mix(mix(a,b,f.x),mix(c,d,f.x),f.y);
+}
+
 // Integrate the five ground-relative layers over this column's ray interval.
 // Return total optical depth and the contribution of the two elevated
 // layers' condensate and dust. The latter changes the source of scattered
@@ -56,18 +59,21 @@ vec2 weather_column(uint at, vec4 edges, float ceiling, vec2 heights, float metr
     vec4 first = vec4(unpackUnorm2x16(fraction.x), unpackUnorm2x16(fraction.y));
     vec2 cloud = high * vec2(first.w, unpackUnorm2x16(fraction.z).x);
     vec2 h = heights - low.x;
-    vec2 heights_lo = vec2(edges.z,edges.w-80.0);
-    vec2 heights_hi = vec2(edges.w+80.0,ceiling);
     high -= cloud;
     float elevated = 0.0;
-    for (int j=0; j<2; ++j) {
-        float bottom = max(heights_lo[j],min(h.x,h.y));
-        float top = min(heights_hi[j],max(h.x,h.y));
-        if (bottom > top || bottom >= heights_hi[j]) continue;
-        float t = h.x == h.y ? 0.5 : (0.5*(bottom+top)-h.x)/(h.y-h.x);
-        float weight = particle_profile(j,bottom,top);
-        if (h.x != h.y) weight *= (top-bottom)/abs(h.y-h.x);
-        elevated += weight * particle_sample(grid,size,start+t*delta,j,cloud[j]);
+    uint bounds = scene.tail[at+2u].y;
+    vec2 span = vec2(min(heights.x,heights.y),max(heights.x,heights.y));
+    vec2 envelope = vec2(bounds & 65535u,bounds >> 16u) - 32768.0;
+    if (bounds == 2u || (bounds > 2u && span.y > envelope.x && span.x < envelope.y)) {
+        // Subdivide long horizontal intervals only in occupied space.
+        int steps = dot(delta,delta) > 0.25 ? 2 : 1;
+        for (int i=0;i<steps;++i) {
+            vec2 ends = vec2(i,i+1)/float(steps);
+            vec2 y = mix(heights.xx,heights.yy,ends);
+            vec2 interval = vec2(min(y.x,y.y),max(y.x,y.y));
+            vec2 p = start + (ends.x+ends.y)*0.5*delta;
+            elevated += particle_sample(grid,size,p,interval,at)/float(steps);
+        }
     }
     if (solar) {
         low.yzw *= first.xyz;
@@ -77,12 +83,12 @@ vec2 weather_column(uint at, vec4 edges, float ceiling, vec2 heights, float metr
     float base = min(h.x,h.y);
     float top = min(max(h.x,h.y),ceiling);
     if (h.x == h.y) {
-        if (h.x >= ceiling) return vec2(0.0);
+        if (h.x >= ceiling) return metres*vec2(elevated);
         float sigma = h.x < edges.x ? low.y : h.x < edges.y ? low.z :
                       h.x < edges.z ? low.w : h.x < edges.w ? high.x : high.y;
         return metres * vec2(sigma+elevated,elevated);
     }
-    if (top <= base) return vec2(0.0);
+    if (top <= base) return metres*vec2(elevated);
     vec4 cut = clamp(edges, base, top);
     float vertical_tau = dot(cut - vec4(base,cut.xyz), vec4(low.yzw,high.x))
                        + (top - cut.w) * high.y;

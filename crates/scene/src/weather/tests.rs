@@ -412,3 +412,75 @@ fn elevated_profiles_preserve_particle_depth_and_meet_at_layer_faces() -> Result
     }
     Ok(())
 }
+
+#[test]
+fn a_level_ray_crosses_a_slope_without_lifting_the_cloud_at_the_cell_face(
+) -> Result<(), &'static str> {
+    let mut low = Column::new(0., 15., 4., [0.; 2]);
+    low.layers[4].liquid_g_kg = 0.04;
+    let mut high = low;
+    high.ground_m = 200.;
+    let grid = WeatherGrid::new([-100., 0.], [2, 1], 100., vec![low, high])?;
+    let sigma = low.layers[4].visible_extinction_per_m();
+    // At 900 m ASL the lower column is fully cloudy and the higher clear.
+    for x in [-50., -0.001, 0., 0.001, 50.] {
+        let optical = grid
+            .optics_between([x, 900., 0.], [x, 900., 99.], 0, Band::Visible)
+            .ok_or("ray")?;
+        let expected = sigma * 99. * (0.5 - x / 100.);
+        assert!(
+            (optical.depth - expected).abs() < 1e-9,
+            "x={x} depth={} expected={expected}",
+            optical.depth
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn oblique_cloud_crossing_integrates_horizontal_and_vertical_gradients() -> Result<(), &'static str>
+{
+    let mut cloud = clear();
+    cloud.layers[4].liquid_g_kg = 0.04;
+    let grid = WeatherGrid::new(
+        [0.; 2],
+        [2, 2],
+        100.,
+        vec![clear(), clear(), clear(), cloud],
+    )?;
+    let a = [50., 720., 50.];
+    let b = [150., 880., 150.];
+    // Bilinear interpolation gives t^2, the vertical ramp gives t.
+    // The integrated concentration along this ray is one quarter of peak.
+    let expected =
+        (100_f64.hypot(100.).hypot(160.)) * cloud.layers[4].visible_extinction_per_m() / 4.;
+    for (start, end) in [(a, b), (b, a)] {
+        let ray = grid
+            .optics_between(start, end, 0, Band::Visible)
+            .ok_or("diagonal")?;
+        assert!((ray.depth - expected).abs() < 1e-10);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_high_neighbours_cloud_extends_above_the_local_ceiling() -> Result<(), &'static str> {
+    let mut hill = Column::new(400., 15., 4., [0.; 2]);
+    hill.layers[4].ice_g_kg = 0.02;
+    let grid = WeatherGrid::new([-100., 0.], [2, 1], 100., vec![clear(), hill])?;
+    let x = -0.1;
+    let a = [x, 3100., 1.];
+    assert!(grid.weather_at(a, 0).is_none());
+    let sigma = grid.visible_extinction_at(a, 0., 0).ok_or("optical")?;
+    let expected = 0.499 * 1.25 * hill.layers[4].visible_extinction_per_m();
+    assert!((sigma - expected).abs() < 1e-10);
+    let ray = grid
+        .optics_between(a, [x, 3100., 99.], 0, Band::Visible)
+        .ok_or("above")?;
+    assert!((ray.depth - 98. * expected).abs() < 1e-10);
+    let cross = grid
+        .optics_between([x, 1., 1.], [x, 4000., 1.], 0, Band::Visible)
+        .ok_or("descent")?;
+    assert!((cross.depth - 0.499 * 2200. * hill.layers[4].visible_extinction_per_m()).abs() < 1e-9);
+    Ok(())
+}

@@ -847,12 +847,9 @@ fn cloud_shadow_tracks_receiver_height_and_matches_the_air_column() -> Result<()
     scene.fog.enabled = false;
     scene.light_mut(0).direction = Vec3::new(0., -1., -1.).normalize();
     let mut world = World::from_scene(scene);
-    let mut draw = |height: f32, start: f64, water: f64| -> Result<f64, String> {
+    let mut draw = |height: f32, field: &WeatherGrid| -> Result<f64, String> {
         camera.set_pose(Vec3::new(0., height, 0.), 0., 0.);
-        let mut sky = Column::new(200., 12., 4., [0.; 2]);
-        sky.layers[4].liquid_g_kg = water;
-        let field = WeatherGrid::new([-50., start], [1, 1], 100., vec![sky])?;
-        world.set_weather(Some(&field))?;
+        world.set_weather(Some(field))?;
         PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
         let image = owner.device.read_scene()?;
         let i = usize::try_from((image.height / 2) * image.width + image.width / 2)
@@ -868,11 +865,14 @@ fn cloud_shadow_tracks_receiver_height_and_matches_the_air_column() -> Result<()
         (300., -1000., true),
         (6., -900., true),
     ] {
-        let clear = draw(height, start, 0.)?;
-        let shaded = draw(height, start, 0.04)?;
         let mut sky = Column::new(200., 12., 4., [0.; 2]);
+        let clear = draw(
+            height,
+            &WeatherGrid::new([-50., start], [1, 1], 100., vec![sky])?,
+        )?;
         sky.layers[4].liquid_g_kg = 0.04;
         let field = WeatherGrid::new([-50., start], [1, 1], 100., vec![sky])?;
+        let shaded = draw(height, &field)?;
         let y = f64::from(height) + 1800. + start;
         let reference = field
             .optics_between(
@@ -890,6 +890,43 @@ fn cloud_shadow_tracks_receiver_height_and_matches_the_air_column() -> Result<()
         assert_eq!(reference.transmission < 0.9, shadow);
         assert!(
             (shaded / clear - reference.transmission).abs() < 0.03,
+            "(guard {WEATHER_SHADOWS})"
+        );
+    }
+    // The same ray is in the low column's deck but below its uphill
+    // neighbour. Slide the cell face through the receiver's solar ray.
+    // Lower the clear column for the last case. The ray passes above the
+    // clear cell's ceiling and still intersects the neighbour's ice.
+    for (x, base) in [(-0.01, 0.), (0.01, 0.), (-0.01, -2200.)] {
+        let mut low = Column::new(base, 12., 4., [0.; 2]);
+        let mut high = low;
+        high.ground_m = if base < 0. { 0. } else { 400. };
+        let make = |a, b| WeatherGrid::new([-100. - x, -900.], [2, 1], 100., vec![a, b]);
+        let clear = draw(6., &make(low, high)?)?;
+        if base < 0. {
+            high.layers[4].ice_g_kg = 0.12;
+        } else {
+            low.layers[4].liquid_g_kg = 0.04;
+            high.layers[4].liquid_g_kg = 0.04;
+        }
+        let field = make(low, high)?;
+        let shaded = draw(6., &field)?;
+        let reference = field
+            .optics_between(
+                [0., 906., -900.],
+                [0., 1005.999, -800.001],
+                0,
+                Band::Visible,
+            )
+            .ok_or("slope")?;
+        let ratio = shaded / clear;
+        eprintln!(
+            "slope x={x} base={base} GPU {ratio} CPU {}",
+            reference.transmission
+        );
+        assert!(reference.transmission < 0.9);
+        assert!(
+            (ratio - reference.transmission).abs() < 0.01,
             "(guard {WEATHER_SHADOWS})"
         );
     }

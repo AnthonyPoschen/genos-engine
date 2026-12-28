@@ -2,7 +2,10 @@
 
 Use `genos_scene::weather::WeatherGrid` from the simulation tick. A column holds five layers up to 3,000 m above its ground height.
 Grid coordinates use the minimum XZ corner in map meters. Rows advance along positive Z.
-Sample absolute altitude with `weather_at`. At a graded site use `air_above_ground` with height above the actual surface.
+Sample absolute altitude with `weather_at`. At a graded site pass the absolute point and detailed
+surface height to `air_over_terrain`. Use `air_above_ground` for a station
+relative to the simulated column. Use `visible_extinction_at` for sight
+above the local ceiling where a higher neighbour can still contribute.
 The grid rejects queries outside its bounds or at a different tick. Keep snapshots for earlier ticks.
 
 `step_local` takes a forcing for each column. It transports air across shared faces before each vertical exchange.
@@ -84,13 +87,24 @@ integrals of 600 and 2200 m. This preserves the vertical optical depth
 of each source layer. Leave the water stores, pressure and temperature
 unchanged. Convert mixing ratios to concentrations before interpolation.
 
-The CPU splits rays at each profile knot. The GPU integrates the ramps
-analytically and samples the four neighbouring concentrations at the
-midpoint of each intersected profile. Slanted rays in a horizontal gradient
-can differ because those midpoints differ. Mark masked cells so the parent cannot blend back into
-an active site. The two grids clamp reconstruction at their boundaries.
-Layer heights still use the local mean elevation. A steep change in ground
-height can produce a visible step in a cloud base.
+Sample each neighbouring profile at the same absolute altitude before
+blending. Choosing one ground height for all four profiles made a level
+sight line jump from full density to clear at a cell face. The 45° slope
+test measured 0.417 transmission just downhill. With the fix it measured
+0.64576 on both sides against CPU results of 0.64564 and 0.64575.
+
+The CPU splits rays at centres, faces and contributing profile knots.
+Two Gauss points integrate the product of the linear vertical profile
+and bilinear horizontal weights on each interval. The GPU integrates
+the vertical ramps and approximates the horizontal weights at midpoints.
+It takes two samples for horizontal spans longer than half a cell.
+Slanted rays in a steep horizontal gradient can still differ.
+
+The existing live word now stores outward-rounded minimum and maximum
+altitudes for the 3 × 3 neighbourhood in metres, each biased by 32768.
+Zero marks a masked parent, one an empty neighbourhood and two an
+unbounded lookup. Skip elevated particles outside the bounds. Retain
+local surface fog and aerosols. Each grid clamps at its own boundaries.
 
 Direct sun rays traverse the same five layers from the receiver toward
 the sun. Each layer stores the fraction of extinction due to droplets,

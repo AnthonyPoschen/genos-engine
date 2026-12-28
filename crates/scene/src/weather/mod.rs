@@ -50,6 +50,9 @@ const CLOUD_KNOTS: [(f64, [f64; 2]); 8] = [
 ];
 
 fn cloud_weights(height: f64) -> [f64; 2] {
+    if !(200.0..3000.0).contains(&height) {
+        return [0.; 2];
+    }
     let i = CLOUD_KNOTS.partition_point(|&(edge, _)| edge <= height);
     let (lo, a) = CLOUD_KNOTS[i - 1];
     let (hi, b) = CLOUD_KNOTS[i];
@@ -214,43 +217,67 @@ impl WeatherGrid {
 
     #[must_use]
     pub fn weather_at(&self, [x, y, z]: [f64; 3], tick: u64) -> Option<Air> {
-        if tick != self.tick {
-            return None;
-        }
-        let column = &self.columns[self.index(x, z)?];
-        self.air_above_ground([x, z], y - column.ground_m, tick)
+        let ground = self.column_at(x, z, tick)?.ground_m;
+        self.air_over_terrain([x, y, z], ground, tick)
     }
 
-    /// Use the caller's precise terrain height where a coarse column covers a slope.
+    /// A station at a specified height above the simulated column.
     #[must_use]
     pub fn air_above_ground(&self, [x, z]: [f64; 2], height: f64, tick: u64) -> Option<Air> {
-        if tick != self.tick || !height.is_finite() {
+        let ground = self.column_at(x, z, tick)?.ground_m;
+        self.air_over_terrain([x, ground + height, z], ground, tick)
+    }
+
+    /// Use the detailed terrain for the local surface layer. Evaluate each
+    /// neighbour's elevated cloud at the same absolute altitude before blending.
+    #[must_use]
+    pub fn air_over_terrain(&self, point: [f64; 3], ground: f64, tick: u64) -> Option<Air> {
+        self.sample_air(point, ground, tick, false)
+    }
+
+    fn sample_air(
+        &self,
+        [x, y, z]: [f64; 3],
+        ground: f64,
+        tick: u64,
+        optical: bool,
+    ) -> Option<Air> {
+        let height = y - ground;
+        if !height.is_finite() || height < 0. {
             return None;
         }
-        let column = &self.columns[self.index(x, z)?];
-        let layer = LAYER_EDGES_M
-            .partition_point(|&edge| edge <= height)
-            .checked_sub(1)?;
-        let mut air = *column.layers.get(layer)?;
+        let column = self.column_at(x, z, tick)?;
+        let layer = LAYER_EDGES_M.partition_point(|&edge| edge <= height) - 1;
+        let mut air = if optical && layer == column.layers.len() {
+            // Above this column only a higher neighbour can contribute.
+            // Density cancels when converting back to optical depth.
+            Air {
+                aerosol_per_m: 0.,
+                ..column.layers[4]
+            }
+        } else {
+            *column.layers.get(layer)?
+        };
+        let density = air.density_kg_m3();
         if layer >= 3 {
-            // Reconstruct particle concentrations, not mixing ratios.
-            // Pressure and temperature remain those of the local parcel.
-            let density = air.density_kg_m3();
             air.liquid_g_kg = 0.;
             air.ice_g_kg = 0.;
             air.dust_mg_kg = 0.;
-            let weights = cloud_weights(height);
-            for (index, weight) in self.climate_at(x, z)?.sources {
-                for (offset, vertical) in weights.into_iter().enumerate() {
-                    if vertical == 0. {
-                        continue;
-                    }
-                    let sample = self.columns[index].layers[3 + offset];
-                    let scale = vertical * weight * sample.density_kg_m3() / density;
-                    air.liquid_g_kg += scale * sample.liquid_g_kg;
-                    air.ice_g_kg += scale * sample.ice_g_kg;
-                    air.dust_mg_kg += scale * sample.dust_mg_kg;
+        }
+        for (index, weight) in self.climate_at(x, z)?.sources {
+            if weight == 0. {
+                continue;
+            }
+            let source = &self.columns[index];
+            for (offset, vertical) in cloud_weights(y - source.ground_m).into_iter().enumerate() {
+                if vertical == 0. {
+                    continue;
                 }
+                let sample = source.layers[3 + offset];
+                let scale = vertical * weight * sample.density_kg_m3() / density;
+                air.liquid_g_kg += scale * sample.liquid_g_kg;
+                air.ice_g_kg += scale * sample.ice_g_kg;
+                air.dust_mg_kg += scale * sample.dust_mg_kg;
             }
         }
         Some(air)

@@ -104,7 +104,8 @@ fn encode(grid: &WeatherGrid) -> Result<Vec<u8>, String> {
     let mut shadow_top = f32::MIN;
     let shadows = crate::gate::guard(crate::gate::WEATHER_SHADOWS);
     let surfaces = crate::gate::guard(crate::gate::WEATHER_SURFACE);
-    for column in grid.columns() {
+    let mut support = vec![(f64::INFINITY, f64::NEG_INFINITY); grid.columns().len()];
+    for (index, column) in grid.columns().iter().enumerate() {
         push(&mut bytes, column.ground_m)?;
         for layer in column.layers {
             let extinction = layer.visible_extinction_per_m();
@@ -131,6 +132,23 @@ fn encode(grid: &WeatherGrid) -> Result<Vec<u8>, String> {
                 shadow_top = shadow_top.max(f32_from_f64(column.ground_m + top));
             }
             bytes.extend_from_slice(&part.to_le_bytes());
+        }
+        // Each point can see the four closest centres. A conservative
+        // 3x3 union allows empty intervals to skip the whole stencil.
+        for (layer, bottom, top) in [(3, c, d + 80.), (4, d - 80., top)] {
+            let a = column.layers[layer];
+            if a.liquid_g_kg == 0. && a.ice_g_kg == 0. && a.dust_mg_kg == 0. {
+                continue;
+            }
+            let x = index % size[0];
+            let z = index / size[0];
+            for row in z.saturating_sub(1)..=(z + 1).min(size[1] - 1) {
+                for col in x.saturating_sub(1)..=(x + 1).min(size[0] - 1) {
+                    let (lo, hi) = &mut support[row * size[0] + col];
+                    *lo = lo.min(column.ground_m + bottom);
+                    *hi = hi.max(column.ground_m + top);
+                }
+            }
         }
         // Mark live columns. A masked regional cell must not interpolate
         // its neighbours back into a fine grid's ray integral.
@@ -161,6 +179,22 @@ fn encode(grid: &WeatherGrid) -> Result<Vec<u8>, String> {
                     .map_err(|e| e.to_string())?,
             );
         }
+    }
+    for (i, (lo, hi)) in support.into_iter().enumerate() {
+        if lo > hi {
+            continue;
+        } // 1 means live but empty, 0 is a masked parent.
+        let bounds = if lo < -32767. || hi > 32766. {
+            2 // Outside the packed altitude range, always sample.
+        } else {
+            let lower =
+                u32::try_from(genos_math::floor_i32(lo) + 32768).map_err(|e| e.to_string())?;
+            let upper =
+                u32::try_from(32768 - genos_math::floor_i32(-hi)).map_err(|e| e.to_string())?;
+            lower | (upper << 16)
+        };
+        let offset = 48 + i * COLUMN_BYTES + 36;
+        bytes[offset..offset + 4].copy_from_slice(&bounds.to_ne_bytes());
     }
     bytes[20..24].copy_from_slice(&shadow_top.to_ne_bytes());
     Ok(bytes)
