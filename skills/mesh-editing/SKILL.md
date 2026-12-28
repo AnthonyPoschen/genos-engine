@@ -19,7 +19,7 @@ When to use each command, when not to, and how overlapping tools differ, is in [
   batch an edit. Use the mesh revision for `expect_revision`. Save
   before disconnecting. If the tool list is stale, reconnect the bridge.
 - For standalone workbench sessions or live placement, run the server headless: `genos-mesh --headless --mcp-port PORT --out DIR`. Call `initialize` and send its `Mcp-Session-Id` header on every later call. A restart gives a new session id and loses open documents, because documents live in memory.
-- `mesh.doc_open` with `native.primitive` (cuboid, cylinder, uv_sphere, grid) or `native.import`. Start with the resolution you will need. A 24 by 16 sphere has three or four vertices across a nose. Sculpting needs 64 by 48 or a subdivided level.
+- `mesh.doc_open` with `native.primitive` (cuboid, cylinder, uv_sphere, grid, lathe, loft, prism) or `native.import`. Start with the resolution you will need. A 24 by 16 sphere has three or four vertices across a nose. Sculpting needs 64 by 48 or a subdivided level.
 - Check the document kind first. `mesh_commands` describes the workbench. For native edits, read the `mesh.doc_command` description and [TOOLS.md](TOOLS.md). For example, select a native part with `{"command":"select","by":"part","name":"coat"}`.
 
 ## The loop: define groups, edit within them, check

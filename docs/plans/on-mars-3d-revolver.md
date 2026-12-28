@@ -64,7 +64,28 @@ Both versions return `check.ok=true`. The wide bevel produces 6 folds and the na
 
 1. **High — whole prop.** The 2,344-triangle assembly still has 412 sliver warnings outside the grip. Sort them by part. Check the thin top strip first. Do not apply subdivision to every part.
 2. **High — ambiguous pixel counts.** The isolated collar returned 0, 15 and 0 backfacing pixels at 899, 900 and 901 pixels. Yaw was 90°, pitch 0°, extent 0.3 and center the origin. Its geometry report was clean. Preserve the warning until a raster test explains the difference.
-3. **Medium — edit cost.** A lathe plus 13 box selections, scales and moves works in isolation. A box can catch neighboring parts in an assembly. Test part-scoped cross sections on an unrelated curved handle before proposing a new operator.
+3. **Resolved — edit cost.** The [native loft replay](#native-loft-replay) replaces the lathe and 13 sets of box selections, scales and moves.
 4. **Unverified.** The work used a single author and one side reference. Blinded review, an independent asset, UVs, final materials and the full art gates remain open. The screen captures show a study mesh.
 
 Local evidence lives in `genos-debug/om-revolver/` in the study checkout. Each trial has a native document, a command batch, a check report and an isolated replay report. Compare `grip-comparison.png`, `lit-oblique.png` and `lit-closeup.png`. The scratch files are outside Git.
+
+## Native loft replay
+
+I tested the existing workflow on a second prop before implementing [loft](../systems/mesh-kernel.md#loft-a-curved-part). The vase has a curved neck, 12 elliptical sections and a closed top. Its center moves along both x and z. The grip uses 13 sections and moves along z alone.
+
+| Model | Native commands before → after | Compact JSON bytes before → after | Triangles in both | Folds / slivers in both |
+|---|---:|---:|---:|---:|
+| Vase | 37 → 1 | 3,005 → 480 | 284 | 0 / 0 |
+| Grip 2e | 40 → 1 | 3,156 → 565 | 204 | 0 / 0 |
+| Complete revolver | 61 → 22 | 7,810 → 5,219 | 2,344 | 0 / 412 |
+
+Each construction used 1 MCP batch. Byte counts cover only the command array with whitespace removed. The comparison measures command count and payload size. It does not establish an elapsed-time improvement.
+
+I replayed the original 2e command array in an empty document. Its vertex coordinates, faces and parts matched the saved study exactly. I replaced only the first 40 commands with a loft. Each row uses the original ring height, center and final radii. The remaining 21 commands stayed unchanged.
+
+- **Geometry.** All face indices and part assignments matched. The largest absolute coordinate difference across the three comparisons was below 3 × 10⁻¹⁷ scene units.
+- **Edit.** On each isolated shape, select vertices between y = −0.066 and −0.031. Scale x by 1.2 about the origin. Subdivide once. The grip reached 800 triangles and the vase reached 1,104. Both retained 0 folds over 160° and 0 slivers under 10°.
+- **Visual check.** I compared 768-pixel square clay and wireframe renders of all three sources and both edited shapes. All 10 pairs matched pixel for pixel. The grip still shows the angular shoulder before subdivision.
+- **Refusal.** With a 97-face limit, the 98-face grip failed before allocation. The empty document kept its revision and zero vertices. The [kernel tests](../../crates/meshkernel/tests/hard_surface.rs) also check an existing part and undo.
+
+Run `cargo test -p genos-meshkernel --test hard_surface loft` for the command contracts. Follow the [debug replay](../../debug/mesh-kernel/README.md#test-a-native-loft) for a small independent example. The local study directory `genos-debug/loft/` holds the before and after command arrays, reports and `comparison.png`. Send each array to `mesh.doc_command` on a separate empty native document.

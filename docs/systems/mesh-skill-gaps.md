@@ -13,7 +13,7 @@ tool missed, (d) tool not doing what it claims.
 ## Curved hard-surface grips
 
 - **Missed check (c).** The [revolver trial](../plans/on-mars-3d-revolver.md) found 6 folds on a prism that passed `check`. One extra `junk_report` in the same batch caught them before subdivision.
-- **Construction cost (a).** Shaping 13 rings took 40 native commands in 1 batch. The grip dropped from 224 to 204 triangles and from 53 slivers to 0. The flat prism took 1 command. Test another handle before adding an operator.
+- **Construction cost (a), resolved for elliptical sections.** The [native loft replay](../plans/on-mars-3d-revolver.md#native-loft-replay) reduced the grip from 40 commands to 1 and the vase from 37 to 1. The 204-triangle grip kept 0 folds and 0 slivers. Use [loft](mesh-kernel.md#loft-a-curved-part) when section centers and radii vary. Use a lathe for a circular profile on one axis.
 - **Open question.** The same collar produced 0, 15 and 0 backfacing pixels at adjacent image sizes. Isolate raster coverage before changing the mesh.
 
 ## Blockout and outline fitting

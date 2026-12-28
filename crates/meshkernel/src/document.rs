@@ -278,7 +278,7 @@ pub fn starting_mesh(spec: &Value) -> Result<Mesh, String> {
     only(spec, &["primitive", "import"])?;
     match (spec.get("primitive"), spec.get("import")) {
         (Some(_), Some(_)) => Err("give a primitive or an import, not both".into()),
-        (Some(primitive), None) => primitive_mesh(primitive),
+        (Some(primitive), None) => primitive_mesh(primitive, crate::settings::DEFAULT_MAX_FACES),
         (None, Some(path)) => {
             let path = Path::new(path.as_str().ok_or("import is a path")?);
             if crate::save::is_binary_path(path) {
@@ -301,7 +301,8 @@ fn add_primitive(mesh: &mut Mesh, command: &Value) -> Result<Value, String> {
     if command.get("at").is_some() && command.get("position").is_some() {
         return Err("give at or position, not both; at is the name to use".into());
     }
-    let built = primitive_mesh(command.get("primitive").ok_or("add_primitive needs primitive: {kind, ...}")?)?;
+    let spec = command.get("primitive").ok_or("add_primitive needs primitive: {kind, ...}")?;
+    let built = primitive_mesh(spec, mesh.settings.max_faces.saturating_sub(mesh.model.faces.len()))?;
     let turn = vec3(command, "rotate", [0.0; 3])?.map(f64::to_radians);
     let at = if command.get("position").is_some() {
         vec3(command, "position", [0.0; 3])?
@@ -378,11 +379,11 @@ fn add_template_cmd(mesh: &mut Mesh, command: &Value) -> Result<Value, String> {
     ]))
 }
 
-fn primitive_mesh(spec: &Value) -> Result<Mesh, String> {
+fn primitive_mesh(spec: &Value, face_budget: usize) -> Result<Mesh, String> {
     let kind = spec
         .get("kind")
         .and_then(Value::as_str)
-        .ok_or("a primitive needs kind: cuboid, cylinder, uv_sphere, grid, lathe or prism")?;
+        .ok_or("a primitive needs kind: cuboid, cylinder, uv_sphere, grid, lathe, loft or prism")?;
     match kind {
         "cuboid" => {
             only(spec, &["kind", "size"])?;
@@ -421,12 +422,29 @@ fn primitive_mesh(spec: &Value) -> Result<Mesh, String> {
             };
             primitives::lathe(&points2(spec, "profile")?, count(spec, "segments", 24)?, closed)
         }
+        "loft" => {
+            only(spec, &["kind", "sections", "segments"])?;
+            let rows = spec.get("sections").and_then(Value::as_array).ok_or("loft needs sections")?;
+            let mut sections = Vec::with_capacity(rows.len());
+            for (i, row) in rows.iter().enumerate() {
+                let wrong = || format!("loft sections[{i}] needs [height, center_x, center_z, radius_x, radius_z]");
+                let Some([y, x, z, rx, rz]) = row.as_array() else {
+                    return Err(wrong());
+                };
+                let mut section = [0.0; 5];
+                for (value, field) in section.iter_mut().zip([y, x, z, rx, rz]) {
+                    *value = field.as_f64().ok_or_else(wrong)?;
+                }
+                sections.push(section);
+            }
+            primitives::loft(&sections, count(spec, "segments", 24)?, face_budget)
+        }
         "prism" => {
             only(spec, &["kind", "outline", "depth", "bevel", "segments"])?;
             primitives::prism(&points2(spec, "outline")?, number(spec, "depth", 1.0)?, number(spec, "bevel", 0.0)?, count(spec, "segments", 2)?)
         }
         other => Err(format!(
-            "{other} is not a primitive; use cuboid, cylinder, uv_sphere, grid, lathe or prism"
+            "{other} is not a primitive; use cuboid, cylinder, uv_sphere, grid, lathe, loft or prism"
         )),
     }
 }

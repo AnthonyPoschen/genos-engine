@@ -11,6 +11,7 @@ This is stage 7 of the native mesh authoring plan. A `Mesh` is the checks' `Mode
 | `primitives::cuboid`, `cylinder`, `uv_sphere` | Closed meshes, wound counter-clockwise from outside. |
 | `primitives::grid` | A flat open grid facing +y. |
 | `primitives::lathe` | A solid of revolution about y from a `profile` of `[radius, height]` points and `segments` steps. A radius of 0 is a pole; an open profile is capped at each end off the axis; `closed: true` joins the last point to the first (a ring, or a tube with its bore). Barrels, muzzle devices, scope tubes, castle nuts. |
+| `primitives::loft` | Join horizontal ellipses with quad strips and cap both ends. Each row of `sections` gives `[height, center_x, center_z, radius_x, radius_z]` in local space. Use at least 2 finite rows in strictly increasing y order with positive radii. `segments` defaults to 24 and must be at least 3. The first vertex lies on the +x side of each ellipse. |
 | `primitives::prism` | A polygon `outline` (`[x, y]` points, either winding) extruded `depth` along z. A concave outline is capped with ear-clipped triangles. `bevel` (a width under half the depth) rounds the cap edges in `segments` steps by insetting the outline (mitred corners). Receivers, grips, stocks, sight bases, magazines from a side photograph. |
 | `delete_faces` | Removes faces and the vertices only they used. |
 | `flip_faces` | Reverses winding. |
@@ -33,6 +34,14 @@ This is stage 7 of the native mesh authoring plan. A `Mesh` is the checks' `Mode
 | `append` | Copies another mesh in with fresh ids. |
 
 Every operation reports a `Change` (vertices and faces added and removed, by id), which is what a journal entry needs. An operation that fails says why and leaves the mesh as it was.
+
+### Loft a curved part
+
+Use `mesh.doc_open` with `native.primitive` for a new shape. Use `add_primitive` for one selected, undoable part in an existing document. The usual `at` and `rotate` apply to the whole loft. Sections stay parallel even when their centers follow a curve.
+
+A loft adds `(rows - 1) × segments + 2` faces. The kernel checks the remaining `max_faces` budget before building the rings. The default ceiling applies on open. Bad rows report their index. A refusal leaves the document unchanged. Check the result with `describe` and `junk_report` on the named part. Uneven spacing can leave slivers even when the mesh is closed.
+
+The [mesh debug binary](../../debug/mesh-kernel/README.md#test-a-native-loft) accepts a primitive object in a file ending in `.primitive.json` through `--master PATH`. This exercises subdivision, selection, mirror and undo on the same primitive as the document commands.
 
 ## The gate
 

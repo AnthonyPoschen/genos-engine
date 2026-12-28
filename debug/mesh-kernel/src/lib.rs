@@ -93,8 +93,8 @@ opens the master again, turns on a live mirror on x, adds the sculpt level
 under it, runs and undoes mirrored strokes, and prints the time and the peak
 memory (VmHWM) of each phase.
 
-  --master PATH        the .gmesh, mesh document .json, or project to load
-                       (default: a sphere)
+  --master PATH        load a .gmesh, mesh document .json, native primitive
+                       .primitive.json, or project (default: a sphere)
   --subdivide N        subdivide the master N levels (Catmull-Clark) before
                        the sculpt level (default 0)
   --levels N          multires_add levels (default 2)
@@ -609,7 +609,12 @@ pub fn run(options: &Options) -> Result<Report, String> {
 /// and subdivide it `--subdivide` levels.
 fn open_master(docs: &mut Documents, options: &Options) -> Result<(), String> {
     let mesh = match &options.master {
-        // A native mesh document.
+        Some(path) if path.to_string_lossy().ends_with(".primitive.json") => {
+            let text = std::fs::read_to_string(path).map_err(|e| format!("could not read {}: {e}", path.display()))?;
+            genos_json::parse(&text)
+                .and_then(|primitive| starting_mesh(&object([("primitive", primitive)])))
+                .map_err(|e| format!("{}: {e}", path.display()))?
+        }
         Some(path) if path.extension().is_some_and(|e| e == "json") && path.is_file() => Mesh::load_file(path)?,
         Some(path) => starting_mesh(&object([("import", string(path.to_string_lossy()))]))?,
         None => starting_mesh(&command(r#"{"primitive":{"kind":"uv_sphere","radius":0.5,"segments":32,"rings":16}}"#)?)?,

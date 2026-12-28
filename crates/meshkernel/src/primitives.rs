@@ -165,22 +165,62 @@ pub fn lathe(profile: &[[f64; 2]], segments: u32, closed: bool) -> Result<Mesh, 
     if (0..links).any(|k| profile[k][0] == 0.0 && profile[(k + 1) % n][0] == 0.0) {
         return Err("two lathe points in a row lie on the axis; the face between them would have no area".into());
     }
+    Ok(ring_mesh(profile.iter().map(|&[r, h]| [h, 0.0, 0.0, r, r]), segments, closed))
+}
+
+/// Join horizontal ellipses `[height, center_x, center_z, radius_x, radius_z]`
+/// with quad strips and cap the two ends. The first vertex points along +x.
+///
+/// # Errors
+/// Refuses invalid sections, fewer than three segments or a mesh above the face budget.
+pub fn loft(sections: &[[f64; 5]], segments: u32, face_budget: usize) -> Result<Mesh, String> {
+    if sections.len() < 2 {
+        return Err("a loft needs at least two sections".into());
+    }
+    if segments < 3 {
+        return Err("a loft needs at least 3 segments".into());
+    }
+    let faces = (sections.len() - 1).saturating_mul(usize::try_from(segments).unwrap_or(usize::MAX)).saturating_add(2);
+    if faces > face_budget {
+        return Err(format!("loft needs {faces} faces, only {face_budget} remain under max_faces"));
+    }
+    let mut previous = f64::NEG_INFINITY;
+    for (i, &[y, x, z, rx, rz]) in sections.iter().enumerate() {
+        if !y.is_finite() || y <= previous {
+            return Err(format!("loft sections[{i}] needs a finite height above the previous section"));
+        }
+        for (axis, center, radius) in [("x", x, rx), ("z", z, rz)] {
+            if radius <= 0.0 || !radius.is_finite() {
+                return Err(format!("loft sections[{i}] needs a positive finite radius on {axis}"));
+            }
+            let (low, high) = (center - radius, center + radius);
+            if !low.is_finite() || !high.is_finite() || low >= center || high <= center {
+                return Err(format!("loft sections[{i}] has unrepresentable bounds on {axis}"));
+            }
+        }
+        previous = y;
+    }
+    Ok(ring_mesh(sections.iter().copied(), segments, false))
+}
+
+fn ring_mesh(sections: impl Iterator<Item = [f64; 5]>, segments: u32, closed: bool) -> Mesh {
     let mut mesh = Mesh::new();
-    let rings: Vec<Vec<u64>> = profile
-        .iter()
-        .map(|&[r, h]| {
-            if r == 0.0 {
-                vec![mesh.add_vertex([0.0, h, 0.0])]
+    let rings: Vec<Vec<u64>> = sections
+        .map(|[y, x, z, rx, rz]| {
+            if rx == 0.0 {
+                vec![mesh.add_vertex([x, y, z])]
             } else {
                 (0..segments)
                     .map(|i| {
                         let (s, c) = (2.0 * PI * fraction(i) / fraction(segments)).sin_cos();
-                        mesh.add_vertex([r * c, h, r * s])
+                        mesh.add_vertex([x + rx * c, y, z + rz * s])
                     })
                     .collect()
             }
         })
         .collect();
+    let n = rings.len();
+    let links = if closed { n } else { n - 1 };
     let seg = usize::try_from(segments).unwrap_or(0);
     for k in 0..links {
         let (a, b) = (&rings[k], &rings[(k + 1) % n]);
@@ -203,7 +243,7 @@ pub fn lathe(profile: &[[f64; 2]], segments: u32, closed: bool) -> Result<Mesh, 
             mesh.push_face(last.iter().rev().copied().collect());
         }
     }
-    Ok(mesh)
+    mesh
 }
 
 /// A prism: the polygon `outline` (`[x, y]` points, either winding, no

@@ -142,3 +142,60 @@ fn every_rifle_slot_option_is_an_attachment_with_a_socket() {
         }
     }
 }
+
+#[test]
+fn loft_adds_offset_ellipses_without_moving_the_existing_part() -> Result<(), String> {
+    let mut docs = Documents::new();
+    empty(&mut docs, "vase");
+    run(&mut docs, "vase", r#"{"command":"add_primitive","part":"base","primitive":{"kind":"cuboid"}}"#)?;
+    let base = docs.value("vase").cloned().unwrap_or_default();
+    run(&mut docs, "vase", r#"{"command":"add_primitive","part":"neck","at":[1,0,0],
+        "primitive":{"kind":"loft","segments":8,"sections":[[0,0,0,2,1],[1,2,-1,1,0.5],[3,3,0,1,1]]}}"#)?;
+    assert_eq!(described(&mut docs, "vase"), (24, 0));
+    let mesh = docs.value("vase").cloned().unwrap_or_default();
+    for (id, point) in &base.model.vertices {
+        assert_eq!(mesh.model.vertices.get(id), Some(point));
+    }
+    let neck = mesh.part_vertices("neck", true)?;
+    assert_eq!(neck.len(), 24);
+    for point in [[4.0, 1.0, -1.0], [3.0, 1.0, -0.5], [2.0, 1.0, -1.0], [3.0, 1.0, -1.5]] {
+        assert!(neck.iter().any(|id| mesh.model.vertices[id].iter().zip(point).all(|(a, b)| (a - b).abs() < 1e-12)));
+    }
+    docs.undo("vase", "agent")?;
+    assert_eq!(described(&mut docs, "vase"), (6, 0));
+    Ok(())
+}
+
+#[test]
+fn loft_refuses_bad_sections_before_adding_geometry() {
+    let mut docs = Documents::new();
+    empty(&mut docs, "vase");
+    for (rows, segments, reason) in [
+        ("[[0,0,0,1,1]]", 8, "sections"),
+        ("[[0,0,0,1,1],[1,0,0,1]]", 8, "sections"),
+        ("[[0,0,0,1,1],[1,0,0,-1,1]]", 8, "radius"),
+        ("[[0,0,0,1,1],[0,1,0,1,1]]", 8, "height"),
+        ("[[1,0,0,1,1],[0,1,0,1,1]]", 8, "height"),
+        ("[[0,0,0,1,1],[1,0,0,1,1]]", 2, "segments"),
+    ] {
+        let cmd = format!(r#"{{"command":"add_primitive","primitive":{{"kind":"loft","sections":{rows},"segments":{segments}}}}}"#);
+        let result = run(&mut docs, "vase", &cmd);
+        assert!(matches!(&result, Err(e) if e.contains(reason)), "{result:?}");
+        assert_eq!(described(&mut docs, "vase").0, 0);
+    }
+}
+
+#[test]
+fn loft_counts_both_caps_and_existing_faces_against_the_document_limit() -> Result<(), String> {
+    let mut docs = Documents::new();
+    empty(&mut docs, "cup");
+    run(&mut docs, "cup", r#"{"command":"add_primitive","primitive":{"kind":"cuboid"}}"#)?;
+    run(&mut docs, "cup", r#"{"command":"set_mesh_settings","max_faces":15}"#)?;
+    let loft = r#"{"command":"add_primitive","primitive":{"kind":"loft","segments":8,"sections":[[0,0,0,1,1],[1,0,0,1,1]]}}"#;
+    assert!(run(&mut docs, "cup", loft).is_err_and(|e| e.contains("max_faces")));
+    assert_eq!(described(&mut docs, "cup"), (6, 0));
+    run(&mut docs, "cup", r#"{"command":"set_mesh_settings","max_faces":16}"#)?;
+    run(&mut docs, "cup", loft)?;
+    assert_eq!(described(&mut docs, "cup"), (16, 0));
+    Ok(())
+}
