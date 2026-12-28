@@ -83,3 +83,19 @@ the second fit at identical rays. Compare front and rear views even when
 the mean error falls. The [B9 comparison](../../docs/plans/dunlin-b9.md)
 misses the posterior return and parts of the inner shelf in the depth
 score. Keep scalp adaptation, asymmetry and a mirrored test distinct.
+
+## Fit a scan from several angles
+
+Register the ear once using the rim apex, lobe and front root. Sample
+position and outward normal from the side, front, rear and above. Reserve
+oblique and underside views for comparison. Keep the same transform for
+the baseline and candidate. Compare both capped distance and misses.
+[The B10 study](../../docs/plans/dunlin-b10.md) gives sample files and
+commands for the [multi-view fitter](../../docs/systems/mesh-kernel.md#fit-registered-ear-surfaces).
+
+Let nearby surfaces share displacement in physical space. Smoothing along
+edges alone let the two sides of a thin fold cross. Protect the outline
+when the donor is another person. Check the fork, tragus and lobe again
+after fitting. Light the rear directly and then turn the light away.
+A dark band can hide both a flat bridge and an excessively wide gap.
+Check the surrounding skull because the posterior correction moves it.

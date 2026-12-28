@@ -214,6 +214,11 @@ def ear(root, design, opt):
         for _ in range(steps):
             for col in p.T:
                 col += mask * (np.bincount(a, col[b]) / degree - col)
+    relax_angles(p, faces, np.arange(len(p)) >= n)
+    return p + offset, faces
+
+
+def relax_angles(p, faces, movable):
     # Keep the root fixed during triangle-angle correction.
     tri = faces[:, [[0, 1, 2], [2, 3, 0], [1, 2, 3], [3, 0, 1]]].reshape(-1, 3)
     i, j, k = np.vstack([np.roll(tri, r, axis=1) for r in range(3)]).T
@@ -252,8 +257,7 @@ def ear(root, design, opt):
         )
         for ii, delta in [(i, ga + gb), (j, -ga), (k, -gb)]:
             ids = ii[sel]
-            np.add.at(p, ids, delta * diff * (ids >= n)[:, None])
-    return p + offset, faces
+            np.add.at(p, ids, delta * diff * movable[ids][:, None])
 
 
 def build(doc, design, opt):
@@ -314,6 +318,7 @@ def build(doc, design, opt):
         raise ValueError("expected disjoint, wound cuts joined to the head")
     faces = [outside]
     members = []
+    widths = {}
     for side in [1, -1]:
         if not boundary:
             raise ValueError("missing cut around the ear")
@@ -329,6 +334,7 @@ def build(doc, design, opt):
         if side < 0:
             ring.reverse()
         n = len(ring)
+        widths[side] = n
         flip = np.array([side, 1, 1])
         pos, quads = ear(pts[ring] * flip, design, opt)
         slots = old[pts[old, 0] * side > 0]
@@ -358,6 +364,18 @@ def build(doc, design, opt):
     for _ in range(22):
         diff = np.bincount(a, pts[b, 0]) / degree - pts[:, 0]
         pts[:, 0] += reach * diff * 0.68
+    if opt.fit:
+        from ear_surface import fit_surface
+
+        fit_surface(
+            pts,
+            faces - 1,
+            np.array(members),
+            widths,
+            design["origin_mm"][0],
+            opt.fit,
+            relax_angles,
+        )
     region["vertices"] = [i + 1 for i in members]
     m["faces"] = [[i, q] for i, q in enumerate(faces.tolist(), 1)]
     m["vertices"] = [[i, *q] for i, q in enumerate((pts / 1000).round(9).tolist(), 1)]
@@ -374,6 +392,11 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "design", type=Path, help="Dunlin-compatible millimetre outline and relief JSON"
+    )
+    parser.add_argument(
+        "--fit",
+        type=Path,
+        help="optional multi-view fitting JSON with registered scan samples (requires SciPy)",
     )
     parser.add_argument(
         "--part", default="ear_mass", help="exclusive paired region (ear_mass)"
@@ -405,7 +428,8 @@ if __name__ == "__main__":
     if any(
         target.resolve() == path.resolve()
         or (target.exists() and target.samefile(path))
-        for path in [args.document, args.design]
+        for path in [args.document, args.design, args.fit]
+        if path is not None
     ):
         parser.error("output would replace an input")
     try:
@@ -417,7 +441,15 @@ if __name__ == "__main__":
         with np.errstate(all="raise", under="ignore"):
             result = build(source, json.loads(args.design.read_text()), args)
         data = json.dumps(result, separators=(",", ":"), allow_nan=False)
-    except (ValueError, KeyError, IndexError, TypeError, FloatingPointError) as exc:
+    except (
+        ImportError,
+        OSError,
+        ValueError,
+        KeyError,
+        IndexError,
+        TypeError,
+        FloatingPointError,
+    ) as exc:
         parser.error(f"invalid portrait or design: {exc}")
     args.out.mkdir(exist_ok=True, parents=True)
     target.write_text(data)

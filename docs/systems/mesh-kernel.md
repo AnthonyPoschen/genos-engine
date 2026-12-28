@@ -710,3 +710,44 @@ Omitting these entries preserves B8. The test also rebuilds both B9 fits,
 requires zero ear warnings at default thresholds and compares lower lobe
 spans against B8. Width multipliers control the cross section during
 construction. Measure the smoothed result before accepting it.
+
+### Fit registered ear surfaces
+
+The offline builder accepts `--fit FILE` after the design arguments. Only
+this option requires SciPy. See [B10](../../docs/plans/dunlin-b10.md) for
+working commands. Use an unrigged adult head in the B9 coordinate frame.
+The output includes changes to the nearby scalp. Run the face and motion
+checks after transferring the rig.
+
+- `samples` points to an NPZ relative to FILE. Each key in `views` selects
+  one array of rows [outward mm, relative Y mm, forward Z mm, outward
+  normal, up normal, forward normal]. Normalize each normal. Register Y
+  to the design datum. Project anatomical right into positive outward X.
+  Use at least two distinct views of the same ear. Sampling density
+  affects nearest neighbour lookup. Keep validation views separate.
+- `steps` sets 1–50 iterations. `weight` in (0, 1] scales attraction.
+  `preserve_outline` attenuates attraction around the perimeter when
+  borrowing anatomy from another subject. Both modes protect the cheek.
+  The Gaussian displacement grid covers outward X 48–112, relative Y
+  −45–50 and Z −30–41 mm. The fitter rejects out-of-volume patches and
+  returns an error if fewer than 10% of the patch vertices have plausible
+  matches at the first iteration.
+- `root_mm` in [0, 10] controls the posterior shift of the bridge and
+  outward displacement of the surrounding scalp. Optional `relief` rows
+  and a single optional `cushion` use the same five values as projection
+  fields. Relief acts inside the roll. Cushion separates lobe surfaces.
+
+The fitter pools the registered samples and queries positions and normals.
+It reduces the influence of distant and opposing samples. A 1.7 mm Gaussian
+spreads updates in space before mesh relaxation. The final angle correction
+holds the adjusted scalp fixed. Inspect both sides for intersections.
+
+`verify-ear-views.py` runs in Blender. After `--`, pass the baseline head,
+candidate head and a validation NPZ. Use `-- --help` for syntax. Each named
+array starts with a unit vector toward the camera followed by target points
+in the same coordinates with Y relative to 1656 mm. The probe measures the
+right ear after one subdivision. It reports JSON lines and raises an error
+unless every view has lower mean capped distance and no additional misses.
+Pass `--python-exit-code 1` to Blender. The 10 mm cap also applies to a
+miss. The score tests the first visible surface along each ray. Check the
+rear crease with light reaching the back of the head.

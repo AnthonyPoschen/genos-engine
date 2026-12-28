@@ -1,0 +1,20 @@
+{
+  "samples": "samples.npz",
+  "views": [
+    "side",
+    "rear",
+    "front",
+    "high"
+  ],
+  "steps": 18,
+  "weight": 1,
+  "root_mm": 6,
+  "preserve_outline": false,
+  "cushion": [
+    13,
+    -27,
+    10,
+    7,
+    2.1
+  ]
+}

@@ -139,6 +139,10 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
   [blockout](../humanoid/HEAD.md#review-the-blockout-before-adding-features)
   from below and behind the jaw even when both outlines pass.
 
+- B10 matched the inner shelf while crossing the nearby return. Run
+  intersection checks on the cage and after subdivision. Compare reserved
+  oblique views with misses counted. Check the lobe separately even when
+  every view improves. See [B10](../../docs/plans/dunlin-b10.md).
 - A side depth fit misses the back of the ear. In B9 the second fit
   reduced mean error by 63% but still left a wide rear gap. Compare the
   underside and rear with a scan and measure the lower lobe span in
