@@ -3,6 +3,7 @@ mod boundary;
 mod gallery;
 mod panel;
 mod template;
+mod studio;
 use template::Link;
 
 use genos_editor_dock::{EditorInput, EditorKey};
@@ -154,6 +155,7 @@ impl Draft {
 
 pub(super) struct Brush {
     pub active: bool,
+    studio: Option<Box<studio::Studio>>,
     mode: Mode,
     draft: Draft,
     dirty: bool,
@@ -172,6 +174,7 @@ impl Brush {
     pub fn new(active: bool, out: &Path, live: &LiveScene) -> Result<Self, String> {
         Ok(Self {
             active,
+            studio:None,
             mode: if active { Mode::Paint } else { Mode::Select },
             draft: Draft::default(),
             dirty: false,
@@ -194,6 +197,7 @@ impl Brush {
         self.boundary.drag = None;
     }
     pub fn close(&mut self) {
+        self.studio=None;
         self.active = false;
         self.last = None;
         self.undo = None;

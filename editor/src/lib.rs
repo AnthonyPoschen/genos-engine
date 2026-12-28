@@ -62,6 +62,7 @@ genos-editor: the scene editor
   --ui-project FILE project UI file (default .genos/editor.json in the working directory)
   --press X,Y       a left click at that window pixel, one per ten frames after the
                     first thirty (repeatable). Pointer edits save to the scene file.
+  --flora-studio    open the terrain template library with a live 32 m preview
   --grass-brush     start with terrain painting active (B toggles). Wheel sets radius,
                     Ctrl+wheel sets length, Shift erases. Drags save <out>/foliage/grass.json.
   --headless        open the proof window without focus or background model cooking
@@ -93,6 +94,7 @@ struct Options {
     capture: Capture,
     headless: bool,
     grass_brush: bool,
+    flora_studio: bool,
     viewer_gpu: bool,
     out: PathBuf,
     audio_bank: Option<PathBuf>,
@@ -115,6 +117,7 @@ fn options() -> Result<Option<Options>, String> {
         capture: Capture::Last,
         headless: false,
         grass_brush: false,
+        flora_studio: false,
         viewer_gpu: false,
         audio_bank: None,
         out: PathBuf::from("genos-debug").join("editor"),
@@ -171,6 +174,7 @@ fn options() -> Result<Option<Options>, String> {
                     y.parse().map_err(|_| "--press y is not a number")?,
                 ]);
             }
+            "--flora-studio" => opts.flora_studio = true,
             "--grass-brush" => opts.grass_brush = true,
             "--headless" => opts.headless = true,
             "--viewer-gpu" => opts.viewer_gpu = true,
@@ -268,6 +272,7 @@ fn follow(editor: &mut Editor, camera: &Camera) {
 /// The editor, the scene it edits, and the debug pages around it.
 struct Rig {
     brush: grass_brush::Brush,
+    open_flora: bool,
     grades: grades::Panel,
     groups: group_refresh::Watch,
     editor: Editor,
@@ -467,6 +472,7 @@ fn start(opts: &Options, play: Option<preview::Play>) -> Result<Option<Session>,
         groups,
         documents: documents::Documents::new(&editor),
         grades: grades::Panel::new(),
+        open_flora: opts.flora_studio,
         brush: grass_brush::Brush::new(opts.grass_brush && live.terrain_grass().is_some(), &opts.out, &live)?,
         editor,
         vehicle,
@@ -665,7 +671,11 @@ fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
         frame_seconds,
     };
     let viewport = [f32_of(renderer.width()), f32_of(renderer.height())];
-    let overlay = if session.rig.preview.as_ref().and_then(|p| p.screen()).is_some() {
+    let overlay = if let Some(rects) = session.rig.brush.studio_overlay(viewport) {
+        renderer.set_overlay_lines(&[]);
+        renderer.set_overlay_quads(&[]);
+        rects
+    } else if session.rig.preview.as_ref().and_then(|p| p.screen()).is_some() {
         renderer.set_overlay_lines(&[]);
         renderer.set_overlay_quads(&[]);
         Vec::new()
@@ -748,7 +758,10 @@ fn draw_frame(
     let studio = preview.and_then(preview::Preview::world);
     rig.camera.roll = preview.map_or(0.0, preview::Preview::camera_roll);
     preview::apply_graphics(renderer, preview, rig.launch_filter, Antialias::Fxaa, rig.aa);
-    let pixels = if let Some(screen) = rig.preview.as_ref().and_then(|p| p.screen()) {
+    let pixels = if let Some((world, camera)) = rig.brush.studio_view() {
+        renderer.set_scope(None);
+        renderer.draw_with_overlay(world, camera, overlay, want, false)?
+    } else if let Some(screen) = rig.preview.as_ref().and_then(|p| p.screen()) {
         renderer.present_pixels(renderer.width(), renderer.height(), screen)?;
         want.then(|| screen.to_vec())
     } else if let Some(state) = rig.editor.viewer_state() {
@@ -831,6 +844,17 @@ fn step(
     let mut pointer = editor_input(at, left, gated, input, now_ms);
     pointer.motion = rig.motion;
     refresh_components(rig);
+    if rig.open_flora && !rig.live.loading() {
+        rig.open_flora = false;
+        rig.brush.open_studio(&rig.live)?;
+    }
+    if rig.brush.in_studio() {
+        if input.keyboard.pressed(InputCode::key_period) {
+            pointer.keys.push(EditorKey::Char('.'));
+        }
+        rig.brush.studio_input(&mut rig.live, &pointer, frame.focused || scripted.is_some());
+        return Ok(());
+    }
     let preview_input = frame.focused && rig.editor.viewport_keys() && !pointer.ctrl;
     if preview_input && rig.play.is_some() && !rig.editor.playing()
         && !rig.vehicle.as_ref().is_some_and(vehicle::Preview::active)

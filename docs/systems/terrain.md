@@ -190,6 +190,23 @@ Keep landscape brush centers within ±131,072 m on both axes. Static grass field
 Choose a terrain level whose active height range covers the whole flight.
 The [foliage system](foliage.md) owns the brush format and simulation.
 
+Open **Flora Studio** from the toolbar or start with `--flora-studio`.
+Create a named terrain with a floor, coverage and weighted plants. Create
+a group, add terrains and tune their weights and clump sizes in metres.
+Click a number to type a value. Drag to orbit and scroll to zoom.
+The flat 32 × 32 m preview samples the world origin. Its proportions
+can differ from the target weights and from a stamp at another location.
+Renaming a terrain preserves links but changes its procedural seed.
+
+Choose **Edges** in a group to preview a [transition](foliage.md#link-terrain-and-plants).
+Hide the plants for a clearer view. Edit **Any neighbour** for the default
+or select a terrain to override that pairing. **Use terrain default** removes
+the override. The reverse direction has its own settings.
+
+**Save library** updates all linked zones without drawing a new one.
+**Save & place** saves and returns to the map to draw the group.
+Use **Back to map** to leave without saving your draft.
+
 To make a [linked terrain group](foliage.md#link-terrain-and-plants), select
 a saved zone with a local mix. **Make template** copies that mix into a
 numbered group. **+ Terrain** adds bare dirt. Use **Edit terrain** to choose

@@ -2,6 +2,8 @@
 
 The Linux editor opens on the live scene. Find, Cells, Ask and scene settings stay in the top left. A selection brings up the actions and agent tools for that object.
 
+Open **Flora Studio** from the terrain viewport to [design and preview terrain groups](../terrain.md#paint-grass-and-place-trees). Save a shared library or return to the map to draw a zone.
+
 ## Goal
 
 Find an object or project asset, inspect it, move a selection or ask an agent for a change. Keep the view clear while the agent works. Save the author's adjustments to the scene so the next run opens with them.

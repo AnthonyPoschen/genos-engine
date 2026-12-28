@@ -152,7 +152,7 @@ impl Draft {
 }
 
 impl Row {
-    fn read(grass: &Grass, terrain: &str, weight: u32, clump: Point) -> Self {
+    pub(super) fn read(grass: &Grass, terrain: &str, weight: u32, clump: Point) -> Self {
         let def = grass
             .terrain_definition(terrain)
             .expect("validated terrain reference");

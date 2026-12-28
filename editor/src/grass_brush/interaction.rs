@@ -295,3 +295,101 @@ fn create_a_reusable_group_from_a_local_zone() -> Result<(), Box<dyn std::error:
     fs::remove_dir_all(dir)?;
     Ok(())
 }
+
+#[test]
+fn studio_saves_a_named_group_before_placing_any_zones() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = meadow("studio", r#"{"strokes":[]}"#)?;
+    let open = || LiveScene::open_game(&dir, Path::new("meadow.scene"), &dir);
+    let mut live = open()?;
+    let mut brush = Brush::new(false, &dir, &live)?;
+    {
+        let mut click = controls(&mut brush, &mut live);
+        click(800., 34.);
+    }
+    assert!(brush.in_studio());
+    let interact = |brush: &mut Brush, live: &mut LiveScene, x, y, text: &str| {
+        for down in [false, true, false] {
+            let p = EditorInput {
+                x,
+                y,
+                buttons: [down, false, false],
+                ..Default::default()
+            };
+            brush.studio_input(live, &p, true);
+            brush.studio_overlay([1280., 720.]);
+        }
+        if !text.is_empty() {
+            let keys = text
+                .chars()
+                .map(EditorKey::Char)
+                .chain([EditorKey::Enter])
+                .collect();
+            brush.studio_input(
+                live,
+                &EditorInput {
+                    keys,
+                    ..Default::default()
+                },
+                true,
+            );
+            brush.studio_overlay([1280., 720.]);
+        }
+    };
+    interact(&mut brush, &mut live, 100., 686., "Bank");
+    assert!(brush.studio_view().is_some());
+    interact(&mut brush, &mut live, 100., 326., "North meadow");
+    interact(&mut brush, &mut live, 1070., 515., "23");
+    interact(&mut brush, &mut live, 1249., 555., "");
+    interact(&mut brush, &mut live, 1225., 109., "Harbour verge");
+    assert!(live
+        .terrain_grass()
+        .unwrap()
+        .template_names()
+        .next()
+        .is_none());
+    assert_eq!(
+        fs::read_to_string(dir.join("paint.json"))?,
+        r#"{"strokes":[]}"#
+    );
+    interact(&mut brush, &mut live, 1022., 30., "");
+    let saved = open()?;
+    let grass = saved.terrain_grass().unwrap();
+    assert!(grass.strokes().is_empty());
+    assert_eq!(
+        grass.template_rows("Harbour verge").next(),
+        Some(("Bank", 23, [3.5, 8.]))
+    );
+    interact(&mut brush, &mut live, 100., 686., "Sand");
+    for (x, y) in [
+        (100., 126.), // Return to Harbour verge
+        (1030., 472.), // Add terrain
+        (625., 195.), // Sand
+        (1220., 74.), // Edges
+        (1100., 300.), // Towards Bank
+        (1200., 516.), // Blend
+        (1212., 582.), // Dirty
+        (1170., 30.), // Save and place
+    ] {
+        interact(&mut brush, &mut live, x, y, "");
+    }
+    assert!(!brush.in_studio());
+    {
+        let mut click = controls(&mut brush, &mut live);
+        for (x, y) in [(525., 250.), (770., 250.), (770., 430.), (525., 430.)] {
+            click(x, y);
+        }
+        click(300., 596.);
+    }
+    let saved = open()?;
+    let grass = saved.terrain_grass().unwrap();
+    assert_eq!(grass.template(0), Some("Harbour verge"));
+    let layers = grass.terrain_layers(0);
+    assert_eq!(layers.len(), 2);
+    assert_eq!(layers[0].edge(1), genos_foliage::grass::Edge::default());
+    let custom = layers[1].edge(0);
+    assert_eq!(custom.pattern, genos_foliage::grass::EdgePattern::Dirty);
+    assert!((custom.blend - 0.80).abs() < 0.01);
+    assert!(grass.polygon(0).is_some());
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}

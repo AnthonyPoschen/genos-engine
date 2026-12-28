@@ -4,6 +4,9 @@ use genos_ui::{Rect, WorkspaceFont};
 fn toggle_rect() -> Rect {
     rect(428., 14., 82., 46.)
 }
+fn studio_rect() -> Rect {
+    rect(740., 14., 136., 46.)
+}
 type Colour = [f32; 3];
 const BG: Colour = [0.087, 0.165, 0.227];
 const ROW: Colour = [0.13, 0.23, 0.30];
@@ -36,6 +39,7 @@ enum Action {
     Local,
     Raise,
     EditFlora,
+    Studio,
     MakeTemplate,
     AddTerrain,
     Apply,
@@ -81,7 +85,7 @@ pub(super) struct Panel {
     replace: bool,
     page: usize,
     labels: std::collections::HashMap<String, String>,
-    library: Vec<String>,
+    pub(super) library: Vec<String>,
     nearby: Vec<(usize, String, String, String)>,
     pub point: Option<Point>,
     pub offset: usize,
@@ -90,8 +94,8 @@ pub(super) struct Panel {
     hits: Vec<(Rect, Action)>,
     capture: bool,
     cursor: Point,
-    font: WorkspaceFont,
-    gallery: gallery::Gallery,
+    pub(super) font: WorkspaceFont,
+    pub(super) gallery: gallery::Gallery,
 }
 impl Panel {
     pub fn new(live: &LiveScene) -> Result<Self, String> {
@@ -148,7 +152,7 @@ impl Panel {
             gallery: gallery::Gallery::default(),
         })
     }
-    fn label(&self, id: &str) -> String {
+    pub(super) fn label(&self, id: &str) -> String {
         self.labels.get(id).cloned().unwrap_or_else(|| title(id))
     }
     pub fn remember(&mut self, plants: &[Plant]) {
@@ -450,6 +454,7 @@ impl Brush {
                 };
                 self.panel.focus = 0;
             }
+            Action::Studio => return self.open_studio(live),
             Action::MakeTemplate => {
                 let grass = live.terrain_grass().ok_or("No terrain")?;
                 self.draft.link = Some(Link::from_zone(grass, &self.draft)?);
@@ -587,7 +592,8 @@ impl Brush {
             .rev()
             .find(|(r, _)| inside(r, self.panel.cursor))
             .map(|(_, a)| *a)
-            .or_else(|| inside(&toggle_rect(), self.panel.cursor).then_some(Action::Toggle));
+            .or_else(|| inside(&toggle_rect(), self.panel.cursor).then_some(Action::Toggle))
+            .or_else(|| inside(&studio_rect(), self.panel.cursor).then_some(Action::Studio));
         let modal = self.boundary.popup.is_some() || self.panel.browse || self.confirming_delete;
         if target.is_none() && !modal && !self.panel.capture {
             return false;
@@ -997,6 +1003,7 @@ impl Brush {
             panel: &mut self.panel,
         };
         ui.button(toggle_rect(), "Flora [B]", Action::Toggle, self.active);
+        ui.button(studio_rect(), "Flora Studio", Action::Studio, false);
         if !self.active {
             return;
         }
