@@ -192,3 +192,40 @@ fn the_outline_of_a_face_patch_is_its_border_loop() {
         .execute("g", "agent", &parse(none).unwrap_or(Value::Null), None)
         .is_err());
 }
+
+#[test]
+fn inset_relief_moves_opposite_panels_along_their_own_normals() -> Result<(), String> {
+    for (region, relief) in [(false, -0.1), (true, 0.1)] {
+        let mut docs = open();
+        run(&mut docs, r#"[{"command":"select_mode","mode":"face"},{"command":"select","by":"box","min":[-1,-1,0.4],"max":[1,1,1]},{"command":"select","by":"box","op":"add","min":[-1,-1,-1],"max":[1,1,-0.4]}]"#)?;
+        let before = docs.value("c")?.model.vertices.clone();
+        run(&mut docs, &format!(
+            r#"{{"command":"select_inset","thickness":0.2,"region":{region},"relief":{relief}}}"#
+        ))?;
+        let mesh = docs.value("c")?;
+        assert_eq!(mesh.model.vertices.len(), 16);
+        for (id, p) in &before {
+            assert_eq!(mesh.model.vertices.get(id), Some(p));
+        }
+        for sign in [-1.0, 1.0] {
+            let height = sign * (0.5 + relief);
+            assert_eq!(mesh.model.vertices.values().filter(|p| (p[2] - height).abs() < 1e-9).count(), 4);
+        }
+        docs.undo("c", "agent")?;
+        assert_eq!(docs.value("c")?.model.vertices, before);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_reversed_relief_rim_is_refused_without_changing_the_mesh() -> Result<(), String> {
+    let mut docs = open();
+    run(&mut docs, r#"{"command":"select","by":"ids","mode":"face","faces":[1]}"#)?;
+    let before = docs.value("c")?.model.clone();
+    let command = r#"{"command":"select_inset","region":true,"thickness":0.6,"relief":0.1}"#;
+    assert!(run(&mut docs, command).is_err_and(|error| error.contains("rim face")));
+    let after = &docs.value("c")?.model;
+    assert_eq!(before.vertices, after.vertices);
+    assert_eq!(before.faces, after.faces);
+    Ok(())
+}
