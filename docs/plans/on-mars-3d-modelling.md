@@ -4,6 +4,8 @@
 
 Aunmar Mohammed [reports 8 rounds of review](https://x.com/OnMars3D/status/2137024936795627666) with Claude on a 4×4. His [workflow overview](https://www.youtube.com/watch?v=p5N5oikFWE8) gives us the study order. The public descriptions and chapter lists establish the topics. The exercises and acceptance tests below are Genos proposals. The post does not specify what he reviewed in each round.
 
+The [first trial](on-mars-3d-revolver.md) used a revolver grip in place of the fender. It includes a replayable bevel failure and a comparison of 5 grip meshes.
+
 ## 1. Study the decisions
 
 Watch the overview through the [case studies at 3:52](https://www.youtube.com/watch?v=p5N5oikFWE8&t=232s). Then revisit each chapter with the fender brief. For each decision, record the timestamp, visible cue, alternative, edit and result. Mark any inferred reason as a hypothesis. Sketch the relevant edges before and after the edit.

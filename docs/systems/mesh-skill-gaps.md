@@ -10,6 +10,12 @@ target, unless a task says so.
 Gap classes used in retros: (a) tool too rigid, (b) tool missing, (c) right
 tool missed, (d) tool not doing what it claims.
 
+## Curved hard-surface grips
+
+- **Missed check (c).** The [revolver trial](../plans/on-mars-3d-revolver.md) found 6 folds on a prism that passed `check`. One extra `junk_report` in the same batch caught them before subdivision.
+- **Construction cost (a).** Shaping 13 rings took 40 native commands in 1 batch. The grip dropped from 224 to 204 triangles and from 53 slivers to 0. The flat prism took 1 command. Test another handle before adding an operator.
+- **Open question.** The same collar produced 0, 15 and 0 backfacing pixels at adjacent image sizes. Isolate raster coverage before changing the mesh.
+
 ## Blockout and outline fitting
 
 - **Level:** working. `conform_warp` (biharmonic) takes a head blockout to
