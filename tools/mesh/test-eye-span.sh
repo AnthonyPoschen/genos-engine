@@ -14,7 +14,7 @@ cat > "$tmp/head.json" <<'JSON'
 "uvs":[],"slots":[],"objects":[],"references":[],"saved_selections":[],"clips":[],"bones":[],"weights":[],"seams":[],"selection":{"mode":"face","vertices":[],"edges":[],"faces":[]}}}
 JSON
 run() { "$probe" "$tmp/head.json" eye -10 1684 "$@"; }
-run --skin skin --step 1 | jq -e '.ok and .width_mm==11 and .height_mm==6 and
+run --skin skin --step 1 | jq -e '.ok and (has("columns")|not) and .width_mm==11 and .height_mm==6 and
     .offset_mm=={left:-4.5,right:6.5,bottom:-3.5,top:2.5}'
 reject() {
     local expected=$1 status=0
@@ -34,3 +34,12 @@ reject 2 --step 0
 reject 2 --step NaN
 reject 2 --step 1e999
 reject 2 --mesh-do /bin/true
+run --skin skin --step 1 --columns -4,0,6 | jq -e '.ok and
+    [.columns[].x_offset_mm]==[-4,0,6] and
+    all(.columns[]; .ok and .height_mm==6 and .bottom_mm== -3.5 and .top_mm==2.5)'
+reject 1 --skin skin --step 1 --columns -5,5
+jq -e '(.ok|not) and .height_mm==6 and .columns[0].centre_hit=="skin" and
+    .columns[0].height_mm==null and .columns[1].height_mm==6' "$tmp/result"
+reject 2 --columns ''
+reject 2 --columns -4,NaN
+reject 2 --columns 1,,2

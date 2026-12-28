@@ -472,8 +472,9 @@ Use the same native probe build as above. Run one batch per eye on the
 uncovered head facing +Z. Register the pupil centre in model millimetres.
 
 ```sh
-tools/mesh/eye-span.sh DOCUMENT GLOBE X_MM Y_MM [--skin PART] [--step MM] [--mesh-do PATH]
+tools/mesh/eye-span.sh DOCUMENT GLOBE X_MM Y_MM [--skin PART] [--step MM] [--columns MM,...] [--mesh-do PATH]
 tools/mesh/eye-span.sh assets/built/dunlin-b3/head.json eye_l 31.5 1684
+tools/mesh/eye-span.sh assets/built/dunlin-b4/head.json eye_l 31.5 1684 --columns -6,6
 ```
 
 `DOCUMENT` uses metres. `GLOBE` names the visible eye part. The defaults
@@ -488,8 +489,16 @@ the same row and column on the photograph. The eye corners can extend
 beyond the visible globe or sit above or below that row. Each bracket
 is one step wide. Inspect any gaps between samples in a close view.
 
-The document timestamp goes to stderr. Exit 0 means all four edges were
-bracketed. Exit 1 means the centre was hidden or an edge was missing,
+Use `--columns` to compare the upper and lower lid arcs in the same probe
+batch. Supply comma-separated signed X offsets from the pupil in model mm.
+Reverse the signs for the other eye to compare corresponding locations.
+Each entry in `columns` gives the X offset, hit part on the pupil row,
+bottom and top offsets from that row, height and success flag. A column
+that misses the globe on that row has null offsets and height. On B4 the
+left eye measures 7.75 mm at −6, 8.75 mm at centre and 6 mm at +6.
+
+The document timestamp goes to stderr. Exit 0 means all four edges and
+all requested columns were bracketed. Exit 1 means the centre was hidden or an edge was missing,
 obstructed or outside the scan. Exit 2 means input or execution error.
 The B3 example measures 20.75 by 8.75 mm. The same ray at the centre
 hits solid skin on B2. Run `tools/mesh/test-eye-span.sh` for regression tests.
