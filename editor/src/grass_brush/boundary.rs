@@ -49,6 +49,7 @@ fn segments(
     live: &LiveScene,
     pic: Picture,
     points: &[Point],
+    spacing: f32,
     mut visit: impl FnMut(usize, Point, Point, Point, Point),
 ) {
     if points.len() < 2 {
@@ -57,7 +58,7 @@ fn segments(
     for (i, &a) in points.iter().enumerate() {
         let b = points[(i + 1) % points.len()];
         let mut count = 1u16;
-        while count < 32 && f32::from(count) * 3. < distance(a, b) {
+        while count < 32 && f32::from(count) * spacing < distance(a, b) {
             count *= 2;
         }
         let mut last = a;
@@ -92,7 +93,7 @@ fn pick(live: &LiveScene, pic: Picture, points: &[Point], mouse: Point) -> Optio
     if result.is_some() {
         return result;
     }
-    segments(live, pic, points, |edge, a, b, x, y| {
+    segments(live, pic, points, 3., |edge, a, b, x, y| {
         let t = closest(x, y, mouse);
         let d = distance(lerp(x, y, t), mouse);
         if d < best {
@@ -222,6 +223,17 @@ impl Brush {
                     .find(|&i| grass.contains_point(i, point))
             })
             .filter(|&i| grass.strokes()[i].density > 0);
+        if click && p.shift && self.mode == Mode::Select {
+            if self.dirty {
+                return Err("Apply or cancel before changing zones".into());
+            }
+            let point = self.boundary.cursor.ok_or("Aim at loaded terrain")?;
+            self.reset();
+            self.panel.point = Some(point);
+            self.panel.polygons = false;
+            self.panel.offset = 0;
+            return Ok(());
+        }
         if let Some(drag) = &self.boundary.drag {
             if let Some(xz) = self.boundary.cursor {
                 if distance(xz, drag.anchor) > 0.02 || self.dirty {
@@ -286,8 +298,12 @@ impl Brush {
         } else {
             self.outline()
         };
+        let altitude = (pic.eye.y - live.terrain_height(pic.eye).unwrap_or(pic.eye.y)).abs();
+        let reach = 160. + 3. * altitude;
         let lines = &mut self.boundary.lines;
         if self.mode == Mode::Select {
+            // Spend the line budget on readable areas before tiny brush stamps.
+            let mut visible = Vec::new();
             for (i, s) in grass.strokes().iter().enumerate().rev() {
                 if self.draft.id == Some(i) || s.density == 0 {
                     continue;
@@ -295,30 +311,58 @@ impl Brush {
                 let hover = self.boundary.hover == Some(i);
                 if !hover
                     && (!self.panel.show
-                        || lines.len() > 1300
-                        || distance(s.center, [pic.eye.x, pic.eye.z]) > s.radius + 130.)
+                        || self.panel.polygons && grass.polygon(i).is_none()
+                        || self
+                            .panel
+                            .point
+                            .is_some_and(|p| !grass.contains_point(i, p))
+                        || s.radius < altitude * 0.016
+                        || distance(s.center, [pic.eye.x, pic.eye.z]) > s.radius + reach)
                 {
                     continue;
+                }
+                visible.push((i, hover, s));
+            }
+            visible.sort_unstable_by(|a, b| {
+                b.1.cmp(&a.1)
+                    .then_with(|| b.2.radius.total_cmp(&a.2.radius))
+            });
+            for (i, hover, s) in visible {
+                if lines.len() > 1500 {
+                    break;
                 }
                 let poly = grass
                     .polygon(i)
                     .map_or_else(|| circle(s.center, s.radius), <[Point]>::to_vec);
-                segments(live, pic, &poly, |_, _, _, a, b| {
-                    lines.push(ScreenLine {
-                        a,
-                        b,
-                        color: if hover {
-                            [1., 0.78, 0.33]
-                        } else {
-                            [0.32, 0.67, 0.68]
-                        },
-                        width: if hover { 2. } else { 1. },
-                    })
-                });
+                segments(
+                    live,
+                    pic,
+                    &poly,
+                    (altitude * 0.11).max(8.),
+                    |_, _, _, a, b| {
+                        if a[0].max(b[0]) < 0.
+                            || a[1].max(b[1]) < 0.
+                            || a[0].min(b[0]) > pic.width
+                            || a[1].min(b[1]) > pic.height
+                        {
+                            return;
+                        }
+                        lines.push(ScreenLine {
+                            a,
+                            b,
+                            color: if hover {
+                                [1., 0.78, 0.33]
+                            } else {
+                                [0.32, 0.67, 0.68]
+                            },
+                            width: if hover { 2. } else { 1. },
+                        })
+                    },
+                );
             }
         }
         let color = [0.36, 1., 0.84];
-        segments(live, pic, &points, |_, _, _, a, b| {
+        segments(live, pic, &points, 3., |_, _, _, a, b| {
             lines.push(ScreenLine {
                 a,
                 b,

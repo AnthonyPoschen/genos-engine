@@ -858,9 +858,13 @@ fn step(
         rig.vehicle.as_ref().and_then(vehicle::Preview::parked_hull),
         rig.vehicle.as_ref().and_then(vehicle::Preview::driving_hit),
     );
-    let can_paint = !rig.editor.cells_open() && !previewing && rig.live.terrain_grass().is_some() && rig.editor.viewport_keys()
+    let can_paint = !previewing && rig.live.terrain_grass().is_some() && rig.editor.viewport_keys()
         && !rig.vehicle.as_ref().is_some_and(vehicle::Preview::active)
         && rig.motion.is_none() && (frame.focused || scripted.is_some());
+    // Keep the two map tools mutually exclusive and retain the flora draft.
+    if rig.editor.cells_open() && rig.brush.active {
+        rig.brush.toggle();
+    }
     if can_paint && input.keyboard.pressed(InputCode::key_b) && !pointer.ctrl {
         rig.brush.toggle();
         pointer.keys.retain(|k| !matches!(k, EditorKey::Char('b' | 'B')));
@@ -870,6 +874,12 @@ fn step(
     }
     let picture = rig.editor.camera().picture(f32_of(renderer.width()), f32_of(renderer.height()));
     rig.brush.update(&mut rig.live, &mut pointer, picture, can_paint);
+    if can_paint && rig.brush.active && rig.editor.cells_open() {
+        rig.editor.drive(r#"{"do":"command","id":"viewport"}"#)?;
+    }
+    if let Some(eye) = rig.brush.take_frame(&rig.live, picture) {
+        rig.editor.look_from(eye, 0., -genos_scene::PITCH_LIMIT);
+    }
     let height = |eye| rig.live.survey_height(eye);
     let takeover = rig.captures_mouse()
         || rig.preview.as_ref().is_some_and(|p| p.screen().is_some() || p.has_overlay());

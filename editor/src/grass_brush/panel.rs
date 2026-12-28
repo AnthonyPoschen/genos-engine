@@ -16,6 +16,7 @@ const LEFT: f32 = 14.;
 const TOP: f32 = 68.;
 const WIDTH: f32 = 362.;
 const PAGE: usize = 9;
+const ROWS: usize = 8;
 
 #[derive(Clone, Copy)]
 enum Action {
@@ -25,6 +26,11 @@ enum Action {
     Mode(Mode),
     Show,
     Select(usize),
+    Locate(usize),
+    Frame,
+    Scroll(bool),
+    All,
+    Polygons,
     Back,
     Ground,
     Apply,
@@ -59,7 +65,11 @@ pub(super) struct Panel {
     page: usize,
     labels: std::collections::HashMap<String, String>,
     library: Vec<String>,
-    nearby: Vec<(usize, String)>,
+    nearby: Vec<(usize, String, String, String)>,
+    pub point: Option<Point>,
+    pub offset: usize,
+    pub polygons: bool,
+    total: usize,
     hits: Vec<(Rect, Action)>,
     capture: bool,
     cursor: Point,
@@ -107,6 +117,10 @@ impl Panel {
             labels,
             library,
             nearby: vec![],
+            offset: 0,
+            total: 0,
+            polygons: false,
+            point: None,
             hits: vec![],
             capture: false,
             cursor: [0.; 2],
@@ -124,39 +138,66 @@ impl Panel {
             }
         }
     }
-    fn scan(&mut self, grass: &Grass, pic: Picture) {
-        let mut entries: Vec<_> = grass
-            .strokes()
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| s.density != 0)
-            .map(|(i, s)| {
-                let d = (s.center[0] - pic.eye.x).hypot(s.center[1] - pic.eye.z);
-                (i, d)
-            })
-            .filter(|(_, d)| *d <= 350.)
-            .collect();
-        entries.sort_unstable_by(|a, b| a.1.total_cmp(&b.1));
+    pub(super) fn scan(&mut self, grass: &Grass, pic: Picture) {
+        let mut entries = Vec::new();
+        for (i, stroke) in grass.strokes().iter().enumerate() {
+            if stroke.density == 0 || (self.polygons && grass.polygon(i).is_none()) {
+                continue;
+            }
+            if self.point.is_some_and(|p| !grass.contains_point(i, p)) {
+                continue;
+            }
+            let d = (stroke.center[0] - pic.eye.x).hypot(stroke.center[1] - pic.eye.z);
+            entries.push((i, d));
+        }
+        self.total = entries.len();
+        self.offset = self.offset.min(self.total.saturating_sub(1) / ROWS * ROWS);
+        if self.point.is_some() {
+            entries.reverse();
+        } else {
+            entries.sort_unstable_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0)));
+        }
         self.nearby = entries
             .into_iter()
-            .take(7)
+            .skip(self.offset)
+            .take(ROWS)
             .map(|(i, d)| {
                 let kind = if grass.polygon(i).is_some() {
-                    "Polygon"
+                    "Poly"
                 } else {
                     "Disc"
                 };
-                let floor = if grass.is_litter(i) {
-                    "Leaf litter"
+                let species = grass
+                    .mix(i)
+                    .into_iter()
+                    .max_by_key(|(_, w)| *w)
+                    .filter(|(id, _)| !id.starts_with("grass:"))
+                    .map_or_else(
+                        || {
+                            if grass.is_litter(i) {
+                                "Leaf litter".into()
+                            } else {
+                                "Grass".into()
+                            }
+                        },
+                        |(id, _)| self.label(&id),
+                    );
+                let label: String = species.chars().take(14).collect();
+                let range = if d >= 1000. {
+                    format!("{:.1} km", d / 1000.)
                 } else {
-                    "Grass"
+                    format!("{d:.0} m")
                 };
-                (
-                    i,
-                    format!("{}    /    {kind}    /    {floor}    /    {d:.0} m", i + 1),
-                )
+                (i, format!("#{}", i + 1), format!("{kind}   {label}"), range)
             })
             .collect();
+    }
+    fn scroll(&mut self, next: bool) {
+        if next && self.offset + ROWS < self.total {
+            self.offset += ROWS;
+        } else if !next {
+            self.offset = self.offset.saturating_sub(ROWS);
+        }
     }
 }
 fn title(id: &str) -> String {
@@ -268,6 +309,20 @@ impl Brush {
                 self.note.clear();
                 return Ok(());
             }
+            Action::Frame => {
+                self.frame_zone = true;
+                return Ok(());
+            }
+            Action::Scroll(next) => {
+                self.panel.scroll(next);
+                return Ok(());
+            }
+            Action::All | Action::Polygons => {
+                self.panel.point = None;
+                self.panel.polygons = matches!(a, Action::Polygons);
+                self.panel.offset = 0;
+                return Ok(());
+            }
             Action::Show => {
                 self.panel.show = !self.panel.show;
                 return Ok(());
@@ -280,10 +335,11 @@ impl Brush {
                 }
                 return Ok(());
             }
-            Action::Select(i) => {
+            Action::Select(i) | Action::Locate(i) => {
                 if let Some(g) = live.terrain_grass() {
                     if i < g.strokes().len() {
                         self.select(g, i);
+                        self.frame_zone = matches!(a, Action::Locate(_));
                     }
                 }
                 return Ok(());
@@ -387,15 +443,9 @@ impl Brush {
         &mut self,
         live: &mut LiveScene,
         p: &mut EditorInput,
-        pic: Picture,
         prev: [bool; 3],
     ) -> bool {
         self.panel.cursor = [p.x, p.y];
-        if self.active && self.mode == Mode::Select && self.draft.id.is_none() {
-            if let Some(grass) = live.terrain_grass() {
-                self.panel.scan(grass, pic);
-            }
-        }
         let click = p.buttons[0] && !prev[0];
         if !p.buttons[0] {
             self.panel.capture = false;
@@ -412,6 +462,10 @@ impl Brush {
         if target.is_none() && !modal && !self.panel.capture {
             return false;
         }
+        self.boundary.hover = match target {
+            Some(Action::Select(id) | Action::Locate(id)) => Some(id),
+            _ => None,
+        };
         if click {
             self.panel.capture = true;
             if let Some(a) = target.filter(|a| {
@@ -430,7 +484,9 @@ impl Brush {
             }
         }
         if !modal && p.wheel != 0. {
-            if let Some(Action::Change(f, _)) = target {
+            if self.mode == Mode::Select && self.draft.id.is_none() && p.y >= TOP {
+                self.panel.scroll(p.wheel < 0.);
+            } else if let Some(Action::Change(f, _)) = target {
                 let _ = self.action(live, Action::Change(f, p.wheel > 0.), p.ctrl);
             }
         }
@@ -611,7 +667,7 @@ impl Brush {
             out,
             panel: &mut self.panel,
         };
-        ui.button(toggle_rect(), "Flora", Action::Toggle, self.active);
+        ui.button(toggle_rect(), "Flora [B]", Action::Toggle, self.active);
         if !self.active {
             return;
         }
@@ -620,7 +676,7 @@ impl Brush {
         let w = WIDTH - 22.;
         let d = &self.draft;
         let select = self.mode == Mode::Select && d.id.is_none();
-        let end = y + if select { 440. } else { 554. };
+        let end = y + if select { 544. } else { 554. };
         let body = rect(LEFT, y, WIDTH, end - y);
         ui.panel.hits.push((body, Action::Block));
         ui.fill(body, BG);
@@ -628,7 +684,13 @@ impl Brush {
             Mode::Draw => format!("New zone   /   {} corners", d.polygon.len()),
             Mode::Paint => "Paint brush".into(),
             Mode::Select => d.id.map_or_else(
-                || "Flora zones".into(),
+                || {
+                    if ui.panel.point.is_some() {
+                        "Zones at point".into()
+                    } else {
+                        "Flora zones".into()
+                    }
+                },
                 |i| {
                     format!(
                         "Zone {}   /   {}",
@@ -642,7 +704,15 @@ impl Brush {
                 },
             ),
         };
-        ui.text(rect(x, y + 3., 244., 34.), &caption, MINT, BG);
+        ui.text(rect(x, y + 3., 176., 34.), &caption, MINT, BG);
+        if d.id.is_some() {
+            ui.button(
+                rect(x + 179., y + 5., 72., 28.),
+                "Frame",
+                Action::Frame,
+                false,
+            );
+        }
         ui.button(
             rect(x + w - 82., y + 5., 82., 28.),
             if select {
@@ -650,7 +720,7 @@ impl Brush {
             } else if self.dirty {
                 "Cancel"
             } else {
-                "All zones"
+                "Back"
             },
             if select { Action::Toggle } else { Action::Back },
             false,
@@ -668,7 +738,18 @@ impl Brush {
                 Action::Mode(Mode::Paint),
                 false,
             );
-            ui.text(rect(x, y + 84., 210., 30.), "Nearby zones", DIM, BG);
+            ui.button(
+                rect(x, y + 84., 92., 28.),
+                "All zones",
+                Action::All,
+                !ui.panel.polygons && ui.panel.point.is_none(),
+            );
+            ui.button(
+                rect(x + 98., y + 84., 107., 28.),
+                "Polygons",
+                Action::Polygons,
+                ui.panel.polygons,
+            );
             ui.button(
                 rect(x + 211., y + 84., 129., 28.),
                 if ui.panel.show {
@@ -679,13 +760,75 @@ impl Brush {
                 Action::Show,
                 false,
             );
-            for i in 0..ui.panel.nearby.len() {
-                let (id, label) = ui.panel.nearby[i].clone();
+            if ui.panel.total == 0 {
+                ui.text(
+                    rect(x, y + 125., w, 30.),
+                    "No zones here. Try All zones or Draw zone.",
+                    DIM,
+                    BG,
+                );
+            }
+            let first = if ui.panel.total == 0 {
+                0
+            } else {
+                ui.panel.offset + 1
+            };
+            let last = ui.panel.offset + ui.panel.nearby.len();
+            let range = format!("{first}-{last} of {}", ui.panel.total);
+            ui.text(rect(x, y + 397., 180., 30.), &range, DIM, BG);
+            if ui.panel.offset > 0 {
                 ui.button(
-                    rect(x, y + 119. + number(i) * 34., w, 30.),
+                    rect(x + 182., y + 397., 76., 30.),
+                    "Prev",
+                    Action::Scroll(false),
+                    false,
+                );
+            }
+            if last < ui.panel.total {
+                ui.button(
+                    rect(x + 264., y + 397., 76., 30.),
+                    "Next",
+                    Action::Scroll(true),
+                    false,
+                );
+            }
+            ui.text(
+                rect(x, y + 438., w, 26.),
+                "Click terrain to edit. Shift-click for overlaps.",
+                DIM,
+                BG,
+            );
+            for i in 0..ui.panel.nearby.len() {
+                let (id, code, label, range) = ui.panel.nearby[i].clone();
+                let top = y + 119. + number(i) * 34.;
+                let row = rect(x, top, w - 64., 30.);
+                let active = self.boundary.hover == Some(id);
+                let bg = if active { MINT } else { ROW };
+                ui.fill(row, bg);
+                ui.panel.hits.push((row, Action::Select(id)));
+                ui.text(
+                    rect(x + 6., top, 58., 30.),
+                    &code,
+                    if active { BG } else { MINT },
+                    bg,
+                );
+                ui.text(
+                    rect(x + 66., top, 143., 30.),
                     &label,
-                    Action::Select(id),
-                    self.boundary.hover == Some(id),
+                    if active { BG } else { TEXT },
+                    bg,
+                );
+                ui.text(
+                    rect(x + 211., top, 64., 30.),
+                    &range,
+                    if active { BG } else { DIM },
+                    bg,
+                );
+                ui.button(
+                    rect(x + w - 60., top, 60., 30.),
+                    "Frame",
+                    Action::Locate(id),
+                    false,
                 );
             }
         } else {
@@ -858,7 +1001,7 @@ impl Brush {
         } else if self.dirty {
             "Unapplied changes"
         } else if select {
-            "Pick a zone on the ground or in the list."
+            "Scroll the list. Hover to preview a boundary."
         } else {
             "Ctrl adjusts in larger steps."
         };

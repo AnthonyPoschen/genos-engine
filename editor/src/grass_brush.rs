@@ -6,7 +6,7 @@ mod panel;
 use genos_editor_dock::{EditorInput, EditorKey};
 use genos_foliage::grass::{Grass, Stroke};
 use genos_gizmo::{Picture, Pixel, Ray};
-use genos_json::{Value, array, float, int, object};
+use genos_json::{array, float, int, object, Value};
 use genos_render::{ScreenLine, ScreenRect};
 use genos_scene::Vec3;
 use genos_scene_program::LiveScene;
@@ -138,6 +138,7 @@ pub(super) struct Brush {
     mode: Mode,
     draft: Draft,
     dirty: bool,
+    frame_zone: bool,
     panel: panel::Panel,
     boundary: boundary::Boundary,
     previous: [bool; 3],
@@ -154,6 +155,7 @@ impl Brush {
             mode: if active { Mode::Paint } else { Mode::Select },
             draft: Draft::default(),
             dirty: false,
+            frame_zone: false,
             panel: panel::Panel::new(live)?,
             boundary: boundary::Boundary::default(),
             previous: [false; 3],
@@ -173,6 +175,9 @@ impl Brush {
         self.active = false;
         self.last = None;
         self.undo = None;
+        self.panel.point = None;
+        self.panel.polygons = false;
+        self.panel.offset = 0;
         self.reset();
     }
     fn reset(&mut self) {
@@ -197,6 +202,9 @@ impl Brush {
         let history = self.undo.as_ref().ok_or("No changes to undo")?;
         live.restore_grass(history)?;
         self.undo = None;
+        self.panel.point = None;
+        self.panel.polygons = false;
+        self.panel.offset = 0;
         self.reset();
         self.export(live);
         Ok(())
@@ -240,6 +248,7 @@ impl Brush {
         self.undo = Some(old);
         self.mode = Mode::Select;
         self.draft.id = Some(id);
+        self.draft.stroke = live.terrain_grass().ok_or("No terrain")?.strokes()[id];
         self.dirty = false;
         self.boundary = boundary::Boundary::default();
         self.export(live);
@@ -293,7 +302,7 @@ impl Brush {
                 }
             }
         }
-        let menu = self.menu(live, p, pic, prev);
+        let menu = self.menu(live, p, prev);
         if !self.active {
             return;
         }
@@ -306,7 +315,48 @@ impl Brush {
         if !self.previous[0] {
             self.boundary.drag = None;
         }
+        if self.mode == Mode::Select && self.draft.id.is_none() {
+            if let Some(grass) = live.terrain_grass() {
+                self.panel.scan(grass, pic);
+            }
+        }
         self.outlines(live, pic);
+    }
+    pub fn take_frame(&mut self, live: &LiveScene, pic: Picture) -> Option<Vec3> {
+        if !std::mem::take(&mut self.frame_zone) {
+            return None;
+        }
+        let (center, radius) = if self.draft.polygon.is_empty() {
+            (self.draft.stroke.center, self.draft.stroke.radius)
+        } else {
+            let points = &self.draft.polygon;
+            let center = std::array::from_fn(|axis| {
+                let values = points.iter().map(|p| p[axis]);
+                values
+                    .clone()
+                    .fold(f32::MAX, f32::min)
+                    .midpoint(values.fold(f32::MIN, f32::max))
+            });
+            let radius = points
+                .iter()
+                .map(|p| (p[0] - center[0]).hypot(p[1] - center[1]))
+                .fold(0., f32::max);
+            (center, radius)
+        };
+        let [x, z] = center;
+        let Some(y) = live.survey_height(Vec3::new(x, pic.eye.y, z)) else {
+            self.note = "Zone outside loaded terrain".into();
+            return None;
+        };
+        // Centre the footprint in the space to the right of the inspector.
+        let span = (pic.width - 386.).max(100.).min(pic.height);
+        let height = (1.3 * radius * pic.height / (span * pic.view_tan.max(0.1))).max(7.);
+        let shift = 386. * height * pic.view_tan / pic.height;
+        Some(Vec3::new(
+            x - shift,
+            y + height,
+            z + height / genos_scene::PITCH_LIMIT.tan(),
+        ))
     }
     pub fn overlay(&mut self, out: &mut Vec<ScreenRect>, lines: &mut Vec<ScreenLine>, size: Point) {
         if !self.panel.enabled {
@@ -323,7 +373,9 @@ fn hit(ray: Ray, height: impl Fn(Vec3) -> Option<f32>) -> Option<Vec3> {
     let direction = ray.direction.normalize();
     let mut previous = None;
     for i in 0..=1024_u16 {
-        let mut p = ray.origin + direction * (f32::from(i) * 0.25);
+        let step = f32::from(i);
+        let travel = step * 0.25 + (step - 256.).max(0.).powi(2) * 0.012;
+        let mut p = ray.origin + direction * travel;
         let Some(y) = height(p) else {
             previous = None;
             continue;

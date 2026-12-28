@@ -190,7 +190,11 @@ Keep landscape brush centers within ±131,072 m on both axes. Static grass field
 Choose a terrain level whose active height range covers the whole flight.
 The [foliage system](foliage.md) owns the brush format and simulation.
 
-Open **Flora** in the terrain viewport. Pick a painted area on the ground or select one of the seven nearest zones within 350 m. Ground selection follows paint order. An eraser hides earlier strokes.
+Press **B** or click **Flora** in the terrain viewport, including while Cells is open. Click painted terrain to edit the top zone. An eraser hides earlier paint from a normal click.
+
+* **Shift-click** a point to list overlapping zones, newest first. Pick a row to edit an underlying zone. Later strokes still take precedence on the ground. **All zones** clears the point filter.
+* Scroll the list or use **Prev** and **Next** to browse by distance to each zone centre. **Polygons** filters out circular brush strokes. Hover over a row to highlight its boundary. At altitude, the overview prioritises larger zones.
+* Click **Frame** to select a zone and look down at its footprint beside the controls. Framing needs terrain height data at the zone centre. Click **Back** to return to the list.
 
 * Choose **Draw zone** and click at least three corners on loaded terrain. Drag a corner to move it or drag an edge to move both ends. Right-click an edge to insert a corner or remove its nearest endpoint. Existing circles stay round until you reshape their outlines. The editor then uses a 16-sided polygon as the starting shape.
 * Choose **Clear mix** to start empty, then **Browse** to add plants from mesh previews. Select a row to replace, duplicate or remove it. A weight of 3 next to a weight of 1 gives the first entry about three quarters of the placements. The density control affects the whole zone.

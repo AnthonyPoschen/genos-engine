@@ -79,3 +79,77 @@ fn reshape_zone_and_reopen() -> Result<(), Box<dyn std::error::Error>> {
     fs::remove_dir_all(dir)?;
     Ok(())
 }
+
+#[test]
+fn browse_overlapping_zones_from_altitude_and_save_an_underlying_zone(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = std::env::temp_dir().join(format!("genos-flora-list-{}", std::process::id()));
+    fs::create_dir_all(&dir)?;
+    let raw = dir.join("flat.r16");
+    let packed = dir.join("flat.terrain");
+    fs::write(&raw, vec![0; 257 * 257 * 2])?;
+    if packed.exists() {
+        fs::remove_file(&packed)?;
+    }
+    genos_terrain::pack(&raw, &packed, [0, 0], [1, 1], [0., 24.])?;
+    fs::write(dir.join("list.scene"), "name list\nkind terrain\nterrain flat.terrain\nterrain-spacing 10\ncheckpoint hill 512 500 512 yaw 0\ncheck hill mean 1\nterrain-grass paint.json\n")?;
+    let strokes = (1..=10)
+        .map(|i| {
+            Stroke {
+                center: [512., 512.],
+                radius: 20.,
+                density: i,
+                seed: i,
+                width: 0.01,
+                length: [0.2, 0.3],
+            }
+            .to_json()
+        })
+        .collect();
+    fs::write(
+        dir.join("paint.json"),
+        genos_json::encode(&object([("strokes", array(strokes))])),
+    )?;
+    let open = || LiveScene::open_game(&dir, Path::new("list.scene"), &dir);
+    let mut live = open()?;
+    let mut brush = Brush::new(false, &dir, &live)?;
+    let pic = Picture::looking(
+        Vec3::new(512., 500., 512.),
+        Vec3::new(0., -1., -0.01),
+        1280.,
+        720.,
+        0.6,
+        0.,
+    );
+    let mut click = |brush: &mut Brush, x, y, shift| {
+        for down in [true, false] {
+            let mut p = EditorInput {
+                x,
+                y,
+                shift,
+                buttons: [down, false, false],
+                ..Default::default()
+            };
+            brush.update(&mut live, &mut p, pic, true);
+            brush.overlay(&mut vec![], &mut vec![], [1280., 720.]);
+        }
+        brush.take_frame(&live, pic)
+    };
+    click(&mut brush, 460., 32., false);
+    click(&mut brush, 640., 360., true);
+    assert!(brush.panel.point.is_some());
+    click(&mut brush, 320., 480., false);
+    let eye = click(&mut brush, 330., 202., false).ok_or("missing frame")?;
+    assert!(eye.y > 20. && eye.y < 100.);
+    click(&mut brush, 180., 124., false);
+    click(&mut brush, 640., 360., true);
+    click(&mut brush, 300., 596., false);
+    let reopened = open()?;
+    let paint = reopened.terrain_grass().unwrap().strokes();
+    assert_eq!(
+        paint.iter().map(|s| s.density).collect::<Vec<_>>(),
+        [1, 3, 3, 4, 5, 6, 7, 8, 9, 10]
+    );
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
