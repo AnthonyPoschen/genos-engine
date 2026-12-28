@@ -10,6 +10,12 @@ vec3 landscape_point(uint at) {
     return vec3(mf_f(at), mf_f(at + 1u), mf_f(at + 2u));
 }
 
+vec3 landscape_local(mat3 rotation, vec3 point, vec3 translation) {
+    // Rotating world coordinates first can lose more than the ray lift.
+    precise vec3 delta = point - translation;
+    return rotation * delta;
+}
+
 vec3 landscape_inverse(vec3 d) {
     return 1.0 / mix(d, vec3(LANDSCAPE_PARALLEL), lessThan(abs(d), vec3(LANDSCAPE_PARALLEL)));
 }
@@ -86,7 +92,7 @@ bool landscape_query(vec3 eye, vec3 origin, vec3 toward, bool nearest, inout flo
                 landscape_point(at + 5u), landscape_point(at + 9u)));
             vec3 translation = vec3(mf_f(at + 4u), mf_f(at + 8u), mf_f(at + 12u));
             vec3 local = vec3(0.0);
-            if (landscape_mesh(root + mesh_field.words[at], rotation * eye + translation,
+            if (landscape_mesh(root + mesh_field.words[at], landscape_local(rotation, eye, translation),
                                rotation * origin, rotation * toward, nearest, limit, local)) {
                 if (!nearest) return true;
                 normal = local * rotation;
@@ -132,7 +138,7 @@ bool landscape_lamp_blocked(uint id, bool structural, vec3 lamp, vec3 ray, float
             mat3 rotation = transpose(mat3(landscape_point(item + 1u),
                 landscape_point(item + 5u), landscape_point(item + 9u)));
             vec3 translation = vec3(mf_f(item + 4u), mf_f(item + 8u), mf_f(item + 12u));
-            eye = rotation * lamp + translation;
+            eye = landscape_local(rotation, lamp, translation);
             dir = rotation * ray;
             inv = landscape_inverse(dir);
             trim = item >= split;

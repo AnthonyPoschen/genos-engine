@@ -365,9 +365,14 @@ impl<'a> Landscape<'a> {
             let Some(ref pose) = self.pose(part) else {
                 continue;
             };
-            let Some(rows) = inverse_rows(pose) else {
+            let Some(mut rows) = inverse_rows(pose) else {
                 continue;
             };
+            // Keep the world origin separate so rays can subtract it before
+            // the inverse linear transform, even far from the map origin.
+            for (row, origin) in rows.iter_mut().zip(&pose[12..15]) {
+                row[3] = *origin;
+            }
             // A moving mesh already has a complete local tree. Keep one
             // instance for it instead of repacking its subtrees every frame.
             let whole;

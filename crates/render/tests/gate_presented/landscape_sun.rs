@@ -9,7 +9,32 @@ fn a_distant_point_lamp_needs_a_clear_path_on_first_approach() {
     panel_shadow(true);
 }
 
+#[test]
+fn landscape_sun_stays_on_a_rotated_wall_during_distant_camera_motion() {
+    use genos_scene::Vec3;
+
+    let (_gpu, mut owner) = open();
+    let centre = Vec3::new(-80_940.91, 58.5, 74_227.16);
+    let (mut world, mut camera, _, caster) = panel_scene_at(false, centre, -0.7);
+    world.objects[caster].hidden = true;
+    let view = DebugView { mode: ViewMode::Direct, ..DebugView::default() };
+    let mid = (owner.device.height() / 2) * owner.device.width() + owner.device.width() / 2;
+    for step in 0..12_u16 {
+        let distance = 3.0 + f32::from(step) / 128.0;
+        camera.set_pose(centre + Vec3::new(0., 0., distance), 0., 0.);
+        let frame = settled(&mut owner.window, &mut owner.device, &world, &camera, view);
+        let light = frame.luma()[usize::try_from(mid).expect("pixel index")];
+        assert!(light > 60., "unobstructed wall at {distance} m: {light}");
+    }
+}
+
 fn panel_scene(paired: bool) -> (World, Camera, genos_scene::Vec3, usize) {
+    panel_scene_at(paired, genos_scene::Vec3::new(-12_230.0, 207.25, -16_440.0), 0.)
+}
+
+fn panel_scene_at(
+    paired: bool, centre: genos_scene::Vec3, yaw: f32,
+) -> (World, Camera, genos_scene::Vec3, usize) {
     use genos_load::{GltfMesh, GltfScene, MeshInstance, PbrMaterial, Primitive};
     use genos_scene::{HdrSettings, Light, LightingPreset, LightingSettings, Vec3};
 
@@ -22,7 +47,6 @@ fn panel_scene(paired: bool) -> (World, Camera, genos_scene::Vec3, usize) {
         direction: Vec3::new(0.0, -1.0, -1.0),
         color: [3.0; 3],
     });
-    let centre = Vec3::new(-12_230.0, 207.25, -16_440.0);
     let mut camera = Camera::opening();
     camera.set_pose(centre + Vec3::new(0.0, 0.0, 3.0), 0.0, 0.0);
     camera.far = 65_000.0;
@@ -39,6 +63,11 @@ fn panel_scene(paired: bool) -> (World, Camera, genos_scene::Vec3, usize) {
     };
     let instance = |mesh, at: Vec3| {
         let mut transform = genos_render::identity_pose();
+        let (sin, cos) = yaw.sin_cos();
+        transform[0] = cos;
+        transform[2] = -sin;
+        transform[8] = sin;
+        transform[10] = cos;
         transform[12..15].copy_from_slice(&[at.x, at.y, at.z]);
         MeshInstance {
             mesh,
