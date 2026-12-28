@@ -83,6 +83,8 @@ fn slivers_by_part_counts_each_thin_quad_once_even_with_no_examples() -> Result<
     let reply = docs.execute("j", "agent", &command, None)?;
     let found = reply.get("reply").unwrap_or(&reply);
     assert_eq!(found.get("slivers").and_then(Value::as_u64), Some(4));
+    assert_eq!(found.get("sliver_triangles").and_then(Value::as_u64), Some(8));
+    assert!((n(found, "min_angle_deg") - 0.01_f64.atan().to_degrees()).abs() < 1e-6);
     assert_eq!(found.get("worst"), Some(&parse("[]")?));
     let groups = parse(r#"[{"part":"rim","slivers":2},{"part":null,"slivers":1},{"part":"strip","slivers":1}]"#)?;
     assert_eq!(found.get("slivers_by_part"), Some(&groups));

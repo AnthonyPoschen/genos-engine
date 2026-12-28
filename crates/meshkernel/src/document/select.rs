@@ -882,6 +882,8 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                 ("faces", size(found.faces)),
                 ("degenerate", size(found.degenerate)),
                 ("slivers", size(found.slivers)),
+                ("sliver_triangles", size(found.sliver_triangles)),
+                ("min_angle_deg", found.min_angle_deg.map_or(Value::Null, float)),
                 ("folds", size(found.folds)),
                 ("intended_skipped", size(found.intended)),
                 ("worst", array(worst)),

@@ -50,6 +50,8 @@ pub struct JunkReport {
     pub faces: usize,
     pub degenerate: usize,
     pub slivers: usize,
+    pub sliver_triangles: usize,
+    pub min_angle_deg: Option<f64>,
     pub folds: usize,
     /// Fold edges passed over because they are marked intended creases
     /// (only with `skip_intended`).
@@ -132,7 +134,13 @@ impl Mesh {
                 report.worst.push(Junk { kind: "degenerate", face: *f, other: None, at, deg: 0.0 });
                 continue;
             }
-            let least = (1..points.len() - 1).map(|k| smallest_angle([points[0], points[k], points[k + 1]])).fold(180.0, f64::min);
+            let mut least = 180.0_f64;
+            for pair in points[1..].windows(2) {
+                let angle = smallest_angle([points[0], pair[0], pair[1]]);
+                report.sliver_triangles += usize::from(angle < sliver_deg);
+                least = least.min(angle);
+            }
+            report.min_angle_deg = Some(report.min_angle_deg.map_or(least, |previous| previous.min(least)));
             if least < sliver_deg {
                 report.slivers += 1;
                 report.worst.push(Junk { kind: "sliver", face: *f, other: None, at, deg: least });
