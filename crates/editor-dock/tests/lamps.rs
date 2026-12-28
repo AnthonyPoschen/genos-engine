@@ -120,6 +120,12 @@ fn the_sun_tuning_writes_angles_and_the_time_of_day_and_locks_in_as_one_step() {
             .drive(&format!(r#"{{"do":"tune_set","name":"{session}","object":"{name}","field":"{field}","value":"{value}"}}"#))
             .expect(field);
     };
+    set(&mut editor, "atmosphere_per_km", "0.3");
+    set(&mut editor, "cloud_cover", "0.42");
+    set(&mut editor, "cloud_base_m", "850");
+    assert!((editor.scene().lighting.atmosphere_per_km - 0.3).abs() < 1e-6);
+    assert!((editor.scene().lighting.clouds[3] - 0.42).abs() < 1e-6);
+    assert!((editor.scene().lighting.clouds[2] - 850.).abs() < 1e-6);
     // Angles set by hand detach the sun from the clock.
     set(&mut editor, "azimuth", "90");
     set(&mut editor, "elevation", "30");
@@ -146,6 +152,8 @@ fn the_sun_tuning_writes_angles_and_the_time_of_day_and_locks_in_as_one_step() {
     assert!(azimuth.abs() < 1.0e-2 && (elevation - 45.0).abs() < 1.0e-2, "{azimuth} {elevation}");
     assert!((editor.scene().lighting.time_of_day - 12.0).abs() < 1.0e-6);
     assert!(!editor.scene().sun_clock.follow);
+    assert!(editor.scene().lighting.atmosphere_per_km.abs() < 1e-6);
+    assert!(editor.scene().lighting.clouds[3].abs() < 1e-6);
     assert!((editor.scene().sun_clock.latitude - -33.9).abs() < 1.0e-4);
 }
 

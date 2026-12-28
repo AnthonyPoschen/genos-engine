@@ -799,3 +799,9 @@ Radiance cascade, radiance field, v1 world probe, tier, notice band, prominence 
 | Wakes, verification | — | smart wake, verification | ours only |
 
 MSME reference code: [Ray Tracing Gems ch. 25](https://link.springer.com/chapter/10.1007/978-1-4842-4427-2_25). Papers: DDGI (Majercik et al. 2019, JCGT), ReSTIR (Bitterli et al. 2020), Stochastic Lightcuts (Yuksel 2019), SVGF (Schied et al. 2017). The full GIBS reference list is in [research/GIBS.md §6](research/GIBS.md).
+
+**Background extinction** measures the loss of visible light per kilometer at sea level. The setting is `atmosphere_per_km`.
+Role: INPUT · Literature: extinction coefficient · More detail: [Outdoor lighting](../systems/atmosphere.md).
+
+**Cloud cover** controls the density threshold in the common field for clouds and sunlight.
+Role: INPUT · Literature: fractional cloud cover · More detail: [Outdoor lighting](../systems/atmosphere.md).

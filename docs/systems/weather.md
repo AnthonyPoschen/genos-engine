@@ -22,3 +22,21 @@ are provisional. The wavelength parameter scales aerosol extinction and does not
 - A headless server needs no renderer or camera.
 
 Run `cargo test -p genos-scene weather` for closed water balance, saturation, fog, transport, optical depth and replay.
+
+## Inspect a replay
+
+Run these commands from the engine root. Use a fresh output directory for each run.
+
+```sh
+mkdir -p genos-debug/weather
+cargo run -p genos-weather -- run bank 0 genos-debug/weather/bank
+cargo run -p genos-atmosphere -- line genos-debug/weather/bank -50 2 10 150 2 10
+cargo run -p genos-atmosphere -- targets 1
+cargo run -p genos-weather -- run regional 10 genos-debug/weather/front
+cargo run -p genos-weather -- run genos-debug/weather/front 10
+cargo run -p genos-weather -- run regional 20
+```
+
+The line crosses 100 m of aerosol at 0.01/m. Expect transmission near 0.367879.
+The last two results must have the same digest. The fixtures use synthetic weather.
+The scene probe uses the checkpoint for position only. The game supplies real climate profiles.

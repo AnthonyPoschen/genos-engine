@@ -381,6 +381,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "genos-atmosphere"
+version = "0.1.0"
+dependencies = [
+ "genos-json",
+ "genos-scene",
+ "genos-scene-lib",
+]
+
+[[package]]
 name = "genos-audio"
 version = "0.1.0"
 dependencies = [
@@ -1163,6 +1172,16 @@ dependencies = [
  "genos-weapons",
  "num-traits",
  "serde_json",
+]
+
+[[package]]
+name = "genos-weather"
+version = "0.1.0"
+dependencies = [
+ "genos-json",
+ "genos-load",
+ "genos-scene",
+ "genos-scene-lib",
 ]
 
 [[package]]

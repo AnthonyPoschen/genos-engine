@@ -167,6 +167,10 @@ pub struct Entry {
     /// a value `genos_scene::HdrSettings::set_key` takes. The program lays them
     /// over the lighting preset's HDR defaults.
     pub hdr: Vec<(String, String)>,
+    /// Horizontal extinction in inverse kilometres. Zero keeps legacy scenes unchanged.
+    pub atmosphere_per_km: f32,
+    pub clouds: [f32; 4],
+    pub climate: Option<String>,
     /// The file the scene was read from. `None` for text that was never a file.
     pub path: Option<PathBuf>,
     /// The objects the edit session saved into the file (`model`, `material`,
@@ -340,6 +344,9 @@ pub fn parse_str(text: &str) -> Result<Entry, String> {
     let mut lamps = Vec::new();
     let mut check = None;
     let mut hdr = Vec::new();
+    let mut atmosphere_per_km = 0.;
+    let mut clouds = [0., 0., 1200., 0.];
+    let mut climate = None;
     // Each pair is tried on a scratch value, so a bad key or a bad value is
     // refused here, with its line.
     let mut hdr_scratch = genos_scene::HdrSettings::legacy_bytes();
@@ -474,6 +481,25 @@ pub fn parse_str(text: &str) -> Result<Entry, String> {
                     color: [at(3)?, at(4)?, at(5)?],
                 });
             }
+            "climate" => {
+                if rest.len() != 1 || climate.is_some() {
+                    return Err(format!("line {}: expected one climate path", number + 1));
+                }
+                climate = Some(rest[0].to_owned());
+            }
+            "clouds" => {
+                clouds = [at(0)?, at(1)?, at(2)?, at(3)?];
+                if rest.len() != 4 || !clouds.iter().all(|v| v.is_finite())
+                    || !(0.0..=20000.0).contains(&clouds[2]) || !(0.0..=1.0).contains(&clouds[3]) {
+                    return Err(format!("line {}: expected clouds X Z BASE_M COVER", number + 1));
+                }
+            }
+            "atmosphere" => {
+                atmosphere_per_km = at(0)?;
+                if rest.len() != 1 || !(0.0..=100.0).contains(&atmosphere_per_km) {
+                    return Err(format!("line {}: expected atmosphere in 0..=100 /km", number + 1));
+                }
+            }
             "sky" => sky = Some([at(0)?, at(1)?, at(2)?]),
             "lamp" => lamps.push(Lamp {
                 position: [at(0)?, at(1)?, at(2)?],
@@ -558,6 +584,9 @@ pub fn parse_str(text: &str) -> Result<Entry, String> {
         check,
         kind,
         hdr,
+        atmosphere_per_km,
+        clouds,
+        climate,
         path: None,
         saved,
         water,

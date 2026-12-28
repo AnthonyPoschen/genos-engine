@@ -368,6 +368,9 @@ fn light_num(scene: &Scene, light: &Light, field: &str) -> Result<f32, EditError
     match field {
         "azimuth" => Ok(azimuth),
         "elevation" => Ok(elevation),
+        "atmosphere_per_km" => Ok(scene.lighting.atmosphere_per_km),
+        "cloud_base_m" => Ok(scene.lighting.clouds[2]),
+        "cloud_cover" => Ok(scene.lighting.clouds[3]),
         "time_of_day" => Ok(scene.lighting.time_of_day),
         "latitude" => Ok(scene.sun_clock.latitude),
         "day_of_year" => Ok(scene.sun_clock.day_of_year),
@@ -420,6 +423,18 @@ fn write_sun(scene: &mut Scene, index: usize, field: &str, value: f32) -> Result
     let direction = match field {
         "azimuth" => sun_direction(value, elevation, length),
         "elevation" => sun_direction(azimuth, value.clamp(-90.0, 90.0), length),
+        "atmosphere_per_km" => {
+            scene.lighting.atmosphere_per_km = value.clamp(0., 100.);
+            return Ok(());
+        }
+        "cloud_base_m" => {
+            scene.lighting.clouds[2] = value.clamp(0., 20000.);
+            return Ok(());
+        }
+        "cloud_cover" => {
+            scene.lighting.clouds[3] = value.clamp(0., 1.);
+            return Ok(());
+        }
         "time_of_day" => {
             scene.lighting.time_of_day = value.rem_euclid(24.0);
             return Ok(());

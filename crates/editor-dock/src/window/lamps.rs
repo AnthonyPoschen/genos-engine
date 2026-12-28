@@ -36,7 +36,7 @@ pub(crate) struct Indicator {
 
 /// The sun's tuned fields. `follow_clock` comes last so a discard, which writes
 /// the originals in this order, ends with the clock as it was.
-const SUN_FIELDS: [&str; 6] = ["azimuth", "elevation", "time_of_day", "latitude", "day_of_year", "follow_clock"];
+const SUN_FIELDS: [&str; 9] = ["azimuth", "elevation", "time_of_day", "latitude", "day_of_year", "follow_clock", "atmosphere_per_km", "cloud_base_m", "cloud_cover"];
 
 /// How far a pinned sun icon stands from the viewport's corner, in pixels.
 const CORNER: f32 = 40.0;
@@ -245,6 +245,9 @@ impl Editor {
             ("name", genos_json::string(name.to_string())),
             ("azimuth", genos_json::float(f64::from(azimuth))),
             ("elevation", genos_json::float(f64::from(elevation))),
+            ("atmosphere_per_km", genos_json::float(f64::from(self.scene.lighting.atmosphere_per_km))),
+            ("cloud_base_m", genos_json::float(f64::from(self.scene.lighting.clouds[2]))),
+            ("cloud_cover", genos_json::float(f64::from(self.scene.lighting.clouds[3]))),
             ("time_of_day", genos_json::float(f64::from(self.scene.lighting.time_of_day))),
             ("selected", genos_json::bool(self.selected().contains(&handle))),
         ])

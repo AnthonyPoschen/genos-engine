@@ -953,6 +953,10 @@ pub struct LightingSettings {
     /// Clock hours in `[0, 24)`. Drives [`AmbientMode::Curve`] and the sky scale.
     /// `0` is midnight, `6` dawn, `12` noon, `18` dusk.
     pub time_of_day: f32,
+    /// Background extinction per horizontal kilometre. Zero selects the legacy sky.
+    pub atmosphere_per_km: f32,
+    /// World XZ displacement in metres, base altitude in metres and fractional cover.
+    pub clouds: [f32; 4],
 }
 
 /// High and Medium keep the directional product. Low and the presets with no
@@ -1126,6 +1130,8 @@ impl LightingSettings {
             restir_split_passes: RESTIR_SPLIT_PASSES,
             experiments: LightingExperimentSettings::default(),
             time_of_day: 12.0,
+            atmosphere_per_km: 0.0,
+            clouds: [0., 0., 1200., 0.],
         }
     }
 
@@ -1410,6 +1416,21 @@ impl LightingSettings {
         scale
     }
 
+    /// Attenuate the authored overhead irradiance along the extra path to a low sun.
+    /// The finite horizon path avoids the plane-parallel singularity at sunset.
+    pub fn solar_irradiance(&self, source: [f32; 3], elevation_sine: f32) -> [f32; 3] {
+        if self.atmosphere_per_km <= 0.0 {
+            return source;
+        }
+        let h = elevation_sine.clamp(0.0, 1.0);
+        let extra = (1.002 / (h * h + 0.004).sqrt() - 1.0).max(0.0);
+        let aerosol = self.atmosphere_per_km.min(1.0) * 0.35;
+        let molecular = [0.045, 0.098, 0.215];
+        std::array::from_fn(|i| {
+            source[i] * (h * 40.0).min(1.0) * (-extra * (molecular[i] + aerosol)).exp()
+        })
+    }
+
     /// The matching preset or `custom`.
     pub fn preset_label(&self) -> &'static str {
         for preset in LightingPreset::all() {
@@ -1479,6 +1500,10 @@ impl LightingSettings {
         let _ = writeln!(out, "noon_intensity={}", num_text(self.ambient.noon_intensity));
         let _ = writeln!(out, "dusk_color={}", rgb(self.ambient.dusk_color));
         let _ = writeln!(out, "dusk_intensity={}", num_text(self.ambient.dusk_intensity));
+        for (key, value) in ["cloud_x", "cloud_z", "cloud_base_m", "cloud_cover"].into_iter().zip(self.clouds) {
+            let _ = writeln!(out, "{key}={}", num_text(value));
+        }
+        let _ = writeln!(out, "atmosphere_per_km={}", num_text(self.atmosphere_per_km));
         let _ = writeln!(out, "time_of_day={}", num_text(self.time_of_day));
         out
     }
@@ -1720,6 +1745,26 @@ impl LightingSettings {
             "noon_intensity" => self.ambient.noon_intensity = num_f32(value)?,
             "dusk_color" => self.ambient.dusk_color = parse_rgb(value)?,
             "dusk_intensity" => self.ambient.dusk_intensity = num_f32(value)?,
+            "cloud_x" | "cloud_z" | "cloud_base_m" | "cloud_cover" => {
+                let v = num_f32(value)?;
+                let (index, limits) = match key {
+                    "cloud_x" => (0, -1.0e7..=1.0e7),
+                    "cloud_z" => (1, -1.0e7..=1.0e7),
+                    "cloud_base_m" => (2, 0.0..=20000.0),
+                    _ => (3, 0.0..=1.0),
+                };
+                if !limits.contains(&v) {
+                    return Err(format!("invalid {key}"));
+                }
+                self.clouds[index] = v;
+            }
+            "atmosphere_per_km" => {
+                let extinction = num_f32(value)?;
+                if !(0.0..=100.0).contains(&extinction) {
+                    return Err("atmosphere_per_km must be between 0 and 100".into());
+                }
+                self.atmosphere_per_km = extinction;
+            }
             "time_of_day" => self.time_of_day = num_f32(value)?,
             "lamp_pick" => {
                 if value.trim().eq_ignore_ascii_case("reuse (experimental)") {
@@ -1949,7 +1994,11 @@ impl LightingSettings {
         let bounce = self.cone.bounce;
         let sight_test = self.cone.sight_test;
         if let Some(preset) = launch.preset {
+            let clouds = self.clouds;
+            let air = self.atmosphere_per_km;
             *self = Self::preset(preset);
+            self.clouds = clouds;
+            self.atmosphere_per_km = air;
             self.cone.view = view;
             self.cone.direct_lamps = direct_lamps;
             self.cone.sun = sun;

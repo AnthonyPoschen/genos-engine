@@ -58,6 +58,8 @@ members = [
     "examples/camera",
     "examples/stress",
     "debug/scene-lib",
+    "debug/weather",
+    "debug/atmosphere",
     "debug/terrain",
     "debug/foliage",
     "debug/geometry",

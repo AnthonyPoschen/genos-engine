@@ -66,7 +66,7 @@ impl Kind {
             Self::Sun => &["direction"],
         };
         let clock: &[&str] = if self == Self::Sun && include_clock {
-            &["latitude", "day_of_year", "time_of_day", "follow_clock"]
+            &["latitude", "day_of_year", "time_of_day", "follow_clock", "atmosphere_per_km", "cloud_base_m", "cloud_cover"]
         } else {
             &[]
         };
@@ -347,6 +347,9 @@ impl Overrides {
     pub fn update(&mut self, before: &Scene, after: &Scene) -> Result<(), String> {
         let mut edits = BTreeMap::new();
         let clock_changed = before.sun_clock != after.sun_clock
+            || before.lighting.atmosphere_per_km.to_bits() != after.lighting.atmosphere_per_km.to_bits()
+            || before.lighting.clouds[2].to_bits() != after.lighting.clouds[2].to_bits()
+            || before.lighting.clouds[3].to_bits() != after.lighting.clouds[3].to_bits()
             || before.lighting.time_of_day.to_bits() != after.lighting.time_of_day.to_bits();
         let clock_sun = if clock_changed {
             before.lights().position(is_sun)
