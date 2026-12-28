@@ -1,7 +1,15 @@
+#ifndef GENOS_WEATHER_GRID
+#define GENOS_WEATHER_GRID
 // Integrate the five ground-relative layers over this column's ray interval.
-float weather_column(uint at, vec4 edges, float ceiling, vec2 heights, float metres) {
+float weather_column(uint at, vec4 edges, float ceiling, vec2 heights, float metres, bool solar) {
     vec4 low = uintBitsToFloat(scene.tail[at]);
     vec2 high = uintBitsToFloat(scene.tail[at + 1u].xy);
+    if (solar) {
+        uvec3 fraction = uvec3(scene.tail[at + 1u].zw, scene.tail[at + 2u].x);
+        vec4 first = vec4(unpackUnorm2x16(fraction.x), unpackUnorm2x16(fraction.y));
+        low.yzw *= first.xyz;
+        high *= vec2(first.w, unpackUnorm2x16(fraction.z).x);
+    }
     vec2 h = heights - low.x;
     // Detailed terrain can lie below the coarse ground. The visible
     // segment still contains air there, at the bottom layer's density.
@@ -22,11 +30,16 @@ float weather_column(uint at, vec4 edges, float ceiling, vec2 heights, float met
 
 // Walk tile boundaries in distance order, including rays entering from outside.
 // A 128 by 128 grid has at most 255 positive-length intervals per ray.
-float weather_grid_depth(uint at, vec3 eye, vec3 ray, float limit) {
+float weather_grid_depth(uint at, vec3 eye, vec3 ray, float limit, bool solar) {
     uvec4 layout_word = scene.tail[at];
     ivec2 size = ivec2(layout_word.xy);
     vec2 origin = uintBitsToFloat(layout_word.zw);
     vec4 shape = uintBitsToFloat(scene.tail[at + 1u]);
+    // Upward solar rays can stop at the highest cloudy layer in this grid.
+    if (solar) {
+        if (eye.y >= shape.y) return 0.0;
+        limit = min(limit, (shape.y-eye.y) / max(ray.y, 1e-20));
+    }
     vec4 edges = uintBitsToFloat(scene.tail[at + 2u]);
     vec2 p = (eye.xz - origin) / shape.x;
     ivec2 step_cell = ivec2(sign(ray.xz));
@@ -51,9 +64,9 @@ float weather_grid_depth(uint at, vec3 eye, vec3 ray, float limit) {
     for (int i = 0; i < size.x + size.y; i++) {
         float end = min(stop, min(crossing.x, crossing.y));
         if (end > start) {
-            uint column = at + 3u + 2u * uint(cell.y * size.x + cell.x);
+            uint column = at + 3u + 3u * uint(cell.y * size.x + cell.x);
             vec2 y = eye.y + ray.y * vec2(start,end);
-            tau += weather_column(column, edges, shape.z, y, end - start);
+            tau += weather_column(column, edges, shape.z, y, end - start, solar);
         }
         if (end >= stop || tau >= 16.0) break;
         bvec2 advance = lessThanEqual(crossing,vec2(end));
@@ -66,14 +79,19 @@ float weather_grid_depth(uint at, vec3 eye, vec3 ray, float limit) {
 }
 
 // Parent cells covered by a fine site have zero extinction in this upload.
-float weather_depth(vec3 eye, vec3 ray, float limit) {
+float weather_path(vec3 eye, vec3 ray, float limit, bool solar) {
     uint at = scene.weather_at;
     uint sites = scene.tail[at+1u].w;
     float tau = 0.0;
     for (uint i=0u; i<=sites && tau<16.0; ++i) {
-        tau += weather_grid_depth(at,eye,ray,limit);
+        tau += weather_grid_depth(at,eye,ray,limit,solar);
         uvec2 size = scene.tail[at].xy;
-        at += 3u + 2u*size.x*size.y;
+        at += 3u + 3u*size.x*size.y;
     }
     return tau;
 }
+
+float weather_depth(vec3 eye, vec3 ray, float limit) {
+    return weather_path(eye, ray, limit, false);
+}
+#endif

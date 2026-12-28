@@ -1,5 +1,6 @@
 #ifndef GENOS_CLOUDS
 #define GENOS_CLOUDS
+#include "weather_grid.glsl"
 float cloud_hash(vec2 lattice) {
     uvec2 v = uvec2(ivec2(lattice));
     uint h = v.x * 0x9e3779b9u ^ v.y * 0x85ebca6bu;
@@ -41,7 +42,7 @@ float cloud_volume(vec4 layer, vec3 p) {
     return mass * smoothstep(0.0,0.14,h) * (1.0-smoothstep(top-0.18,top,h));
 }
 
-float cloud_sun(vec4 layer, vec3 origin, vec3 toward) {
+float procedural_sun(vec4 layer, vec3 origin, vec3 toward) {
     if (layer.w <= 0.0 || toward.y <= 0.0 || origin.y >= layer.z+CLOUD_HEIGHT) return 1.0;
     vec2 span = cloud_bounds(layer,origin.y,toward.y,60000.0);
     if (span.y <= span.x) return 1.0;
@@ -51,5 +52,11 @@ float cloud_sun(vec4 layer, vec3 origin, vec3 toward) {
         depth += cloud_volume(layer,origin + toward*(span.x+(float(i)+0.5)*stride));
     }
     return exp(-0.012*depth*stride);
+}
+
+float cloud_sun(vec4 layer, vec3 origin, vec3 toward) {
+    float light = procedural_sun(layer, origin, toward);
+    if (scene.weather_at == 0u || toward.y <= 0.0) return light;
+    return light * exp(-weather_path(origin, toward, 1e30, true));
 }
 #endif

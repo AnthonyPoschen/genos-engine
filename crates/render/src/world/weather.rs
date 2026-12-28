@@ -3,6 +3,8 @@ use genos_math::f32_from_f64;
 use genos_scene::weather::{WeatherGrid, LAYER_EDGES_M};
 use std::sync::Arc;
 
+const COLUMN_BYTES: usize = 48;
+
 impl World {
     /// Replace the regional extinction field at the current simulation tick.
     /// Pass `None` to restore the scene's analytical atmosphere.
@@ -64,8 +66,8 @@ impl World {
                     if std::mem::replace(&mut used[i], true) {
                         return Err("Overlapping weather patches".into());
                     }
-                    let at = 48 + i * 32;
-                    bytes[at..at + 32].fill(0);
+                    let at = 48 + i * COLUMN_BYTES;
+                    bytes[at..at + COLUMN_BYTES].fill(0);
                 }
             }
             bytes.extend(encode(site)?);
@@ -84,7 +86,7 @@ fn encode(grid: &WeatherGrid) -> Result<Vec<u8>, String> {
             "weather grid {size:?} exceeds 128 columns per axis"
         ));
     }
-    let mut bytes = Vec::with_capacity(48 + grid.columns().len() * 32);
+    let mut bytes = Vec::with_capacity(48 + grid.columns().len() * COLUMN_BYTES);
     for n in size {
         bytes.extend_from_slice(&u32::try_from(n).map_err(|e| e.to_string())?.to_ne_bytes());
     }
@@ -95,6 +97,8 @@ fn encode(grid: &WeatherGrid) -> Result<Vec<u8>, String> {
     for value in [origin[0], origin[1], spacing, bottom, top, 0.0, a, b, c, d] {
         push(&mut bytes, value)?;
     }
+    let mut shadow_top = f32::MIN;
+    let shadows = crate::gate::guard(crate::gate::WEATHER_SHADOWS);
     let surfaces = crate::gate::guard(crate::gate::WEATHER_SURFACE);
     for column in grid.columns() {
         push(&mut bytes, column.ground_m)?;
@@ -105,6 +109,24 @@ fn encode(grid: &WeatherGrid) -> Result<Vec<u8>, String> {
             }
             push(&mut bytes, extinction)?;
         }
+        // The view integrates all extinction. Direct sunlight already has
+        // a clear-air model, so only trace the additional cloud and dust.
+        // Store each fraction at 16 bits beside the full-precision total.
+        for (air, ceiling) in column.layers.into_iter().zip(&LAYER_EDGES_M[1..]) {
+            let total = air.visible_extinction_per_m();
+            let fraction = if shadows && total > 0. {
+                (1. - air.aerosol_per_m / total).clamp(0., 1.)
+            } else {
+                0.
+            };
+            let part = u16::try_from(genos_math::floor_i32(fraction * 65535. + 0.5))
+                .map_err(|e| e.to_string())?;
+            if part != 0 {
+                shadow_top = shadow_top.max(f32_from_f64(column.ground_m + ceiling));
+            }
+            bytes.extend_from_slice(&part.to_le_bytes());
+        }
+        bytes.extend_from_slice(&[0; 6]);
         if !surfaces {
             bytes.extend_from_slice(&[0; 8]);
             continue;
@@ -131,6 +153,7 @@ fn encode(grid: &WeatherGrid) -> Result<Vec<u8>, String> {
             );
         }
     }
+    bytes[20..24].copy_from_slice(&shadow_top.to_ne_bytes());
     Ok(bytes)
 }
 

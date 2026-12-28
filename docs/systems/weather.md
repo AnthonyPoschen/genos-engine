@@ -64,7 +64,7 @@ partial coverage rejection and checkpoint replay.
 
 Call `World::set_weather(Some(&grid))` on the render thread when a new tick
 arrives. For nested weather call `World::set_nested_weather(&regional, sites)`.
-The upload contains a 48-byte header per grid and 32 bytes per column.
+The upload contains a 48-byte header per grid and 48 bytes per column.
 Each site must replace whole regional cells without overlapping another site.
 The renderer accepts at most 128 columns per axis per grid, 32 sites
 and 32,000 fine columns. Invalid updates leave the previous upload intact.
@@ -76,6 +76,15 @@ nearest visible surface. Extend the lowest layer down to the rendered ground
 when the terrain dips below the mean. Zero the covered regional columns
 before appending the fine grids. This keeps the deposited water and optical
 depth of a fine cell from adding to those of its parent.
+
+Direct sun rays traverse the same five layers from the receiver toward
+the sun. Each layer stores the fraction of extinction due to droplets,
+ice and dust as a normalized 16-bit value. Clear-air extinction already
+contributes to sunlight in the sky model. The shadow trace ends at the
+highest participating layer for that grid. The camera uses the full
+extinction, including aerosols, at float precision. Water samples the
+resident scene buffer and fades into the already composited background
+as transmission falls. This last mix is in display space.
 
 Wetness, interception, ice and snow use normalized eight-bit surface channels.
 Roof checks use the scene ceiling and an upward occlusion trace. The simulation
@@ -104,5 +113,8 @@ Run `cargo test --locked -p genos-render --test froxel_gpu -- --test-threads=1 -
 The wall test measures uniform extinction at two distances. The nested test
 places a fine bank over an opaque parent and compares transmission against
 the CPU. The surface check compares dry, wet, sheltered and snowy geometry.
-The knockout script registers the weather_grid, weather_surface and fog_depth
+The shadow check lights a wall with a 45° sun through an elevated cloud.
+Moving the cloud clears the lower receiver while the higher one stays in
+shadow. Compare the ratio against the CPU integral on the sunlight path.
+The knockout script registers weather_grid, weather_surface, weather_shadows and fog_depth
 guards. For visual comparisons use the game launcher's Hill Drive controls.

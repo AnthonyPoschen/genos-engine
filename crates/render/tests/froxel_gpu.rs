@@ -621,6 +621,9 @@ fn visible_weather_matches_the_cpu_through_a_distant_bank() -> Result<(), String
     camera.far = 1000.0;
     camera.set_pose(Vec3::new(0., 6., 0.), 0., 0.);
     let mut scene = wall_scene(250.);
+    // Light the target from the side. Even when the bank is raised over
+    // the camera, this test measures only the view ray through it.
+    scene.light_mut(0).direction = Vec3::new(-1., -0.1, -1.).normalize();
     scene.fog.enabled = false;
     let mut world = World::from_scene(scene);
     let clear = Column::new(0., 10., 5., [0.; 2]);
@@ -755,6 +758,64 @@ fn weather_surface_distinguishes_water_snow_and_shelter() -> Result<(), String> 
                 "{report}"
             );
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn cloud_shadow_tracks_receiver_height_and_matches_the_air_column() -> Result<(), String> {
+    use genos_render::WEATHER_SHADOWS;
+    use genos_scene::{
+        weather::{Band, Column, WeatherGrid},
+        Vec3,
+    };
+    let mut owner = open(64, 64)?;
+    let mut camera = composed_frame_camera();
+    camera.far = 3000.;
+    let mut scene = wall_scene(1800.);
+    scene.fog.enabled = false;
+    scene.light_mut(0).direction = Vec3::new(0., -1., -1.).normalize();
+    let mut world = World::from_scene(scene);
+    let mut draw = |height: f32, start: f64, water: f64| -> Result<f64, String> {
+        camera.set_pose(Vec3::new(0., height, 0.), 0., 0.);
+        let mut sky = Column::new(200., 12., 4., [0.; 2]);
+        sky.layers[4].liquid_g_kg = water;
+        let field = WeatherGrid::new([-50., start], [1, 1], 100., vec![sky])?;
+        world.set_weather(Some(&field))?;
+        PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+        let image = owner.device.read_scene()?;
+        let i = usize::try_from((image.height / 2) * image.width + image.width / 2)
+            .map_err(|e| e.to_string())?;
+        assert!((image.distance_m[i] - 1800.).abs() < 2.);
+        Ok(image.rgb[3 * i])
+    };
+    // Base is 200 m terrain plus 800 m AGL. At 45 degrees the ray
+    // enters 1000 m from the lower receiver or 700 m from the upper.
+    for (height, start, shadow) in [(6., -750., true), (6., -1000., false), (300., -1000., true)] {
+        let clear = draw(height, start, 0.)?;
+        let shaded = draw(height, start, 0.04)?;
+        let mut sky = Column::new(200., 12., 4., [0.; 2]);
+        sky.layers[4].liquid_g_kg = 0.04;
+        let field = WeatherGrid::new([-50., start], [1, 1], 100., vec![sky])?;
+        let y = f64::from(height) + 1800. + start;
+        let reference = field
+            .optics_between(
+                [0., y, start],
+                [0., y + 99.999, start + 99.999],
+                0,
+                Band::Visible,
+            )
+            .ok_or("sun ray")?;
+        eprintln!(
+            "height {height} cloud {start} clear {clear} shaded {shaded} expected {}",
+            reference.transmission
+        );
+        assert!(clear > 0.01);
+        assert_eq!(reference.transmission < 0.9, shadow);
+        assert!(
+            (shaded / clear - reference.transmission).abs() < 0.03,
+            "(guard {WEATHER_SHADOWS})"
+        );
     }
     Ok(())
 }

@@ -8,6 +8,7 @@ cd "$root"
 
 # binary:test:guard
 tests=(
+  "froxel_gpu:cloud_shadow_tracks_receiver_height_and_matches_the_air_column:weather_shadows"
   "froxel_gpu:weather_surface_distinguishes_water_snow_and_shelter:weather_surface"
   "froxel_gpu:visible_weather_matches_the_cpu_through_a_distant_bank:weather_grid"
   "froxel_gpu:fog_transmission_stops_at_the_visible_wall:fog_depth"

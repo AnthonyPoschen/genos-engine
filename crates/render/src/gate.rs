@@ -16,6 +16,7 @@ pub const TEMPORAL_AA: &str = "temporal_aa";
 pub const DEFOCUS: &str = "defocus";
 
 pub const WEATHER_SURFACE: &str = "weather_surface";
+pub const WEATHER_SHADOWS: &str = "weather_shadows";
 pub const WEATHER_GRID: &str = "weather_grid";
 pub const FOG_DEPTH: &str = "fog_depth";
 
@@ -315,6 +316,7 @@ mod tests {
         assert!(super::guard(super::CACHE_FILL));
         assert!(super::guard(super::WEATHER_SURFACE));
         assert!(super::guard(super::WEATHER_GRID));
+        assert!(super::guard(super::WEATHER_SHADOWS));
         assert!(super::guard(super::FOG_DEPTH));
         assert!(super::guard(super::TEMPORAL_AA));
         assert!(super::guard(super::DEFOCUS));

@@ -15,17 +15,17 @@ void weather_surface(vec3 world, vec3 geometric, bool foliage, inout vec3 color,
     uint at = scene.weather_at;
     if (at == 0u || geometric.y <= 0.05) return;
     uint count = scene.tail[at + 1u].w;
-    uint child = at + 3u + 2u * scene.tail[at].x * scene.tail[at].y;
+    uint child = at + 3u + 3u * scene.tail[at].x * scene.tail[at].y;
     uint column;
     for (uint i = 0u; i < count; ++i) {
         if (surface_cell(child, world.xz, column)) {
             at = child;
             break;
         }
-        child += 3u + 2u * scene.tail[child].x * scene.tail[child].y;
+        child += 3u + 3u * scene.tail[child].x * scene.tail[child].y;
     }
     if (!surface_cell(at, world.xz, column)) return;
-    uvec2 state = scene.tail[at + 4u + 2u * column].zw;
+    uvec2 state = scene.tail[at + 5u + 3u * column].zw;
     if (state.x == 0u && (state.y & 255u) == 0u) return;
     if (has_roof() && world.y <= scene.ceiling.x && floor_span(world.xz)) return;
     if (!occ_grid_empty() && scene_segment_blocked(world + vec3(0,0.04,0),
