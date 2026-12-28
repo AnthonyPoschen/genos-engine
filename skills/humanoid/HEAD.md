@@ -151,6 +151,19 @@ Dunlin B3 hit its mouth corner within 0.61 mm yet fell back about 15 mm
 over the preceding 10 mm. A point check missed the steep sides. Adjust
 the broad curvature first, then restore the seam and corner folds.
 
+Run `tools/mesh/face-section.sh HEAD FIXTURE` from the engine root
+with paired frontal skin samples on both sides of the centre. See
+`assets/source/dunlin-review/sections.json` for the layout. Read
+`centre_drop_mm`, `drop_mm` and the steepest segment together. On B4
+the outer 10 mm fell back 8.4 mm instead of 15.1 mm, but the inner
+15 mm went from 2.6 to 11.6 mm. The lip looked pinched in the middle.
+Plot the entire curve before accepting an improvement in one interval.
+
+Check the corner and nasal wing from the side after changing the cheek.
+A nearer cheek can take over the ray even if it still hits skin.
+Exclude the globes, lid margins and socket returns from broad smoothing.
+Repeat the opening and intersection checks after applying all edits.
+
 ### Verify the eye and nostril openings
 
 Cut the skin grid back far enough to fit new loops around each opening.

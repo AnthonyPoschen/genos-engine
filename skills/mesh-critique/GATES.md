@@ -98,7 +98,10 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
   under side light. B3 passed every aperture sample with paired dents
   beside the nose and a flat patch above the lip. Require an oblique
   view and three nearby rows of skin hits. Discard a section that
-  catches the inside of the mouth.
+  catches the inside of the mouth. Check where the steepest turn moved.
+  B4 reduced the drop beside the lip but made the centre too pointed.
+  Inspect the full section and both side lights. Recheck the first
+  visible surface at the mouth corner and nose wing in profile.
 
 - Check [eye and nostril openings](../humanoid/HEAD.md#verify-the-eye-and-nostril-openings)
   with the part visible at each sample and the floor depth relative to
