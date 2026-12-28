@@ -151,6 +151,12 @@ resident scene buffer and fades into the already composited background
 as transmission falls. This last mix is in display space.
 
 Wetness, interception, ice and snow use normalized eight-bit surface channels.
+The shader evaluates wetness at each neighbouring cell centre using that
+cell's saturation curve. It then interpolates surface responses and
+renormalizes the weights after excluding covered parent cells. Sampling
+clamps at the edge of each grid. The GPU test slides a wet boundary
+40 cm across a fixed floor patch and checks both the transition and the
+contrast at the dry and saturated endpoints.
 Roof checks use the scene ceiling and an upward occlusion trace. The simulation
 retains the unquantized stores. The material response is an approximation.
 Current limits include a 32 m shelter trace and a single surface per column.

@@ -813,6 +813,40 @@ fn weather_surface_distinguishes_water_snow_and_shelter() -> Result<(), String> 
         let mut snow = bare;
         snow.surface.snow_mm = 12.;
         let white = draw(snow, true)?;
+        if !indoor {
+            // Slide a dry/saturated boundary across the same patch of floor.
+            // Far from the boundary both endpoints must retain their contrast.
+            let mut patch = |offset: f64| -> Result<f64, String> {
+                let grid = WeatherGrid::new([offset - 10., -5.], [2, 1], 10., vec![bare, damp])?;
+                world.set_weather(Some(&grid))?;
+                let frame = PresentedFrame::from_draw(
+                    &mut owner.window,
+                    &mut owner.device,
+                    &world,
+                    &camera,
+                );
+                let pixels = frame.luma();
+                let width = owner.device.width() as usize;
+                let rows = pixels.chunks_exact(width);
+                let mid = rows.len() / 2;
+                Ok(rows
+                    .skip(mid - 8)
+                    .take(16)
+                    .map(|row| row[width / 2 - 3..width / 2 + 3].iter().sum::<f64>())
+                    .sum::<f64>()
+                    / 96.)
+            };
+            let samples = [patch(-5.)?, patch(-0.2)?, patch(0.2)?, patch(5.)?];
+            eprintln!("wet to dry floor {samples:?} (guard {WEATHER_SURFACE})");
+            assert!(
+                samples[3] > samples[0] + 10.,
+                "wet and dry {samples:?} (guard {WEATHER_SURFACE})"
+            );
+            assert!(
+                (samples[2] - samples[1]).abs() < 4.,
+                "boundary {samples:?} (guard {WEATHER_SURFACE})"
+            );
+        }
         let report = format!("indoor {indoor} dry {dry} wet {wet} pooled {pooled} snow {white} (guard {WEATHER_SURFACE})");
         eprintln!("{report}");
         if indoor {

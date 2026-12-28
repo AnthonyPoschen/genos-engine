@@ -1,41 +1,67 @@
-bool surface_cell(uint at, vec2 world, out uint column) {
+bool surface_cell(uint at, vec2 world, out vec2 position) {
     uvec4 grid = scene.tail[at];
     vec2 origin = uintBitsToFloat(grid.zw);
     float spacing = uintBitsToFloat(scene.tail[at + 1u].x);
-    vec2 cell = floor((world - origin) / spacing);
+    position = (world - origin) / spacing;
+    vec2 cell = floor(position);
     if (any(lessThan(cell, vec2(0))) || any(greaterThanEqual(cell, vec2(grid.xy)))) return false;
-    column = uint(cell.y) * grid.x + uint(cell.x);
     return true;
 }
 
-// Read the same cell as the weather ray. Exposed horizontal surfaces can
-// retain water. A canopy uses interception instead of the soil store.
+// Reconstruct the visible response from cell centres. Apply each
+// material's saturation curve before mixing so a sealed neighbour cannot
+// turn soil moisture into standing water. Masked parents carry no weight.
+void surface_sample(uint at, vec2 position, out vec4 water, out vec4 material) {
+    ivec2 size = ivec2(scene.tail[at].xy);
+    vec2 q = position - 0.5;
+    ivec2 lo = ivec2(floor(q));
+    vec2 f = fract(q);
+    water = vec4(0.0);
+    material = vec4(0.0);
+    float total = 0.0;
+    for (int i = 0; i < 4; ++i) {
+        ivec2 offset = ivec2(i & 1, i >> 1);
+        ivec2 cell = clamp(lo + offset, ivec2(0), size - 1);
+        uvec4 state = scene.tail[at + 5u + 3u * uint(cell.y * size.x + cell.x)];
+        if (state.y == 0u) continue;
+        vec2 weights = mix(1.0 - f, f, vec2(offset));
+        float w = weights.x * weights.y;
+        vec4 value = unpackUnorm4x8(state.z);
+        vec4 response = unpackUnorm4x8(state.w);
+        value.x = max(smoothstep(0.35,1.0,value.x) * (1.0 - response.z),
+                      smoothstep(0.0,0.07,value.y));
+        water += w * value;
+        material += w * response;
+        total += w;
+    }
+    water /= max(total, 1e-6);
+    material /= max(total, 1e-6);
+}
+
 void weather_surface(vec3 world, vec3 geometric, bool foliage, inout vec3 color,
                      inout vec3 normal, inout float roughness, inout float metallic) {
     uint at = scene.weather_at;
     if (at == 0u || geometric.y <= 0.05) return;
     uint count = scene.tail[at + 1u].w;
     uint child = at + 3u + 3u * scene.tail[at].x * scene.tail[at].y;
-    uint column;
+    vec2 position;
     for (uint i = 0u; i < count; ++i) {
-        if (surface_cell(child, world.xz, column)) {
+        if (surface_cell(child, world.xz, position)) {
             at = child;
             break;
         }
         child += 3u + 3u * scene.tail[child].x * scene.tail[child].y;
     }
-    if (!surface_cell(at, world.xz, column)) return;
-    uvec2 state = scene.tail[at + 5u + 3u * column].zw;
-    if (state.x == 0u && (state.y & 255u) == 0u) return;
+    if (!surface_cell(at, world.xz, position)) return;
+    vec4 water, material;
+    surface_sample(at, position, water, material);
+    if (all(equal(water,vec4(0.0))) && material.x == 0.0) return;
     if (has_roof() && world.y <= scene.ceiling.x && floor_span(world.xz)) return;
     if (!occ_grid_empty() && scene_segment_blocked(world + vec3(0,0.04,0),
                                                   world + vec3(0,32,0))) return;
-    vec4 water = unpackUnorm4x8(state.x);
-    vec4 material = unpackUnorm4x8(state.y);
     float loose = material.y;
     float sealed = material.z;
-    float wet = foliage ? material.x : max(smoothstep(0.35,1.0,water.x) * (1.0 - sealed),
-                                            smoothstep(0.0,0.07,water.y));
+    float wet = foliage ? material.x : water.x;
     float upward = smoothstep(0.05,0.75,geometric.y);
     wet *= upward;
     float coarse = cloud_noise(world.xz * 0.78);
