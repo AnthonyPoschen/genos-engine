@@ -247,3 +247,75 @@ fn a_long_lathed_span_keeps_quad_rings_and_refuses_an_impossible_budget() -> Res
     assert!(report.clean(), "{report:?}");
     Ok(())
 }
+
+#[test]
+fn a_bent_strip_keeps_outward_quads_in_either_rail_order() -> Result<(), String> {
+    for rows in [
+        "[[0,0,2,0],[0,2,2,1],[1,4,3,3]]",
+        "[[2,0,0,0],[2,1,0,2],[3,3,1,4]]",
+    ] {
+        let mut docs = Documents::new();
+        empty(&mut docs, "arch");
+        let cmd = format!(
+            r#"{{"command":"add_primitive","part":"band","at":[0,0,3],"primitive":{{"kind":"strip","depth":2,"sections":{rows}}}}}"#
+        );
+        run(
+            &mut docs,
+            "arch",
+            r#"{"command":"set_mesh_settings","max_faces":9}"#,
+        )?;
+        assert!(run(&mut docs, "arch", &cmd).is_err_and(|e| e.contains("max_faces")));
+        run(
+            &mut docs,
+            "arch",
+            r#"{"command":"set_mesh_settings","max_faces":10}"#,
+        )?;
+        run(&mut docs, "arch", &cmd)?;
+        assert_eq!(described(&mut docs, "arch"), (10, 0));
+        let mesh = docs.value("arch").cloned().unwrap_or_default();
+        assert_eq!(mesh.part_vertices("band", true)?.len(), 12);
+        let mut front = 0;
+        for face in mesh.model.faces.values() {
+            assert_eq!(face.len(), 4);
+            let points: Vec<_> = face.iter().map(|id| mesh.model.vertices[id]).collect();
+            if points.iter().all(|p| (p[2] - 4.0).abs() < 1e-12) {
+                let area: f64 = points
+                    .iter()
+                    .zip(points.iter().cycle().skip(1))
+                    .map(|(a, b)| a[0] * b[1] - a[1] * b[0])
+                    .sum();
+                assert!(area > 0.0, "the front quad faces +Z");
+                front += 1;
+            }
+        }
+        assert_eq!(front, 2);
+        docs.undo("arch", "agent")?;
+        assert_eq!(described(&mut docs, "arch").0, 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_strip_refuses_bad_cells_before_adding_geometry() {
+    let mut docs = Documents::new();
+    empty(&mut docs, "arch");
+    for (rows, depth, reason) in [
+        ("[[0,0,1,0]]", 1, "sections"),
+        ("[[0,0,1,0],[0,1,1]]", 1, "sections[1]"),
+        ("[[0,0,1,0],[0,1,1,1]]", 0, "depth"),
+        ("[[0,0,1,0],[1,1,0,1]]", 1, "convex"),
+        ("[[0,0,1,0],[0,1,0,1]]", 1, "convex"),
+        ("[[0,0,4,0],[0,4,1,1]]", 1, "convex"),
+        ("[[0,0,1,0],[0,2,1,2],[0,1,1,1]]", 1, "sections[1] and [2]"),
+    ] {
+        let cmd = format!(
+            r#"{{"command":"add_primitive","primitive":{{"kind":"strip","depth":{depth},"sections":{rows}}}}}"#
+        );
+        let result = run(&mut docs, "arch", &cmd);
+        assert!(
+            matches!(&result, Err(e) if e.contains(reason)),
+            "{result:?}"
+        );
+        assert_eq!(described(&mut docs, "arch").0, 0);
+    }
+}

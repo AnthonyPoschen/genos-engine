@@ -379,11 +379,36 @@ fn add_template_cmd(mesh: &mut Mesh, command: &Value) -> Result<Value, String> {
     ]))
 }
 
+fn sections<const N: usize>(
+    spec: &Value,
+    kind: &str,
+    layout: &str,
+) -> Result<Vec<[f64; N]>, String> {
+    let rows = spec
+        .get("sections")
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("{kind} needs sections"))?;
+    let mut sections = Vec::with_capacity(rows.len());
+    for (i, row) in rows.iter().enumerate() {
+        let wrong = || format!("{kind} sections[{i}] needs [{layout}]");
+        let fields = row
+            .as_array()
+            .filter(|fields| fields.len() == N)
+            .ok_or_else(wrong)?;
+        let mut section = [0.0; N];
+        for (value, field) in section.iter_mut().zip(fields) {
+            *value = field.as_f64().ok_or_else(wrong)?;
+        }
+        sections.push(section);
+    }
+    Ok(sections)
+}
+
 fn primitive_mesh(spec: &Value, face_budget: usize) -> Result<Mesh, String> {
     let kind = spec
         .get("kind")
         .and_then(Value::as_str)
-        .ok_or("a primitive needs kind: cuboid, cylinder, uv_sphere, grid, lathe, loft or prism")?;
+        .ok_or("a primitive needs kind: cuboid, cylinder, uv_sphere, grid, lathe, loft, strip or prism")?;
     let refinement = refinement_limits(spec, face_budget)?;
     let built = match kind {
         "cuboid" => {
@@ -430,20 +455,13 @@ fn primitive_mesh(spec: &Value, face_budget: usize) -> Result<Mesh, String> {
         }
         "loft" => {
             only(spec, &["kind", "sections", "segments"])?;
-            let rows = spec.get("sections").and_then(Value::as_array).ok_or("loft needs sections")?;
-            let mut sections = Vec::with_capacity(rows.len());
-            for (i, row) in rows.iter().enumerate() {
-                let wrong = || format!("loft sections[{i}] needs [height, center_x, center_z, radius_x, radius_z]");
-                let Some([y, x, z, rx, rz]) = row.as_array() else {
-                    return Err(wrong());
-                };
-                let mut section = [0.0; 5];
-                for (value, field) in section.iter_mut().zip([y, x, z, rx, rz]) {
-                    *value = field.as_f64().ok_or_else(wrong)?;
-                }
-                sections.push(section);
-            }
-            primitives::loft(&sections, count(spec, "segments", 24)?, face_budget)
+            let rows = sections(spec, "loft", "height, center_x, center_z, radius_x, radius_z")?;
+            primitives::loft(&rows, count(spec, "segments", 24)?, face_budget)
+        }
+        "strip" => {
+            only(spec, &["kind", "sections", "depth"])?;
+            let rows = sections(spec, "strip", "ax, ay, bx, by")?;
+            primitives::strip(&rows, number(spec, "depth", 1.0)?, face_budget)
         }
         "prism" => {
             only(spec, &["kind", "outline", "depth", "bevel", "segments", "min_angle_deg", "triangle_budget"])?;
@@ -460,7 +478,7 @@ fn primitive_mesh(spec: &Value, face_budget: usize) -> Result<Mesh, String> {
             primitives::prism(&outline, number(spec, "depth", 1.0)?, bevel, segments)
         }
         other => Err(format!(
-            "{other} is not a primitive; use cuboid, cylinder, uv_sphere, grid, lathe, loft or prism"
+            "{other} is not a primitive; use cuboid, cylinder, uv_sphere, grid, lathe, loft, strip or prism"
         )),
     }?;
     match refinement {

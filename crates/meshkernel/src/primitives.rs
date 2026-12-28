@@ -344,11 +344,73 @@ fn inset_polygon(ccw: &[[f64; 2]], by: f64) -> Vec<[f64; 2]> {
         .collect()
 }
 
+fn turn(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> f64 {
+    (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+}
+
+/// Extrude paired XY rails along Z. Each interval keeps one quad on each broad face.
+/// The caller must keep distant intervals clear of each other.
+///
+/// # Errors
+/// A missing interval, invalid depth, non-convex cell, reversed progression or exceeded face budget.
+pub fn strip(sections: &[[f64; 4]], depth: f64, face_budget: usize) -> Result<Mesh, String> {
+    let half = depth * 0.5;
+    if !half.is_finite() || half <= 0.0 {
+        return Err("strip needs positive finite depth".into());
+    }
+    if sections.len() < 2 {
+        return Err("a strip needs at least two sections".into());
+    }
+    let faces = (sections.len() - 1) * 4 + 2;
+    if faces > face_budget {
+        return Err(format!(
+            "strip needs {faces} faces, only {face_budget} remain under max_faces"
+        ));
+    }
+    let [ax, ay, bx, by] = sections[0];
+    let swap = turn([ax, ay], [bx, by], [sections[1][0], sections[1][1]]) < 0.0;
+    let rails = |[x, y, u, v]: [f64; 4]| {
+        if swap {
+            [[u, v], [x, y]]
+        } else {
+            [[x, y], [u, v]]
+        }
+    };
+    for (i, pair) in sections.windows(2).enumerate() {
+        let [a, b] = rails(pair[0]);
+        let [c, d] = rails(pair[1]);
+        let corners = [a, b, d, c, a, b];
+        for triple in corners.windows(3) {
+            let area = turn(triple[0], triple[1], triple[2]);
+            if !area.is_finite() || area <= 0.0 {
+                return Err(format!("strip sections[{i}] and [{}] must form a convex quad consistent with the first interval", i + 1));
+            }
+        }
+    }
+    let mut mesh = Mesh::new();
+    let row = |mesh: &mut Mesh, section| {
+        let [[x, y], [u, v]] = rails(section);
+        [[x, y, -half], [u, v, -half], [u, v, half], [x, y, half]].map(|p| mesh.add_vertex(p))
+    };
+    let mut prev = row(&mut mesh, sections[0]);
+    mesh.push_face(prev.to_vec());
+    for section in &sections[1..] {
+        let next = row(&mut mesh, *section);
+        for i in 0..4 {
+            let j = (i + 1) % 4;
+            mesh.push_face(vec![prev[j], prev[i], next[i], next[j]]);
+        }
+        prev = next;
+    }
+    prev.reverse();
+    mesh.push_face(prev.to_vec());
+    Ok(mesh)
+}
+
 /// The faces that cap a counter-clockwise polygon: the whole polygon when it
 /// is convex, else ear-clipped triangles (indices into the outline).
 fn cap_polygons(ccw: &[[f64; 2]]) -> Vec<Vec<usize>> {
     let n = ccw.len();
-    let turn = |a: [f64; 2], b: [f64; 2], c: [f64; 2]| (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
     if (0..n).all(|i| turn(ccw[i], ccw[(i + 1) % n], ccw[(i + 2) % n]) >= 0.0) {
         return vec![(0..n).collect()];
     }
