@@ -49,6 +49,7 @@ mod island;
 mod mesh;
 pub mod point;
 pub mod projectile;
+pub mod rotorcraft;
 mod solver;
 pub mod tyre;
 mod vehicle;
