@@ -592,9 +592,9 @@ fn fog_transmission_stops_at_the_visible_wall() -> Result<(), String> {
             Ok((image.rgb[3 * index], frame.pixels[4 * index + 1]))
         };
         let near_limit = if distance >= 3000. { 6000. } else { 3000. };
-        // One clear frame still includes the lighting start-up transient.
-        // Let each replacement wall settle before taking its reference.
-        for _ in 0..24 {
+        // With a warm pipeline cache the clear wall can change through
+        // frame 41. Verify that lighting stays steady across the samples.
+        for _ in 0..48 {
             draw(false, near_limit)?;
         }
         let clear = draw(false, near_limit)?;
@@ -622,6 +622,11 @@ fn fog_transmission_stops_at_the_visible_wall() -> Result<(), String> {
                 }
             }
         }
+        let after = draw(false, near_limit)?;
+        assert!(
+            (after.0 / clear.0 - 1.).abs() < 0.005,
+            "clear wall {distance} m changed from {clear:?} to {after:?}"
+        );
         assert!(
             max_t - min_t < 0.01,
             "wall {distance} m varied from {min_t} to {max_t}"

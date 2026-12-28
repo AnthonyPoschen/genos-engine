@@ -280,10 +280,12 @@ Disabling `weather_grid` left the difference at 85 in both views.
 
 Run `cargo test --locked -p genos-render --test froxel_gpu fog_transmission_stops -- --nocapture`.
 The fixture measures the centre of a white wall in scene-linear light with
-fixed exposure and zero fog albedo. Let lighting settle for 24 frames before
-taking the clear reference. With one warm-up frame the 5 m ratio reached
-1.0051 even at fixed exposure. A ratio above one is invalid for pure
-absorption. This check measures settled transmission only.
+fixed exposure and zero fog albedo. Let lighting settle for 48 frames before
+taking the clear reference. On an RTX 4070 the clear 5 m wall changed from
+0.3721 to 0.3867 by frame 41. Sampling after 24 frames gave an apparent
+transmission of 0.6178 instead of 0.6065. Check the clear wall again after
+both far planes and reject drift of 0.5% or more. This check measures settled
+transmission only.
 
 At 0.001 per metre the software Vulkan test measured 0.99495, 0.97507,
 0.90486, 0.60663, 0.36778 and 0.00674 at 5, 25, 100, 500, 1000 and
