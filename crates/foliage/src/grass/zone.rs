@@ -118,13 +118,7 @@ impl Area<'_> {
                 - self.stroke.radius)
                 .abs();
         };
-        edges(points)
-            .map(|([a, b], [u, v])| {
-                let (dx, dz) = (u - a, v - b);
-                let t = (((x - a) * dx + (z - b) * dz) / (dx * dx + dz * dz)).clamp(0., 1.);
-                (x - a - t * dx).hypot(z - b - t * dz)
-            })
-            .fold(f32::MAX, f32::min)
+        distance(edges(points), x, z)
     }
 }
 
@@ -146,6 +140,16 @@ impl Grass {
             polygon: self.polygon(index),
         }
     }
+}
+
+fn distance(segments: impl Iterator<Item = (Point, Point)>, x: f32, z: f32) -> f32 {
+    segments
+        .map(|([a, b], [u, v])| {
+            let (dx, dz) = (u - a, v - b);
+            let t = (((x - a) * dx + (z - b) * dz) / (dx * dx + dz * dz)).clamp(0., 1.);
+            (x - a - t * dx).hypot(z - b - t * dz)
+        })
+        .fold(f32::MAX, f32::min)
 }
 
 fn contains(segments: impl Iterator<Item = (Point, Point)>, x: f32, z: f32) -> bool {
@@ -187,6 +191,17 @@ impl TileMask {
             return contains(segments.iter().copied(), lo[0], lo[1]).then_some(Self::Full);
         }
         Some(Self::Boundary(segments))
+    }
+
+    /// Valid up to the margin included when building the tile mask.
+    pub fn clearance(&self, x: f32, z: f32) -> f32 {
+        match self {
+            Self::Full => f32::INFINITY,
+            Self::Disc(stroke) => {
+                ((x - stroke.center[0]).hypot(z - stroke.center[1]) - stroke.radius).abs()
+            }
+            Self::Boundary(segments) => distance(segments.iter().copied(), x, z),
+        }
     }
 
     pub fn contains(&self, x: f32, z: f32) -> bool {

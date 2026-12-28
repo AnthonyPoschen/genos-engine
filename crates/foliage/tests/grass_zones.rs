@@ -59,7 +59,17 @@ fn triangular_eraser_respects_diagonal_and_rejected_edits_change_nothing() -> Re
     )?;
     let kept: Vec<_> = field
         .clumps()
-        .filter(|c| c.root.x < 0. || c.root.z < 0. || c.root.x + c.root.z > 15.)
+        .filter(|c| {
+            let (x, z) = (c.root.x, c.root.z);
+            // Closest point on the filled triangle, including its three corners.
+            let (u, v) = if x.max(0.) + z.max(0.) <= 15. {
+                (x.max(0.), z.max(0.))
+            } else {
+                let t = ((15. + x - z) * 0.5).clamp(0., 15.);
+                (t, 15. - t)
+            };
+            (x - u).hypot(z - v) >= c.grass_radius().unwrap()
+        })
         .collect();
     assert!(kept.len() < field.clumps().count());
     field.apply_json(&erase, flat)?;
@@ -168,5 +178,33 @@ fn mixed_tree_and_fern_strokes_follow_density_and_latest_paint() -> Result<(), S
         .all(|tree| tree.root.x.hypot(tree.root.z) > 50.));
     grass.apply(stroke, flat)?;
     assert!(grass.painted_trees([0., 0.], 100.).is_empty());
+    Ok(())
+}
+
+#[test]
+fn circle_cut_removes_overhanging_tufts_in_the_next_tile() -> Result<(), String> {
+    let mut field = Grass::terrain(Vec3::ZERO);
+    let lawn = genos_json::parse(
+        r#"{"center":[0,0],"radius":12,"length":[0.1,0.2],"density":225,"width":0.01,"seed":19}"#,
+    )?;
+    field.apply_json(&lawn, flat)?;
+    // The cut starts at x = 0.05, just beyond the tile ending at x = 0.
+    let fits = |c: &genos_foliage::grass::Clump| {
+        (c.root.x - 2.05).hypot(c.root.z) >= 2. + c.grass_radius().unwrap()
+    };
+    assert!(field.clumps().any(|c| c.root.x < 0. && !fits(&c)));
+    let cut = genos_json::parse(
+        r#"{"center":[2.05,0],"radius":2,"length":[0.1,0.2],"density":0,"width":0.01,"seed":19}"#,
+    )?;
+    field.apply_json(&cut, flat)?;
+    let kept: Vec<_> = field.clumps().collect();
+    assert!(!kept.is_empty());
+    for c in &kept {
+        assert!(fits(c));
+        assert!(c.root.x.hypot(c.root.z) + c.grass_radius().unwrap() <= 12.);
+        assert!((0.09999..=0.2).contains(&c.height));
+    }
+    let reopened = Grass::terrain_from_json(&field.to_json(), Vec3::ZERO, flat)?;
+    assert_eq!(reopened.clumps().collect::<Vec<_>>(), kept);
     Ok(())
 }

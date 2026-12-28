@@ -381,6 +381,55 @@ mod tests {
     use genos_scene::{Floor, Scene};
 
     #[test]
+    fn placement_radius_covers_every_builtin_mesh() {
+        for variant in 0..VARIANTS {
+            let clump = genos_foliage::grass::Clump {
+                root: Vec3::ZERO,
+                height: 1.,
+                yaw: 0.,
+                variant: u8::try_from(variant).unwrap(),
+                mesh: None,
+            };
+            let radius = clump.grass_radius().unwrap();
+            for [x, _, z] in tuft(variant).vertices {
+                assert!(x.hypot(z) + plants::flex(0.) <= radius, "variant {variant}");
+            }
+        }
+    }
+
+    #[test]
+    fn grass_fits_the_verge_even_at_full_wind() -> Result<(), String> {
+        let source = genos_json::parse(
+            r#"{"strokes":[{
+            "polygon":[[-8.05,-8],[8,-8],[8,8],[-4.05,8],[-4.05,0],[-8.05,0]],
+            "length":[0.08,0.18],"density":225,"width":0.01,"seed":73,
+            "mix":[{"mesh":"grass:dense:2","weight":1,"scale":[0.7,1.4]}]
+        }]}"#,
+        )?;
+        let field = Grass::terrain_from_json(&source, Vec3::ZERO, |_, _| Some(0.))?;
+        let draw = GrassDraw::default();
+        let mut near_edge = false;
+        for c in field.clumps() {
+            let index = draw
+                .variant(usize::from(c.variant), c.mesh.as_deref())
+                .unwrap();
+            let (sin, cos) = c.yaw.sin_cos();
+            let sway = plants::flex(c.height) * c.height;
+            for [x, _, z] in tuft(index).vertices {
+                let u = c.root.x + (cos * x + sin * z) * c.height;
+                let v = c.root.z + (cos * z - sin * x) * c.height;
+                near_edge |= v > 0. && u < -3.85;
+                for dx in [-sway, sway] {
+                    assert!(field.contains_point(0, [u + dx, v]), "{c:?}");
+                    assert!(field.contains_point(0, [u, v + dx]), "{c:?}");
+                }
+            }
+        }
+        assert!(near_edge);
+        Ok(())
+    }
+
+    #[test]
     fn tuft_groups_blades_at_several_root_points() {
         for variant in 0..VARIANTS {
             let mesh = tuft(variant);

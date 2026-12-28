@@ -27,6 +27,23 @@ impl Clump {
     }
 }
 
+// Horizontal radius in plant heights, including maximum wind excursion.
+// Checked against every rendered tuft variant in genos-render.
+const RADII: [f32; 4] = [3.6, 2.8, 14., 3.65];
+
+impl Clump {
+    /// Conservative horizontal footprint for a built-in tuft at any yaw.
+    #[must_use]
+    pub fn grass_radius(&self) -> Option<f32> {
+        if self.mesh.as_deref().is_some_and(shrubs::woody) {
+            return None;
+        }
+        RADII
+            .get(usize::from(self.variant / 8))
+            .map(|r| self.height * r)
+    }
+}
+
 fn candidate_count(stroke: Stroke, cap: u32) -> u32 {
     let full = if stroke.length[1] < MOWN { 110 } else { 225 };
     (stroke.density.min(full) * cap).div_ceil(full)
@@ -280,21 +297,37 @@ impl Grass {
         }
     }
 
+    fn max_grass_height(&self) -> f32 {
+        self.strokes
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.density > 0)
+            .map(|(id, s)| {
+                let scale = self.mixes.get(&id).map_or(1., |mix| {
+                    mix.entries()
+                        .filter(|(mesh, _, _)| !shrubs::woody(mesh))
+                        .map(|(_, _, scale)| scale[1])
+                        .fold(0., f32::max)
+                });
+                s.length[1] * scale
+            })
+            .fold(0., f32::max)
+    }
+
     fn grass_tile(
         &self,
         tier: u8,
         origin: [f32; 2],
+        [lo, hi]: [[f32; 2]; 2],
         ground: &impl Fn(f32, f32) -> Option<f32>,
     ) -> Vec<Clump> {
         let (size, _, cap) = LEVELS[usize::from(tier)];
-        let upper = origin.map(|p| p + size);
         let mut ids: Vec<_> = self
             .paint
-            .candidates(origin, upper)
-            .filter(|&id| intersects(self.strokes[id], origin, upper))
+            .candidates(lo, hi)
+            .filter(|&id| intersects(self.strokes[id], lo, hi))
             .filter_map(|id| {
-                let mask =
-                    super::zone::TileMask::new(self.area(id, self.strokes[id]), origin, upper)?;
+                let mask = super::zone::TileMask::new(self.area(id, self.strokes[id]), lo, hi)?;
                 Some((id, mask))
             })
             .collect();
@@ -326,7 +359,7 @@ impl Grass {
                 candidate_count(stroke, cap)
             };
             for source in stroke.candidates(origin, size, count) {
-                let mut root = source.position;
+                let root = source.position;
                 if !mask.contains(root.x, root.z)
                     || ids[slot + 1..]
                         .iter()
@@ -345,14 +378,33 @@ impl Grass {
                 ) else {
                     continue;
                 };
-                if tier != DETAIL && mesh.as_deref().is_some_and(shrubs::woody) {
-                    continue;
+                let mut clump = Clump::seeded(root, mesh, height, form, hash);
+                if tier != DETAIL {
+                    let Some(mut radius) = clump.grass_radius() else {
+                        continue;
+                    };
+                    let rounding = root.x.abs().max(root.z.abs()) * f32::EPSILON;
+                    let clearance = mask.clearance(root.x, root.z) - rounding;
+                    // Try the shortest authored length at a verge before leaving
+                    // a gap. Preserve the chosen mesh and its palette scale.
+                    if radius > clearance && source.length > stroke.length[0] {
+                        let ratio = stroke.length[0] / source.length;
+                        clump.height *= ratio;
+                        radius *= ratio;
+                    }
+                    if radius > clearance
+                        || ids[slot + 1..]
+                            .iter()
+                            .any(|(_, later)| later.clearance(root.x, root.z) < radius + rounding)
+                    {
+                        continue;
+                    }
                 }
                 let Some(y) = ground(root.x, root.z).filter(|y| y.is_finite()) else {
                     continue;
                 };
-                root.y = y;
-                tile.push(Clump::seeded(root, mesh, height, form, hash));
+                clump.root.y = y;
+                tile.push(clump);
                 if tile.len() == usize::try_from(cap).unwrap_or(usize::MAX) {
                     break;
                 }
@@ -378,6 +430,7 @@ impl Grass {
         }
         let mut changed = self.project_shrubs(ground, edit.is_some(), dirty);
         let mut next = BTreeMap::new();
+        let height = self.max_grass_height();
         for (tier, (size, radius, _)) in (0_u8..).zip(LEVELS) {
             if tier == DETAIL
                 && !self
@@ -388,6 +441,13 @@ impl Grass {
             {
                 continue;
             }
+            // Short grass in the near tier also uses the infill mesh.
+            let margin = height
+                * match tier {
+                    0 => RADII[0].max(RADII[usize::from(INFILL)]),
+                    DETAIL => 0.,
+                    _ => RADII[usize::from(tier)],
+                };
             let center = [eye.x, eye.z].map(|v| floor_i32(f64::from(v / size)));
             for i in -radius..=radius {
                 for j in -radius..=radius {
@@ -399,16 +459,19 @@ impl Grass {
                         key.map(|v| genos_math::f32_from_f64(f64::from(v) * f64::from(size)));
                     let key = (tier, key);
                     let upper = origin.map(|x| x + size);
+                    // An edge or eraser in the next tile can touch this tile's blades.
+                    let lo = origin.map(|p| (p - margin).next_down());
+                    let hi = upper.map(|p| (p + margin).next_up());
                     let old = self.tiles.entries.remove(&key);
                     if let Some(ref tile) = old {
                         if !dirty.is_some_and(|touches| touches(origin, upper))
-                            && !edit.is_some_and(|stroke| intersects(stroke, origin, upper))
+                            && !edit.is_some_and(|stroke| intersects(stroke, lo, hi))
                         {
                             next.insert(key, tile.clone());
                             continue;
                         }
                     }
-                    let tile = self.grass_tile(tier, origin, ground);
+                    let tile = self.grass_tile(tier, origin, [lo, hi], ground);
                     changed |= old.as_deref().unwrap_or_default() != tile;
                     next.insert(key, Arc::from(tile));
                 }
