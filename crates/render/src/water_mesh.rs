@@ -97,7 +97,7 @@ pub(crate) struct WaterLight {
 impl WaterLight {
     fn from_world(world: &crate::World) -> Self {
         let scene = &world.scene;
-        let scale = scene.lighting.sky_ambient_scale();
+        let scale = crate::pack::sky_scale(scene);
         let sky = scene
             .sky
             .as_ref()

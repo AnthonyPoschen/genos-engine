@@ -70,6 +70,7 @@
 //! the picture wavelet. The other presets keep the hash-slot launch.
 //! `--denoise-launch` and `GENOS_LIGHTING_DENOISE_LAUNCH` override the preset.
 
+mod air;
 use std::fmt::Write as _;
 
 /// Bounce count meaning the cache may feed itself without a cap (today's GI).
@@ -1422,13 +1423,16 @@ impl LightingSettings {
         if self.atmosphere_per_km <= 0.0 {
             return source;
         }
-        let h = elevation_sine.clamp(0.0, 1.0);
-        let extra = (1.002 / (h * h + 0.004).sqrt() - 1.0).max(0.0);
-        let aerosol = self.atmosphere_per_km.min(1.0) * 0.35;
-        let molecular = [0.045, 0.098, 0.215];
-        std::array::from_fn(|i| {
-            source[i] * (h * 40.0).min(1.0) * (-extra * (molecular[i] + aerosol)).exp()
-        })
+        let beam = air::lookup(elevation_sine, self.atmosphere_per_km).direct;
+        std::array::from_fn(|i| source[i] * beam[i])
+    }
+
+    /// Relative hemispheric irradiance for sky fill and reflections.
+    pub fn diffuse_sky_scale(&self, elevation_sine: f32) -> [f32; 3] {
+        if self.atmosphere_per_km <= 0.0 {
+            return self.sky_ambient_scale();
+        }
+        air::lookup(elevation_sine, self.atmosphere_per_km).diffuse
     }
 
     /// The matching preset or `custom`.

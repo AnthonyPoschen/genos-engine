@@ -1356,8 +1356,17 @@ fn shape_key_verts(tag: u64, verts: &[GpuVertex]) -> u64 {
 
 /// The roof is a plane like the floor, so the light shaders test it directly and it
 /// takes no occluder slot.
+pub(crate) fn sky_scale(scene: &genos_scene::Scene) -> [f32; 3] {
+    if scene.lighting.atmosphere_per_km > 0.0 {
+        if let Some(sun) = scene.lights().find(|l| genos_scene::is_sun(l)) {
+            return scene.lighting.diffuse_sky_scale(-sun.direction.normalize().y);
+        }
+    }
+    scene.lighting.sky_ambient_scale()
+}
+
 fn sky_of(scene: &genos_scene::Scene) -> [f32; 3] {
-    let scale = scene.lighting.sky_ambient_scale();
+    let scale = sky_scale(scene);
     scene.sky.as_ref().map_or([0.0; 3], |sky| {
         [
             sky.color[0].max(0.0) * scale[0],
