@@ -3,20 +3,9 @@
 import json
 
 import numpy as np
+from portrait_surface import correspond, load_samples, normals, relax_angles, smooth
 from scipy.ndimage import gaussian_filter, map_coordinates
 from scipy.spatial import cKDTree
-
-
-def smooth(x):
-    t = np.clip(x, 0, 1)
-    return t * t * (3 - 2 * t)
-
-
-def normals(p, f):
-    a, b, c, d = p[f].transpose(1, 0, 2)
-    n = np.zeros_like(p)
-    np.add.at(n, f, np.cross(c - a, d - b)[:, None, :])
-    return n / np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-8)
 
 
 def diffuse(p, update):
@@ -38,7 +27,7 @@ def diffuse(p, update):
     )
 
 
-def fit_surface(coords, faces, ears, widths, height, path, relax_angles):
+def fit_surface(coords, faces, ears, widths, height, path):
     cfg = json.loads(path.read_text())
     steps, weight, root = cfg["steps"], cfg["weight"], cfg["root_mm"]
     if not isinstance(cfg["preserve_outline"], bool):
@@ -50,29 +39,7 @@ def fit_surface(coords, faces, ears, widths, height, path, relax_angles):
         or not 0 <= root <= 10
     ):
         raise ValueError("expected 1–50 steps, weight in (0,1] and root_mm in [0,10]")
-    with np.load(path.parent / cfg["samples"], allow_pickle=False) as archive:
-        views = cfg["views"]
-        if (
-            not isinstance(views, list)
-            or len(set(views)) < 2
-            or len(set(views)) != len(views)
-        ):
-            raise ValueError("need at least two distinct input views")
-        samples = []
-        for key in views:
-            rows = archive[key]
-            if (
-                rows.ndim != 2
-                or rows.shape[1] != 6
-                or len(rows) < 3
-                or not np.isfinite(rows).all()
-                or not np.allclose(np.linalg.norm(rows[:, 3:], axis=1), 1, atol=0.002)
-            ):
-                raise ValueError(
-                    f"{key}: expected finite XYZ samples with unit normals"
-                )
-            samples.append(rows)
-    data = np.vstack(samples)
+    data = load_samples(path.parent / cfg["samples"], cfg["views"])
     # Use the same precision as the unfitted native document.
     coords[:] = (coords / 1000).round(9) * 1000
     coords[:, 1] -= height
@@ -121,11 +88,7 @@ def fit_surface(coords, faces, ears, widths, height, path, relax_angles):
         free = free * bridge
         for j in range(steps):
             n = normals(p, f)
-            dist, idx = tree.query(np.c_[p, n] * scale)
-            target = data[idx]
-            dot = (n * target[:, 3:]).sum(1)
-            diff = target[:, :3] - p
-            norm = (diff * n).sum(1, keepdims=True) * n
+            dist, dot, diff, norm = correspond(tree, data, scale, p, n)
             update = (0.72 * norm + 0.28 * diff) * (
                 smooth((dot - 0.08) / 0.7) * smooth((7 - dist) / 4) * strength
             )[:, None]

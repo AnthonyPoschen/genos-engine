@@ -462,3 +462,25 @@ their combined peaks. A neutral dental fit passed while lower teeth
 crossed the inner cheek on opening. Check that the teeth clear the cheek
 and tongue, then inspect the open mouth in the light. Keep tracking the
 peak strain between keys even after the individual control sweeps pass.
+
+## Transfer facial volume while retaining the sitter
+
+Use the [registered face fitter](../../docs/systems/mesh-kernel.md#fit-a-registered-face)
+when a compatible static head and registered scan are available. Keep the
+full donor reconstruction separate from the portrait. Set aside front
+oblique, low and near-profile views before fitting. Record the same rays,
+miss counts and regional error before and after. A cheek can dominate
+an aggregate while the nostril rim drifts. Inspect the underside and
+keep the original aperture rays. Refit a failed opening before accepting it.
+
+Protect the full blink and globe envelope. In [B11](../../docs/plans/dunlin-b11.md),
+protecting only the visible lid let an edge stretch to 1.69 times rest at
+closure. Replaying the blink after widening the mask brought this to 1.54.
+Use a different person's closed-eye scan only for surrounding tissue.
+Keep the subject's profile constraint active. The first partial transfer
+improved donor depth but raised Dunlin's own profile error to 1.42 mm.
+
+Keep the previous preservation report. Identify every changed region,
+including intentional changes. Require unchanged parts and lid vertices,
+aperture checks, rig playback and a separate view of the sitter before
+adopting the next baseline.

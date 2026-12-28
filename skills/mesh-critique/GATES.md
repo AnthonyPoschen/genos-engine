@@ -94,6 +94,11 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
 
 ### Body and head
 
+- B11 improved scan depth while crossing the eyeballs, then passed
+  rest checks while a blink overstretched the lid. Check both subdivision
+  levels in motion. Compare the original portrait outline separately from
+  donor depth. See [facial transfer](../humanoid/HEAD.md#transfer-facial-volume-while-retaining-the-sitter).
+
 - **Gaze transition clearance.** Dunlin B7's closest lid gap was 0.089 mm
   between keys during a change of gaze. Inspect [lid follow and strain](../humanoid/ANIMATION.md#check-gaze-and-blink)
   at intermediate times. Repeat the closure rays from the camera as the

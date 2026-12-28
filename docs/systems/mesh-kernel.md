@@ -751,3 +751,47 @@ unless every view has lower mean capped distance and no additional misses.
 Pass `--python-exit-code 1` to Blender. The 10 mm cap also applies to a
 miss. The score tests the first visible surface along each ray. Check the
 rear crease with light reaching the back of the head.
+
+### Fit a registered face
+
+The offline face and ear builders share position and normal correspondence,
+sample validation and angle correction in `tools/mesh/portrait_surface.py`.
+The face solver uses a sparse Gaussian neighbourhood on the rest surface.
+It moves the face part from the forehead through the chin. It protects
+the moving lid area, eyeballs, ears and back of the skull.
+
+Run `python tools/mesh/fit-face.py DOCUMENT FIT --key KEY` with NumPy and
+SciPy. See [B11](../plans/dunlin-b11.md) for working commands.
+
+- DOCUMENT is a static version 1 native quad mesh with consecutive
+  one-based vertex IDs and a disjoint face part. Supply a fresh 16-digit
+  lowercase hexadecimal key. The builder replaces head.json in `--out`
+  (default genos-debug/face) and rejects paths that replace inputs.
+- FIT names the [configuration](../../assets/source/dunlin-b11/fit.json).
+  The samples field is an NPZ path relative to FIT. Each key in views
+  names one array of registered [X,Y,Z,Nx,Ny,Nz] rows in native axes,
+  mm, with outward unit normals. Use at least two views. A first pass with
+  fewer than 60% plausible matches fails. The face arrays use absolute
+  positions. Ear samples have a different origin and orientation.
+- steps (1–50) controls iteration count. lip_arc supplies the initial
+  centre lift and quadratic falloff across X. corrections contains
+  [absolute X, Y, X radius, Y radius, outward, up, forward] rows in mm.
+  alar_support adds forward and upward offsets around the nostrils.
+- `--amount` scales fitted displacement from above zero to one (default
+  one), before mesh relaxation. Optional `--profile FILE` supplies the
+  subject's side outline as a JSON map of Y to front Z in mm. The fitter
+  measures horizontal edge crossings and applies a smoothed residual near
+  the centreline after relaxation. Check angles and intersections again.
+- The current masks assume Dunlin registration with eyes at X ±31.5,
+  Y 1684, Z 98.05 mm and mouth around Y 1614. Register other datasets
+  to this frame first. The solver does not infer depth from photographs.
+
+Run `tools/mesh/verify-face-views.py` in Blender with `--python-exit-code 1`.
+After `--`, supply baseline JSON, candidate JSON and validation NPZ.
+The three, low and profile arrays hold target XYZ points in mm for
+the B11 camera directions. The verifier emits one JSON line per view.
+It requires at least 100 rays per region and a lower capped mean in every
+region and view. Review misses separately. The same-scan test does not
+assess subject identity. `tools/mesh/test-face-surface.sh` needs Blender,
+the release mesh_do example and LFS assets. It exercises both fits and
+checks that a baseline compared with itself fails the improvement test.

@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 
 import numpy as np
+from portrait_surface import relax_angles, smooth
 
 
 def curve(points, closed=False):
@@ -18,11 +19,6 @@ def curve(points, closed=False):
         c - a + t * (2 * a - 5 * b + 4 * c - d + t * (3 * (b - c) + d - a))
     )
     return np.vstack((v.reshape(-1, p.shape[1]), p[-2]))
-
-
-def smooth(t):
-    t = np.clip(t, 0, 1)
-    return t * t * (3 - 2 * t)
 
 
 def profile(points, n):
@@ -218,48 +214,6 @@ def ear(root, design, opt):
     return p + offset, faces
 
 
-def relax_angles(p, faces, movable):
-    # Keep the root fixed during triangle-angle correction.
-    tri = faces[:, [[0, 1, 2], [2, 3, 0], [1, 2, 3], [3, 0, 1]]].reshape(-1, 3)
-    i, j, k = np.vstack([np.roll(tri, r, axis=1) for r in range(3)]).T
-
-    def unit(v):
-        length = np.linalg.norm(v, axis=1)[:, None]
-        return v / length, length
-
-    full = i, j, k
-    for iteration in range(160):
-        if iteration % 12 == 0:
-            i, j, k = full
-        a, la = unit(p[j] - p[i])
-        b, lb = unit(p[k] - p[i])
-        cs = np.sum(a * b, axis=1)[:, None]
-        sel = cs[:, 0] > 0.981
-        if not sel.any():
-            if iteration % 12 == 0:
-                break
-            i, j, k = full
-            continue
-        if iteration % 12 == 0:
-            i, j, k = i[sel], j[sel], k[sel]
-            cs = cs[sel]
-            a = a[sel]
-            b = b[sel]
-            la = la[sel]
-            lb = lb[sel]
-            sel = slice(None)
-        ga = ((b - cs * a) / la)[sel]
-        gb = ((a - cs * b) / lb)[sel]
-        diff = (
-            (cs[sel] - 0.980)
-            / np.maximum(1e-9, ((ga + gb) ** 2 + ga**2 + gb**2).sum(1)[:, None])
-            * 0.27
-        )
-        for ii, delta in [(i, ga + gb), (j, -ga), (k, -gb)]:
-            ids = ii[sel]
-            np.add.at(p, ids, delta * diff * movable[ids][:, None])
-
-
 def build(doc, design, opt):
     if doc["format"] != "genos-mesh-document" or doc["version"] != 1:
         raise ValueError("expected native document version 1")
@@ -374,7 +328,6 @@ def build(doc, design, opt):
             widths,
             design["origin_mm"][0],
             opt.fit,
-            relax_angles,
         )
     region["vertices"] = [i + 1 for i in members]
     m["faces"] = [[i, q] for i, q in enumerate(faces.tolist(), 1)]
