@@ -333,3 +333,24 @@ means malformed input or no bounded samples. It counts peaks without a
 printed bound separately. The AK reload cases at tick 110 printed a left
 forearm change of 3.67 degrees per tick with a maximum of 2 and passed.
 The checker flags both. It cannot detect events absent from the log.
+
+## Keep the elbow and wrist steady through a grip change
+
+For a hinted two-bone chain, project the elbow offset from the current
+shoulder-to-wrist axis onto the plane perpendicular to the target direction.
+The old projection included the upper arm's forward component. Changing the
+target could spin the bend plane. Unhinted chains retain their previous
+projection.
+
+For a socket with an end rotation and clamping enabled, ease the wrist
+through its stop. Average the clamped swing and twist at 94, 98, 102 and
+106 percent of the requested turn. Symmetric samples leave free motion
+unchanged. Clamp the result again and report the original requested excess.
+A hard wrist stop showed up as simultaneous speed changes on the fingers.
+
+Both AK reload branches now enforce the same 2°/tick peak change as the
+M4. Use the held weapon command above with `HELD_GATE_JOINT=forearm_l`
+for the AK or `HELD_GATE_JOINT=middle_2_l` for the M4. Compare the action
+ticks around 110 and 181 respectively. Check grip distance, turn and
+full-contact tick counts with the peak. A quiet hand that missed its grip
+would also make a smooth trace.

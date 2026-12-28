@@ -312,3 +312,16 @@ For a free walk, [regenerate just the walks](../../docs/systems/animation.md#hea
 `cargo run -q --release -p genos-character-animation -- check-locomotion` samples the clips as the kernel does and prints PASS or FAIL per clip: slide (each sole point within 5 mm of the floor moves under 1 cm in the ground's frame per contact), speed (the planted sweep matches `velocity` within 5 %), seam (pose and velocity), phase (markers, cycle lengths, real contacts within 3 %), limits (knee, hip, ankle, toes, spine twist, elbow, arm), legs (thigh, shin and foot capsules apart), smooth (a knee, ankle or toe tip changes velocity by at most 6 m/s at a key), cross (the feet stay 6 cm apart across the hips) and, for `turn_*` clips, turn (starts at idle, ends with the hips and feet turned by the name's angle). `--calibrate` runs five naive clips (a sine walk, an open loop, crossed thighs with the knees bent backward, the walk with one key that bends the knees 40 degrees more, and a turn that spins the hips 80 degrees with the feet riding along); every gate must fail on one. The first A1 clips fail `smooth` (sprint 9.7 m/s, run 6.3) and `cross` (walk_l -14.6 cm). **Two kinds of motion, two gates.** A locomotion sweep (the movement angle, the speed, the crouch, the aim's pitch and yaw, a turn) must not jump: each joint changes by at most 2 degrees a tick from the same tick with the parameters of the tick before. A layer transition (a step of `aiming`, `hold` or `reloading`) moves bones fast on purpose, so the 2 degree limit does not apply; it must not have a velocity discontinuity: against the run without the step, the largest change of a joint's velocity in one tick is at most 0.35 of the largest velocity (a linear blend has 1.0, a smooth one over n ticks about 4/n). `crates/scene-program/src/mesh_snapshot_gates.rs` runs both, the sight line (the eye within 1 cm of the rifle's sight line while aiming, standing and walking), the reload's pouch (1 cm) and the recoil's return (0.5 degrees at the clip's end).
 
 `tools/character/soldier_a1/scene_tests.sh` runs the engine's mannequin tests with the clip sets swapped in and the test animator's sample speeds set from each clip's `velocity`; `render-sheets` draws contact sheets of the bound body (`--only` and `--group` put chosen clips on one sheet).
+
+## Diagnose a grip change at a joint stop
+
+Trace wrist, elbow and finger rotations at the same tick. Compare the
+requested turn with the retained turn before editing the clip. The M4
+reload showed a finger spike when the wrist reached its stop. Easing
+the wrist reduced the peak across the hand. For an elbow that spins as
+the target crosses it, inspect the current bend perpendicular to the
+shoulder-to-wrist line before projecting it into the target plane.
+
+Check peak change across the whole action as well as the original bad
+tick. Keep the full-contact tick count, grip miss, turn error and object
+travel in the comparison. Exercise both ends of a reload or regrip.

@@ -853,7 +853,12 @@ impl Animator {
                 // The chain inside its limits; the miss is then what is left after the clamp.
                 if !self.limits.is_empty() {
                     for &slot in chain {
-                        hold(&self.limits, self.clamp, skeleton, &mut self.pose, &mut self.asked, slot);
+                        if self.clamp && slot == chain[2] && self.socket_turns.contains_key(&ik.target) {
+                            let excess = self.limits.clamp_grip(skeleton, &mut self.pose, slot);
+                            self.asked[slot] = self.asked[slot].max(excess);
+                        } else {
+                            hold(&self.limits, self.clamp, skeleton, &mut self.pose, &mut self.asked, slot);
+                        }
                     }
                     if self.clamp {
                         crate::ik::world(skeleton, &self.pose, &mut self.world);

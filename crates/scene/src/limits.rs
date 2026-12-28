@@ -76,6 +76,26 @@ impl Limits {
         past
     }
 
+    /// Ease the socket turn through a wrist stop. Average symmetric samples
+    /// in swing-twist space so free motion is unchanged and no sample can
+    /// pull the hand past its joint limit. Return the original excess.
+    pub(crate) fn clamp_grip(&self, skeleton: &Skeleton, pose: &mut [JointTransform], slot: usize) -> f32 {
+        let (Some((limit, axes)), Some(joint)) = (self.joints.get(slot).copied().flatten(), pose.get_mut(slot)) else { return 0.0 };
+        let turn = decompose(turn_from_rest(skeleton, slot, joint.rotation), axes);
+        let excess = limit.excess(turn);
+        if limit.excess(turn.scaled(1.06)) > 0.0 {
+            let mut eased = genos_math::joint_limit::JointTurn::default();
+            for scale in [0.94, 0.98, 1.02, 1.06] {
+                let sample = limit.clamp(turn.scaled(scale));
+                eased.flex += sample.flex * 0.25;
+                eased.side += sample.side * 0.25;
+                eased.twist += sample.twist * 0.25;
+            }
+            joint.rotation = mul(rest_rotation(skeleton, slot), compose(limit.clamp(eased), axes)).normalize();
+        }
+        excess
+    }
+
     /// Pull every limited joint of `pose` inside its limit.
     pub fn clamp(&self, skeleton: &Skeleton, pose: &mut [JointTransform]) {
         for slot in 0..pose.len() {
