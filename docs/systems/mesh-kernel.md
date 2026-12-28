@@ -466,6 +466,34 @@ wrong part or failed depth bound. Input or execution errors exit 2.
 Run `tools/mesh/test-aperture.sh` for an angled two-plate check. Inspect
 the geometry between rays separately for collisions and continuity.
 
+### Measure the visible eye opening
+
+Use the same native probe build as above. Run one batch per eye on the
+uncovered head facing +Z. Register the pupil centre in model millimetres.
+
+```sh
+tools/mesh/eye-span.sh DOCUMENT GLOBE X_MM Y_MM [--skin PART] [--step MM] [--mesh-do PATH]
+tools/mesh/eye-span.sh assets/built/dunlin-b3/head.json eye_l 31.5 1684
+```
+
+`DOCUMENT` uses metres. `GLOBE` names the visible eye part. The defaults
+are `face` for skin, 0.25 mm for the step and `target/release/examples/mesh_do`
+for the executable. Run `--help` for usage.
+
+From the pupil, sample 80 steps in each direction along X and Y. The
+first transition from front-facing globe to front-facing skin gives
+each edge. JSON gives signed offsets at the midpoint of each bracket
+(left −X, right +X, bottom −Y, top +Y), width and height in mm. Compare
+the same row and column on the photograph. The eye corners can extend
+beyond the visible globe or sit above or below that row. Each bracket
+is one step wide. Inspect any gaps between samples in a close view.
+
+The document timestamp goes to stderr. Exit 0 means all four edges were
+bracketed. Exit 1 means the centre was hidden or an edge was missing,
+obstructed or outside the scan. Exit 2 means input or execution error.
+The B3 example measures 20.75 by 8.75 mm. The same ray at the centre
+hits solid skin on B2. Run `tools/mesh/test-eye-span.sh` for regression tests.
+
 ## Compare ear relief
 
 Use `tools/mesh/ear-relief.sh DOCUMENT LANDMARKS [--part NAME]... [--side left|right]`.
