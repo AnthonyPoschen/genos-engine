@@ -147,6 +147,12 @@ done
 3. If the rings look straight, read the material index in `swatches_materials.json`. Check where `material_bake.rs` applies `seeded`. A 17.31 m offset per slot moved the first recipe's ring centre about 19.5 m from the sample. A local centre restored the arcs in an isolated calculation, but the side still showed regular bands.
 4. Compare `roughness`, `normal` and `lit` at the same angles and at a grazing angle. If stripes appear in albedo, changing gloss alone leaves them in place. Verify the final result on the asset at its actual texel density.
 
+### Compare a high-to-low transfer
+
+For an explicit normal bake study, pair source and target by part name so nearby surfaces cannot contaminate the projection. Freeze the target triangles, shading splits and UVs first. Keep the tangent map as non-colour data. Recheck the splits after packing and inspect the same glancing highlights with the map off and on. Compare against the high source. If the silhouette needs work, edit the cage and bake again.
+
+In an engine checkout with Blender 5, run `blender -b --python-exit-code 1 -P tools/mesh/bake_pairs.py -- --help` for the named-part studio test. Use the packed low mesh for this comparison. Confirm tangent conventions and lighting separately in the destination renderer. See [weapon and material checks](../mesh-critique/GATES.md#weapons-and-materials).
+
 ## 4. Read the maps
 
 When a smooth surface shows triangle edges, hold the pose and camera

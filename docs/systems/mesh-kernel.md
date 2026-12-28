@@ -337,3 +337,17 @@ python tools/mesh/rim_width.py v5.json --smooth high.json --faces 1411 1446 \
 ```
 
 Give the cage JSON and inclusive range of consecutive rim quad IDs in `--faces`. The probe pairs the first and fourth corners of each quad. It projects their separation perpendicular to the original edge in cylindrical coordinates. It reports the range and largest deviation from `--width` and signed `--relief` in mesh units. It exits nonzero if either exceeds `--tolerance`. Use `--axis x|y|z` and a point on that line in `--origin` (default zero). Omit `--smooth` to check the cage or supply a subdivided document with the original vertex IDs. The result samples retained corners. It cannot measure the whole continuous bevel or the width of a reflection.
+
+### Paired tangent normal study
+
+Use Blender 5 in background mode from the engine checkout. This is an offline comparison tool with a fixed studio camera for a centred, roughly half-metre prop. It starts an empty scene. Use a fresh output directory for each run.
+
+```sh
+blender -b --python-exit-code 1 -P tools/mesh/bake_pairs.py -- \
+  --low v5.json --high high.json --out genos-debug/pairs \
+  --size 2048 --cage 0.006 --samples 8
+```
+
+Supply two native mesh JSON files with matching unique part names and disjoint part ownership. Each low part receives normals from its own high source. The command freezes triangulation, splits at 40°, unwraps the low mesh, checks sharp seams and counts strictly interior UV texel centres. Shared sharp UV edges or multiply covered centres fail the study. Subpixel overlap and ray misses can still escape this check.
+
+The example shows the defaults. `--size` is the square atlas width (minimum 256), `--cage` sets the positive projection distance in metres on each side and `--samples` sets the positive Cycles sample count per review pixel. `--out` receives `normal.png` (non-colour tangent +Y), packed `low.blend`, and matching `high.png`, `low.png` and `baked.png`. The log compares each low render to the high on common opaque pixels in 8-bit RGB. Use the saved low mesh with its UVs, triangle order and shading normals. The native JSON keeps its editable quads. See the [V5 comparison](../plans/on-mars-3d-revolver-v5.md).
