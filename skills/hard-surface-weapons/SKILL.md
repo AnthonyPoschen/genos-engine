@@ -50,6 +50,13 @@ The engine's test rifle (`assets/test/meshes/test_rifle.json`, one attachment pe
 - For a smooth master, compare a copy with and without support loops at the same subdivision level. Hold the segment count and corner cuts fixed. On a lathe, put profile rings near the rim and compare the straight wall in profile. Inspect the cap separately. A dense pole can produce thin triangles after subdivision even when the cage passes.
 - Rotate the reflective preview through the light. Look along a border and across the surrounding sheet. If a reflection kinks, inspect the row spacing first. For a pinched recess, test a denser parent curve on a copy before changing the corner cuts. Recheck the silhouette after smoothing. Use the [subdivision and contact gates](../mesh-critique/GATES.md#weapons-and-materials) on the assembly.
 
+## Preserve detail under subdivision
+
+- For a circular end with a dense rim, compare a radial cap with [grid caps](../mesh-editing/TOOLS.md). Remove axis points from an open lathe profile and set `caps` to `grid`. Count the faces on both ends before you increase the segment count. Inspect the end directly and under grazing light. Recheck thin faces after smoothing, especially on elliptical ends.
+- For a panel or decorative recess in the same surface, select a patch on the cage. Use `select_inset` with `region: true`, `thickness` and signed `relief` in mesh units. Keep material changes on those faces. Check the narrowest corner in wireframe. If the inner rim crosses itself, reduce the inset or redistribute the nearby rows. Test the whole cage again before subdivision.
+- To hold a panel lip, record its perimeter edges before the inset and its new perimeter after it. An edge used by one selected face belongs to the perimeter. Leave the shared edges inside the patch smooth. Recompute the vertex pairs after any edit to the source topology.
+- Group detached parts by the silhouette and highlight they need. Try zero levels on small planar details, one on chamfered edges and two on broad curves. Compare the same groups with and without creases. A strength of one holds the first step and releases the second. Use weaker creases for a rounded transition. The [V4 trial](../../docs/plans/on-mars-3d-revolver-v4.md) records the tested settings, costs and contact checks.
+
 ## Attachments and slots
 
 - The weapon body is one document. Each attachment is its own document, so each has its own budget and a game loads only the active ones.
