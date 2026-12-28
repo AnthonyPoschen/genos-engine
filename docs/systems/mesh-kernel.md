@@ -600,3 +600,51 @@ timestamps to stderr. A missing hit, part or bowl exits 2. See `--help`
 and `tools/mesh/test-ear-relief.sh` for a two-sided interpolation check.
 A ray can hit the scalp when the ear is missing. Inspect the silhouette,
 landmarks and hidden attachment before interpreting the measurements.
+
+## Check a portrait against a registered baseline
+
+Run this suite on two uncovered native heads at rest. Use the same
+coordinate system and registration. The vertex IDs can differ. Build
+`mesh_do` as for the aperture checks above. The regression tests use
+small synthetic plates and need no portrait assets.
+
+```sh
+tools/mesh/test-portrait-regression.sh
+tools/mesh/portrait-regression.sh BASELINE CANDIDATE FIXTURE [--ears LANDMARKS] [--mesh-do PATH]
+tools/mesh/portrait-regression.sh assets/built/dunlin-b7/head.json \
+  assets/built/dunlin-b8/head.json assets/source/dunlin-b8/portrait.json \
+  --ears assets/source/dunlin-b8/ear.json
+```
+
+Use [portrait.json](../../assets/source/dunlin-b8/portrait.json) as the
+fixture example. Register fresh positions for another subject.
+
+- `apertures` and `sections` name aperture sample arrays relative to
+  the fixture. Set `aperture_count` and `section_count` to the intended
+  coverage. Include both globe parts and two distinct rim references.
+  Use at least three mirrored rows of frontal skin samples, each with
+  the centre and at least two pairs of points.
+- `eyes` lists two globe parts, each with a `centre_mm` triplet and
+  `radius_mm`. Use the pupil row and column through each centre.
+  Set `skin`, signed `columns_mm` on both sides of zero and `step_mm`
+  as for the eye span check. Each globe must meet `radius_tolerance_mm`
+  in both heads.
+- `max_change_mm` limits the absolute difference for each depth, recess
+  and lid edge. Dunlin uses one probe step (0.2 mm). The suite compares
+  all section depths, so even a uniform shift can fail. With B7 as the
+  baseline, B6 failed 12 of the 92 measurements around the eyes.
+- `--ears` adds the candidate's left and right ear relief checks. Each
+  helix must stand above the scapha, each branch above the fossa, and
+  both the tragus and antitragus above the notch and bowl. Omit this
+  option to get an empty `ears` array. Inspect ray locations and the
+  hidden ear attachment separately. The ordering alone cannot establish
+  cartilage shape or shadow quality.
+- `--mesh-do` overrides `target/release/examples/mesh_do`. Use `--help`
+  for command syntax.
+
+The JSON report gives the baseline and candidate globe fits, individual
+measurements with signed changes and optional ear relief differences.
+Exit 0 means all selected checks passed. Exit 1 identifies a regression
+or failed baseline measurement. Exit 2 indicates invalid inputs, missing
+ear samples or execution errors. Review intentional changes visually
+before choosing a new baseline. Use the pose checks above for motion.
