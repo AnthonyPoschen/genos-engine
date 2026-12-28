@@ -52,6 +52,31 @@ for the supported picture formats.
 
 ## The window
 
+### Return to the last view
+
+A normal launch remembers the scene, camera position and direction, orbit
+distance, FPS counter, light gizmos and debug light wireframes for this
+checkout. The editor saves changes every two seconds and on exit under
+`genos/editor-sessions` in your user configuration directory. Play and
+vehicle cameras do not replace the editor camera.
+
+Open **Settings** to switch **FPS counter** or **Light gizmos** on or off.
+Hidden lamp and sun handles cannot intercept selections. The lights still
+illuminate the scene. **Performance → Light wireframes** controls the
+separate diagnostic drawing.
+
+Use `--scene NAME` for the scene opening camera or `--drive` for a specific
+setup. Both leave the saved session unchanged. Use `--fresh` for a temporary
+session with no saved state. Captures run separately by default. Add
+`--resume` to exercise the ordinary session with `--headless --frames 120`.
+Explicit scenes and drives always take precedence. A launcher can pass
+`--default-scene NAME` for the first run or when the saved scene is missing.
+
+Run `cargo test -p genos-editor --test session_log -- --include-ignored`
+with Vulkan to check a restart across named and scripted launches.
+
+### Window layout
+
 `make editor` runs `genos-editor` (`editor/src/main.rs`). The scene fills the window. The editor uses a desktop TrueType font where available and falls back to the engine’s small font.
 
 - Press Ctrl+F or click Find. Type a name, kind or model path. Scene sorts matches by distance from the camera to the world position or model bounds centre. Switch to Best match to put exact names first. Click Any distance to cycle through 10, 50 and 250 metres and back. A sun has no location and drops out of a finite range.

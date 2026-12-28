@@ -195,7 +195,9 @@ The command runs the Cargo binary in the foreground from the project root
 with a locked release build. Cargo builds it on demand. The scene must
 resolve inside the checkout. Its filename stem must match the scene name.
 Genos sets `GENOS_SCENES` to the containing directory and passes the stem
-to `--scene`. The optional `features` string selects Cargo features.
+to `--scene`. Set `"resume": true` for editors that support `--default-scene`.
+This makes the configured scene a fallback for the last saved viewport.
+The optional `features` string selects Cargo features.
 The optional `env` object supplies string defaults for unset variables.
 Pass additional editor arguments after `--`. This launches project code
 and uses the caller’s display. Close it in the editor.

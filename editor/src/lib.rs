@@ -23,6 +23,7 @@ mod docs;
 mod documents;
 mod game;
 mod materials;
+mod resume;
 pub use game::{launch_game, launch_game_with_output};
 pub mod preview;
 pub mod audio_workstation;
@@ -51,7 +52,11 @@ genos-editor: the scene editor
                     only when this is omitted)
   --frames N        draw N frames, write a screenshot, and quit
   --capture-frames  with --frames N, also save frame-000001.png through frame N
-  --scene NAME      the scene to open (default room). Settings lists the rest
+  --scene NAME      open a specific scene at its starting camera
+  --default-scene NAME   fallback when no last scene is available (room)
+  --fresh           ignore saved views and leave them unchanged
+  --resume          restore the usual session for a capture without a requested setup
+  --fps-counter [on|off]  override the FPS display for this run
   --drive JSON      an editor command run once the scene is open (repeatable)
                     {\"do\":\"command\",\"id\":\"play\"} starts Play where supported.
                     {\"do\":\"vehicle\",...} starts a terrain drive preview.
@@ -109,6 +114,8 @@ struct Options {
     out: PathBuf,
     audio_bank: Option<PathBuf>,
     scene: String,
+    explicit_scene: bool,
+    resume: Option<bool>,
     drive: Vec<String>,
     ui_system: Option<PathBuf>,
     ui_project: PathBuf,
@@ -132,6 +139,8 @@ fn options() -> Result<Option<Options>, String> {
         audio_bank: None,
         out: PathBuf::from("genos-debug").join("editor"),
         scene: DEFAULT_SCENE.to_string(),
+        explicit_scene: false,
+        resume: None,
         drive: Vec::new(),
         ui_system: genos_ui::user_config_dir().map(|dir| dir.join("genos/editor.json")),
         ui_project: PathBuf::from(".genos/editor.json"),
@@ -140,7 +149,7 @@ fn options() -> Result<Option<Options>, String> {
         aa: None,
         presses: Vec::new(),
     };
-    let mut args = std::env::args().skip(1);
+    let mut args = std::env::args().skip(1).peekable();
     while let Some(arg) = args.next() {
         let mut value = |flag: &str| args.next().ok_or_else(|| format!("{flag} needs a value"));
         match arg.as_str() {
@@ -162,7 +171,23 @@ fn options() -> Result<Option<Options>, String> {
             "--frames" => {
                 opts.frames = Some(value("--frames")?.parse().map_err(|_| "--frames is not a count")?);
             }
-            "--scene" => opts.scene = value("--scene")?,
+            "--scene" => {
+                opts.explicit_scene = true;
+                opts.scene = value("--scene")?;
+            }
+            "--default-scene" => {
+                let fallback = value("--default-scene")?;
+                if !opts.explicit_scene { opts.scene = fallback; }
+            }
+            "--fresh" => opts.resume = Some(false),
+            "--resume" => opts.resume = Some(true),
+            "--fps-counter" => {
+                args.next_if(|s| !s.starts_with('-'));
+                genos_scene::FpsCounterSettings::cli()?;
+            }
+            flag if flag.starts_with("--fps-counter=") => {
+                genos_scene::FpsCounterSettings::cli()?;
+            }
             "--capture-frames" => opts.capture = Capture::Sequence,
             "--drive" => opts.drive.push(value("--drive")?),
             "--ui-system" => opts.ui_system = Some(value("--ui-system")?.into()),
@@ -251,9 +276,10 @@ fn launch_editor(project: Option<preview::Launch>) -> ! {
             genos_window::exit(1)
         }
     };
+    let history = resume::History::open(&opts);
     #[cfg(unix)]
-    let log = session_log::start(&opts.out, &opts.scene);
-    let code = match run(&opts, project) {
+    let log = session_log::start(&opts.out, history.as_ref().and_then(|h| h.last.as_ref()).map_or(&opts.scene, |v| &v.scene));
+    let code = match run(&opts, project, history) {
         Ok(code) => code,
         Err(err) => {
             eprintln!("genos-editor: {err}");
@@ -377,7 +403,7 @@ const MESH_SOURCE: genos_editor_dock::MeshSource = genos_editor_dock::MeshSource
     weapon: genos_scene_program::mesh_view_weapon,
 };
 
-fn run(opts: &Options, project: Option<preview::Launch>) -> Result<i32, String> {
+fn run(opts: &Options, project: Option<preview::Launch>, mut history: Option<resume::History>) -> Result<i32, String> {
     #[cfg(feature = "autocook")]
     let _cooking = if opts.headless { None } else { autocook::start() };
     let (open, play) = match project {
@@ -385,7 +411,8 @@ fn run(opts: &Options, project: Option<preview::Launch>) -> Result<i32, String> 
         Some(preview::Launch::Immediate(open)) => (Some(open), None),
         None => (None, None),
     };
-    let Some(mut session) = start(opts, play)? else {
+    let saved = history.as_ref().and_then(|h| h.last.as_ref());
+    let Some(mut session) = start(opts, play, saved)? else {
         return Ok(0);
     };
     if (open.is_some() || session.rig.editor.playing()) && session.rig.vehicle.as_ref().is_some_and(vehicle::Preview::active) {
@@ -395,7 +422,11 @@ fn run(opts: &Options, project: Option<preview::Launch>) -> Result<i32, String> 
         session.rig.preview = Some(open(&mut session.rig.live)?);
     }
     loop {
-        if let Some(code) = pump(opts, &mut session)? {
+        let result = pump(opts, &mut session)?;
+        if let Some(history) = &mut history {
+            history.checkpoint(&session.rig, result.is_some());
+        }
+        if let Some(code) = result {
             return Ok(code);
         }
     }
@@ -439,10 +470,16 @@ fn drive_opening(
 
 /// The window, the editor, and the debug pages, or `None` if the window closed
 /// before the first frame.
-fn start(opts: &Options, play: Option<preview::Play>) -> Result<Option<Session>, String> {
+fn start(opts: &Options, play: Option<preview::Play>, saved: Option<&resume::View>) -> Result<Option<Session>, String> {
     let launch = Instant::now();
     let materials = materials::load(opts.anisotropy.as_deref())?;
-    let mut live = LiveScene::open(&opts.out, &opts.scene)?;
+    let mut live = match saved {
+        Some(view) if view.scene != opts.scene => LiveScene::open(&opts.out, &view.scene).or_else(|err| {
+            eprintln!("genos-editor: could not restore {}: {err}", view.scene);
+            LiveScene::open(&opts.out, &opts.scene)
+        })?,
+        _ => LiveScene::open(&opts.out, &opts.scene)?,
+    };
     let (width, height) = opts.size;
     let mut window = if opts.headless {
         Window::open_proof_on(width, height, None)?
@@ -461,6 +498,12 @@ fn start(opts: &Options, play: Option<preview::Play>) -> Result<Option<Session>,
         genos_debug::Host::scene(live.host()).scope.set_key(key, val)?;
     }
     let mut editor = Editor::workspace();
+    if let Some(view) = saved {
+        let scene = genos_debug::Host::scene(live.host());
+        scene.fps_counter.enabled = view.fps;
+        scene.debug.light_gizmos = view.wireframes;
+        editor.set_light_gizmos(view.lights);
+    }
     startup::desktop_font(&mut editor);
     editor.open_scene_with_overrides(live.scene().clone(), live.editor_overrides());
     editor.set_viewport([f32_of(first.width), f32_of(first.height)]);
@@ -496,6 +539,10 @@ fn start(opts: &Options, play: Option<preview::Play>) -> Result<Option<Session>,
     }
     editor.set_viewport([f32_of(renderer.width()), f32_of(renderer.height())]);
     follow(&mut editor, &camera);
+    if let Some(view) = saved.filter(|view| view.scene == live.scene_name()) {
+        let c = view.camera;
+        editor.set_camera(c.target, c.yaw, c.pitch, c.distance);
+    }
     place(&mut camera, &editor);
     editor.set_play_available(play.is_some_and(|project| (project.available)(&live)));
     let vehicle = drive_opening(opts, &mut editor, &mut live, &mut camera, &mut tools, renderer)?;

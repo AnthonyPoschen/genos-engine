@@ -108,6 +108,17 @@ fn editor_launch_is_optional_and_keeps_the_shared_scene() -> Result<(), Box<dyn 
     assert!(launch
         .get_envs()
         .any(|(k, v)| k == "GENOS_SCENES" && v == Some(scenes.as_os_str())));
+    fs::write(
+        home.0.join(".genos/launch.json"),
+        r#"{"bin":"my-editor","scene":"scenes/region.scene","resume":true}"#,
+    )?;
+    let resume = project.editor_command()?.ok_or("missing launcher")?;
+    let args = resume.get_args().collect::<Vec<_>>();
+    assert!(args.ends_with(&[
+        std::ffi::OsStr::new("--default-scene"),
+        std::ffi::OsStr::new("region")
+    ]));
+    assert!(!args.contains(&std::ffi::OsStr::new("--scene")));
     assert_eq!(project.verify()?.scene, home.0.join("main.scene"));
     Ok(())
 }

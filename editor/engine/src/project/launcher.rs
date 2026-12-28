@@ -39,7 +39,12 @@ impl Project {
             command.arg(format!("--features={}", required("features")?));
         }
         command.arg(format!("--bin={}", required("bin")?));
-        command.args(["--", "--scene", name]);
+        let scene_flag = match config.get("resume") {
+            Some(Value::Bool(true)) => "--default-scene",
+            None | Some(Value::Bool(false)) => "--scene",
+            Some(_) => return Err(format!("{FILE} resume must be a boolean")),
+        };
+        command.args(["--", scene_flag, name]);
         if let Some(env) = config.get("env") {
             let Value::Object(fields) = env else {
                 return Err(format!("{FILE} env must be an object"));
