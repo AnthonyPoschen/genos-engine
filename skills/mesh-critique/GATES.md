@@ -94,6 +94,12 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
 
 ### Body and head
 
+- Compare the [mouth and cheek sections](../humanoid/HEAD.md#check-the-turn-from-the-mouth-into-the-cheek)
+  under side light. B3 passed every aperture sample with paired dents
+  beside the nose and a flat patch above the lip. Require an oblique
+  view and three nearby rows of skin hits. Discard a section that
+  catches the inside of the mouth.
+
 - Check [eye and nostril openings](../humanoid/HEAD.md#verify-the-eye-and-nostril-openings)
   with the part visible at each sample and the floor depth relative to
   the rim. Dunlin B2 gave a plausible eye depth on solid skin. An early

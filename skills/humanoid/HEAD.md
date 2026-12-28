@@ -134,6 +134,23 @@ actual lid contact only after constructing a separate globe and returns.
 Keep a generated third angle labelled as an interpretation. Reserve
 independent photographs for a test of likeness.
 
+### Check the turn from the mouth into the cheek
+
+Render bare clay at the same scale with soft light and again with a
+light far to one side. Look for paired pits at the nose wings, a flat
+upper lip with steep sides, a straight ledge under the eyelid and a
+narrow vertical highlight on the chin. Compare with an actual human
+photograph or scan. Record expression, pose and scale differences.
+Use another subject to test whether the form is plausible. Keep the
+chosen sitter as the source of dimensions.
+
+Trace three horizontal rows just above the lip seam. Compare the front
+depth from the centre through the lip corner into the cheek. Check
+that no ray passed through the mouth. Move off the seam if it did.
+Dunlin B3 hit its mouth corner within 0.61 mm yet fell back about 15 mm
+over the preceding 10 mm. A point check missed the steep sides. Adjust
+the broad curvature first, then restore the seam and corner folds.
+
 ### Verify the eye and nostril openings
 
 Cut the skin grid back far enough to fit new loops around each opening.
@@ -155,6 +172,13 @@ globe part and each lid the skin part. Use parallel rim and floor rays
 with a depth range specific to this head. Run the same fixture on a
 solid blockout to show that the test can fail. Check margin clearances
 and intersections on the cage and the smoothed result separately.
+
+Use `tools/mesh/eye-span.sh HEAD.json eye_l X_MM Y_MM` in the engine
+checkout. Repeat on the other side. Compare visible globe widths on
+the same pupil row and heights on the same column. Measure the full
+distance between lid corners separately. Include the inner corner
+tissue in the latter. Increasing the globe radius to reach a tear
+duct can spoil the lid fit.
 
 ## Moving eyes and lips
 
