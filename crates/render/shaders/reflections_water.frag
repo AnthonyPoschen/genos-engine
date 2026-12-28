@@ -43,6 +43,30 @@ const float CLEAR_DEPTH = 0.0005;
 const float COS_T_FLOOR = 0.05;
 
 #include "water_light.glsl"
+#include "hdr_shoulder.glsl"
+#include "hdr_agx_eval.glsl"
+
+// The opaque pass can see either a seabed or the sky behind this water.
+// Neither supplies the colour of the air between the eye and the waves.
+vec3 weather_over_water(vec3 surface, vec3 ray, float range) {
+    vec2 depth = weather_path(water.eye.xyz, ray, range, false);
+    vec3 sun = water.sun.xyz;
+    vec3 direct = water.sunlight.rgb / max(water.sun.y, 0.01);
+    vec3 air = sky_radiance(ray, sun, direct, scene.sky.rgb, water.sunlight.w, false);
+    float sheet;
+    vec3 layer = cloud_integral(water.clouds, water.eye.xyz, ray, range, air,
+                                direct, scene.sky.rgb, sun, sheet);
+    float opacity = 1.0 - exp(-depth.x) * sheet;
+    if (opacity < 1e-6) return surface;
+    // Remove transmitted sky, leaving only in-scattered light. Form the
+    // source colour before weighting it in the display-space composite.
+    vec3 scatter = regional_radiance(depth, ray, air, layer - air * sheet,
+                                      direct, scene.sky.rgb, sun);
+    vec3 c = max(scatter, vec3(0.0)) * (water.display.x / opacity);
+    vec3 formed = water.display.y > 0.5 ? agx_eval(c)
+        : vec3(tone_channel(c.r), tone_channel(c.g), tone_channel(c.b));
+    return mix(surface, formed, opacity);
+}
 const float FLOW_PERIOD = 3.0;
 const float RIPPLE_NEAR = 9.0;
 const float RIPPLE_FAR = 42.0;
@@ -379,7 +403,8 @@ vec3 sampled_surface(vec2 uv, float depth) {
     result = mix(result, vec3(1.0), foam);
     // The water surface is composited after opaque geometry. Reflection
     // rays already include their own sky. Integrate the remaining eye leg.
-    if (water.sunlight.w > 0.0 || scene.weather_at != 0u) {
+    if (scene.weather_at != 0u) return weather_over_water(result, incident, range);
+    if (water.sunlight.w > 0.0) {
         // The background already contains integrated scattering in the
         // framebuffer's display space. Reduce the surface contribution as
         // the foreground becomes opaque, matching the adjacent coastline.

@@ -14,7 +14,7 @@ use crate::world::{Reflector, ReflectorKind, ShadePlane};
 /// Reflectors and shade planes share [`crate::reflections::REFLECTOR_CAP`].
 const PLANES: usize = crate::reflections::REFLECTOR_CAP;
 const WATER_BYTES: u64 =
-    14 * 16 + (PLANES as u64) * 80 + (crate::water_mesh::WAKE_CAP as u64) * 32
+    15 * 16 + (PLANES as u64) * 80 + (crate::water_mesh::WAKE_CAP as u64) * 32
     + (OCEAN_BLOCKS as u64) * 16;
 const LINK_BYTES: u64 = 13 * 16;
 const GGX_BYTES: u64 = 6 * std::mem::size_of::<GpuVertex>() as u64;
@@ -740,6 +740,15 @@ impl Gpu {
         for value in self.scope_mask.map_or([0.; 8], crate::scope::ScopeMask::lighting_words) {
             push(&mut bytes, &mut at, value);
         }
+        // Water composites into display RGB after the main exposure pass.
+        let agx = !self.lighting.hdr.legacy_bytes
+            && matches!(self.lighting.hdr.display, genos_scene::DisplayTransform::Agx);
+        let scale = self.lighting.exposure_scale;
+        push4(
+            &mut bytes,
+            &mut at,
+            [if scale > 0. { scale } else { 1. }, f32::from(u8::from(agx)), 0., 0.],
+        );
         debug_assert_eq!(at + OCEAN_BLOCKS * 16, bytes.len());
         if let Some(grid) = &surface.ocean {
             for &block in grid.blocks.as_ref() {

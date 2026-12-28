@@ -315,6 +315,19 @@ already contains scattered light, so the glass pass scales both its
 premultiplied colour and opacity by transmission to the pane. This is
 a display-space approximation. It avoids adding foreground fog twice.
 
+With a weather grid, water integrates scattering only as far as the
+surface. The old pass sampled the opaque background as the colour of the
+foreground air. This exposed the edge of submerged terrain in aerial views.
+The water pass applies the frame exposure and display curve to the average
+scattered colour before blending it over the waves. This remains a display-space
+approximation, especially for bright reflections and refracted shallow water.
+
+Run `cargo test --locked -p genos-render --test gate_presented deep_water -- --nocapture`.
+The albedo control changes the uncovered seabed from red to green. With
+80 m of water, both colours produced the same pixel. Removing the haze
+changed the blue channel by 13 levels on an RTX 4070. The test isolates
+background leakage. Compare shorelines separately in a lit scene.
+
 Run `cargo test --locked -p genos-render --test gate_presented glass`.
 Moving a dense bank from behind the test pane to in front reduced the
 green channel difference between pane and background from 85 to zero.

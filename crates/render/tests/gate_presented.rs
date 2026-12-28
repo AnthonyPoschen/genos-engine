@@ -2805,3 +2805,67 @@ fn transient_snow_releases_the_background_in_one_frame() {
         "old backdrop {uncovered:?} (guard transient_history)"
     );
 }
+
+#[test]
+fn haze_over_deep_water_is_independent_of_the_seabed() -> Result<(), String> {
+    use genos_scene::{
+        Floor, Vec3,
+        weather::{Column, WeatherGrid},
+    };
+
+    let (_gpu, mut owner) = open();
+    owner.device.set_debug_view(DebugView {
+        mode: ViewMode::Albedo,
+        ..DebugView::default()
+    });
+    let mut camera = Camera::new(0., 0., 0.);
+    camera.position.y = 20.;
+    camera.pitch = -1.;
+    let mut air = Column::new(0., 50., 5., [0.; 2]);
+    air.layers[0].aerosol_per_m = 0.03;
+    let field = WeatherGrid::new([-500., -500.], [1, 1], 1000., vec![air])?;
+    let mut draw = |color, wet, haze| -> Result<[u8; 3], String> {
+        let mut scene = Scene::empty(Floor {
+            position: Vec3::new(0., -80., 0.),
+            half_x: 300.,
+            half_z: 300.,
+            color,
+        });
+        scene.fog.enabled = false;
+        scene.lighting.cone.enabled = false;
+        scene.reflections.water = wet;
+        scene.water.add_ocean(0., 80., vec![])?;
+        let mut world = World::from_scene(scene);
+        if haze {
+            world.set_weather(Some(&field))?;
+        }
+        let frame =
+            PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+        let w = owner.device.width() as usize;
+        let h = owner.device.height() as usize;
+        let at = (h / 2 * w + w / 2) * 4;
+        Ok([frame.pixels[at], frame.pixels[at + 1], frame.pixels[at + 2]])
+    };
+    let red = [1., 0., 0.];
+    let green = [0., 1., 0.];
+    let distance = |a: [u8; 3], b: [u8; 3]| {
+        a.into_iter()
+            .zip(b)
+            .map(|(x, y)| x.abs_diff(y))
+            .max()
+            .unwrap_or(0)
+    };
+    let a = draw(red, false, true)?;
+    let b = draw(green, false, true)?;
+    let c = draw(red, true, true)?;
+    let d = draw(green, true, true)?;
+    let clear = draw(green, true, false)?;
+    eprintln!("bed {a:?} {b:?}, water {c:?} {d:?}, clear {clear:?}");
+    assert!(distance(a, b) > 10, "bed colours must be distinguishable");
+    assert!(distance(d, clear) > 5, "haze must affect water");
+    assert!(
+        distance(c, d) <= 2,
+        "bed leaked through the air over deep water"
+    );
+    Ok(())
+}
