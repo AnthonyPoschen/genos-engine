@@ -256,3 +256,53 @@ fn cylindrical_rim_uses_arc_length_and_radial_depth() -> Result<(), String> {
     assert_eq!(docs.value("c")?.model.faces,before.faces);
     Ok(())
 }
+
+#[test]
+fn rounded_panel_follows_the_wall_and_preserves_radial_depth() -> Result<(), String> {
+    let mut docs = open();
+    run(&mut docs, r#"{"command":"select","mode":"face","by":"box","min":[-1,-1,0.4],"max":[1,1,1]}"#)?;
+    let before = docs.value("c")?.model.clone();
+    let cmd = r#"{"command":"select_inset","region":true,"cylinder":{"axis":[0,1,0]},"thickness":0.08,"relief":-0.03,"round_outline":1}"#;
+    assert!(run(&mut docs, &cmd.replace("outline\":1", "outline\":9")).is_err());
+    assert_eq!(docs.value("c")?.model.vertices, before.vertices);
+    run(&mut docs, cmd)?;
+    let after = &docs.value("c")?.model;
+    assert_eq!(after.vertices.len(), 12);
+    let radius = 0.5_f64.sqrt();
+    for (id, &[x,y,z]) in &after.vertices {
+        if z < 0.0 { continue; }
+        let inner = !before.vertices.contains_key(id);
+        let width = if inner { 0.08 } else { 0.0 };
+        let depth = if inner { 0.03 } else { 0.0 };
+        assert!((x.hypot(z) - radius + depth).abs() < 1e-9);
+        assert!((y.abs() - 0.25 + width).abs() < 1e-9);
+        assert!((x.abs().atan2(z) - std::f64::consts::FRAC_PI_8 + width/radius).abs() < 1e-9);
+    }
+    docs.undo("c", "agent")?;
+    assert_eq!(docs.value("c")?.model.vertices, before.vertices);
+    Ok(())
+}
+
+#[test]
+fn a_panel_across_the_angle_seam_rounds_corners_but_keeps_side_midpoints() -> Result<(), String> {
+    let mesh = primitives::lathe(&[[1.0, -1.0], [1.0, 0.0], [1.0, 1.0]], 12, false)?;
+    let mut docs = Documents::new();
+    docs.open("c", mesh).map_err(|e| format!("{e:?}"))?;
+    run(&mut docs, r#"{"command":"select","mode":"face","by":"ids","faces":[6,7,18,19]}"#)?;
+    run(&mut docs, r#"{"command":"select_inset","region":true,"cylinder":{"axis":[0,1,0]},"thickness":0.08,"relief":-0.03,"round_outline":1}"#)?;
+    let model = &docs.value("c")?.model;
+    let mut corners = 0;
+    let mut midpoints = 0;
+    for &[x, y, z] in model.vertices.values() {
+        if x < -0.9 && (y.abs() - 0.75).abs() < 1e-9 {
+            assert!((x.hypot(z) - 1.0).abs() < 1e-9);
+            assert!((z.abs().atan2(-x) - std::f64::consts::FRAC_PI_8).abs() < 1e-9);
+            corners += 1;
+        }
+        if (x + 1.0).abs() < 1e-9 && (y.abs() - 1.0).abs() < 1e-9 {
+            midpoints += 1;
+        }
+    }
+    assert_eq!((corners, midpoints), (4, 2));
+    Ok(())
+}

@@ -327,9 +327,9 @@ In native `render_view`, two triangles can cover the same pixel center on a shar
 
 For an outward-facing region on a circular cylinder, add `"cylinder":{"axis":[0,0,1],"origin":[0,0,0]}` to `select_inset` with `region: true`. Give a nonzero axis and a point on it (default origin zero). Use mesh coordinates. The command infers one radius for the selection with a relative tolerance of 1e-6. Each corner uses the shortest signed arcs to its neighbours and the height along the axis. The miter offsets each boundary line by `thickness` in this unrolled plane. The panel then moves by signed `relief` along the new radial directions. This controls the cage before subdivision.
 
-Use disjoint simple outlines. Exclude cap faces, tapers, reversed faces and half-turn edges. Omit `round_outline` because it can change the radius. Check tight corners and self-intersections after the edit. Run `cargo test -p genos-meshkernel --test papercuts cylindrical_rim` for the quarter-turn width, depth, invalid input, rollback and undo cases.
+Use disjoint simple outlines. Exclude cap faces, tapers, reversed faces and half-turn edges. For rounded corners use `round_outline` from 0 to 8 (default 0). Each pass moves each boundary vertex one quarter of the way towards each neighbour in the local arc and height plane before computing miters. The outer loop stays on the original cylinder and the connected sides follow it. This also shrinks the outline. Supply support rows on the patch because the operation adds no corner vertices. Check tight corners and self-intersections after the edit. Run `cargo test -p genos-meshkernel --test papercuts cylindrical_rim` for the quarter-turn width, depth, invalid input, rollback and undo cases.
 
-For rectangular panels parallel to a coordinate axis, check the remaining width after smoothing with this probe from the engine checkout.
+For straight or rounded panels on a cylinder parallel to a coordinate axis, check the remaining width after smoothing with this probe from the engine checkout.
 
 ```sh
 python tools/mesh/rim_width.py v5.json --smooth high.json --faces 1411 1446 \
@@ -337,6 +337,8 @@ python tools/mesh/rim_width.py v5.json --smooth high.json --faces 1411 1446 \
 ```
 
 Give the cage JSON and inclusive range of consecutive rim quad IDs in `--faces`. The probe pairs the first and fourth corners of each quad. It projects their separation perpendicular to the original edge in cylindrical coordinates. It reports the range and largest deviation from `--width` and signed `--relief` in mesh units. It exits nonzero if either exceeds `--tolerance`. Use `--axis x|y|z` and a point on that line in `--origin` (default zero). Omit `--smooth` to check the cage or supply a subdivided document with the original vertex IDs. The result samples retained corners. It cannot measure the whole continuous bevel or the width of a reflection.
+
+The probe accepts oblique rim edges. On closed loops it also prints the largest turn in degrees between consecutive edges at the retained outer vertices. Optional `--max-turn DEGREES` (0 to 180) requires closed loops and fails above the limit. The V5 cage passed its width check but failed a 65° limit with 90° corners. The V6 cage passed at 54.77°. Run `cargo test -p genos-meshkernel --test papercuts panel` to exercise rounding, the angular seam, selection rollback and undo.
 
 ### Paired tangent normal study
 

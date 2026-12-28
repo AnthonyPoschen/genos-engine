@@ -5,7 +5,7 @@ description: Use when you model a firearm, a weapon attachment, or other machine
 
 # Hard-surface weapons
 
-When refining a traced profile, freeze the camera and compare both the cage and smooth master with the original mask. Check vertical runs at the largest errors. A thin gap along a long edge can dominate the score. Report the mask with openings first and a filled outline separately. Keep depth provisional with one view.
+When refining a traced profile, freeze the camera and compare both the cage and smooth master with the original mask. Check vertical runs at the largest errors. A thin gap along a long edge can dominate the score. Report the mask with openings first and a filled outline separately. Keep depth provisional with one view. Save a fixed crop across each transition. A better whole outline can hide a worse grip. If a loft starts to flare too early, check whether the reference changes material at a separate shoulder. Test the contact and the mismatch inside that crop after separating the parts.
 
 For panels on a round wall, use the cylindrical option in [select_inset](../mesh-editing/TOOLS.md). Measure the rim across each edge on the parent surface. A corner-to-corner diagonal includes two offsets. Check radial depth separately, then inspect the highlight after subdivision. Keep crease strength separate from width in mesh units.
 
