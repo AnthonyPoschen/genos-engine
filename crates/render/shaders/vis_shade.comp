@@ -424,6 +424,7 @@ vec3 perturb_normal_cotangent(vec3 n, vec3 dp1, vec3 dp2, vec2 duv1, vec2 duv2, 
     return normalize((t / lt) * tn.x + (b / lb) * tn.y + n * tn.z);
 }
 
+#include "blade.glsl"
 void main() {
     uint gid = gl_GlobalInvocationID.x;
     uint total = bin_offsets[pc.material_count];
@@ -633,9 +634,20 @@ void main() {
     // Sample real BC7/RGBA8 base colour atlas, terrain material, and grass cover.
     vec3 albedo = mat.base_color_factor.rgb * vertex_color;
     vec3 shading_normal = vertex_normal;
+    bool plant = (inst_flags & NANITE_INST_FLAG_WIND_MAT4) != 0u;
+    bool green = plant && mat.extra_flags.y != 0u && albedo.g > max(albedo.r * 1.06, albedo.b * 1.12);
+    bool detail = green && (mat.extra_flags.y & 1u) != 0u;
+    float transmission = 0.72;
+    if (detail && dot(from_eye,from_eye) < 1600.) {
+        float height = length(inst.col1.xyz);
+        vec3 p = (v0.pos_u.xyz * bary.x + v1.pos_u.xyz * bary.y + v2.pos_u.xyz * bary.z) * height;
+        float span = max(length(ddx_pos), length(ddy_pos));
+        mat3 basis = mat3(inst.col0.xyz, inst.col1.xyz, inst.col2.xyz) / max(height,0.001);
+        transmission = blade_finish(p,uv,ddx_uv,ddy_uv,span,basis,albedo,shading_normal,roughness);
+    }
     // Sample the undeformed mesh so bark and leaf grain follow the wind.
     // Ignore short ground cover. Fade each octave as its footprint goes subpixel.
-    if ((inst_flags & NANITE_INST_FLAG_WIND_MAT4) != 0u && dot(from_eye, from_eye) < 1600.) {
+    if (!detail && plant && dot(from_eye, from_eye) < 1600.) {
         float height = length(inst.col1.xyz);
         if (height > 1.5) {
             vec3 p = (v0.pos_u.xyz * bary.x + v1.pos_u.xyz * bary.y + v2.pos_u.xyz * bary.z) * height;
@@ -656,7 +668,11 @@ void main() {
             shading_normal = normalize(vertex_normal - mix(1., 0.25, leaf) * bump);
         }
     }
-    uint surface_normal = 0u;
+    if (green && (mat.extra_flags.y & 2u) != 0u) {
+        vec3 cover = vec3(v0.color_skin.x >> 24u, v1.color_skin.x >> 24u, v2.color_skin.x >> 24u);
+        albedo *= dot(cover, bary) / 255.;
+    }
+    uint surface_normal = green && (mat.extra_flags.y & 2u) != 0u ? lighting_pack_leaf(transmission) : 0u;
     bool textured = color_rect.z > 0.5 && color_rect.w > 0.5 && uv.x >= 0.0;
     if (is_terrain) {
         PatchMap patches = PatchMap(uvec2(0), vec2(0.), 0.);

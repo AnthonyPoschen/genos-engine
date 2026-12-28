@@ -9,6 +9,7 @@
 #extension GL_GOOGLE_include_directive : require
 layout(local_size_x = 64) in;
 #include "lighting_common.glsl"
+#include "leaf_light.glsl"
 #include "cone_common.glsl"
 #include "cone_specular.glsl"
 #include "landscape_sun.glsl"
@@ -36,6 +37,9 @@ void main() {
     vec3 toward;
     if (cone_metal(p, n, two_sided, metal) && cone_sun_toward(pos + n * CONE_SURFACE_LIFT, toward)) {
         specular = cone_metal_direct(metal, toward, sun);
+    }
+    if (two_sided && cone_sun_toward(pos + n * CONE_SURFACE_LIFT, toward)) {
+        sun = leaf_light(gbuf_word(pixel,4u),albedo,n,metal.view,toward,sun);
     }
     vec3 lit = lighting_unpack_rgb9e5(gbuf_word(pixel, 3u));
     float brdf = lighting_lambert(p);

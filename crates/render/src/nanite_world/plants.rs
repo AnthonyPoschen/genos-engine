@@ -31,7 +31,7 @@ impl NaniteWorldCompiler {
             return 0;
         }
 
-        let material = NaniteMaterialDesc::from_world_surface(
+        let mut material = NaniteMaterialDesc::from_world_surface(
             input.color,
             input.emission,
             [0.0; 4],
@@ -46,6 +46,12 @@ impl NaniteWorldCompiler {
         let kind = surface
             .and_then(|slot| world.plants.get(&slot))
             .map_or(BatchKind::Plant, |b| b.kind);
+        // The two bits select surface detail and thin-sheet lighting independently.
+        if !matches!(kind, BatchKind::Rigid) {
+            let detail = crate::gate::guard(crate::gate::LEAF_DETAIL);
+            let light = crate::gate::guard(crate::gate::LEAF_LIGHT);
+            material.extra_flags[1] = u32::from(detail) | (u32::from(light) << 1);
+        }
         let is_branched = input.branches.head > 0 || input.branches.tail > 0;
         let total = input.placements.len();
         if !is_branched {

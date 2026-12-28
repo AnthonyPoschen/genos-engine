@@ -15,6 +15,7 @@
 #extension GL_GOOGLE_include_directive : require
 layout(local_size_x = 64) in;
 #include "lighting_common.glsl"
+#include "leaf_light.glsl"
 #include "lighting_cascade.glsl"
 #include "lighting_lamp_pick.glsl"
 #include "pbr_brdf.glsl"
@@ -1185,6 +1186,10 @@ void main() {
         }
         vec3 target;
         vec3 light = lamp_light(sun_lamp_l, origin, n, two_sided, target);
+        if (two_sided && idx < pixels && sun_lamp) {
+            light = leaf_light(gbuf_word(idx,4u), unpackUnorm4x8(gbuf_word(idx,2u)).rgb, n,
+                               normalize(scene.eye.xyz-pos), -normalize(sun_lamp_l.pos.xyz), light);
+        }
         float w = light.r + light.g + light.b;
         if (w <= 0.0) {
             continue;

@@ -2628,3 +2628,71 @@ fn transient_defocus_softens_the_presented_world_and_releases_it() {
 }
 
 include!("gate_presented/optics.rs");
+
+fn leaf_patch(backlit: bool) -> Vec<f64> {
+    use genos_render::foliage::Plant;
+    use genos_scene::{AmbientMode, Light, Vec3};
+
+    let (_gpu, mut owner) = open();
+    let mut world = card::empty_world();
+    world.scene.lighting.cone.enabled = false;
+    world.scene.lighting.ambient.mode = AmbientMode::Off;
+    world.scene.lighting.direct.enabled = true;
+    world.scene.lighting.shadows.enabled = false;
+    world.scene.push_light(Light {
+        position: Vec3::ZERO,
+        direction: Vec3::new(0.6, 0., if backlit { 0.8 } else { -0.8 }),
+        color: [4.; 3],
+    });
+    let base = [0., 0., 0.];
+    let tip = [0., 1., 0.];
+    world
+        .add_plants(
+            vec![base, [0.4, 0.5, 0.], tip, tip, [-0.4, 0.5, 0.], base],
+            vec![[0., 0., 1.]; 6],
+            vec![[0.09, 0.25, 0.04]; 6],
+            &[Plant {
+                root: Vec3::ZERO,
+                height: 0.35,
+                yaw: 0.,
+            }],
+        )
+        .expect("plant");
+    let mut camera = Camera::new(0., 0., 0.);
+    camera.set_pose(Vec3::new(0., 0.175, 0.33), 0., 0.);
+    let pixels = settled(
+        &mut owner.window,
+        &mut owner.device,
+        &world,
+        &camera,
+        DebugView::default(),
+    )
+    .luma();
+    let width = usize::try_from(owner.device.width()).expect("width");
+    let height = pixels.len() / width;
+    pixels
+        .chunks_exact(width)
+        .skip(height / 2 - 16)
+        .take(32)
+        .flat_map(|row| row[width / 2 - 16..width / 2 + 16].iter().copied())
+        .collect()
+}
+
+#[test]
+fn small_leaves_have_surface_detail() {
+    let patch = leaf_patch(false);
+    let range =
+        patch.iter().copied().fold(0., f64::max) - patch.iter().copied().fold(255., f64::min);
+    assert!(range > 9., "leaf patch range {range} (guard leaf_detail)");
+}
+
+#[test]
+fn leaves_transmit_backlight() {
+    let mean = |p: Vec<f64>| p.iter().sum::<f64>() / 1024.;
+    let front = mean(leaf_patch(false));
+    let back = mean(leaf_patch(true));
+    assert!(
+        front > 10. && back > front + 4.,
+        "front {front}, back {back} (guard leaf_light)"
+    );
+}

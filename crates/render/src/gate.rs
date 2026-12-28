@@ -256,6 +256,8 @@ pub const WATER_WORKER: &str = "water_worker";
 /// Add wakes when a moving body cuts across the surface.
 pub const WATER_WAKE: &str = "water_wake";
 pub const STRAND_BEND: &str = "strand_bend";
+pub const LEAF_DETAIL: &str = "leaf_detail";
+pub const LEAF_LIGHT: &str = "leaf_light";
 pub const GRASS_COVER: &str = "grass_cover";
 pub const GRASS_CANOPY: &str = "grass_canopy";
 pub const GRASS_CLUMPS: &str = "grass_clumps";

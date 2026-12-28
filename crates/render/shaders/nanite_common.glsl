@@ -231,7 +231,7 @@ struct NaniteMaterialDesc {
     vec4 color_atlas_rect;     // xy = origin px, zw = size px (<= 0 means untextured factor)
     vec4 normal_atlas_rect;    // xy = origin px, zw = size px (<= 0 means flat vertex normal)
     vec4 occlusion_atlas_rect; // xy = occlusion atlas origin px, zw = size px (<= 0 means no AO map)
-    uvec4 extra_flags;         // x = full 32-bit world material_flags, yzw = reserved
+    uvec4 extra_flags;         // x = world material_flags, y = plant detail and lighting bits
 };
 
 #endif

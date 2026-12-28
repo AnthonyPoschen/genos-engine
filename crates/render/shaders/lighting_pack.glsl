@@ -31,6 +31,18 @@ vec3 lighting_unpack_normal(uint w) {
 // the shading normal already describes the surface.
 const float SURFACE_OCT_RANGE = 63.0;
 const float SURFACE_OCT_ZERO = 64.0;
+// Surface coordinates are 1..127. Reserve x=0,y>0 for thin foliage.
+// Its geometric shadow normal falls back to the shading normal.
+uint lighting_pack_leaf(float transmission) {
+    uint y = uint(round(clamp(transmission,0.,1.) * 126.)) + 1u;
+    return ((y & 1u) << 23u) | ((y >> 1u) << 26u);
+}
+
+float lighting_leaf(uint material) {
+    if ((material & 0x007f0000u) != 0u) return 0.;
+    uint y = ((material >> 23u) & 1u) | ((material >> 26u) << 1u);
+    return float(y) / 127.;
+}
 
 uint lighting_pack_surface_normal(vec3 n) {
     uvec2 oct = uvec2(round(lighting_oct_encode(n) * SURFACE_OCT_RANGE) + SURFACE_OCT_ZERO);
@@ -40,7 +52,7 @@ uint lighting_pack_surface_normal(vec3 n) {
 
 vec3 lighting_surface_normal(uint material, vec3 n) {
     uint pair = ((material >> 16u) & 255u) | ((material >> 26u) << 8u);
-    if (pair == 0u) {
+    if ((pair & 127u) == 0u) {
         return n;
     }
     vec2 oct = vec2(pair & 127u, pair >> 7u);

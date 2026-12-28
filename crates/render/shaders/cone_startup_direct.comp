@@ -2,6 +2,7 @@
 #extension GL_GOOGLE_include_directive : require
 layout(local_size_x = 8, local_size_y = 8) in;
 #include "lighting_common.glsl"
+#include "leaf_light.glsl"
 #include "cone_common.glsl"
 #include "cone_specular.glsl"
 #include "landscape_sun.glsl"
@@ -77,6 +78,9 @@ void main() {
             if (!any(greaterThan(light, vec3(0.0)))) continue;
         }
         if (skip_shadow || !trace_occluded(from, target)) {
+            if (two_sided && lamp.pos.w > CONE_SUN_MARK) {
+                light = leaf_light(gbuf_word(pixel,4u),albedo,n,metal.view,-normalize(lamp.pos.xyz),light);
+            }
             direct += light;
             if (shiny) {
                 specular += cone_metal_direct(metal, normalize(target - from), light);

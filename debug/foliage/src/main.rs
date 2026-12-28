@@ -28,7 +28,7 @@ const HELP: &str = "genos-foliage-view   Step a tree and a painted field at 60 H
   --sweep                 Roll a contact across the grass for the first 3 seconds
   --steps N               Ticks (default 90, continuous with --play)
   --replay                Check two identical fixed runs including every guide
-  --dump                  Print patch offsets and tree segments
+  --dump                  Print patch offsets and tree segments, or blade statistics on export
   --play                  Interactive. Click ground to paint. R resets, V changes
                           checkpoint, P pauses, 1/2 switch scenes, H hides the panel.
   --mcp-port PORT         Serve the command catalogue during play (0 selects a free port)
@@ -195,7 +195,7 @@ fn run() -> Result<(), String> {
         return Err("--seed requires --export-plant".into());
     }
     match &options.workload {
-        Workload::Export(id) => return export::plant(*id, options.seed),
+        Workload::Export(id) => return export::plant(*id, options.seed, options.output.dump),
         Workload::Catalogue => {
             println!("{}", encode(&genos_debug::foliage::catalogue()));
             return Ok(());

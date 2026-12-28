@@ -8,6 +8,8 @@ cd "$root"
 
 # binary:test:guard
 tests=(
+  "gate_presented:small_leaves_have_surface_detail:leaf_detail"
+  "gate_presented:leaves_transmit_backlight:leaf_light"
   "particles_light:a_dense_cloud_receives_indirect_light_from_the_cone_field:particle_bounce"
   "particles_light:overlapping_clouds_composite_in_depth_order_from_either_side:particle_sort"
   "particles_light:sunlight_scattered_inside_a_cloud_reaches_its_shaded_side:particle_transport"

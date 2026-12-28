@@ -67,38 +67,16 @@ pub fn build_foliage_clusters(
         };
     }
 
+    let uv = super::blade::coordinates(positions, colors);
     let (mut clusters, mut vertices, indices) =
-        build_runtime_clusters(positions, normals, &[], colors, &[], material_id, 0);
+        build_runtime_clusters(positions, normals, &uv, colors, &[], material_id, 0);
 
     // Foliage is two-sided: disable cluster backface cone culling.
     for rec in &mut clusters {
         rec.cone_axis_cutoff[3] = 1.0;
     }
 
-    // Determine local vertical bounds for bottom-up 4-bone skeletal wind weights.
-    let mut min_y = f32::INFINITY;
-    let mut max_y = f32::NEG_INFINITY;
-    for p in positions {
-        min_y = min_y.min(p[1]);
-        max_y = max_y.max(p[1]);
-    }
-    let inv_span = 1.0 / (max_y - min_y).max(1.0e-4);
-
-    for v in &mut vertices {
-        let h = ((v.pos_u[1] - min_y) * inv_span).clamp(0.0, 1.0);
-        let scaled = h * 3.0;
-        let seg = floor_i32(f64::from(scaled)).clamp(0, 2);
-        let seg_u32 = u32::try_from(seg).unwrap_or(0);
-        let seg_f = f32::from(u8::try_from(seg_u32).unwrap_or(0));
-        let frac = (scaled - seg_f).clamp(0.0, 1.0);
-        let j0 = seg_u32;
-        let j1 = seg_u32 + 1;
-        let w0 = 1.0 - frac;
-        let w1 = frac;
-        v.color_skin[1] = j0 | (j1 << 16);
-        v.color_skin[2] = 0;
-        v.color_skin[3] = pack_unorm4x8([w0, w1, 0.0, 0.0]);
-    }
+    prepare_blades(positions, &mut vertices);
 
     // Build distant 4x4x4 voxel brick & average canopy albedo.
     let seq_indices: Vec<u32> = (0..positions.len())
@@ -299,6 +277,37 @@ fn empty_voxel_cluster(material_id: u32) -> GpuClusterRecord {
         index_offset: 0,
         tri_and_vert_count: 0,
         asset_and_mip: 0,
+    }
+}
+
+fn prepare_blades(positions: &[[f32; 3]], vertices: &mut [NaniteClusterVertex]) {
+    // Determine local vertical bounds for bottom-up 4-bone skeletal wind weights.
+    let mut min_y = f32::INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for p in positions {
+        min_y = min_y.min(p[1]);
+        max_y = max_y.max(p[1]);
+    }
+    let inv_span = 1.0 / (max_y - min_y).max(1.0e-4);
+
+    let cover = super::blade::Cover::new(positions);
+    for v in vertices {
+        let pos = genos_math::Vec3::new(v.pos_u[0], v.pos_u[1], v.pos_u[2]);
+        let sky = pack_unorm4x8([0., 0., 0., cover.visibility(pos)]);
+        v.color_skin[0] = (v.color_skin[0] & 0x00ff_ffff) | sky;
+        let h = ((v.pos_u[1] - min_y) * inv_span).clamp(0.0, 1.0);
+        let scaled = h * 3.0;
+        let seg = floor_i32(f64::from(scaled)).clamp(0, 2);
+        let seg_u32 = u32::try_from(seg).unwrap_or(0);
+        let seg_f = f32::from(u8::try_from(seg_u32).unwrap_or(0));
+        let frac = (scaled - seg_f).clamp(0.0, 1.0);
+        let j0 = seg_u32;
+        let j1 = seg_u32 + 1;
+        let w0 = 1.0 - frac;
+        let w1 = frac;
+        v.color_skin[1] = j0 | (j1 << 16);
+        v.color_skin[2] = 0;
+        v.color_skin[3] = pack_unorm4x8([w0, w1, 0.0, 0.0]);
     }
 }
 

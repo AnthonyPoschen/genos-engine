@@ -4,6 +4,7 @@
 //   2 albedo rgb and a flags byte (bit 0 two-sided, bits 1..7 ambient occlusion)
 //   3 emission, then the direct pass overwrites it with direct light
 //   4 roughness and metallic (unorm8), material flags in bits 24-25,
+//     For foliage x=0 and y>0 encode transmission instead of the
 //     mesh normal for mapped surfaces in bits 16-23 and 26-31. Flag bit 0:
 //     rgb is base colour, and readers scale it by (1 - metallic). Without
 //     bit 0 the metallic byte holds the recess below the shadow caster. Bit 1:

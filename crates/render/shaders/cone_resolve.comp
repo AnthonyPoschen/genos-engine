@@ -17,6 +17,7 @@
 #extension GL_GOOGLE_include_directive : require
 layout(local_size_x = 8, local_size_y = 8) in;
 #include "lighting_common.glsl"
+#include "leaf_light.glsl"
 #include "cone_common.glsl"
 #include "cone_lamp_on.glsl"
 #include "cone_specular.glsl"
@@ -500,6 +501,10 @@ void main() {
         }
     }
     float brdf = lighting_lambert(p);
+    vec3 leaf_sun;
+    if (two_sided && any(greaterThan(sun, vec3(0.))) && cone_sun_toward(from, leaf_sun)) {
+        sun = leaf_light(gbuf_word(pixel,4u),albedo,n,metal.view,leaf_sun,sun);
+    }
     vec3 diffuse = glow + albedo * brdf * (irradiance + sun);
     gbuf.words[pixel * GBUF_STRIDE + 3u] = lighting_pack_rgb9e5(cone_specular_view() ? specular : diffuse + specular);
 }

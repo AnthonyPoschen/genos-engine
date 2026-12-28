@@ -70,6 +70,31 @@ tilted and nonuniformly scaled placements keep their ordinary glTF draw.
 Individually editable children also keep that draw so the editor can move
 them independently. These exceptions receive no plant wind.
 
+### Leaf surfaces and lighting
+
+The Nanite plant path finds green triangles that share edges before it builds
+clusters. Each connected blade gets coordinates along and across its surface.
+Two leaves that meet at a bud keep separate coordinates. A single triangle
+represents a grass blade with two root corners followed by the tip.
+
+Genos shades green plant surfaces with veins, pigment variation and fine
+relief. The pattern follows the undeformed mesh through wind and fades as
+the details become smaller than a pixel. The shader infers leaf tissue from
+green pigment. Brown stems, dried leaves and distant voxel crowns keep their
+existing finish. This heuristic can miss red foliage or include green stems.
+
+A coarse grid estimates overhead cover from each specimen's projected area.
+It cannot capture shade from neighbouring plants. Direct sun and hemisphere
+lighting use separate front reflection and back transmission responses.
+The camera still sees opaque triangles. No alpha blending is required.
+
+Run `genos-foliage-view --export-plant 56 --dump` to inspect the number of
+vertices with blade coordinates and the minimum sky visibility byte on stderr.
+To compare the same view, build with `--features genos-render/knockout`.
+Set `GENOS_KNOCKOUT=leaf_light` for detail alone, `leaf_detail` for lighting
+alone or `leaf_detail,leaf_light` for the original finish. Unset the variable
+for both. Normal release builds always use both.
+
 ### Instancing and idle movement
 
 Pass four sets of `branch_parts` and one choice per placement to

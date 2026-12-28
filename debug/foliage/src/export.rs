@@ -15,7 +15,7 @@ fn channel(v: f32) -> u8 {
     u8::try_from(genos_math::floor_i32(srgb * 15. + 0.5)).unwrap_or_default() * 17
 }
 
-pub fn plant(id: usize, seed: Option<u32>) -> Result<(), String> {
+pub fn plant(id: usize, seed: Option<u32>, dump: bool) -> Result<(), String> {
     let mut base = *recipe(id).ok_or_else(|| format!("unknown recipe {id}"))?;
     let name = SPECIES
         .iter()
@@ -25,6 +25,26 @@ pub fn plant(id: usize, seed: Option<u32>) -> Result<(), String> {
         base.seed = seed;
     }
     let mesh = base.generate().mesh(Detail::Source);
+    if dump {
+        let packed = genos_render::foliage::nanite_foliage::build_foliage_clusters(
+            &mesh.vertices,
+            &mesh.normals,
+            &mesh.colors,
+            0,
+        );
+        let mut blades = 0;
+        let mut shade = 255;
+        for vertex in &packed.vertices {
+            if vertex.pos_u[3] != 0. || vertex.normal_v[3] != 0. {
+                blades += 1;
+                shade = shade.min(vertex.color_skin[0] >> 24);
+            }
+        }
+        eprintln!(
+            "blade_vertices={blades} vertices={} minimum_sky_byte={shade}",
+            packed.vertices.len()
+        );
+    }
     let mut out = io::BufWriter::new(io::stdout().lock());
     let mut solid = Vec::new();
     write!(

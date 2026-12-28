@@ -1573,7 +1573,7 @@ fn unpack_surface_normal(material: u32, fallback: [f32; 3]) -> [f32; 3] {
     const RANGE: f32 = 63.0;
     const ZERO: f32 = 64.0;
     let pair = ((material >> 16) & 255) | ((material >> 26) << 8);
-    if pair == 0 {
+    if pair.trailing_zeros() >= 7 {
         return fallback;
     }
     let ox = u32_to_f32(pair & 127);
