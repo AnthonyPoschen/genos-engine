@@ -224,6 +224,19 @@ The soldier's upper-body clips come from `cargo run -q --release -p genos-charac
 
 ## Aim offset poses
 
+Check the dressed character after IK at the centre and all eight extremes.
+Record sight error, clavicle and trunk rotation, wrist miss, and maximum
+rest-to-posed edge length ratios on neck skin and collar separately. A centred
+sight can coexist with stretched skin. Compare the same pose with different
+weights, then the same weights with different torso and neck turns. A skin
+edge ratio alone cannot establish that a bone elongated.
+
+For elbows, calibrate the positive bend direction from a known flexed pose
+in the upper arm frame. Test an intentionally reversed bend. A symmetric
+local rotation limit accepted a 63° backward bend in isolation. Check the
+signed hinge angle after solving and measure forearm twist separately.
+Check printed joint speed changes against their limits even on passing lines.
+
 - **Single-frame poses, made as differences from `aim_idle`.** `aim_u` is `aim_idle` with the aim raised by the grid step (for example 45 degrees); the engine stores the difference and adds it.
 - **Spread the turn over the spine, and solve the last bone.** The soldier's poses turn `spine` half of the aim and solve `chest` so the two give the whole aim; everything above the chest keeps its aim pose, so the sight line stays on the eye and the butt in the pocket at every corner. Two partial pitch-and-yaw turns do not add up to the corner (the first try was 10 degrees off at 45 up and 45 left).
 - **Aim in the root's frame, not the pelvis's.** A rifle stance turns the pelvis (the soldier's by 32 degrees); express the aim through the pelvis's rotation, or every pose misses by that much.

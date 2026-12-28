@@ -313,3 +313,23 @@ Build `cargo build --release -p genos-meshkernel --example mesh_do` and run `car
 This check exports a temporary copy of the dressed soldier, skins the glove, trouser, belt, thigh and pouch triangles with the split skeleton and tests triangle edges against the opposite mesh in both directions. It reports the clip, phase, time and crossed part. On the original clips, the right glove crossed the thigh kit at 0.9167 s of `walk_bl` and 0.6708 s of `walk_l112`. The generator gives the trailing arm up to three more degrees of clearance on backward diagonals, fading to zero at cardinal directions. Earlier hip roll brought the hands into the trousers and thigh kit in three forward diagonals. Up to 2.5° more arm clearance on the forward diagonals keeps the hands clear. Check this at 120 phases, since a 24-phase sweep can miss it.
 
 The check samples the raw cage with linear blending. It can miss a crossing between phases, coplanar contact, full containment, self-intersection, alternate outfits and changes from corrective shapes or animator layers. Compare a second camera angle and the regular viewer before closing a fault.
+
+## Check reported joint speed changes
+
+Run from the engine checkout. Keep the original exit status and log because the
+test also checks contact, aim and other limits.
+
+```sh
+set -o pipefail
+cargo test -p genos-scene-program --features mesh --lib -- held_weapon_gates --nocapture 2>&1 |
+    scripts/check-joint-speed.sh
+```
+
+`scripts/check-joint-speed.sh [LOG]` reads one file or standard input.
+Use `--help` for usage. It checks rounded speed changes against the maximum
+printed on each held weapon gate line, including passes. Exit 0 means all
+bounded samples were within range, 1 means at least one exceeded it and 2
+means malformed input or no bounded samples. It counts peaks without a
+printed bound separately. The AK reload cases at tick 110 printed a left
+forearm change of 3.67 degrees per tick with a maximum of 2 and passed.
+The checker flags both. It cannot detect events absent from the log.
