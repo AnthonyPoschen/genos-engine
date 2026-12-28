@@ -178,9 +178,22 @@ impl Mesh {
                 best.map_or(0, |(first, _)| first)
             }
         };
-        let mut grid = layout(&pos, span, first);
-        relax(&mut grid, how.smooth);
-        let other = half - span;
+        let change = self.add_grid_patch(&rim, &pos, span, first, how.smooth, false);
+        self.selection.mode = Mode::Face;
+        self.flush_faces(change.added_faces.iter().copied().collect::<BTreeSet<_>>());
+        Ok(change)
+    }
+
+    pub(crate) fn grid_cap(&mut self, rim: &[u64]) {
+        let pos: Vec<_> = rim.iter().map(|id| self.model.vertices[id]).collect();
+        self.add_grid_patch(rim, &pos, rim.len() / 4, 0, 8, true);
+    }
+
+    fn add_grid_patch(&mut self, rim: &[u64], pos: &[P], span: usize, first: usize, smooth: u32, choose_diagonal: bool) -> Change {
+        let count = rim.len();
+        let mut grid = layout(pos, span, first);
+        relax(&mut grid, smooth);
+        let other = count / 2 - span;
         let mut change = Change::default();
         let ids: Vec<Vec<u64>> = grid
             .iter()
@@ -202,12 +215,18 @@ impl Mesh {
             .collect();
         for pair in ids.windows(2) {
             for j in 0..other {
-                let id = self.push_face(vec![pair[0][j], pair[1][j], pair[1][j + 1], pair[0][j + 1]]);
+                let mut corners = [pair[0][j], pair[1][j], pair[1][j + 1], pair[0][j + 1]];
+                if choose_diagonal {
+                    let [a, b, c, d] = corners.map(|id| self.model.vertices[&id]);
+                    let angle = crate::junk::smallest_angle;
+                    if angle([a, b, c]).min(angle([a, c, d])) < angle([b, c, d]).min(angle([b, d, a])) {
+                        corners.rotate_left(1);
+                    }
+                }
+                let id = self.push_face(corners.to_vec());
                 change.added_faces.push(id);
             }
         }
-        self.selection.mode = Mode::Face;
-        self.flush_faces(change.added_faces.iter().copied().collect::<BTreeSet<_>>());
-        Ok(change)
+        change
     }
 }

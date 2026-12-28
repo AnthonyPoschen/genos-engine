@@ -404,6 +404,14 @@ fn sections<const N: usize>(
     Ok(sections)
 }
 
+fn grid_caps(spec: &Value) -> Result<bool, String> {
+    match spec.get("caps") {
+        None => Ok(false),
+        Some(v) if v.as_str() == Some("grid") => Ok(true),
+        Some(_) => Err("caps must be grid or omitted".into()),
+    }
+}
+
 fn primitive_mesh(spec: &Value, face_budget: usize) -> Result<Mesh, String> {
     let kind = spec
         .get("kind")
@@ -441,7 +449,7 @@ fn primitive_mesh(spec: &Value, face_budget: usize) -> Result<Mesh, String> {
             )
         }
         "lathe" => {
-            only(spec, &["kind", "profile", "segments", "closed", "min_angle_deg", "triangle_budget"])?;
+            only(spec, &["kind", "profile", "segments", "closed", "caps", "min_angle_deg", "triangle_budget"])?;
             let closed = match spec.get("closed") {
                 None | Some(Value::Null) => false,
                 Some(v) => v.as_bool().ok_or("closed is true or false")?,
@@ -451,12 +459,12 @@ fn primitive_mesh(spec: &Value, face_budget: usize) -> Result<Mesh, String> {
             if let Some((angle, budget)) = refinement {
                 profile = primitives::space_rings(&profile, segments, closed, angle, budget)?;
             }
-            primitives::lathe(&profile, segments, closed)
+            primitives::lathe_caps(&profile, segments, closed, grid_caps(spec)?, face_budget)
         }
         "loft" => {
-            only(spec, &["kind", "sections", "segments"])?;
+            only(spec, &["kind", "sections", "segments", "caps"])?;
             let rows = sections(spec, "loft", "height, center_x, center_z, radius_x, radius_z")?;
-            primitives::loft(&rows, count(spec, "segments", 24)?, face_budget)
+            primitives::loft_caps(&rows, count(spec, "segments", 24)?, grid_caps(spec)?, face_budget)
         }
         "strip" => {
             only(spec, &["kind", "sections", "depth", "bevel"])?;

@@ -156,6 +156,24 @@ pub fn uv_sphere(radius: f64, segments: u32, rings: u32) -> Result<Mesh, String>
 /// Fewer than 2 points (3 when closed), a negative or non-finite value, two
 /// points in a row on the axis, or fewer than 3 segments.
 pub fn lathe(profile: &[[f64; 2]], segments: u32, closed: bool) -> Result<Mesh, String> {
+    lathe_caps(profile, segments, closed, false, usize::MAX)
+}
+
+fn check_grid(rows: usize, segments: u32, budget: usize) -> Result<(), String> {
+    if !segments.is_multiple_of(2) {
+        return Err("grid caps need an even segment count".into());
+    }
+    let n = usize::try_from(segments).unwrap_or(usize::MAX);
+    let span = n / 4;
+    let caps = span.saturating_mul(n / 2 - span).saturating_mul(2);
+    let faces = (rows - 1).saturating_mul(n).saturating_add(caps);
+    if faces > budget {
+        return Err(format!("grid capped mesh needs {faces} faces, only {budget} remain under max_faces"));
+    }
+    Ok(())
+}
+
+pub(crate) fn lathe_caps(profile: &[[f64; 2]], segments: u32, closed: bool, grid: bool, budget: usize) -> Result<Mesh, String> {
     if segments < 3 {
         return Err("a lathe needs 3 or more segments".into());
     }
@@ -170,7 +188,13 @@ pub fn lathe(profile: &[[f64; 2]], segments: u32, closed: bool) -> Result<Mesh, 
     if (0..links).any(|k| profile[k][0] == 0.0 && profile[(k + 1) % n][0] == 0.0) {
         return Err("two lathe points in a row lie on the axis; the face between them would have no area".into());
     }
-    Ok(ring_mesh(profile.iter().map(|&[r, h]| [h, 0.0, 0.0, r, r]), segments, closed))
+    if grid {
+        if closed || profile.iter().any(|p| p[0] == 0.0) {
+            return Err("grid caps need an open lathe profile with positive radii".into());
+        }
+        check_grid(n, segments, budget)?;
+    }
+    Ok(ring_mesh(profile.iter().map(|&[r, h]| [h, 0.0, 0.0, r, r]), segments, closed, grid))
 }
 
 /// Join horizontal ellipses `[height, center_x, center_z, radius_x, radius_z]`
@@ -179,6 +203,10 @@ pub fn lathe(profile: &[[f64; 2]], segments: u32, closed: bool) -> Result<Mesh, 
 /// # Errors
 /// Refuses invalid sections, fewer than three segments or a mesh above the face budget.
 pub fn loft(sections: &[[f64; 5]], segments: u32, face_budget: usize) -> Result<Mesh, String> {
+    loft_caps(sections, segments, false, face_budget)
+}
+
+pub(crate) fn loft_caps(sections: &[[f64; 5]], segments: u32, grid: bool, face_budget: usize) -> Result<Mesh, String> {
     if sections.len() < 2 {
         return Err("a loft needs at least two sections".into());
     }
@@ -205,10 +233,13 @@ pub fn loft(sections: &[[f64; 5]], segments: u32, face_budget: usize) -> Result<
         }
         previous = y;
     }
-    Ok(ring_mesh(sections.iter().copied(), segments, false))
+    if grid {
+        check_grid(sections.len(), segments, face_budget)?;
+    }
+    Ok(ring_mesh(sections.iter().copied(), segments, false, grid))
 }
 
-fn ring_mesh(sections: impl Iterator<Item = [f64; 5]>, segments: u32, closed: bool) -> Mesh {
+fn ring_mesh(sections: impl Iterator<Item = [f64; 5]>, segments: u32, closed: bool, grid: bool) -> Mesh {
     let mut mesh = Mesh::new();
     let rings: Vec<Vec<u64>> = sections
         .map(|[y, x, z, rx, rz]| {
@@ -241,6 +272,11 @@ fn ring_mesh(sections: impl Iterator<Item = [f64; 5]>, segments: u32, closed: bo
     if !closed {
         // Each cap runs its ring against the strip beside it, so the winding stays consistent.
         let (first, last) = (&rings[0], &rings[n - 1]);
+        if grid {
+            mesh.grid_cap(first);
+            mesh.grid_cap(&last.iter().rev().copied().collect::<Vec<_>>());
+            return mesh;
+        }
         if first.len() > 1 {
             mesh.push_face(first.clone());
         }
