@@ -26,7 +26,7 @@ struct Plant {
     weight: u32,
     scale: Point,
 }
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct Draft {
     id: Option<usize>,
     stroke: Stroke,
@@ -139,6 +139,7 @@ pub(super) struct Brush {
     draft: Draft,
     dirty: bool,
     frame_zone: bool,
+    confirming_delete: bool,
     panel: panel::Panel,
     boundary: boundary::Boundary,
     previous: [bool; 3],
@@ -156,6 +157,7 @@ impl Brush {
             draft: Draft::default(),
             dirty: false,
             frame_zone: false,
+            confirming_delete: false,
             panel: panel::Panel::new(live)?,
             boundary: boundary::Boundary::default(),
             previous: [false; 3],
@@ -167,6 +169,7 @@ impl Brush {
     }
     pub fn toggle(&mut self) {
         self.active = !self.active;
+        self.confirming_delete = false;
         self.panel.browse = false;
         self.boundary.popup = None;
         self.boundary.drag = None;
@@ -181,6 +184,7 @@ impl Brush {
         self.reset();
     }
     fn reset(&mut self) {
+        self.confirming_delete = false;
         self.mode = Mode::Select;
         self.draft = Draft::default();
         self.dirty = false;
@@ -218,6 +222,46 @@ impl Brush {
         }
         self.reset();
     }
+    // Replace or remove the original entry in place. Later paint keeps
+    // priority, and removing a zone exposes any layer underneath.
+    fn edit_zone(
+        live: &mut LiveScene,
+        old: &Value,
+        i: usize,
+        replacement: Option<Value>,
+    ) -> Result<(), String> {
+        let mut history = old.clone();
+        let Value::Object(fields) = &mut history else {
+            return Err("Invalid paint history".into());
+        };
+        let Some((_, Value::Array(entries))) = fields.iter_mut().find(|(k, _)| k == "strokes")
+        else {
+            return Err("No zones".into());
+        };
+        let entry = entries.get_mut(i).ok_or("Pick the zone again")?;
+        if let Some(zone) = replacement {
+            *entry = zone;
+        } else {
+            entries.remove(i);
+        }
+        live.restore_grass(&history)
+    }
+    fn delete_zone(&mut self, live: &mut LiveScene) -> Result<(), String> {
+        if !std::mem::take(&mut self.confirming_delete) || self.dirty {
+            return Err("Apply or cancel changes first".into());
+        }
+        let id = self.draft.id.ok_or("Pick a zone first")?;
+        let grass = live.terrain_grass().ok_or("No terrain")?;
+        if id >= grass.strokes().len() || Draft::load(grass, id) != self.draft {
+            return Err("Zone changed. Pick it again.".into());
+        }
+        let old = grass.to_json();
+        Self::edit_zone(live, &old, id, None)?;
+        self.undo = Some(old);
+        self.reset();
+        self.export(live);
+        Ok(())
+    }
     fn apply(&mut self, live: &mut LiveScene) -> Result<(), String> {
         if self.mode == Mode::Paint {
             return Ok(());
@@ -229,16 +273,7 @@ impl Brush {
         let old = grass.to_json();
         let zone = self.draft.json(None, false)?;
         let id = if let Some(i) = self.draft.id {
-            let mut history = old.clone();
-            let Value::Object(fields) = &mut history else {
-                return Err("Invalid paint history".into());
-            };
-            let Some((_, Value::Array(entries))) = fields.iter_mut().find(|(k, _)| k == "strokes")
-            else {
-                return Err("No zones".into());
-            };
-            *entries.get_mut(i).ok_or("Pick the zone again")? = zone;
-            live.restore_grass(&history)?;
+            Self::edit_zone(live, &old, i, Some(zone))?;
             i
         } else {
             let i = grass.strokes().len();
@@ -287,13 +322,17 @@ impl Brush {
         if self.active {
             if p.keys.contains(&EditorKey::Undo) {
                 p.keys.retain(|k| *k != EditorKey::Undo);
-                if let Err(e) = self.undo_last(live) {
+                if self.confirming_delete {
+                    self.confirming_delete = false;
+                } else if let Err(e) = self.undo_last(live) {
                     self.note = e;
                 }
             }
             if p.keys.contains(&EditorKey::Clear) {
                 p.keys.retain(|k| *k != EditorKey::Clear);
-                if self.boundary.popup.take().is_none() {
+                if self.confirming_delete {
+                    self.confirming_delete = false;
+                } else if self.boundary.popup.take().is_none() {
                     if self.panel.browse {
                         self.panel.browse = false;
                     } else {

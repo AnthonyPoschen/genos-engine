@@ -76,6 +76,30 @@ fn reshape_zone_and_reopen() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(g.polygon(0).unwrap(), moved.as_slice());
     assert_eq!(g.scales(0)[1], [1., 1.1]);
     assert_eq!(g.mix(0)[0], g.mix(0)[1]);
+
+    // Start another polygon from the selected zone's mix.
+    click!(110., 532.);
+    for (x, y) in [(860., 210.), (980., 210.), (960., 330.)] {
+        click!(x, y);
+    }
+    click!(170., 596.);
+    click!(300., 532.); // Delete zone
+    click!(300., 532.); // Same position cancels an accidental double-click.
+    click!(300., 596.);
+    let both = open()?;
+    let pair = both.terrain_grass().unwrap();
+    assert_eq!(pair.strokes().len(), 2);
+    assert_eq!(pair.mix(0), pair.mix(1));
+    assert_eq!(pair.scales(0), pair.scales(1));
+    assert_eq!(pair.polygon(1).unwrap().len(), 3);
+
+    click!(300., 532.);
+    click!(105., 532.); // Yes, delete zone
+    click!(300., 590.);
+    assert_eq!(open()?.terrain_grass().unwrap().to_json(), g.to_json());
+    click!(65., 590.); // Undo and save the restored paint.
+    click!(300., 590.);
+    assert_eq!(open()?.terrain_grass().unwrap().to_json(), pair.to_json());
     fs::remove_dir_all(dir)?;
     Ok(())
 }

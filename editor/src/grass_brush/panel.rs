@@ -34,6 +34,9 @@ enum Action {
     Back,
     Ground,
     Apply,
+    DeleteZone,
+    ConfirmDelete,
+    CancelDelete,
     Undo,
     Save,
     Focus(usize),
@@ -352,6 +355,15 @@ impl Brush {
                 self.note = "Saved to scene".into();
                 return Ok(());
             }
+            Action::DeleteZone => {
+                self.confirming_delete = !self.dirty && self.draft.id.is_some();
+                return Ok(());
+            }
+            Action::ConfirmDelete => return self.delete_zone(live),
+            Action::CancelDelete => {
+                self.confirming_delete = false;
+                return Ok(());
+            }
             Action::Apply => return self.apply(live),
             Action::Undo => return self.undo_last(live),
             Action::Ground => self.draft.litter = !self.draft.litter,
@@ -458,7 +470,7 @@ impl Brush {
             .find(|(r, _)| inside(r, self.panel.cursor))
             .map(|(_, a)| *a)
             .or_else(|| inside(&toggle_rect(), self.panel.cursor).then_some(Action::Toggle));
-        let modal = self.boundary.popup.is_some() || self.panel.browse;
+        let modal = self.boundary.popup.is_some() || self.panel.browse || self.confirming_delete;
         if target.is_none() && !modal && !self.panel.capture {
             return false;
         }
@@ -469,6 +481,9 @@ impl Brush {
         if click {
             self.panel.capture = true;
             if let Some(a) = target.filter(|a| {
+                if self.confirming_delete {
+                    return matches!(a, Action::ConfirmDelete | Action::CancelDelete);
+                }
                 !modal
                     || matches!(
                         a,
@@ -479,6 +494,7 @@ impl Brush {
                     self.note = e;
                 }
             } else {
+                self.confirming_delete = false;
                 self.boundary.popup = None;
                 self.panel.browse = false;
             }
@@ -728,7 +744,7 @@ impl Brush {
         if select {
             ui.button(
                 rect(x, y + 44., 167., 34.),
-                "+ Draw zone",
+                "+ New zone",
                 Action::Mode(Mode::Draw),
                 true,
             );
@@ -763,7 +779,7 @@ impl Brush {
             if ui.panel.total == 0 {
                 ui.text(
                     rect(x, y + 125., w, 30.),
-                    "No zones here. Try All zones or Draw zone.",
+                    "No zones here. Try All zones or New zone.",
                     DIM,
                     BG,
                 );
@@ -980,7 +996,7 @@ impl Brush {
                 if self.mode == Mode::Paint {
                     "Drag to paint. Shift erases."
                 } else if self.mode == Mode::Draw {
-                    "Click terrain to add corners, then Apply."
+                    "Click terrain to add at least three corners."
                 } else {
                     "Right-click an edge to add or remove corners."
                 },
@@ -988,16 +1004,52 @@ impl Brush {
                 BG,
             );
         }
-        if self.draft.id.is_some() && !self.dirty {
+        if let Some(id) = self.draft.id.filter(|_| !self.dirty) {
+            if self.confirming_delete {
+                ui.fill(rect(x, y + 420., w, 62.), BG);
+                ui.text(
+                    rect(x, y + 423., w, 26.),
+                    &format!("Delete zone {} and its plant mix?", id + 1),
+                    GOLD,
+                    BG,
+                );
+                ui.button(
+                    rect(x, y + 451., 167., 28.),
+                    "Yes, delete zone",
+                    Action::ConfirmDelete,
+                    false,
+                );
+                ui.button(
+                    rect(x + 173., y + 451., 167., 28.),
+                    "Cancel",
+                    Action::CancelDelete,
+                    true,
+                );
+                ui.text(
+                    rect(x, end - 73., w, 26.),
+                    "Earlier paint may show through.",
+                    DIM,
+                    BG,
+                );
+                return;
+            }
             ui.button(
-                rect(x, y + 451., w, 27.),
-                "Draw new zone with this mix",
+                rect(x, y + 451., 200., 28.),
+                "+ New with this mix",
                 Action::Mode(Mode::Draw),
+                false,
+            );
+            ui.button(
+                rect(x + 206., y + 451., 134., 28.),
+                "Delete zone",
+                Action::DeleteZone,
                 false,
             );
         }
         let note = if !self.note.is_empty() {
             &self.note
+        } else if self.mode == Mode::Draw {
+            "Create zone closes the outline."
         } else if self.dirty {
             "Unapplied changes"
         } else if select {
@@ -1015,7 +1067,11 @@ impl Brush {
         if !select && self.mode != Mode::Paint {
             ui.button(
                 rect(x + 90., end - 41., 118., 32.),
-                "Apply",
+                if self.mode == Mode::Draw {
+                    "Create zone"
+                } else {
+                    "Apply"
+                },
                 Action::Apply,
                 true,
             );
