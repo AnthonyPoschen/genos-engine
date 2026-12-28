@@ -1499,6 +1499,7 @@ impl Renderer {
                             world,
                             &crate::nanite_world::NanitePlantInput {
                                 focal_px: foliage_focal,
+                                magnification: zoom_factor,
                                 key: *key,
                                 object_id,
                                 color: *color,

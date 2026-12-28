@@ -70,6 +70,7 @@ impl NaniteWorldCompiler {
                 input.placements,
                 input.eye,
                 input.focal_px,
+                input.magnification,
                 kind,
             );
         }
@@ -98,6 +99,7 @@ impl NaniteWorldCompiler {
                 &input.placements[..orig_count],
                 input.eye,
                 input.focal_px,
+                input.magnification,
                 kind,
             );
         }
@@ -112,6 +114,7 @@ impl NaniteWorldCompiler {
                 &input.placements[orig_count..],
                 input.eye,
                 input.focal_px,
+                input.magnification,
                 kind,
             );
         }
@@ -134,6 +137,7 @@ impl NaniteWorldCompiler {
         placements: &[BoneDualQuat],
         eye: [f32; 3],
         focal_px: f32,
+        magnification: f32,
         kind: BatchKind,
     ) -> usize {
         self.cache_plant(cache_key, || {
@@ -150,8 +154,7 @@ impl NaniteWorldCompiler {
 
         let mut tri_placements = Vec::with_capacity(placements.len());
         let mut voxel_placements = Vec::new();
-        let mut reduced_placements = [Vec::new(), Vec::new()];
-        let tint = meta.avg_color;
+        let mut reduced_placements = [Vec::new(), Vec::new(), Vec::new()];
         for rec in placements {
             let root = [rec.real[0], rec.real[1], rec.real[2]];
             let height = rec.real[3].max(1.0e-3);
@@ -185,12 +188,10 @@ impl NaniteWorldCompiler {
             // Both views share these placements. The active scope contributes
             // its magnified focal length, promoting the same roots to full detail.
             let projected = height * focal_px;
-            if kind == BatchKind::Shrub
-                && vertices.len() > 144
-                && projected * meta.voxel_brick.extent < dist * 52.
-            {
-                let far = vertices.len() <= 176 * 3 || projected * meta.voxel_brick.extent < dist * 16.;
-                reduced_placements[usize::from(far)].push(item);
+            let level =
+                [1000., 2000., 4000.].partition_point(|&limit| dist >= limit * magnification);
+            if kind == BatchKind::Shrub && level > 0 {
+                reduced_placements[level - 1].push(item);
             } else if kind == BatchKind::Infill
                 && vertices.len() == 16 * 21
                 && projected < dist * 26.
@@ -211,13 +212,17 @@ impl NaniteWorldCompiler {
             }
             let key = cache_key
                 ^ if kind == BatchKind::Shrub {
-                    [0x5352_5542_0000_0001,0x5352_5542_0000_0002][level]
+                    [
+                        0x5352_5542_0000_0001,
+                        0x5352_5542_0000_0002,
+                        0x5352_5542_0000_0003,
+                    ][level]
                 } else {
                     [0x4752_4153_0000_0001, 0x4752_4153_0000_0002][level]
                 };
             self.cache_plant(key, || {
                 if kind == BatchKind::Shrub {
-                    reduced::shrub(vertices, tint, if level == 0 {colors} else {&[]})
+                    reduced::shrub(vertices, normals, colors, level)
                 } else {
                     reduced::infill(vertices, normals, colors, level == 1)
                 }
@@ -351,6 +356,7 @@ fn zoom_refines_the_same_distant_crown_and_grass_keeps_its_gaps() {
                 &placements,
                 [0., 0., 900.],
                 focal,
+                1.,
                 kind,
             ),
             1
@@ -377,25 +383,37 @@ fn zoom_changes_triangle_cost_without_removing_painted_roots() {
         true,
         0.,
     );
-    let shrub = [
-        [-0.5, 0., -0.5],
-        [0.5, 0., 0.5],
-        [0., 1., 0.],
-        [-0.5, 1., 0.5],
-        [0.5, 1., -0.5],
-        [0., 0., 0.],
-    ]
-    .repeat(96);
+    let mut shrub = Vec::new();
+    for i in 0..50u16 {
+        let x = f32::from(i) / 50.;
+        let y = f32::from(i + 1) / 50.;
+        shrub.extend([
+            [x, 0., 0.],
+            [x, 1., 0.],
+            [y, 0., 0.],
+            [y, 0., 0.],
+            [x, 1., 0.],
+            [y, 1., 0.],
+        ]);
+    }
     let turf = [[-0.1, 0., 0.], [0.1, 0., 0.], [0., 1., 0.]].repeat(112);
-    let roots = [10., 30., 100.].map(|z| BoneDualQuat {
+    let root = |z| BoneDualQuat {
         real: [0., 0., z, 1.],
         dual: [1., 0., 0., 0.],
-    });
-    let mut submit = |key, kind, vertices: &[[f32; 3]], focal| {
+    };
+    let mut submit = |key, kind, vertices: &[[f32; 3]], focal, zoom| {
+        let roots = if kind == BatchKind::Shrub {
+            vec![30., 999., 1000., 2000., 4000.]
+        } else {
+            vec![10., 30., 100.]
+        }
+        .into_iter()
+        .map(root)
+        .collect::<Vec<_>>();
         let normals = vec![[0., 1., 0.]; vertices.len()];
         assert_eq!(
             compiler.push_plant_slice(
-                key, vertices, &normals, &normals, 1, material, &roots, [0.; 3], focal, kind,
+                key, vertices, &normals, &normals, 1, material, &roots, [0.; 3], focal, zoom, kind,
             ),
             roots.len()
         );
@@ -413,19 +431,31 @@ fn zoom_changes_triangle_cost_without_removing_painted_roots() {
         result
     };
     assert_eq!(
-        submit(1, BatchKind::Shrub, &shrub, 600.),
-        [(10., 192), (30., 144), (100., 48)]
+        submit(1, BatchKind::Shrub, &shrub, 600., 1.),
+        [
+            (30., 100),
+            (999., 100),
+            (1000., 70),
+            (2000., 30),
+            (4000., 10)
+        ]
     );
     assert_eq!(
-        submit(1, BatchKind::Shrub, &shrub, 4000.),
-        [(10., 192), (30., 192), (100., 144)]
+        submit(1, BatchKind::Shrub, &shrub, 4800., 8.),
+        [
+            (30., 100),
+            (999., 100),
+            (1000., 100),
+            (2000., 100),
+            (4000., 100)
+        ]
     );
     assert_eq!(
-        submit(2, BatchKind::Infill, &turf, 600.),
+        submit(2, BatchKind::Infill, &turf, 600., 1.),
         [(10., 112), (30., 48), (100., 16)]
     );
     assert_eq!(
-        submit(2, BatchKind::Infill, &turf, 4000.),
+        submit(2, BatchKind::Infill, &turf, 4000., 1.),
         [(10., 112), (30., 112), (100., 112)]
     );
 }

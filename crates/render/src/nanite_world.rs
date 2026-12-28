@@ -292,6 +292,7 @@ struct PlantBatchSubmission {
 
 /// Inputs for one instanced plant `PackedDraw::Shape` pushed into [`NaniteWorldCompiler`].
 pub(crate) struct NanitePlantInput<'a> {
+    pub magnification: f32,
     pub focal_px: f32,
     pub key: u64,
     pub object_id: u32,

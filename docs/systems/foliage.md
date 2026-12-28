@@ -531,11 +531,23 @@ The [shrub cache](../../crates/foliage/src/grass/clumps/shrubs.rs) stores
 them for the lifetime of the paint, including roots on unloaded ground.
 A terrain update projects those roots onto the new height samples. Brush
 edits mask earlier roots. Large shrub zones cost memory in proportion to
-their planted area. Below 52 pixels of projected extent, Nanite draws a
-closed 48-triangle crown fitted to three cross sections of the species.
-Up to 128 extra leaf triangles break up its outline down to 16 pixels.
-Smaller source meshes skip levels that would increase the cost. This provides visual concealment
-and leaves collision and projectile rules unchanged.
+their planted area.
+
+At 1×, shrubs use their original mesh through the first kilometre. At
+1, 2 and 4 km the renderer targets 70%, 30% and 10% of the original
+triangle count. A 4× scope moves the same thresholds to 4, 8 and 16 km.
+Viewport resolution alone cannot turn nearby shrubs into coarse shapes.
+
+The [reducer](../../crates/render/src/foliage/nanite_foliage/reduced.rs)
+collapses edges of the source mesh and caches each level per species.
+It stops early to keep the final triangle of separate leaves and at least
+80% of the summed triangle area projected along each axis. Overlapping
+leaves contribute separately, so check actual concealment in the rendered
+view too. Collision and projectile rules stay unchanged.
+
+Run `cargo test -p genos-render --lib zoom_changes_triangle_cost` to
+verify counts at the thresholds and with an 8× scope. Check the same
+road at ground level for rounded shapes on the verge.
 
 The renderer shares each species mesh. [Plant submission](../../crates/render/src/nanite_world.rs)
 still creates an [80-byte transform](../../crates/render/src/nanite_vis.rs)

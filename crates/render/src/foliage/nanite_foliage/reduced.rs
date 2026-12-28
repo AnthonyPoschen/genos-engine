@@ -1,98 +1,179 @@
-//! Lower triangle counts for painted vegetation. Each root stays in the draw.
+//! Cache reduced triangle meshes per species. No placement or camera-facing
+//! geometry is baked into a shrub level.
 use super::{build_foliage_clusters, CachedFoliageMesh};
 use genos_math::Vec3;
+use std::collections::HashMap;
+
+type Face = [usize; 3];
+
+fn area(face: Face, points: &[[f32; 3]]) -> Vec3 {
+    let [a, b, c] = face.map(|i| {
+        let [x, y, z] = points[i];
+        Vec3::new(x, y, z)
+    });
+    (b - a).cross(c - a)
+}
+
+// Evaluate an edge collapse using the change in oriented area across the
+// whole fan. Flat sections can lose subdivisions cheaply, while a collapse
+// across a folded leaf or along its outer contour costs more.
+fn cost(
+    from: usize,
+    to: usize,
+    points: &[[f32; 3]],
+    faces: &[Face],
+    fans: &[Vec<usize>],
+) -> Option<(f32, usize)> {
+    let mut removed = 0;
+    let mut change = Vec3::ZERO;
+    let mut bend = 0.;
+    for &i in &fans[from] {
+        let face = faces[i];
+        let before = area(face, points);
+        let after = if face.contains(&to) {
+            removed += 1;
+            Vec3::ZERO
+        } else {
+            let next = area(face.map(|v| if v == from { to } else { v }), points);
+            if before.dot(next) <= 0. {
+                return None;
+            }
+            next
+        };
+        change = change + (before - after);
+        bend += before.length() * after.length() - before.dot(after);
+    }
+    // Never discard the final face of a disconnected leaf or twig.
+    if removed == 0 || (removed == fans[from].len() && removed == fans[to].len()) {
+        return None;
+    }
+    let [x, y, z] = std::array::from_fn(|i| points[from][i] - points[to][i]);
+    let length2 = x * x + y * y + z * z;
+    Some((
+        change.length_squared() + bend.max(0.) + 0.000001 * length2 * length2,
+        removed,
+    ))
+}
+
+// Sum projected triangle areas, counting both sides of each leaf. This is
+// a guard against stripping foliage, not a measurement of occlusion.
+fn projected(n: Vec3) -> Vec3 {
+    Vec3::new(n.x.abs(), n.y.abs(), n.z.abs())
+}
+
+fn simplify(points: &[[f32; 3]], target: usize) -> Vec<Face> {
+    let mut welded = HashMap::new();
+    let mut faces: Vec<_> = (0..points.len() / 3)
+        .map(|i| {
+            std::array::from_fn(|j| {
+                let index = 3 * i + j;
+                *welded
+                    .entry(points[index].map(f32::to_bits))
+                    .or_insert(index)
+            })
+        })
+        .collect();
+    let mut cover = faces
+        .iter()
+        .fold(Vec3::ZERO, |sum, &f| sum + projected(area(f, points)));
+    let minimum = cover * 0.8;
+    let mut fans = vec![Vec::new(); points.len()];
+    let mut edges = Vec::new();
+    let mut busy = vec![false; points.len()];
+    let mut remap: Vec<_> = (0..points.len()).collect();
+    while faces.len() > target {
+        for list in &mut fans {
+            list.clear();
+        }
+        for (i, face) in faces.iter().enumerate() {
+            for &v in face {
+                fans[v].push(i);
+            }
+        }
+        edges.clear();
+        for (from, list) in fans.iter().enumerate() {
+            if list.is_empty() || list.len() > 64 {
+                continue;
+            }
+            let mut best = None;
+            for &i in list {
+                for &to in &faces[i] {
+                    if to == from {
+                        continue;
+                    }
+                    if let Some((error, n)) = cost(from, to, points, &faces, &fans) {
+                        if best.is_none_or(|(prev, _, _, _)| error < prev) {
+                            best = Some((error, from, to, n));
+                        }
+                    }
+                }
+            }
+            edges.extend(best);
+        }
+        edges.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        // Re-evaluate the neighbours of cheap edges before spending the
+        // remaining budget on much more expensive silhouette changes.
+        let limit = edges.get(edges.len() / 4).map_or(0., |e| e.0 * 2.);
+        busy.fill(false);
+        let mut left = faces.len() - target;
+        // Each affected triangle participates in at most one collapse per pass.
+        for &(error, from, to, n) in &edges {
+            if error > limit && left < faces.len() - target {
+                break;
+            }
+            if busy[from] || busy[to] || n > left {
+                continue;
+            }
+            for &i in fans[from].iter().chain(&fans[to]) {
+                for &v in &faces[i] {
+                    busy[v] = true;
+                }
+            }
+            for &i in &fans[from] {
+                let face = faces[i];
+                let next = face.map(|v| if v == from { to } else { v });
+                cover = cover + (projected(area(next, points)) - projected(area(face, points)));
+            }
+            if cover.x < minimum.x || cover.y < minimum.y || cover.z < minimum.z {
+                faces.retain_mut(|face| remapped(face, &remap));
+                return faces;
+            }
+            remap[from] = to;
+            left -= n;
+            if left == 0 {
+                break;
+            }
+        }
+        if left == faces.len() - target {
+            break;
+        }
+        faces.retain_mut(|face| remapped(face, &remap));
+    }
+    faces
+}
+
+fn remapped(face: &mut Face, remap: &[usize]) -> bool {
+    *face = face.map(|v| remap[v]);
+    let [a, b, c] = *face;
+    a != b && a != c && b != c
+}
 
 pub(crate) fn shrub(
     points: &[[f32; 3]],
-    tint: [f32; 3],
-    source_colors: &[[f32; 3]],
+    normals: &[[f32; 3]],
+    colors: &[[f32; 3]],
+    level: usize,
 ) -> CachedFoliageMesh {
-    // Fit separate horizontal sections to the source so spreading and upright
-    // species keep their different widths. Close both ends for elevated views.
-    let mut rings = [[[0.; 3]; 8]; 3];
-    let mut low = f32::INFINITY;
-    let mut high = f32::NEG_INFINITY;
-    for &p in points {
-        low = low.min(p[1]);
-        high = high.max(p[1]);
-    }
-    let span = high - low;
-    for (ring, t) in rings.iter_mut().zip([0.18, 0.52, 0.84]) {
-        let y = low + t * span;
-        let mut lo = [f32::INFINITY; 2];
-        let mut hi = [f32::NEG_INFINITY; 2];
-        for &[x, h, z] in points {
-            if (h - y).abs() <= span * 0.25 {
-                lo = [lo[0].min(x), lo[1].min(z)];
-                hi = [hi[0].max(x), hi[1].max(z)];
-            }
-        }
-        if !lo[0].is_finite() {
-            for &[x, _, z] in points {
-                lo = [lo[0].min(x), lo[1].min(z)];
-                hi = [hi[0].max(x), hi[1].max(z)];
-            }
-        }
-        for (p, [u, v]) in ring.iter_mut().zip([
-            [0., 0.5],
-            [0.11, 0.11],
-            [0.5, 0.],
-            [0.89, 0.11],
-            [1., 0.5],
-            [0.89, 0.89],
-            [0.5, 1.],
-            [0.11, 0.89],
-        ]) {
-            *p = [lo[0] + (hi[0] - lo[0]) * u, y, lo[1] + (hi[1] - lo[1]) * v];
-        }
-    }
-    let cap = |r: usize, y| {
-        [
-            f32::midpoint(rings[r][0][0], rings[r][4][0]),
-            y,
-            rings[r][0][2],
-        ]
+    let target = (points.len() / 3 * [7, 3, 1][level]).div_ceil(10);
+    let faces = simplify(points, target);
+    let gather = |values: &[[f32; 3]]| {
+        faces
+            .iter()
+            .flatten()
+            .filter_map(|&i| values.get(i).copied())
+            .collect::<Vec<_>>()
     };
-    let mut vertices = Vec::with_capacity(144);
-    let mut normals = Vec::with_capacity(144);
-    let mut colors = Vec::with_capacity(144);
-    let [cx, cy, cz] = cap(1, f32::midpoint(low, high));
-    let mut face = |tri: [[f32; 3]; 3]| {
-        let [a, b, c] = tri.map(|[x, y, z]| Vec3::new(x, y, z));
-        let n = (b - a).cross(c - a);
-        if n.length_squared() > 1e-14 {
-            for p in tri {
-                // Matching normals let the cluster builder weld the shared edges.
-                let radial = Vec3::new(p[0] - cx, p[1] - cy, p[2] - cz);
-                let n = if radial.length_squared() > 1e-14 {
-                    radial
-                } else {
-                    n
-                }
-                .normalize();
-                vertices.push(p);
-                normals.push([n.x, n.y, n.z]);
-                colors.push(tint.map(|v| v * (0.65 + 0.55 * (p[1] - low) / span)));
-            }
-        }
-    };
-    for i in 0..8 {
-        let j = (i + 1) % 8;
-        face([cap(0, low), rings[0][i], rings[0][j]]);
-        for [a, b] in rings.array_windows() {
-            face([a[i], b[i], a[j]]);
-            face([a[j], b[i], b[j]]);
-        }
-        face([cap(2, high), rings[2][j], rings[2][i]]);
-    }
-    if !source_colors.is_empty() {
-        for (tri, n, tint) in fringe(points, source_colors, Vec3::new(cx, cy, cz), span) {
-            vertices.extend(tri);
-            normals.extend([[n.x, n.y, n.z]; 3]);
-            colors.extend([tint; 3]);
-        }
-    }
-    build_foliage_clusters(&vertices, &normals, &colors, 0)
+    build_foliage_clusters(&gather(points), &gather(normals), &gather(colors), 0)
 }
 
 pub(crate) fn infill(
@@ -127,67 +208,32 @@ pub(crate) fn infill(
 }
 
 #[test]
-fn reduced_shrub_keeps_broad_cover_from_both_sides_and_above() {
-    let points = [0., 0.5, 1.].map(|h| [[-1., h, -0.5], [1., h, 0.5]]);
-    let mesh = shrub(points.as_flattened(), [0.1, 0.3, 0.1], &[]);
-    let mut area = Vec3::ZERO;
-    for cluster in &mesh.clusters {
-        let first = usize::try_from(cluster.index_offset).unwrap();
-        let end = first + 3 * usize::try_from(cluster.triangle_count()).unwrap();
-        for face in mesh.indices[first..end].as_chunks::<3>().0 {
-            let [a, b, c] = face.map(|i| {
-                let [x, y, z, _] =
-                    mesh.vertices[usize::try_from(cluster.vertex_offset + i).unwrap()].pos_u;
-                Vec3::new(x, y, z)
-            });
-            let n = (b - a).cross(c - a);
-            // A closed convex surface crosses each projected ray twice.
-            area = area + Vec3::new(n.x.abs(), n.y.abs(), n.z.abs()) * 0.25;
+fn retain_separate_leaves_and_projected_area() {
+    let mut points = Vec::new();
+    for z in [0., 1., 2.] {
+        for i in 0..50u16 {
+            let x = f32::from(i);
+            let y = x + 1.;
+            points.extend([
+                [x, 0., z],
+                [x, 1., z],
+                [y, 0., z],
+                [y, 0., z],
+                [x, 1., z],
+                [y, 1., z],
+            ]);
         }
     }
-    assert!(area.x > 0.75 && area.y > 1.5 && area.z > 1.5, "{area:?}");
-}
-// Keep the outermost leafy facet from each run of the source mesh. Enlarge
-// it in its own plane to represent neighbouring leaves at a few pixels each.
-fn fringe<'a>(
-    points: &'a [[f32; 3]],
-    colors: &'a [[f32; 3]],
-    center: Vec3,
-    height: f32,
-) -> impl Iterator<Item = ([[f32; 3]; 3], Vec3, [f32; 3])> + 'a {
-    let triangles = points.as_chunks::<3>().0;
-    let run = triangles.len().div_ceil(128).max(1);
-    triangles
-        .chunks(run)
-        .enumerate()
-        .filter_map(move |(i, group)| {
-            let (p, n, tint) = group
+    for target in [210, 90, 30] {
+        let faces = simplify(&points, target);
+        assert_eq!(faces.len(), target);
+        for layer in [0_f32, 1., 2.] {
+            let cover: f32 = faces
                 .iter()
-                .enumerate()
-                .filter_map(|(j, tri)| {
-                    let tint = *colors.get(3 * (i * run + j))?;
-                    if tint[1] <= tint[0].max(tint[2]) {
-                        return None;
-                    }
-                    let [a, b, c] = tri.map(|[x, y, z]| Vec3::new(x, y, z));
-                    let normal = (b - a).cross(c - a);
-                    (normal.length_squared() > 1e-16)
-                        .then(|| ((a + b + c) / 3., normal.normalize(), tint))
-                })
-                .max_by(|(a, ..), (b, ..)| {
-                    (*a - center)
-                        .length_squared()
-                        .total_cmp(&(*b - center).length_squared())
-                })?;
-            let axis = if n.y.abs() > 0.9 { Vec3::X } else { Vec3::Y };
-            let s = n.cross(axis).normalize();
-            let t = n.cross(s);
-            let (a, b) =
-                (genos_math::f32_from_f64(f64::from(u32::try_from(i).ok()?)) * 2.4).sin_cos();
-            let head = (s * a + t * b) * (0.14 * height);
-            let side = (t * a - s * b) * (0.085 * height);
-            let tri =
-                [p + head, p - head * 0.5 + side, p - head * 0.5 - side].map(|v| [v.x, v.y, v.z]);
-            Some((tri, n, tint))
-        })
+                .filter(|f| points[f[0]][2].to_bits() == layer.to_bits())
+                .map(|&f| area(f, &points).z.abs() * 0.5)
+                .sum();
+            assert!((cover - 50.).abs() < 0.01);
+        }
+    }
 }
