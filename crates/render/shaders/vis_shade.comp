@@ -13,7 +13,6 @@
 #include "nanite_common.glsl"
 #include "nanite_atlas.glsl"
 #include "grass_palette.glsl"
-#include "turf.glsl"
 
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
@@ -660,6 +659,7 @@ void main() {
     uint surface_normal = 0u;
     bool textured = color_rect.z > 0.5 && color_rect.w > 0.5 && uv.x >= 0.0;
     if (is_terrain) {
+        PatchMap patches = PatchMap(uvec2(0), vec2(0.));
         vec3 turf = vec3(0.);
         vec4 paint = vec4(0.);
         if (skin_count == 0u && nanite_inst_skin_base(inst) != 0u) {
@@ -669,7 +669,7 @@ void main() {
                 from_eye,
                 ddx_pos,
                 ddy_pos,
-                albedo, turf, paint
+                albedo, turf, paint, patches
             );
         }
         if (textured) {
@@ -687,7 +687,7 @@ void main() {
             );
         }
         turf.xz /= max(.0001, 1. - paint.a);
-        turf_material(world_pos.xz + mod(u.world_origin_and_pad.xz, 8.), turf.y, turf.x, turf.z, albedo, shading_normal);
+        turf_material(world_pos.xz + mod(u.world_origin_and_pad.xz, 8.), turf.y, turf.x, turf.z, patches, albedo, shading_normal);
         albedo = albedo * (1. - paint.a) + paint.rgb;
     } else if (textured) {
         vec2 sample_uv = uv;

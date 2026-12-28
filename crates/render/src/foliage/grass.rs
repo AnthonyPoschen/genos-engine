@@ -14,23 +14,24 @@ pub fn grass_preview(form: usize) -> PlantMesh {
     tuft(form % FORMS)
 }
 
-/// One cluster per tuft. Six crowns of seven fanned blades use 126 vertices.
 /// The same geometry supplies both Nanite and conventional instanced draws.
 fn tuft(variant: usize) -> PlantMesh {
+    let mown = variant >= MOWN;
+    let crowns = if mown { 12_u16 } else { 6 };
+    let blades = crowns * 7;
+    let vertices = usize::from(blades) * 3;
     let mut mesh = PlantMesh {
-        vertices: Vec::with_capacity(126),
-        normals: Vec::with_capacity(126),
-        colors: Vec::with_capacity(126),
+        vertices: Vec::with_capacity(vertices),
+        normals: Vec::with_capacity(vertices),
+        colors: Vec::with_capacity(vertices),
     };
     let phase = f32::from(u16::try_from(variant).unwrap()) * 0.79;
     let (radius, width) = match variant / FORMS {
         0 => (2.38, 0.012),
         1 => (1.8, 0.27),
         2 => (9.5, 1.9),
-        _ => (2.42, 0.09),
+        _ => (2.26, 0.062),
     };
-    let mown = variant >= MOWN;
-    let blades = 42_u16;
     let canopy = crate::gate::guard(crate::gate::GRASS_CANOPY);
     for i in 0..blades {
         let angle = 2.4 * f32::from(i) + phase;
@@ -42,12 +43,16 @@ fn tuft(variant: usize) -> PlantMesh {
         let axis = Vec3::new(a, 0., b);
         let spread = Vec3::new(b, 0., -a);
         let (u, v) = (2.4 * crown + phase).sin_cos();
-        let fraction = (crown + 0.24) / 6.;
+        let fraction = (crown + 0.24) / f32::from(crowns);
         let centre = Vec3::new(u, 0., v) * (radius * fraction.sqrt());
         let vigor = 0.95 + 0.13 * (crown * 7.13 + phase).cos();
         let offset = centre + spread * (0.085 * leaf * radius);
         let bend = spread * ((0.11 + 0.76 * leaf) * vigor * (radius / 2.2));
-        let height = (0.98 - 0.27 * leaf + 0.14 * a) * vigor;
+        let height = if mown {
+            (1.13 - 0.36 * leaf + 0.19 * a) * vigor
+        } else {
+            (0.98 - 0.27 * leaf + 0.14 * a) * vigor
+        };
         let side = axis * (width * (1. + 0.17 * s));
         let base = offset - Vec3::Y * 0.075;
         let tip = offset + Vec3::Y * height + bend;
@@ -59,8 +64,13 @@ fn tuft(variant: usize) -> PlantMesh {
             } else {
                 1.
             };
-            mesh.colors
-                .push([0.133 + 0.032 * s, 0.245, 0.022].map(|channel| channel * light));
+            let color = if mown {
+                let dry = (phase + crown * 4.17).sin();
+                [0.133 + 0.045 * dry + 0.022 * s, 0.222 + 0.036 * dry, 0.043]
+            } else {
+                [0.133 + 0.032 * s, 0.245, 0.022]
+            };
+            mesh.colors.push(color.map(|channel| channel * light));
         }
     }
     mesh

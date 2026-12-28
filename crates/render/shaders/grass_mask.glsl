@@ -72,40 +72,86 @@ vec4 swatch(vec2 point, float footprint, uint first, float kind) {
     return vec4(mix(m.bounds_or_disc.xyz, uintBitsToFloat(m.links.xyz), clamp(value, 0., 1.)), 1.);
 }
 
-vec2 terrain_weights(vec2 point, uint first, uint end, float footprint, out vec3 canopy, out vec4 paint) {
-    GrassNode winner = cover_index.nodes[first];
-    GrassNode runner = winner;
+struct PatchMap {
+    uvec2 layers;
+    vec2 point;
+};
+
+uint edge_rule(uint end, uint row, uint column) {
+    GrassNode rules = cover_index.nodes[end + row];
+    uvec4 words = column < 8u ? floatBitsToUint(rules.bounds_or_disc) : rules.links;
+    return (words[(column >> 1u) & 3u] >> ((column & 1u) * 16u)) & 65535u;
+}
+
+float patch_grain(vec2 point, uint seed) {
+    return .51 * patch_noise(point, .36, seed ^ 21893u)
+         + .28 * patch_noise(point, .105, seed ^ 3719u)
+         + .12 * patch_noise(point, .035, seed ^ 8131u);
+}
+
+// Match terrain.rs. A patch chooses one terrain for the surface and its roots.
+uint surface_layer(vec2 point, uint first, uint end, out uint runner, out float gap, out bool leaf_map) {
+    float scores[16];
     uint row = 0u;
-    uint column = 0u;
-    float best = end == first + 1u ? 0. : layer_score(winner, point);
+    runner = 0u;
+    float best = 3.4e38;
     float second = 3.4e38;
-    for (uint j = first+1u; j < end; ++j) {
-        GrassNode layer = cover_index.nodes[j];
-        float score = layer_score(layer, point);
+    for (uint j = first; j < end; ++j) {
+        float score = layer_score(cover_index.nodes[j], point);
+        scores[j-first] = score;
         if (score < best) {
-            column = row;
+            runner = row;
             row = j - first;
-            runner = winner;
             second = best;
-            winner = layer;
             best = score;
         } else if (score < second) {
-            column = j - first;
-            runner = layer;
+            runner = j - first;
             second = score;
         }
     }
+    gap = (second - best) / max(second, 1e-20);
+    uint selected = row;
+    float strongest = 0.;
+    GrassNode source = cover_index.nodes[first + row];
+    leaf_map = false;
+    for (uint i = 0u; i < end - first; ++i) {
+        if (i == row) continue;
+        uint rule = edge_rule(end, row, i);
+        if ((rule >> 14u) != 3u) continue;
+        float width = float(rule & 16383u) / 16383.;
+        if (width == 0.) continue;
+        GrassNode other = cover_index.nodes[first + i];
+        leaf_map = leaf_map || source.bounds_or_disc.w == -1. || other.bounds_or_disc.w == -1.;
+        float distance = (scores[i] - best) / max(scores[i], 1e-20);
+        if (distance >= width) continue;
+        float t = distance / width;
+        float grain = patch_grain(point, other.links.x) - patch_grain(point, source.links.x);
+        float strength = grain * (1. - t * t) - t;
+        if (strength > strongest) {
+            strongest = strength;
+            selected = i;
+        }
+    }
+    if (selected != row) gap = 1.;
+    return first + selected;
+}
+
+vec2 terrain_weights(vec2 point, uint first, uint end, float footprint, out vec3 canopy, out vec4 paint, out PatchMap patches) {
+    uint column = 0u;
+    float gap = 0.;
+    bool leaf_map = false;
+    uint index = first;
+    if (end > first + 1u) index = surface_layer(point, first, end, column, gap, leaf_map);
+    patches = PatchMap(leaf_map ? uvec2(first, end) : uvec2(0), point);
+    GrassNode winner = cover_index.nodes[index];
     paint = swatch(point, footprint, first, winner.bounds_or_disc.w);
     vec2 ground = ground_weights(winner.bounds_or_disc.w);
     canopy = unpackUnorm4x8(winner.links.y).yzw;
-    if (end == first + 1u) return ground;
-
-    // The second block mirrors the layer list, with 16 rules per row.
-    GrassNode rules = cover_index.nodes[end + row];
-    uvec4 words = column < 8u ? floatBitsToUint(rules.bounds_or_disc) : rules.links;
-    uint rule = (words[(column >> 1u) & 3u] >> ((column & 1u) * 16u)) & 65535u;
+    if (end == first + 1u || index == first + column) return ground;
+    uint rule = edge_rule(end, index - first, column);
+    if ((rule >> 14u) == 3u) return ground;
+    GrassNode runner = cover_index.nodes[first + column];
     float width = float(rule & 16383u) / 16383.;
-    float gap = (second - best) / max(second, 1e-20);
     if (gap >= width) return ground;
 
     float t = gap / width;
@@ -128,7 +174,8 @@ vec2 terrain_weights(vec2 point, uint first, uint end, float footprint, out vec3
     return mix(surface, vec2(0., 1.), dust);
 }
 
-float grass_coverage(uint base, vec2 point, float footprint, out float turf, out float dirt, out vec3 canopy, out vec4 paint) {
+float grass_coverage(uint base, vec2 point, float footprint, out float turf, out float dirt, out vec3 canopy, out vec4 paint, out PatchMap patches) {
+    patches = PatchMap(uvec2(0), point);
     paint = vec4(0.);
     turf = 0.;
     dirt = 0.;
@@ -165,7 +212,7 @@ float grass_coverage(uint base, vec2 point, float footprint, out float turf, out
                     }
                     if (layers > 0u) {
                         if (node.links.y > newest) {
-                            vec2 weights = terrain_weights(point, base + next - 2u * layers, base + next - layers, footprint, canopy, paint);
+                            vec2 weights = terrain_weights(point, base + next - 2u * layers, base + next - layers, footprint, canopy, paint, patches);
                             float fade = smoothstep(0., min(fringe, .3), inside);
                             turf = weights.x * fade;
                             dirt = weights.y * fade;
@@ -188,6 +235,7 @@ float grass_coverage(uint base, vec2 point, float footprint, out float turf, out
                         turf = material;
                         paint = vec4(0.);
                         dirt = 0.;
+                        patches.layers = uvec2(0);
                         legacy_litter = kind < 0.;
                         newest = node.links.y;
                     } else if (kind < 0.) {

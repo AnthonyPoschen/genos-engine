@@ -63,6 +63,7 @@ pub enum EdgePattern {
     Smooth,
     Broken,
     Dirty,
+    Patches,
 }
 
 /// Appearance on the source terrain's side of a transition.
@@ -92,7 +93,8 @@ impl Edge {
             None | Some(Some("smooth")) => EdgePattern::Smooth,
             Some(Some("broken")) => EdgePattern::Broken,
             Some(Some("dirty")) => EdgePattern::Dirty,
-            _ => return Err("expected smooth, broken or dirty edge".into()),
+            Some(Some("patches")) => EdgePattern::Patches,
+            _ => return Err("expected smooth, broken, dirty or patches edge".into()),
         };
         Ok(Self {
             blend: f32_from_f64(blend),
@@ -105,6 +107,7 @@ impl Edge {
             EdgePattern::Smooth => "smooth",
             EdgePattern::Broken => "broken",
             EdgePattern::Dirty => "dirty",
+            EdgePattern::Patches => "patches",
         };
         genos_json::object([
             ("blend", genos_json::float(self.blend.into())),
@@ -540,17 +543,45 @@ impl Grass {
     }
 }
 
+fn patch_grain(point: [f32; 2], seed: u32) -> f32 {
+    0.51 * noise(point, 0.36, seed ^ 21893)
+        + 0.28 * noise(point, 0.105, seed ^ 3719)
+        + 0.12 * noise(point, 0.035, seed ^ 8131)
+}
+
 fn winner(layers: &[TerrainLayer], point: [f32; 2]) -> Option<usize> {
-    match layers.len() {
-        0 => None,
-        1 => Some(0),
-        _ => layers
-            .iter()
-            .enumerate()
-            .map(|(i, l)| (i, l.score(point)))
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(i, _)| i),
+    if layers.len() < 2 {
+        return (!layers.is_empty()).then_some(0);
     }
+    let mut scores = [0.; 16];
+    let mut source = 0;
+    for (i, layer) in layers.iter().enumerate() {
+        scores[i] = layer.score(point);
+        if scores[i] < scores[source] {
+            source = i;
+        }
+    }
+    let mut selected = source;
+    let mut strongest = 0.;
+    let mut local = None;
+    for (i, layer) in layers.iter().enumerate() {
+        let edge = layers[source].edge(i);
+        if i == source || edge.pattern != EdgePattern::Patches || edge.blend == 0. {
+            continue;
+        }
+        let gap = (scores[i] - scores[source]) / scores[i].max(1e-20);
+        if gap >= edge.blend {
+            continue;
+        }
+        let base = *local.get_or_insert_with(|| patch_grain(point, layers[source].seed));
+        let t = gap / edge.blend;
+        let strength = (patch_grain(point, layer.seed) - base) * (1. - t * t) - t;
+        if strength > strongest {
+            strongest = strength;
+            selected = i;
+        }
+    }
+    Some(selected)
 }
 
 pub(super) fn planted(layers: &[TerrainLayer], point: [f32; 2], hash: u32) -> Option<&Palette> {

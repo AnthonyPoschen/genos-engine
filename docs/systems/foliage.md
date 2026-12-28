@@ -211,16 +211,16 @@ viewer remains silent. To check the mix, use the [grove replay](audio.md#compare
 
 Build one reusable mesh from a **group of blades**. It may include several
 root points. Fan leaves out from the roots and vary their height and lean.
-The built-in [tuft](../../crates/render/src/foliage/grass.rs) uses six
-crowns of seven blades as one example. Choose the grouping that suits
+The built-in [tuft](../../crates/render/src/foliage/grass.rs) uses twelve
+crowns of seven blades for nearby short grass and six crowns for other forms. Choose the grouping that suits
 the species. Keep the base at ground level and instance the whole mesh.
 Check that adjacent groups overlap at walking height, with smaller leaves
 visible between them.
 
-For short grass, [turf.glsl](../../crates/render/shaders/turf.glsl) layers
-four patterns of tapered leaves into the ground colour and surface normal.
-Both the Nanite and conventional paths fade that detail as the pixel
-footprint grows. The painted area and the last eraser govern the ground
+Under short grass, [turf.glsl](../../crates/render/shaders/turf.glsl) adds
+grainy soil, moss patches and dry stems. Both the Nanite and conventional
+paths use the meadow colour once those details become too small to resolve.
+The painted area and the last eraser govern the ground
 cover as well as placement. Check the transition at grazing angles and
 with the camera looking down.
 
@@ -360,15 +360,24 @@ where it meets a terrain named `Soil`.
 Each rule sets a relative blend width from 0 to 1. The default is 0.18
 with a `smooth` falloff. Use `broken` for an irregular margin or `dirty`
 to mix soil into the boundary. To keep the entire boundary sharp, set
-both directions to zero. The two closest terrain scores control the
-transition within one stroke. Plant roots follow the winning terrain.
-Separate strokes retain their existing paint priority.
+both directions to zero. These three patterns affect the surface between
+the two closest scores and leave the planting intact.
+
+Use `"pattern": "patches"` on both terrains to vary coverage across a
+boundary. Each point gets one material and its matching plants and debris.
+The **Patch width** control uses the same `blend` field. A larger value
+lets neighbouring terrain extend farther into the source terrain.
+The source is the terrain with the lowest score before the patch mask.
+Every neighbour within its permitted width can compete for a point.
+World-space noise at 36, 10.5 and 3.5 cm breaks the boundary into groups.
+Its influence falls to zero at the limit of the width. The shader samples
+each fallen leaf at its centre so its tips can cover adjacent ground.
+Later strokes still take priority over earlier strokes.
 
 The [sampler](../../crates/foliage/src/grass/terrain.rs) evaluates a smooth
 field per terrain name and seed at world XZ. Each field produces a score
-inversely proportional to its weight. The lowest score selects the ground,
-plant mix and distant canopy. The [shader](../../crates/render/shaders/grass_mask.glsl)
-feathers close scores. No per-tile random state or generated plant list is saved.
+inversely proportional to its weight. The [shader](../../crates/render/shaders/grass_mask.glsl)
+uses the same scores and patch mask for the ground and distant canopy. No per-tile random state or generated plant list is saved.
 
 Run `cargo test -p genos-foliage --test terrain_templates` to check proportions,
 patch continuity, tree and fern placement, overrides and reload.

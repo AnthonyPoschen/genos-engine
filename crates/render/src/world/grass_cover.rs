@@ -122,7 +122,7 @@ fn index(n: usize) -> u32 {
 }
 
 // One row of directed edge rules per terrain. The shader reads the row of
-// the winning layer and the column of the runner-up, in template order.
+// the winning layer and the columns of its neighbours, in template order.
 fn edge_row(layer: &TerrainLayer, count: usize) -> BoneDualQuat {
     let mut packed = [0u32; 8];
     for neighbor in 0..count {
@@ -131,6 +131,7 @@ fn edge_row(layer: &TerrainLayer, count: usize) -> BoneDualQuat {
             EdgePattern::Smooth => 0,
             EdgePattern::Broken => 1,
             EdgePattern::Dirty => 2,
+            EdgePattern::Patches => 3,
         };
         let width =
             u32::try_from(floor_i32(f64::from(edge.blend) * 16383. + 0.5)).unwrap_or_default();
@@ -193,7 +194,7 @@ fn write_ground(d: &Disc<'_>, nodes: &mut Vec<BoneDualQuat>) -> (f32, u32) {
         let mut offset = 0u8;
         for (n, layer) in layers.iter().enumerate() {
             let kind: f32 = match layer.ground {
-                Ground::Grass => clipped,
+                Ground::Grass => f32::from(layer.has_short_grass(d.stroke)),
                 Ground::Litter => -1.,
                 Ground::Dirt => -2.,
                 Ground::Custom(_) => {

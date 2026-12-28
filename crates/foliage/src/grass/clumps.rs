@@ -97,6 +97,18 @@ fn short_grass(mesh: &str, max_scale: f32, max_length: f32) -> bool {
     mesh.starts_with("grass:") && max_scale * max_length < MOWN
 }
 
+impl super::TerrainLayer {
+    #[must_use]
+    pub fn has_short_grass(&self, stroke: &Stroke) -> bool {
+        stroke.length[1] < MOWN
+            || (self.coverage > 0.
+                && self
+                    .palette
+                    .entries()
+                    .any(|(mesh, _, scale)| short_grass(mesh, scale[1], stroke.length[1])))
+    }
+}
+
 type Key = [i32; 2];
 
 #[derive(Clone, Debug, Default)]
@@ -261,12 +273,7 @@ impl Grass {
                             }
                             if tier == INFILL
                                 && stroke.length[1] >= MOWN
-                                && !layers.iter().any(|layer| {
-                                    layer.coverage > 0.
-                                        && layer.palette.entries().any(|(mesh, _, scale)| {
-                                            short_grass(mesh, scale[1], stroke.length[1])
-                                        })
-                                })
+                                && !layers.iter().any(|layer| layer.has_short_grass(&stroke))
                             {
                                 continue;
                             }

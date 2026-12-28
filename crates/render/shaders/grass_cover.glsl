@@ -1,6 +1,5 @@
 #ifndef GRASS_COMPUTE
 #include "grass_palette.glsl"
-#include "turf.glsl"
 // The zero-length skin on painted terrain addresses an index of discs
 // packed by world/grass_cover.rs. Both stages see the same 32-byte stride.
 struct GrassNode {
@@ -13,6 +12,7 @@ layout(std430, set = 0, binding = 8) readonly buffer GrassIndex {
 
 #endif
 #include "grass_mask.glsl"
+#include "turf.glsl"
 
 void meadow(vec3 world, vec3 from_eye, vec2 span, float footprint, float narrow,
             float cover, float lawn, inout vec3 albedo) {
@@ -90,14 +90,14 @@ void meadow(vec3 world, vec3 from_eye, vec2 span, float footprint, float narrow,
     albedo = mix(albedo, grass * vec3(.72, .84, .38), lawn);
 }
 
-void grass_cover(uint base, vec3 world, vec3 from_eye, vec3 dx, vec3 dy, inout vec3 albedo, out vec3 turf, out vec4 paint) {
+void grass_cover(uint base, vec3 world, vec3 from_eye, vec3 dx, vec3 dy, inout vec3 albedo, out vec3 turf, out vec4 paint, out PatchMap patches) {
     // At grazing angles preserve detail across the short axis of a pixel.
     const float min_axis_ratio = 0.15;
     vec2 span = vec2(length(dx), length(dy));
     float footprint = max(min(span.x, span.y), max(span.x, span.y) * min_axis_ratio);
     turf.y = footprint;
     vec3 canopy;
-    float cover = grass_coverage(base, world.xz, footprint, turf.x, turf.z, canopy, paint);
+    float cover = grass_coverage(base, world.xz, footprint, turf.x, turf.z, canopy, paint, patches);
     if (cover <= 0.0 && !any(greaterThan(canopy, vec3(0.)))) {
         return;
     }
@@ -124,7 +124,7 @@ void grass_cover(uint base, vec3 world, vec3 from_eye, vec3 dx, vec3 dy, inout v
 }
 
 #ifndef GRASS_COMPUTE
-void grass_cover(uint base, vec3 world, vec3 from_eye, inout vec3 albedo, out vec3 turf, out vec4 paint) {
-    grass_cover(base, world, from_eye, dFdx(v_pos), dFdy(v_pos), albedo, turf, paint);
+void grass_cover(uint base, vec3 world, vec3 from_eye, inout vec3 albedo, out vec3 turf, out vec4 paint, out PatchMap patches) {
+    grass_cover(base, world, from_eye, dFdx(v_pos), dFdy(v_pos), albedo, turf, paint, patches);
 }
 #endif

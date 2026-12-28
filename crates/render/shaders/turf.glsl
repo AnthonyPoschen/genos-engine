@@ -1,27 +1,3 @@
-// Analytic height texture of clipped turf. Each cell holds a folded, tapered
-// leaf. Its longitudinal crest gives both height in metres and the XZ slope.
-// Four overlapping layers share an 8 m repeat to retain millimetre precision
-// in eye-relative views far from the map origin.
-vec3 turf_leaf(vec2 p, vec2 axis, vec2 frequency) {
-    vec2 across = vec2(-axis.y, axis.x);
-    vec2 uv = vec2(dot(p, across), dot(p, axis)) * frequency;
-    vec2 cell = floor(uv);
-    vec3 h = fract(vec3(cell.xyx) * vec3(.1031, .1030, .0973));
-    h += dot(h, h.yzx + 33.33);
-    vec2 jitter = fract((h.xx + h.yz) * h.zy) - .5;
-    vec2 q = fract(uv) * 2. - 1.;
-    float lean = jitter.x * .65;
-    float x = q.x + lean * q.y + jitter.y * .26;
-    float y = q.y;
-    float ridge = max(0., 1. - 2.4 * x * x);
-    float tip = 1. - y * y;
-    float height = .0038 + .002 * jitter.y;
-    float du = -4.8 * x * tip;
-    float dv = lean * du - 2. * y * ridge;
-    vec2 slope = 2. * height * (du * frequency.x * across + dv * frequency.y * axis);
-    return vec3(ridge * tip * height, slope);
-}
-
 // World-space leaf fall. Hash each cell in six rotated grids so leaves
 // overlap and collect in pockets. No textures or per-leaf instances.
 vec3 litter_random(vec2 cell) {
@@ -41,16 +17,18 @@ float soil_noise(vec2 p, float rate) {
                mix(litter_random(vec2(a.x,b.y)).y, litter_random(b).y, t.x), t.y) - .5;
 }
 
-void forest_floor(vec2 p, float footprint, float mask, inout vec3 albedo, inout vec3 normal) {
+void forest_floor(vec2 p, float footprint, float mask, PatchMap patches, inout vec3 albedo, inout vec3 normal) {
     float grain = litter_random(floor(p * 180.)).x - .5;
     float fine = 1. - smoothstep(.002, .012, footprint);
     float patchiness = .55 + .65 * soil_noise(p, 1.25) + .35 * soil_noise(p, 4.);
     vec3 earth = vec3(.073,.042,.022) * (.54 + .8 * patchiness + fine * grain * .65);
-    earth += albedo * .085;
+    bool discrete = patches.layers.y != 0u;
+    if (!discrete) earth += albedo * .085;
+    vec3 underlying = discrete ? mix(albedo, earth, mask) : earth;
     float resolved = 1. - smoothstep(.016, .095, footprint);
     vec2 slope = vec2(0.);
     if (resolved > 0.) {
-        vec3 duff = earth * .65;
+        vec3 duff = discrete ? mix(albedo, earth * .65, mask) : earth * .65;
         for (int i = 0; i < 6; ++i) {
             float layer = float(i);
             // Integer axes keep the repeat continuous across origin shifts.
@@ -71,6 +49,17 @@ void forest_floor(vec2 p, float footprint, float mask, inout vec3 albedo, inout 
             float shape = u*u + (twig ? v*v : abs(v)*(.8 + .44*u));
             float edge = clamp(footprint * (4. + layer) * 5., .03, .45);
             float alpha = 1. - smoothstep(1.-edge, 1.+edge, shape);
+            if (shape > 1.45) continue;
+            if (discrete) {
+                // Test the leaf centre once per cell, including its shadow.
+                vec2 delta = vec2(dot(q, vec2(r.x,-r.y)), dot(q, r.yx)) / dot(r,r);
+                vec2 center = round((patches.point - p) / 8.) * 8. + (p - delta);
+                uint runner;
+                float gap;
+                bool unused;
+                uint index = surface_layer(center, patches.layers.x, patches.layers.y, runner, gap, unused);
+                if (cover_index.nodes[index].bounds_or_disc.w != -1.) continue;
+            }
             vec3 colour = mix(vec3(.055,.022,.009),vec3(.285,.132,.048),h.z*h.z);
             if (h.x < .1) colour = vec3(.07,.145,.033) * (.45 + h.y);
             if (twig) colour = vec3(.20,.11,.048);
@@ -81,10 +70,11 @@ void forest_floor(vec2 p, float footprint, float mask, inout vec3 albedo, inout 
             duff = mix(duff,colour,alpha);
             slope = mix(slope,side * (.34 * sign(v) + .08 * veins) + axis * u * .13,alpha);
         }
-        earth = mix(earth,duff,resolved);
+        underlying = mix(underlying,duff,resolved);
     }
-    normal = normalize(normal + vec3(slope.x,0.,slope.y)*mask*resolved);
-    albedo = mix(albedo,earth,mask);
+    float amount = discrete ? 1. : mask;
+    normal = normalize(normal + vec3(slope.x,0.,slope.y)*amount*resolved);
+    albedo = mix(albedo,underlying,amount);
 }
 
 // Warm earth with scattered chips of stone. Integer grid axes make the
@@ -124,34 +114,51 @@ void dirt_floor(vec2 p, float footprint, float mask, inout vec3 albedo, inout ve
     albedo = mix(albedo,soil,mask);
 }
 
-void turf_blades(vec2 p, float footprint, float mask, inout vec3 albedo, inout vec3 normal) {
-    if (mask < 0.) {
-        forest_floor(p, footprint, -mask, albedo, normal);
-        return;
+// At walking distance the gaps between tufts expose soil and dead stems.
+// As the gaps shrink below a pixel the meadow represents the whole stand.
+void grass_floor(vec2 p, float footprint, float mask, inout vec3 albedo, inout vec3 normal) {
+    float resolved = mask * (1. - smoothstep(.008, .045, footprint));
+    if (resolved <= 0.) return;
+    vec3 earth = albedo;
+    vec3 relief = normal;
+    dirt_floor(p, footprint, 1., earth, relief);
+    float moisture = .86 * soil_noise(p, 1.) + .54 * soil_noise(p, 3.75);
+    float roots = moisture + .46 * soil_noise(p, 13.) + .24 * soil_noise(p, 46.);
+    vec3 mulch = earth * mix(vec3(.68, .80, .68), vec3(.27, .40, .30), smoothstep(-.35, .38, moisture));
+    vec3 moss = vec3(.073, .095, .028) * (.82 + 1.7 * soil_noise(p, 32.));
+    mulch = mix(mulch, moss, smoothstep(.09, .25, roots));
+
+    float fine = 1. - smoothstep(.003, .012, footprint);
+    if (fine > 0.) {
+        for (int i = 0; i < 3; ++i) {
+            vec2 r = i == 0 ? vec2(7., 3.) : (i == 1 ? vec2(-4., 11.) : vec2(13., 9.));
+            vec2 uv = p * mat2(r, vec2(-r.y, r.x));
+            vec3 h = litter_random(floor(uv) + float(i) * 73.);
+            if (h.z < .36 + .5 * moisture) continue;
+            vec2 q = fract(uv) - .5 + (h.xy - .5) * .34;
+            float angle = 6.283185 * fract(h.z * 7. + h.y);
+            vec2 axis = vec2(cos(angle), sin(angle));
+            float along = dot(q,axis);
+            float across = dot(q,vec2(-axis.y,axis.x)) + (h.x - .5) * along * along;
+            float d = abs(across) + max(0., abs(along) - .16 - .15 * h.y);
+            float aa = max(.003, .5 * footprint * length(r));
+            float straw = 1. - smoothstep(.014 - aa, .014 + aa, d);
+            vec3 fibre = mix(vec3(.065,.039,.012), vec3(.32,.21,.085), h.x);
+            mulch = mix(mulch, fibre, fine * straw);
+        }
     }
-    float weight = mask * (1. - smoothstep(.004, .026, footprint));
-    if (weight <= 0.) return;
-    vec3 leaf = turf_leaf(p, vec2(.6, .8), vec2(95., 20.));
-    vec3 b = turf_leaf(p, vec2(-.8, .6), vec2(80., 25.));
-    vec3 c = turf_leaf(p, vec2(0., 1.), vec2(110., 27.));
-    vec3 d = turf_leaf(p, vec2(1., 0.), vec2(87., 24.));
-    if (b.x > leaf.x) leaf = b;
-    if (c.x > leaf.x) leaf = c;
-    if (d.x > leaf.x) leaf = d;
-    float crest = clamp(leaf.x * 220., 0., 1.);
-    vec3 colour = mix(vec3(.30, .39, .20), vec3(1.25, 1.52, .84), crest);
-    albedo *= mix(vec3(1.), colour, weight);
-    vec3 slope = vec3(leaf.y, 0., leaf.z);
-    normal = normalize(normal - .60 * weight * (slope - normal * dot(normal, slope)));
+    albedo = mix(albedo, mulch, resolved);
+    normal = normalize(mix(normal, relief, resolved));
 }
 
-void turf_material(vec2 p, float footprint, float mask, float dirt, inout vec3 albedo, inout vec3 normal) {
-    if (dirt > 0.) {
-        if (dirt < 1. && mask != 0.) {
-            turf_blades(p, footprint, mask / (1.-dirt), albedo, normal);
-        }
-        dirt_floor(p, footprint, dirt, albedo, normal);
-        return;
+void turf_material(vec2 p, float footprint, float mask, float dirt, PatchMap patches,
+                   inout vec3 albedo, inout vec3 normal) {
+    if (mask > 0. && dirt < 1.) grass_floor(p, footprint, mask / (1. - dirt), albedo, normal);
+    if (mask < 0. && patches.layers.y == 0u && dirt < 1.) {
+        forest_floor(p, footprint, -mask / (1. - dirt), patches, albedo, normal);
     }
-    turf_blades(p, footprint, mask, albedo, normal);
+    if (dirt > 0.) dirt_floor(p, footprint, dirt, albedo, normal);
+    if (patches.layers.y != 0u && (mask < 0. || footprint < .095)) {
+        forest_floor(p, footprint, max(-mask, 0.), patches, albedo, normal);
+    }
 }

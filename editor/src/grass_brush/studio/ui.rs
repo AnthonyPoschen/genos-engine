@@ -855,11 +855,16 @@ impl Ui<'_> {
             );
         }
         let edge = s.edge();
+        let (label, low, high) = if edge.pattern == EdgePattern::Patches {
+            ("Patch width", "Narrow", "Wide")
+        } else {
+            ("Blend", "Hard", "Soft")
+        };
         let y = h - 256.;
         self.fill(box_at(x, y, w, 1.), KEY);
         self.text(
             box_at(x, y + 10., w, 28.),
-            &format!("Blend   {:.0}%", 100. * edge.blend),
+            &format!("{label}   {:.0}%", 100. * edge.blend),
             WHITE,
             PANEL,
         );
@@ -869,12 +874,13 @@ impl Ui<'_> {
         self.fill(box_at(track.x, y + 51., track.w, 5.), KEY);
         self.fill(box_at(track.x, y + 51., thumb, 5.), MINT);
         self.fill(box_at(track.x + thumb - 5., y + 42., 10., 23.), WHITE);
-        self.text(box_at(x, y + 67., 104., 22.), "Hard", MUTED, PANEL);
-        self.text(box_at(x + w - 35., y + 67., 35., 22.), "Soft", MUTED, PANEL);
-        let part = (w - 8.) / 3.;
+        self.text(box_at(x, y + 67., 104., 22.), low, MUTED, PANEL);
+        self.text(box_at(x + w - 48., y + 67., 48., 22.), high, MUTED, PANEL);
+        let part = (w - 12.) / 4.;
         for (i, (value, label)) in [
             (EdgePattern::Smooth, "Smooth"),
             (EdgePattern::Broken, "Broken"),
+            (EdgePattern::Patches, "Patches"),
             (EdgePattern::Dirty, "Dirty"),
         ]
         .into_iter()

@@ -277,6 +277,55 @@ fn terrain_templates_shade_the_ground_below_each_planting_region() -> Result<(),
     eprintln!("GPU match {greens}/{lawn} green, soil R-G p10 {pale}, litter R-G p90 {dark}");
     assert!(greens * 10 > lawn * 9);
     assert!(pale > dark.saturating_add(4));
+
+    let mut patches = |width: &str| -> Result<_, String> {
+        let doc = r#"{
+          "materials":{
+            "r":{"low":[255,0,0],"high":[255,0,0],"scale":1},
+            "g":{"low":[0,255,0],"high":[0,255,0],"scale":1},
+            "b":{"low":[0,0,255],"high":[0,0,255],"scale":1}
+          },
+          "terrains":{
+            "red":{"ground":"r","edge":{"pattern":"patches","blend":WIDTH}},
+            "green":{"ground":"g","edge":{"pattern":"patches","blend":WIDTH}},
+            "blue":{"ground":"b","edge":{"pattern":"patches","blend":WIDTH}}
+          },
+          "templates":{"mix":[
+            {"terrain":"red","weight":1,"clump":[5,10]},
+            {"terrain":"green","weight":1,"clump":[5,10]},
+            {"terrain":"blue","weight":1,"clump":[5,10]}
+          ]},
+          "strokes":[{"center":[0,0],"radius":220,"density":80,"length":[0.1,0.2],
+                      "width":0.018,"seed":42,"template":"mix"}]
+        }"#.replace("WIDTH", width);
+        let field = Grass::terrain_from_json(&genos_json::parse(&doc)?, camera.position, |_, _| None)?;
+        world.set_painted_cover(&field);
+        let shot = PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+        Ok((field, shot))
+    };
+    let (_, hard) = patches("0")?;
+    let (field, mixed) = patches("1")?;
+    let mut changed = 0;
+    let mut matching = 0;
+    for y in 0..height {
+        for x in 0..width {
+            let index = usize::from(y) * usize::from(width) + usize::from(x);
+            let pixel = mixed.pixels.as_chunks::<4>().0[index];
+            if pixel == hard.pixels.as_chunks::<4>().0[index] {
+                continue;
+            }
+            changed += 1;
+            let offset = |i, n| (2. * f32::from(i) + 1. - f32::from(n)) * span;
+            let ray = forward + Vec3::X * offset(x, width) - up * offset(y, height);
+            let point = camera.position - ray * (camera.position.y / ray.y);
+            let layer = field.layer_index(0, [point.x, point.z]).unwrap();
+            let pure = (0..3).all(|i| if i == 2 - layer { pixel[i] > 160 } else { pixel[i] < 8 });
+            matching += i32::from(pure);
+        }
+    }
+    eprintln!("Pure patch pixels matching planted terrain {matching}/{changed}");
+    assert!(changed > 300);
+    assert!(matching * 10 > changed * 9);
     Ok(())
 }
 
