@@ -914,6 +914,41 @@ struct DecodedUpload {
 
 type DecodedPageClusters = (Vec<NaniteClusterVertex>, Vec<u32>, Vec<(usize, u32, u32)>);
 
+pub(crate) fn append_cluster(
+    page: &ClusterPage,
+    header: &genos_load::ClusterHeader,
+    vertices: &mut Vec<NaniteClusterVertex>,
+    indices: &mut Vec<u32>,
+) {
+    let v_start = usize::try_from(header.vertex_offset).unwrap_or(0);
+    let v_count = usize::from(header.vertex_count);
+    let i_start = usize::try_from(header.triangle_offset.saturating_mul(3)).unwrap_or(0);
+    let i_count = usize::from(header.triangle_count).saturating_mul(3);
+
+    // A negative U disables atlas sampling. Move the whole cluster by an
+    // integer tile count so shared edges and UV gradients stay continuous.
+    // The cooker fills a missing UV channel with (-1, -1).
+    let coords = page.uvs.get(v_start..v_start.saturating_add(v_count)).unwrap_or_default();
+    let shift = if coords.iter().all(|uv| uv.map(f32::to_bits) == [(-1_f32).to_bits(); 2]) {
+        0.0
+    } else {
+        coords.iter().fold(0_f32, |m, uv| m.min(uv[0])).floor()
+    };
+    for local in 0..v_count {
+        let idx = v_start.saturating_add(local);
+        let pos = page
+            .positions_q
+            .get(idx)
+            .map_or([0.0; 3], |&q| page.dequantize(q));
+        let nrm = page.normals.get(idx).copied().unwrap_or([0.0, 1.0, 0.0]);
+        let [u, v] = page.uvs.get(idx).copied().unwrap_or([0.0, 0.0]);
+        vertices.push(NaniteClusterVertex::new(pos, nrm, [u - shift, v]));
+    }
+    if let Some(slice) = page.indices.get(i_start..i_start.saturating_add(i_count)) {
+        indices.extend_from_slice(slice);
+    }
+}
+
 fn decode_page_clusters(
     dag: &ClusterDag,
     page: &ClusterPage,
@@ -927,27 +962,10 @@ fn decode_page_clusters(
         let Some(header) = dag.clusters.get(ci) else {
             continue;
         };
-        let v_start = usize::try_from(header.vertex_offset).unwrap_or(0);
-        let v_count = usize::from(header.vertex_count);
-        let i_start = usize::try_from(header.triangle_offset.saturating_mul(3)).unwrap_or(0);
-        let i_count = usize::from(header.triangle_count).saturating_mul(3);
-
         let v_off = u32::try_from(vertices.len()).unwrap_or(0);
         let i_off = u32::try_from(indices.len()).unwrap_or(0);
 
-        for local in 0..v_count {
-            let idx = v_start.saturating_add(local);
-            let pos = page
-                .positions_q
-                .get(idx)
-                .map_or([0.0; 3], |&q| page.dequantize(q));
-            let nrm = page.normals.get(idx).copied().unwrap_or([0.0, 1.0, 0.0]);
-            let uv = page.uvs.get(idx).copied().unwrap_or([0.0, 0.0]);
-            vertices.push(NaniteClusterVertex::new(pos, nrm, uv));
-        }
-        if let Some(slice) = page.indices.get(i_start..i_start.saturating_add(i_count)) {
-            indices.extend_from_slice(slice);
-        }
+        append_cluster(page, header, &mut vertices, &mut indices);
         offsets.push((ci, v_off, i_off));
     }
 
@@ -1137,6 +1155,21 @@ mod tests {
             assemblies: Vec::new(),
             wind_bones: Vec::new(),
         })
+    }
+
+    #[test]
+    fn tiled_cluster_keeps_the_texture_across_zero_and_preserves_missing_uvs() {
+        let dag = make_two_level_dag();
+        let mut page = dag.root_page.clone();
+        page.uvs = vec![[-1.25, 0.], [0.25, 0.], [-0.25, 1.]];
+        let (vertices, _, _) = decode_page_clusters(&dag, &page, &[1]);
+        let u: Vec<_> = vertices.iter().map(|v| v.pos_u[3]).collect();
+        assert!(u.iter().all(|&x| x >= 0.));
+        assert!((u[0].fract() - 0.75).abs() < f32::EPSILON);
+        assert!((u[1] - u[0] - 1.5).abs() < f32::EPSILON);
+        page.uvs.fill([-1., -1.]);
+        let (vertices, _, _) = decode_page_clusters(&dag, &page, &[1]);
+        assert!(vertices.iter().all(|v| v.pos_u[3] < 0.));
     }
 
     fn compact_root(count: u32) -> Arc<ClusterDag> {

@@ -982,27 +982,10 @@ impl World {
             let Some(page) = slot.as_deref() else {
                 continue;
             };
-            let v_start = usize::try_from(header.vertex_offset).unwrap_or(0);
-            let v_count = usize::from(header.vertex_count);
-            let i_start = usize::try_from(header.triangle_offset.saturating_mul(3)).unwrap_or(0);
-            let i_count = usize::from(header.triangle_count).saturating_mul(3);
-
             let gpu_vert_off = u32::try_from(vertices.len()).unwrap_or(0);
             let gpu_idx_off = u32::try_from(indices.len()).unwrap_or(0);
 
-            for local in 0..v_count {
-                let idx = v_start.saturating_add(local);
-                let pos = page
-                    .positions_q
-                    .get(idx)
-                    .map_or([0.0; 3], |&q| page.dequantize(q));
-                let nrm = page.normals.get(idx).copied().unwrap_or([0.0, 1.0, 0.0]);
-                let uv = page.uvs.get(idx).copied().unwrap_or([0.0, 0.0]);
-                vertices.push(crate::NaniteClusterVertex::new(pos, nrm, uv));
-            }
-            if let Some(slice) = page.indices.get(i_start..i_start.saturating_add(i_count)) {
-                indices.extend_from_slice(slice);
-            }
+            crate::nanite_stream::append_cluster(page, header, &mut vertices, &mut indices);
 
             let child_group_id = if header.is_leaf {
                 crate::nanite_vis::INVALID_GPU_ID
