@@ -85,6 +85,32 @@ silhouette again after subdivision. Inspect the planes between landmarks
 under side light before restoring the material. Two views constrain the
 surface but leave parts of the cheek, jaw and back of the skull uncertain.
 
+## Review the blockout before adding features
+
+Start with the cranial vault, jaw, neck and a continuous facial surface.
+Turn the brow into the temple, cut the socket beneath it and carry the
+cheek wedge toward the ear. Check the width of the chin against the
+mouth mass. Rotate under the jaw and behind the ear. A raised jaw edge
+should fade into the neck before it reaches the nape. Save matched clay
+views before adding eyelids, lip returns or ear folds.
+
+Trace left and right borders separately. Save absolute Y in mm as each
+JSON key and signed [left X, right X] in mm as its value. Record which
+rows estimate skin under hair. Exclude rows where neck or ears supply
+the extreme X instead of the jaw. Keep the original face selection and
+its child polygons through subdivision. A weight threshold can silently
+include the ear root. Run both views with the same registration each time.
+
+```sh
+tools/mesh/profile-error.sh head.json front.json --view front --part face
+tools/mesh/profile-error.sh head.json profile.json --part face
+```
+
+Keep a separate assessment of the nasal wing and mouth corner. In
+Dunlin B1, the profile improved from 5.54 to 0.82 mm while the mouth
+corner drifted from 3.28 to 3.92 mm forward. Inspect the clay at the
+same scale and report that regression alongside the outline scores.
+
 ## Moving eyes and lips
 
 A ray at the centre of a painted eye once hit skin only 0.46 mm from

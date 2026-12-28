@@ -94,6 +94,14 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
 
 ### Body and head
 
+- Check the hit part of each portrait ray before interpreting depth.
+  Isolate the bare head in the measured document. Hiding a helmet in
+  the render can leave it in the probe. Dunlin's forehead read 11.27 mm
+  forward on the cover and 2.63 mm behind on skin. Reject the wrong
+  hit and repeat with the same camera. Check the
+  [blockout](../humanoid/HEAD.md#review-the-blockout-before-adding-features)
+  from below and behind the jaw even when both outlines pass.
+
 - Probe the ear notch and both flaps from the side. H1 put the notch ahead of the tragus even with clean geometry. Check the [ear landmarks](../humanoid/EARS.md) on both sides.
 - Check the evaluated lid surface for visible globe from front and oblique views. Test intermediate frames for contact and strain. Recheck inside the mouth with jaw, lip and tongue tracks combined.
 
