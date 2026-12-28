@@ -94,6 +94,8 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
 
 ### Body and head
 
+- Check non-adjacent face intersections across the head and eyes together, before and after subdivision. A clean sliver and fold report missed 209 overlapping face pairs at the lids in H1. See [socket checks](../humanoid/HEAD.md#test-the-returns-behind-the-lids-and-lips).
+
 - **A painted eye can pass the depth test.** Require a cornea hit on
   the eye part with lids open. Compare [moving margins](../humanoid/HEAD.md#moving-eyes-and-lips)
   in untextured close-ups through a blink and speech. Watch for exposed
@@ -353,6 +355,8 @@ correspondence before comparing strain. A clip scan alone cannot check
 simulation, runtime blending or collisions.
 
 ### Poses and animation
+
+- Test a backward elbow as a negative control. Check neck and collar stretch after IK even when sight and joint targets pass. Compare peak speed changes with printed limits. Two reloads passed at 3.67 degrees per tick against 2. See [aim poses](../humanoid/ANIMATION.md#aim-offset-poses).
 
 - Check the angle between elbow-to-wrist and wrist-to-middle-knuckle at keys and between them. An 85° swing cone let a 76° palm bend pass during a rifle switch. [Calibrate the joint frame](../humanoid/RIG.md#calibrate-the-joint-frame) and release or change the grip when the reach fails.
 

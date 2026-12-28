@@ -260,3 +260,24 @@ the [profile and the lit result](../mesh-critique/GATES.md#body-and-head).
 - A "slight step" in a plan becomes a hard step at cage density (rows 3 to 5 cm apart). The S1 torso's side profile was a polyline: a point on the pectoral, a dent under it, a step at the rib edge, lumps down the belly. Its landmark widths and depths all passed.
 - The gate `cargo run -q -p genos-character --bin torso-profile --` reads the outline: the kink along the side outlines and the front midline (12 degrees), bumps on the front (3 or fewer), and the face-normal band across rows on the chest and belly (20 degrees). It failed the S1 body at 35.4 and 75.7 degrees.
 - `soldier-s1-torso-smooth` lays the front and back into smooth masses (Gaussian depth, sigma 2 cm across and 2.5 cm down, faded at the region edges and at the turn onto the sides). Two passes took the S1 torso to 8.6 and 15.0 degrees. The pectoral is now a broad soft plane; add a rounded lower border in the S4 sculpt, not with cage steps.
+
+## Test the returns behind the lids and lips
+
+1. Place the globes before the lids. Draw the opening and work outwards to
+   the brow and cheek. Turn the rim inwards with enough rows for its depth.
+   Keep the socket outside the globe and inside the face. Check each corner
+   from below. Follow the same sequence around the lip opening and oral pocket.
+2. Match the ear boundary count to the opening in the skull. Review the
+   approach in flat light. A bright shelf below the lobe can survive a
+   watertight join. Relax the cheek side separately from the free rim.
+3. Exclude socket and mouth interiors when sharpening external landmarks.
+   In H1 a brow edit also displaced the inner wall into both globes.
+4. On the control mesh and the evaluated surface, build a triangle bounding
+   volume hierarchy over the skin and eyes together. Count each intersecting
+   face pair once, excluding faces that share a vertex. Group hits by feature.
+   Inspect the shaded and wire views even at zero hits. The test skips
+   adjacent faces and cannot prove clearance during a blink.
+5. Freeze the registration before comparing shapes. Sample the frontmost
+   edge crossing each reference height, keep signed residuals and report
+   missing rows. Inspect an independent view. A profile fit can hide a
+   narrow jaw or eyes that sit too deep.

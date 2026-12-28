@@ -374,3 +374,21 @@ python tools/mesh/check_normal_views.py genos-debug/pairs6 editor.png close/edit
 ```
 
 Give the root and one or more relative capture paths. The checker rejects unequal inputs, an altered control, mismatched sizes and too little change in any view. Use `--crop LEFT TOP RIGHT BOTTOM` to omit UI (right and bottom exclusive, default full frame). `--threshold` ignores differences up to that value in all three channels (default 5, range 0–254). `--minimum` sets the minimum changed pixels in each view (default 1). Choose a limit with a stationary camera and stable lighting. Check the same captures against themselves first. A zero difference must fail. See the [V6 comparison](../plans/on-mars-3d-revolver-v6.md).
+
+## Measure a registered facial profile
+
+Use `tools/mesh/profile-error.sh DOCUMENT REFERENCE [--part NAME]... [--limit MM]`
+with Bash, jq, awk and GNU date. Run `--help` for usage. The native JSON
+document uses metres. The reference maps absolute Y heights in millimetres
+to the frontmost expected Z in millimetres. For each height the tool
+interpolates all crossing polygon edges and takes the greatest Z. Repeating
+`--part` keeps complete faces within the union of the named parts.
+Without this option it includes every face, including equipment.
+
+The JSON report gives modification times, signed errors (actual minus target)
+and the mean absolute error. A mean above the optional limit returns 1.
+Unknown parts, missing rows or empty targets return 2. Run
+`tools/mesh/test-profile-error.sh` to check interpolation, filtering,
+thresholds and missing samples. The [H1 study](../plans/on-mars-3d-humanoid-h1.md)
+gives a registered example. This test measures a cage outline only. It cannot
+judge identity, internal feature placement, intersections or movement.
