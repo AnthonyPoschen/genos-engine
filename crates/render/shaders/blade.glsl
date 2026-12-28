@@ -3,29 +3,51 @@
 // toward the tip, and the finest forks fade first as the blade recedes.
 float blade_finish(vec3 p, vec2 uv, vec2 dx, vec2 dy, float span, mat3 basis,
                    inout vec3 pigment, inout vec3 normal, inout float rough) {
-    bool grass = uv.y > 1.5;
-    float t = grass ? uv.y - 2. : uv.y;
+    bool folded = uv.y > 3.5;
+    bool grass = !folded && uv.y > 1.5;
+    float t = uv.y - (folded ? 4. : grass ? 2. : 0.);
     float width = abs(uv.x);
     float near = 1. - smoothstep(0.006, 0.025, span);
     float fine = 1. - smoothstep(0.0005, 0.0035, span);
     vec4 stain = nanite_terrain_noise(p * 24.);
     vec4 cells = nanite_terrain_noise(p * 132. + 0.43 * stain.w);
     vec4 pores = nanite_terrain_noise(p * 510.);
-    vec2 rate = grass ? vec2(3.,0.) : vec2(-2.0 - width, 8.);
-    float phase = grass ? uv.x * 3. : t * 8. - width * (2. + 0.5 * width);
-    rate.x *= grass ? 1. : sign(uv.x);
+    // Slightly stagger the two sides. The main veins turn toward the tip,
+    // thinning at the margin. A fork joins its parent part way across.
+    float side = sign(uv.x);
+    float sweep = 1.05 + 1.25 * width;
+    float phase = t * (6.4 + 1.1*t) - width*sweep + side*0.09;
+    vec2 rate = vec2(-side*(1.05 + 2.5*width), 6.4 + 2.2*t);
+    if (grass) {
+        phase = uv.x * 3.;
+        rate = vec2(3.,0.);
+    }
     float footprint = max(abs(dot(dx,rate)),abs(dot(dy,rate)));
     float visible = 1. - smoothstep(0.12,0.48,footprint);
-    phase += 0.16 * stain.w + 0.045 * cells.w;
-    float rib = abs(fract(phase + 0.5) - 0.5);
-    float veins = (1. - smoothstep(0.,0.085 + footprint * 0.4,rib)) * visible;
-    float branch = abs(fract(width * 6. + rib * 1.7 + cells.w * 0.18) - 0.5);
-    veins += 0.25 * fine * (1. - smoothstep(0.,0.11,branch)) * visible;
+    phase += 0.10 * stain.w + 0.035 * cells.w;
+    float rib = fract(phase + 0.5) - 0.5;
+    float radius = grass ? 0.085 : mix(0.095,0.023,width);
+    float veins = (1. - smoothstep(0.,radius + footprint*0.42,abs(rib))) * visible;
+    if (!grass) {
+        float fork = max(0.,width - 0.32 - 0.12*stain.w);
+        float split = abs(rib + fork*0.62);
+        veins += 0.47 * smoothstep(0.,0.12,fork) * visible *
+                 (1. - smoothstep(0.,0.046 + footprint*0.35,split));
+        veins *= smoothstep(0.,0.16,t) * (1.-smoothstep(0.76,1.,width));
+        if (folded) {
+            float pixel = max(abs(dx.x),abs(dy.x));
+            float mid = mix(0.057,0.009,t);
+            float mainRib = (1.-smoothstep(0.,mid+pixel*0.55,width)) *
+                            (1.-smoothstep(0.018,0.14,pixel));
+            float rim = smoothstep(0.95-pixel*0.4,1.,width) * (1.-smoothstep(0.02,0.11,pixel));
+            veins = max(veins, 1.55*mainRib + 0.57*rim);
+        }
+    }
     float flecks = smoothstep(0.51,0.88,cells.w + 0.33 * stain.w);
     float age = clamp(0.4 + 0.55 * stain.w + 0.27 * cells.w,0.,1.);
     float tone = 0.18 * stain.w + 0.105 * cells.w + 0.065 * pores.w * fine;
     pigment *= mix(vec3(1.),vec3(0.83,0.93,1.12) + vec3(0.29,0.09,-0.13) * age
-                  + tone + vec3(0.24,0.17,0.09) * veins + vec3(0.26,-0.13,-0.22)*flecks,near);
+                  + tone + vec3(0.38,0.27,0.12) * veins + vec3(0.26,-0.13,-0.22)*flecks,near);
     if (grass) pigment *= mix(0.61,1.06,smoothstep(0.,0.88,t));
     vec3 relief = basis * (stain.xyz*0.046 + cells.xyz*0.066 + pores.xyz*0.07*fine);
     normal = normalize(normal + near * (relief - normal * dot(normal,relief)));

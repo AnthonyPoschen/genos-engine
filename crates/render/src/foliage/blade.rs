@@ -55,6 +55,9 @@ pub(super) fn coordinates(vertices: &[[f32; 3]], colors: &[[f32; 3]]) -> Vec<[f3
             }
             continue;
         }
+        if folded(ids, vertices, &mut uv) {
+            continue;
+        }
         let far = |a: Vec3| {
             ids.iter()
                 .map(|&i| p(i))
@@ -152,5 +155,97 @@ impl Cover {
             .map(|&(i, w)| self.cells[i] * w)
             .sum::<f32>();
         0.32 + 0.68 / (1. + 0.68 * depth)
+    }
+}
+// A folded blade has two triangles at each pole and four per interval.
+// Check the shared edges before using the middle column as the vein.
+// Measuring arc length keeps the texture attached on curled leaves.
+fn folded(ids: &[usize], vertices: &[[f32; 3]], uv: &mut [[f32; 2]]) -> bool {
+    if ids.len() < 24 || !ids.len().is_multiple_of(12) {
+        return false;
+    }
+    let same = |a: usize, b: usize| vertices[a].map(f32::to_bits) == vertices[b].map(f32::to_bits);
+    let (start, rest) = ids.split_at(6);
+    let (body, end) = rest.split_at(rest.len() - 6);
+    if !same(start[1], start[4]) || !same(start[2], start[3]) {
+        return false;
+    }
+    let mut row = [start[0], start[2], start[5]];
+    let mut rows = vec![row];
+    for q in body.chunks_exact(12) {
+        let [l, m, r] = row;
+        if ![
+            (l, q[0]),
+            (m, q[1]),
+            (m, q[4]),
+            (m, q[6]),
+            (r, q[7]),
+            (r, q[10]),
+            (q[2], q[3]),
+            (q[5], q[8]),
+            (q[5], q[9]),
+        ]
+        .iter()
+        .all(|&(a, b)| same(a, b))
+        {
+            return false;
+        }
+        row = [q[2], q[5], q[11]];
+        rows.push(row);
+    }
+    if !same(row[0], end[0])
+        || !same(row[1], end[1])
+        || !same(row[1], end[3])
+        || !same(row[2], end[4])
+        || !same(end[2], end[5])
+    {
+        return false;
+    }
+    let key = |i: usize| vertices[i].map(f32::to_bits);
+    let mut coords = HashMap::with_capacity(rows.len() * 3 + 2);
+    let mut last = point(vertices[start[1]]);
+    let mut length = 0.;
+    coords.insert(key(start[1]), [0., 0.]);
+    for [l, m, r] in rows {
+        let center = point(vertices[m]);
+        length += (center - last).length();
+        for (i, x) in [(l, -1.), (m, 0.), (r, 1.)] {
+            coords.insert(key(i), [x, length]);
+        }
+        last = center;
+    }
+    length += (point(vertices[end[2]]) - last).length();
+    if length <= 1e-8 {
+        return false;
+    }
+    coords.insert(key(end[2]), [0., length]);
+    // The 4..5 band signals a blade with known margins to blade_finish.
+    for &i in ids {
+        let [x, y] = coords[&key(i)];
+        uv[i] = [x, 4. + y / length];
+    }
+    true
+}
+
+#[test]
+fn folded_leaf_follows_the_ridge_around_a_bend() {
+    let root = [0., 0., 0.];
+    let [a, b, c] = [-1., 0., 1.].map(|x| [x, 1., 0.]);
+    let [d, e, f] = [-1., 0., 1.].map(|x| [x, 1., 2.]);
+    let tip = [0., 0., 2.];
+    let points = [
+        a, root, b, b, root, c, a, b, d, d, b, e, b, c, e, e, c, f, d, e, tip, e, f, tip,
+    ];
+    let uv = coordinates(&points, &[[0., 1., 0.]; 24]);
+    for (i, [u, v]) in uv.iter().copied().enumerate() {
+        assert!((u - points[i][0]).abs() < 0.0001);
+        let distance = if i == 1 || i == 4 {
+            0.
+        } else if i == 20 || i == 23 {
+            4.
+        } else {
+            1. + points[i][2]
+        };
+        assert!((v - 4. - distance / 4.).abs() < 0.0001);
     }
 }
