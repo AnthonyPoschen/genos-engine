@@ -1,5 +1,6 @@
 //! Terrain heights and optional sRGB albedo in 256 m world cells with shared borders.
 
+pub mod climate;
 pub mod collision;
 pub mod decals;
 pub mod grade;

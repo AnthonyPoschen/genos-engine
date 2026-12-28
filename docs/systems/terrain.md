@@ -754,3 +754,17 @@ The mesh owns depth, normals and collision. This bake adds no geometry.
 It does not change a moving surface at runtime. Use `cargo test -p
 genos-terrain --test decals` to check tile alignment, clipping, rotation
 and alpha.
+
+## Sample a climate pack
+
+Open a companion file with `genos_terrain::climate::ClimatePack::open`.
+Call `verify_terrain` with the terrain path before starting the simulation.
+The reader checks signed tile bounds and the SHA-256 digest of the terrain file.
+Version 1 stores 20 × 20 records of 64 bytes per regional tile. Each record spans 256 m.
+The index stores the offset, length and CRC of each tile. Opening the pack validates
+each tile and retains regional averages. The reader caches nine decoded tiles for local use.
+
+Use `cell` with signed detail indices for raw values. Use `sample` with absolute X and Z
+in meters for interpolation between cell centers. The outer half cell clamps to its edge sample.
+Positions beyond the pack return an error. Use `summary` for a regional average and
+`profiles` for the monthly rows. The game supplies the calendar and scenario overrides.
