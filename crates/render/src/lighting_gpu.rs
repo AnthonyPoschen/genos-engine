@@ -2433,8 +2433,8 @@ impl Gpu {
                 (self.fns.cmd_fill_buffer)(self.cmd, self.lighting.work.buffer, 0, u64::MAX, 0);
             }
             self.lighting.gbuf_clear = false;
-            // Empty records (distance all ones). Compose no longer visits every
-            // pixel, so the next raster cannot rely on it to clear what it skipped.
+            // Keep depth and object IDs through temporal AA. Clear all records
+            // here before raster, including pixels skipped by compose.
             // The header is written just below.
             (self.fns.cmd_fill_buffer)(
                 self.cmd,
@@ -5059,8 +5059,7 @@ impl Gpu {
                 // World mode 3 gathered in pass 9. Other modes still write here.
                 if pass == 7 && !sun_compose && !maint_pipe.is_null() && self.lighting.settings.world_mode() != 3 {
                     // #142: the cache writes compose used to make, over the same
-                    // pixels, before compose reads the cache (and clears the
-                    // G-buffer record this pass reads).
+                    // pixels, before compose reads the cache.
                     (self.fns.cmd_bind_pipe)(self.cmd, 1, maint_pipe);
                     if compose_full {
                         (self.fns.cmd_dispatch)(self.cmd, gx.max(1), gy.max(1), 1);

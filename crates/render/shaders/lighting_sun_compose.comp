@@ -95,7 +95,6 @@ void main() {
             glow = vec3(0.0);
         }
     }
-    gbuf_clear_pixel(index);
     if (two_sided && dot(n, scene.eye.xyz - pos) < 0.0) {
         n = -n;
     }

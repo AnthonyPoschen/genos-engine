@@ -46,14 +46,6 @@ uint gbuf_object_id(uint pixel) {
     return gbuf.words[pixel * GBUF_STRIDE + 5u];
 }
 
-void gbuf_clear_pixel(uint pixel) {
-    gbuf.words[pixel * GBUF_STRIDE] = ~0u;
-    gbuf.words[pixel * GBUF_STRIDE + 1u] = ~0u;
-    gbuf.words[pixel * GBUF_STRIDE + 2u] = ~0u;
-    gbuf.words[pixel * GBUF_STRIDE + 3u] = ~0u;
-    gbuf.words[pixel * GBUF_STRIDE + 4u] = ~0u;
-    gbuf.words[pixel * GBUF_STRIDE + 5u] = 0u;
-}
 
 // base, roughness, metallic. Flag bit 0 off forces metallic to 0: the rgb
 // slot is already the diffuse albedo (analytic shapes).

@@ -115,7 +115,6 @@ void main() {
         vec3 c = emitted == ~0u || (gstats.ctrl_bits & LIGHTING_CTRL_GLOW) == 0u
             ? vec3(0.0)
             : lighting_unpack_rgb9e5(emitted);
-        gbuf_clear_pixel(index);
         c = froxel_compose(c, p, pc.dims.xy);
         float dist = uintBitsToFloat(d);
         scene_store(index, vec4(terrain_horizon(c, dist), dist));
@@ -165,12 +164,6 @@ void main() {
             glow = vec3(0.0);
         }
     }
-    // Maintenance runs first (dispatch_sh_prep) and returns below, before the
-    // store. It must not wipe the record the picture compile is about to read.
-    // The picture compile clears after that read.
-#ifndef GENOS_COMPOSE_MAINT
-    gbuf_clear_pixel(index);
-#endif
     if (two_sided && dot(n, scene.eye.xyz - pos) < 0.0) {
         n = -n;
     }
