@@ -526,6 +526,12 @@ impl View {
 }
 
 pub trait Preview {
+    /// Elapsed project time for scripted captures. Return None until the
+    /// route starts, so loading and staging frames cannot consume a shot.
+    fn capture_time_ms(&self) -> Option<u32> {
+        None
+    }
+
     /// Local camera tilt in radians after update. Positive tilts the head left.
     fn camera_roll(&self) -> f32 {
         0.0

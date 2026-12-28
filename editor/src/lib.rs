@@ -51,6 +51,7 @@ genos-editor: the scene editor
   --mcp-port PORT   loopback MCP port (default 8765; GENOS_MCP_PORT applies
                     only when this is omitted)
   --frames N        draw N frames, write a screenshot, and quit
+  --capture-ms LIST with --frames N, capture at increasing preview times in ms, then quit
   --capture-frames  with --frames N, also save frame-000001.png through frame N
   --scene NAME      open a specific scene at its starting camera
   --default-scene NAME   fallback when no last scene is available (room)
@@ -107,6 +108,7 @@ struct Options {
     mcp_port: Option<u16>,
     frames: Option<u32>,
     capture: Capture,
+    capture_ms: Vec<u32>,
     headless: bool,
     grass_brush: bool,
     flora_studio: FloraPreview,
@@ -132,6 +134,7 @@ fn options() -> Result<Option<Options>, String> {
         mcp_port: None,
         frames: None,
         capture: Capture::Last,
+        capture_ms: Vec::new(),
         headless: false,
         grass_brush: false,
         flora_studio: FloraPreview::default(),
@@ -187,6 +190,15 @@ fn options() -> Result<Option<Options>, String> {
             }
             flag if flag.starts_with("--fps-counter=") => {
                 genos_scene::FpsCounterSettings::cli()?;
+            }
+            "--capture-ms" => {
+                for item in value("--capture-ms")?.split(',') {
+                    let ms = item.parse::<u32>().map_err(|_| "--capture-ms expects milliseconds")?;
+                    if opts.capture_ms.last().is_some_and(|&last| last >= ms) {
+                        return Err("--capture-ms times must increase".into());
+                    }
+                    opts.capture_ms.push(ms);
+                }
             }
             "--capture-frames" => opts.capture = Capture::Sequence,
             "--drive" => opts.drive.push(value("--drive")?),
@@ -247,6 +259,9 @@ fn options() -> Result<Option<Options>, String> {
     }
     if opts.capture == Capture::Sequence && opts.frames.unwrap_or_default() == 0 {
         return Err("--capture-frames requires a positive --frames count".into());
+    }
+    if !opts.capture_ms.is_empty() && (opts.frames.unwrap_or_default() == 0 || opts.capture == Capture::Sequence) {
+        return Err("--capture-ms requires positive --frames and excludes --capture-frames".into());
     }
     let preview = &opts.flora_studio;
     if !preview.enabled && (preview.camera.is_some() || preview.hour.is_some() || preview.clean) {
@@ -593,6 +608,7 @@ fn start(opts: &Options, play: Option<preview::Play>, saved: Option<&resume::Vie
         focus: FocusGate::default(),
         size,
         drawn: 0,
+        captured: 0,
         initial_pipelines,
         clock: Instant::now(),
         born: launch,
@@ -612,6 +628,7 @@ struct Session {
     focus: FocusGate,
     size: (u32, u32),
     drawn: u32,
+    captured: usize,
     initial_pipelines: usize,
     clock: Instant,
     /// When the window opened. A double click is measured against it.
@@ -795,9 +812,27 @@ fn finish_frame(
 ) -> Result<Option<i32>, String> {
     let renderer = &mut *session.owner.device;
     session.drawn = session.drawn.saturating_add(1);
-    let last = opts.frames.is_some_and(|limit| session.drawn >= limit);
+    let limit = opts.frames.is_some_and(|limit| session.drawn >= limit);
+    let times = &opts.capture_ms;
+    let mut due = None;
+    if let Some(&target) = times.get(session.captured) {
+        if let Some(now) = session.rig.preview.as_ref().and_then(|p| p.capture_time_ms()) {
+            eprintln!("preview_frame frame={} time_ms={now} elapsed_us={}", session.drawn, session.born.elapsed().as_micros());
+            if now >= target {
+                if times.get(session.captured + 1).is_some_and(|&next| now >= next) {
+                    return Err(format!("Multiple preview times crossed at {now} ms, first requested {target} ms"));
+                }
+                due = Some((target, now));
+                session.captured += 1;
+            }
+        }
+        if limit && session.captured < times.len() {
+            return Err(format!("Frame limit reached before preview capture at {} ms", times[session.captured]));
+        }
+    }
+    let last = limit || (!times.is_empty() && session.captured == times.len());
     let shot = genos_mcp::take_shot_request();
-    let read_back = read || shot || last || opts.capture == Capture::Sequence;
+    let read_back = read || shot || last || due.is_some() || opts.capture == Capture::Sequence;
     let pixels = draw_frame(&mut session.rig, renderer, overlay, read_back, shot, &mut session.clock)?;
     if session.drawn == 1 {
         for (name, elapsed) in renderer.pipeline_times().into_iter().skip(session.initial_pipelines) {
@@ -809,6 +844,11 @@ fn finish_frame(
         session.rig.live.advance_with_wheels(1.0 / 60.0, car.foliage_steps());
     } else {
         session.rig.live.advance(1.0 / 60.0);
+    }
+    if let Some((target, now)) = due {
+        let name = format!("preview-{target:06}.png");
+        write_shot(&opts.out, &name, renderer, pixels.as_deref())?;
+        eprintln!("preview_capture frame={} target_ms={target} time_ms={now}", session.drawn);
     }
     if opts.capture == Capture::Sequence {
         let name = format!("frame-{:06}.png", session.drawn);

@@ -682,6 +682,22 @@ If the file cannot be written, the view keeps the change and shows **Scene chang
 
 Pointer input from `--press` or a `pointer` drive follows the same save path. Use a scratch scene for automated clicks. Scripted `preview` actions alone leave the file untouched.
 
+### Capture a moving project preview
+
+Implement `Preview::capture_time_ms` with the route's elapsed milliseconds.
+Return `None` during staging. Pass `--capture-ms 1000,36000,120000` with
+a positive `--frames` limit and the usual Play command. The editor saves
+the first presented view at or after each target as `preview-001000.png`,
+`preview-036000.png` and `preview-120000.png`. It writes the last view
+to `editor.png` too and quits. The run fails if two targets fall in a
+single frame or the limit arrives before the final target.
+
+`preview_frame` records the editor frame number, project time and wall
+time since launch just before drawing. Subtract successive wall times
+to measure frame intervals. They include synchronous PNG writes and
+tracing. `preview_capture` gives the requested and actual project time.
+For a complete frame sequence use `--capture-frames` separately.
+
 ## Code
 
 The crate is `crates/editor-dock`, package `genos-editor-dock`.
