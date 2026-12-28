@@ -102,6 +102,8 @@ pub(crate) enum BatchKind {
     #[default]
     Plant,
     Grass,
+    Infill,
+    Shrub,
     Rigid,
 }
 

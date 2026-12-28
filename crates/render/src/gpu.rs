@@ -1355,6 +1355,10 @@ impl Renderer {
             && self.gpu.nanite_caps.atomic_int64_buffer
             && (world.projectors.is_empty() || !crate::gate::guard(crate::gate::PROJECTORS));
         let batch_terrain = nanite_rigid && single_view && zoom.is_none();
+        // Game, studio and standalone views can change lens without touching the world.
+        let zoom_factor = self.scope.as_ref().map_or(1., crate::scope::ScopeView::magnification);
+        let foliage_focal = 0.5 * genos_math::f32_from_f64(f64::from(self.height)) * zoom_factor
+            / camera.view_tan.max(0.001);
         let raster = pack::PlantRaster { batch_terrain, viewport: [self.width, self.height], opaque, remote: monitor.is_some(), mirrors: &mirrors };
         checkpoint("setup");
         let (pack, ranges, stats) = pack::pack_frame_with_lens(world, &matrix, eye, &mut self.memory, zoom.as_ref(), mask, raster);
@@ -1494,6 +1498,7 @@ impl Renderer {
                         nanite_plant_candidates += self.nanite_world.push_plant_batch(
                             world,
                             &crate::nanite_world::NanitePlantInput {
+                                focal_px: foliage_focal,
                                 key: *key,
                                 object_id,
                                 color: *color,

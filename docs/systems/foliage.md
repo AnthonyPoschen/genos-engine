@@ -264,7 +264,7 @@ Density controls how much of each tile's placement budget is used.
 Zero erases. Density reaches the full budget at 110 for brush heights
 below 0.35 m and 225 otherwise. Above those values, the placement count
 stays capped. On solid short lawn, expect about 18 clumps per square metre
-within 10 m, falling to about two beyond 20 m. A taller terrain template
+through 24 m, falling to about two at 44 m. A taller terrain template
 also gets this near-camera infill for `grass:` entries when the maximum
 brush height times the maximum mesh scale is below 0.35 m. Infill uses
 the same terrain coverage and mesh weights as the original stroke.
@@ -508,7 +508,7 @@ tile boundary must never cut through visible grass.
 
 | Tile side | Maximum bundles per tile | Enters | Thins to zero |
 | --- | ---: | ---: | ---: |
-| 4 m lawn infill | 256 | Close up | 10–20 m |
+| 4 m lawn infill | 256 | Close up | 24–44 m |
 | 16 m near | 512 | Close up | 45–144 m |
 | 64 m middle | 384 | 52–128 m | 176–640 m |
 | 256 m distant | 128 | 260–560 m | 640–2,048 m for bundles under 0.35 m high, otherwise 640–4,096 m |
@@ -521,6 +521,22 @@ check counts and repeatability across altitude changes.
 
 ### What Nanite can simplify
 
+A short-grass tuft keeps all 16 crowns. Below 26 pixels of projected
+height Nanite merges seven blades per crown into three wider blades.
+Below 10 pixels it draws one per crown. The same tuft then costs
+112, 48 or 16 triangles. The outer grass rings still thin by distance.
+
+Painted shrubs keep their original roots from the 16 m and 4 m grids.
+The [shrub cache](../../crates/foliage/src/grass/clumps/shrubs.rs) stores
+them for the lifetime of the paint, including roots on unloaded ground.
+A terrain update projects those roots onto the new height samples. Brush
+edits mask earlier roots. Large shrub zones cost memory in proportion to
+their planted area. Below 52 pixels of projected extent, Nanite draws a
+closed 48-triangle crown fitted to three cross sections of the species.
+Up to 128 extra leaf triangles break up its outline down to 16 pixels.
+Smaller source meshes skip levels that would increase the cost. This provides visual concealment
+and leaves collision and projectile rules unchanged.
+
 The renderer shares each species mesh. [Plant submission](../../crates/render/src/nanite_world.rs)
 still creates an [80-byte transform](../../crates/render/src/nanite_vis.rs)
 per submitted instance and an 8-byte candidate for every cluster in its
@@ -530,10 +546,10 @@ cluster candidates. This example assumes all two million placements pass culling
 
 ### How painted vegetation reaches the horizon
 
-The editor sets `World::vegetation_focal_px` from viewport height and camera
-field of view. An active optic requests finer detail for both views on the
-next update. Other hosts default to 624 px. [Nanite plant submission](../../crates/render/src/nanite_world/plants.rs)
-switches a multi-cluster tree to its 4×4×4 voxel brick below 8–14 pixels
+[Nanite plant submission](../../crates/render/src/nanite_world/plants.rs)
+uses the current viewport, lens and scope magnification. Both views share
+the finer detail while scoped. The editor also sets `World::vegetation_focal_px`
+for grass streaming. Nanite switches a multi-cluster tree to its 4×4×4 voxel brick below 8–14 pixels
 of projected extent, beyond 48 m. The root determines the threshold so a row
 of trees changes gradually. Grass bundles and single-cluster crowns keep
 their triangles. The distant grass fans retire between 0.02 and 0.14 pixels
@@ -541,8 +557,8 @@ of projected blade height. Terrain shading preserves the painted ground.
 
 The [canopy index](../../crates/foliage/src/grass/canopy.rs) stores species
 weights and heights for each woody brush and indexes occupied 4 km squares.
-Each view subdivides those squares by projected width down to 16 m. Shrubs
-hand over at 640 m and trees at 1,024 m of horizontal distance. Each leaf
+Each view subdivides those squares by projected width down to 16 m. The
+terrain runtime uses aggregate patches only for trees beyond 1,024 m. Each leaf
 samples the latest paint at nine points. Erasure and polygon boundaries
 apply at each sample. A narrow strip can fall between samples, and a crown
 can extend past a boundary. Keep clearances in the paint around paved areas.

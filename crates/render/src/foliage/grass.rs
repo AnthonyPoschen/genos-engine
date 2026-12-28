@@ -313,6 +313,10 @@ impl GrassDraw {
         for (variant, (group, slots)) in groups.iter().zip(&mut self.slots).enumerate() {
             let kind = if variant >= VARIANTS && self.imports[variant - VARIANTS].rigid {
                 BatchKind::Rigid
+            } else if kind == BatchKind::Grass && variant >= VARIANTS {
+                BatchKind::Shrub
+            } else if (MOWN..VARIANTS).contains(&variant) {
+                BatchKind::Infill
             } else {
                 kind
             };
@@ -527,7 +531,14 @@ mod tests {
                 .collect::<Vec<_>>();
             let batch = &world.plants[slot];
             assert_eq!(batch.members.len(), expected.len());
-            assert_eq!(batch.kind, BatchKind::Grass);
+            assert_eq!(
+                batch.kind,
+                if id == "fern" {
+                    BatchKind::Shrub
+                } else {
+                    BatchKind::Infill
+                }
+            );
             if id == "fern" {
                 assert_eq!(
                     &vertices[..],
