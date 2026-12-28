@@ -1,9 +1,20 @@
 use super::{Climate, Column, WeatherGrid, LAYER_EDGES_M};
 
-const SCHEMA: &[u8; 8] = b"GWTHR001";
+const LEGACY: &[u8; 8] = b"GWTHR001";
+const SURFACE: &[u8; 8] = b"GWTHR002";
+const SURFACE_BYTES: usize = (10 + LAYER_EDGES_M.len() - 1) * 8;
 const COLUMN_BYTES: usize = (9 + 9 * (LAYER_EDGES_M.len() - 1)) * 8;
 
-fn fields(c: &mut Column, n: &mut Climate, mut apply: impl FnMut(&mut f64)) {
+fn has_surface(c: &Column) -> bool {
+    let s = c.surface;
+    c.material != super::SurfaceMaterial::default()
+        || s.ice_mm > 0.
+        || s.intercepted_mm > 0.
+        || s.loose_dust_mg_m2 > 0.
+        || c.layers.iter().any(|a| a.dust_mg_kg > 0.)
+}
+
+fn fields(c: &mut Column, n: &mut Climate, surface: bool, mut apply: impl FnMut(&mut f64)) {
     let s = &mut c.surface;
     for field in [
         &mut c.ground_m,
@@ -31,6 +42,26 @@ fn fields(c: &mut Column, n: &mut Climate, mut apply: impl FnMut(&mut f64)) {
         }
         a.wind_m_s.iter_mut().for_each(&mut apply);
     }
+    if surface {
+        let m = &mut c.material;
+        for value in [
+            &mut s.ice_mm,
+            &mut s.intercepted_mm,
+            &mut s.loose_dust_mg_m2,
+            &mut m.soil_capacity_mm,
+            &mut m.infiltration_mm_h,
+            &mut m.shelter,
+            &mut m.interception_mm,
+            &mut m.erodible,
+            &mut m.wind_threshold_m_s,
+            &mut m.heat_capacity_j_m2_k,
+        ] {
+            apply(value);
+        }
+        for layer in &mut c.layers {
+            apply(&mut layer.dust_mg_kg);
+        }
+    }
 }
 
 fn read(bytes: &mut &[u8]) -> Result<[u8; 8], &'static str> {
@@ -44,7 +75,8 @@ fn read(bytes: &mut &[u8]) -> Result<[u8; 8], &'static str> {
 impl WeatherGrid {
     #[must_use]
     pub fn snapshot(&self) -> Vec<u8> {
-        let mut bytes = SCHEMA.to_vec();
+        let surface = self.columns.iter().any(has_surface);
+        let mut bytes = if surface { SURFACE } else { LEGACY }.to_vec();
         bytes.extend(self.tick.to_le_bytes());
         for size in self.size {
             bytes.extend(u64::try_from(size).unwrap_or(u64::MAX).to_le_bytes());
@@ -58,7 +90,9 @@ impl WeatherGrid {
             .copied()
             .zip(self.normals.iter().copied())
         {
-            fields(&mut column, &mut normal, |v| bytes.extend(v.to_le_bytes()));
+            fields(&mut column, &mut normal, surface, |v| {
+                bytes.extend(v.to_le_bytes());
+            });
         }
         bytes
     }
@@ -71,9 +105,12 @@ impl WeatherGrid {
     /// # Errors
     /// Rejects incompatible schemas, invalid dimensions, length mismatches and invalid values.
     pub fn restore(mut bytes: &[u8]) -> Result<Self, &'static str> {
-        if &read(&mut bytes)? != SCHEMA {
-            return Err("unsupported weather snapshot version");
-        }
+        let surface = match &read(&mut bytes)? {
+            SURFACE => true,
+            LEGACY => false,
+            _ => return Err("unsupported weather snapshot version"),
+        };
+        let stride = COLUMN_BYTES + if surface { SURFACE_BYTES } else { 0 };
         let tick = u64::from_le_bytes(read(&mut bytes)?);
         let mut size = [0; 2];
         for n in &mut size {
@@ -88,13 +125,13 @@ impl WeatherGrid {
         let count = size[0]
             .checked_mul(size[1])
             .ok_or("weather area overflow")?;
-        if count.checked_mul(COLUMN_BYTES) != Some(bytes.len()) {
+        if count.checked_mul(stride) != Some(bytes.len()) {
             return Err("weather snapshot length mismatch");
         }
         let mut columns = vec![Column::new(0., 0., 0., [0.; 2]); count];
         let mut normals = vec![Climate::default(); count];
         for (c, n) in columns.iter_mut().zip(&mut normals) {
-            fields(c, n, |v| {
+            fields(c, n, surface, |v| {
                 *v = read(&mut bytes).map_or(f64::NAN, f64::from_le_bytes);
             });
             if !n.temperature_c.is_finite()

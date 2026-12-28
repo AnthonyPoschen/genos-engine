@@ -12,6 +12,7 @@ pub struct Segment {
     pub start_m: f64,
     pub end_m: f64,
     pub aerosol_depth: f64,
+    pub dust_depth: f64,
     pub liquid_depth: f64,
     pub ice_depth: f64,
 }
@@ -32,7 +33,12 @@ impl Air {
 
     #[must_use]
     pub fn visible_extinction_per_m(self) -> f64 {
-        self.aerosol_per_m + self.liquid_extinction() + self.ice_extinction()
+        self.aerosol_per_m + self.dust_per_m() + self.liquid_extinction() + self.ice_extinction()
+    }
+
+    #[must_use]
+    pub fn dust_per_m(self) -> f64 {
+        self.dust_mg_kg * self.density_kg_m3() * super::DUST_EXTINCTION_M2_MG
     }
 
     fn liquid_extinction(self) -> f64 {
@@ -101,10 +107,14 @@ impl WeatherGrid {
                     start_m: slice[0] * length,
                     end_m: slice[1] * length,
                     aerosol_depth: distance * air.aerosol_per_m * aerosol_scale,
+                    dust_depth: distance * air.dust_per_m(),
                     liquid_depth: distance * air.liquid_extinction(),
                     ice_depth: distance * air.ice_extinction(),
                 };
-                depth += segment.aerosol_depth + segment.liquid_depth + segment.ice_depth;
+                depth += segment.aerosol_depth
+                    + segment.dust_depth
+                    + segment.liquid_depth
+                    + segment.ice_depth;
                 segments.push(segment);
             }
         }

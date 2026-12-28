@@ -2,12 +2,14 @@
 mod column;
 mod optics;
 mod snapshot;
+mod surface;
 #[cfg(test)]
 mod tests;
 mod transport;
 
 pub use column::*;
 pub use optics::*;
+pub use surface::*;
 pub use transport::*;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -55,13 +57,29 @@ impl WeatherGrid {
         for c in &columns {
             let s = c.surface;
             let valid = |v: f64| v.is_finite() && v >= 0.;
-            if !c.ground_m.is_finite()
+            if !c.material.valid()
+                || !c.ground_m.is_finite()
                 || !s.temperature_c.is_finite()
-                || ![s.pond_mm, s.soil_mm, s.snow_mm].into_iter().all(valid)
+                || ![
+                    s.pond_mm,
+                    s.soil_mm,
+                    s.snow_mm,
+                    s.ice_mm,
+                    s.intercepted_mm,
+                    s.loose_dust_mg_m2,
+                ]
+                .into_iter()
+                .all(valid)
                 || c.layers.iter().any(|a| {
-                    ![a.humidity_g_kg, a.liquid_g_kg, a.ice_g_kg, a.aerosol_per_m]
-                        .into_iter()
-                        .all(valid)
+                    ![
+                        a.humidity_g_kg,
+                        a.liquid_g_kg,
+                        a.ice_g_kg,
+                        a.aerosol_per_m,
+                        a.dust_mg_kg,
+                    ]
+                    .into_iter()
+                    .all(valid)
                         || !a.wind_m_s.into_iter().all(f64::is_finite)
                         || !a.temperature_c.is_finite()
                         || !valid(a.mass_kg_m2)

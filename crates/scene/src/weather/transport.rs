@@ -4,6 +4,8 @@ use super::{Air, Column, Forcing, WaterFlux, WeatherGrid};
 pub struct Transport {
     pub incoming_mm: f64,
     pub outgoing_mm: f64,
+    pub outgoing_dust_mg_m2: f64,
+    pub incoming_dust_mg_m2: f64,
     pub fluxes: Vec<WaterFlux>,
 }
 
@@ -103,6 +105,7 @@ impl WeatherGrid {
                         );
                     } else if inflow.is_some() {
                         report.outgoing_mm += air.water_mm() * fraction;
+                        report.outgoing_dust_mg_m2 += air.dust_mg_kg * air.mass_kg_m2 * fraction;
                     }
                     if let Some(ocean) = inflow {
                         let incoming = ocean.layers[k];
@@ -110,6 +113,8 @@ impl WeatherGrid {
                         if speed != 0. && at_edge(speed < 0.) {
                             let amount = speed.abs() * scale;
                             report.incoming_mm += incoming.water_mm() * amount;
+                            report.incoming_dust_mg_m2 +=
+                                incoming.dust_mg_kg * incoming.mass_kg_m2 * amount;
                             receive(
                                 &mut next[i].layers[k],
                                 incoming,

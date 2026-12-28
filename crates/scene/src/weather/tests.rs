@@ -214,3 +214,148 @@ fn translated_grid_agrees_with_local_coordinates() -> Result<(), &'static str> {
     }
     Ok(())
 }
+
+fn rain(rate: f64) -> Forcing {
+    Forcing {
+        rain_mm_h: rate,
+        ..Forcing::default()
+    }
+}
+
+#[test]
+fn sealed_surface_conserves_water_and_latent_energy() {
+    let mut plot = Column::new(0., 0., 0., [0.; 2]);
+    plot.layers[0].temperature_c = 0.;
+    plot.advance(3600., rain(10.));
+    assert!((plot.surface.pond_mm - 10.).abs() < 1e-10);
+    for (energy, ice) in [(-1_670_000., 5.), (-1_670_000., 10.), (3_340_000., 0.)] {
+        let flux = plot.advance(
+            3600.,
+            Forcing {
+                absorbed_w_m2: energy / 3600.,
+                ..Forcing::default()
+            },
+        );
+        assert!((plot.surface.ice_mm - ice).abs() < 1e-10);
+        assert!(plot.surface.temperature_c.abs() < 1e-10);
+        assert!((plot.water_mm() - 10.).abs() < 1e-10);
+        assert!(((flux.melted_mm - flux.frozen_mm) * 334_000. - energy).abs() < 1e-7);
+    }
+    assert!((plot.surface.pond_mm - 10.).abs() < 1e-10);
+    plot.surface.snow_mm = 2.;
+    plot.advance(
+        3600.,
+        Forcing {
+            absorbed_w_m2: 200.,
+            ..Forcing::default()
+        },
+    );
+    assert!((plot.surface.pond_mm - 12.).abs() < 1e-10);
+    assert!(plot.surface.temperature_c > 0.);
+}
+
+#[test]
+fn roof_diverts_and_canopy_stores_only_its_capacity() {
+    let mut roof = clear();
+    roof.material.shelter = 1.;
+    let before = roof.water_mm();
+    let flux = roof.advance(3600., rain(10.));
+    assert!((flux.runoff_mm - 10.).abs() < 1e-10);
+    assert!((roof.water_mm() - before).abs() < 1e-10);
+    let mut canopy = clear();
+    canopy.material = SurfaceMaterial {
+        soil_capacity_mm: 3.,
+        infiltration_mm_h: 4.,
+        shelter: 0.5,
+        interception_mm: 2.,
+        ..SurfaceMaterial::default()
+    };
+    let flux = canopy.advance(
+        3600.,
+        Forcing {
+            runoff_mm_h: 1.,
+            ..rain(10.)
+        },
+    );
+    assert!((canopy.surface.intercepted_mm - 2.).abs() < 1e-10);
+    assert!((canopy.surface.soil_mm - 3.).abs() < 1e-10);
+    assert!((canopy.surface.pond_mm - 1.).abs() < 1e-10);
+    assert!((flux.runoff_mm - 4.).abs() < 1e-10);
+    assert!((canopy.water_mm() - before + flux.runoff_mm - 10.).abs() < 1e-10);
+    let after = canopy.water_mm();
+    canopy.advance(
+        60.,
+        Forcing {
+            evaporation_mm_h: 1.,
+            ..Forcing::default()
+        },
+    );
+    assert!(canopy.surface.intercepted_mm < 2.);
+    assert!((canopy.water_mm() - after).abs() < 1e-10);
+}
+
+fn desert() -> Column {
+    let mut dry = Column::new(0., 30., 4., [15., 0.]);
+    dry.material = SurfaceMaterial {
+        soil_capacity_mm: 50.,
+        erodible: 1.,
+        ..SurfaceMaterial::default()
+    };
+    dry.surface.loose_dust_mg_m2 = 100.;
+    dry
+}
+
+#[test]
+fn wind_lifts_only_loose_dry_dust_and_rain_redeposits_it() {
+    let mut dry = desert();
+    let mut wet = dry;
+    wet.surface.soil_mm = 25.;
+    let mut covered = dry;
+    covered.material.shelter = 0.8;
+    let mut rock = dry;
+    rock.material.erodible = 0.;
+    for plot in [&mut wet, &mut covered, &mut rock] {
+        plot.advance(3600., Forcing::default());
+        assert!(plot.layers[0].dust_per_m().abs() < 1e-10);
+    }
+    let flux = dry.advance(3600., Forcing::default());
+    assert!(flux.emitted_mg_m2 > 0. && flux.deposited_mg_m2 > 0.);
+    let dusty = dry.layers[0].dust_per_m();
+    assert!(dusty > 0.);
+    dry.advance(3600., rain(10.));
+    assert!(dry.layers[0].dust_per_m() < dusty * 0.01);
+    assert!((dry.dust_mg_m2() - 100.).abs() < 1e-9);
+}
+
+#[test]
+fn downwind_dust_and_surface_survive_reload() -> Result<(), &'static str> {
+    let mut upwind = desert();
+    upwind.advance(1200., Forcing::default());
+    let mut downwind = clear();
+    downwind.surface.ice_mm = 1.;
+    downwind.surface.intercepted_mm = 0.2;
+    let mut grid = WeatherGrid::new([0.; 2], [2, 1], 100., vec![upwind, downwind])?;
+    let snapshot = grid.snapshot();
+    assert_eq!(&snapshot[..8], b"GWTHR002");
+    let mut resumed = WeatherGrid::restore(&snapshot)?;
+    assert_eq!(grid, resumed);
+    let flux = grid.step(Forcing::default(), None);
+    resumed.step(Forcing::default(), None);
+    assert_eq!(grid.state_digest(), resumed.state_digest());
+    let segment = grid
+        .optics_between([110., 1., 0.], [190., 1., 0.], 1, Band::Visible)
+        .ok_or("missing ray")?;
+    assert!(segment.transmission < 1. && segment.segments[0].dust_depth > 0.);
+    let total = grid.columns().iter().map(Column::dust_mg_m2).sum::<f64>();
+    assert!((total + flux.outgoing_dust_mg_m2 - flux.incoming_dust_mg_m2 - 100.).abs() < 1e-9);
+    assert!(grid.surface_at(10., 0., 0).is_none());
+    assert_eq!(
+        grid.surface_at(10., 0., 1).ok_or("surface")?.1,
+        upwind.material
+    );
+    let legacy = WeatherGrid::new([0.; 2], [1, 1], 100., vec![clear()])?;
+    let old = legacy.snapshot();
+    assert_eq!(&old[..8], b"GWTHR001");
+    assert_eq!(WeatherGrid::restore(&old)?, legacy);
+    Ok(())
+}

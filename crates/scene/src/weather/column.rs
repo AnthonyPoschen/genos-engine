@@ -1,3 +1,4 @@
+use super::SurfaceMaterial;
 pub const LAYER_EDGES_M: [f64; 6] = [0., 10., 50., 200., 800., 3000.];
 pub const DROPLET_RADIUS_M: f64 = 10e-6;
 pub const ICE_RADIUS_M: f64 = 30e-6;
@@ -11,6 +12,7 @@ pub struct Air {
     pub liquid_g_kg: f64,
     pub ice_g_kg: f64,
     pub aerosol_per_m: f64,
+    pub dust_mg_kg: f64,
     pub mass_kg_m2: f64,
 }
 
@@ -20,12 +22,16 @@ pub struct Surface {
     pub soil_mm: f64,
     pub pond_mm: f64,
     pub snow_mm: f64,
+    pub ice_mm: f64,
+    pub intercepted_mm: f64,
+    pub loose_dust_mg_m2: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Column {
     pub ground_m: f64,
     pub surface: Surface,
+    pub material: SurfaceMaterial,
     pub layers: [Air; LAYER_EDGES_M.len() - 1],
 }
 
@@ -48,6 +54,12 @@ pub struct WaterFlux {
     pub evaporation_mm: f64,
     pub runoff_mm: f64,
     pub external_mm: f64,
+    pub intercepted_mm: f64,
+    pub infiltrated_mm: f64,
+    pub frozen_mm: f64,
+    pub melted_mm: f64,
+    pub emitted_mg_m2: f64,
+    pub deposited_mg_m2: f64,
 }
 
 #[must_use]
@@ -92,6 +104,7 @@ impl Air {
         mix(&mut self.liquid_g_kg, other.liquid_g_kg);
         mix(&mut self.ice_g_kg, other.ice_g_kg);
         mix(&mut self.aerosol_per_m, other.aerosol_per_m);
+        mix(&mut self.dust_mg_kg, other.dust_mg_kg);
         for axis in 0..2 {
             mix(&mut self.wind_m_s[axis], other.wind_m_s[axis]);
         }
@@ -137,12 +150,14 @@ impl Column {
                 liquid_g_kg: 0.,
                 ice_g_kg: 0.,
                 aerosol_per_m: 0.,
+                dust_mg_kg: 0.,
                 mass_kg_m2: pressure_pa * (LAYER_EDGES_M[i + 1] - LAYER_EDGES_M[i])
                     / (8400. * 9.81),
             }
         });
         Self {
             ground_m,
+            material: SurfaceMaterial::default(),
             surface: Surface {
                 temperature_c,
                 ..Surface::default()
@@ -156,6 +171,8 @@ impl Column {
         self.surface.soil_mm
             + self.surface.pond_mm
             + self.surface.snow_mm
+            + self.surface.ice_mm
+            + self.surface.intercepted_mm
             + self.layers.iter().copied().map(Air::water_mm).sum::<f64>()
     }
 
@@ -166,24 +183,27 @@ impl Column {
             ..WaterFlux::default()
         };
         let surface = &mut self.surface;
-        surface.pond_mm += flux.external_mm;
+        surface.receive(flux.external_mm, 0., self.material, &mut flux);
         let bottom = &mut self.layers[0];
         let deficit = (saturation_g_kg(bottom.temperature_c, bottom.pressure_pa)
             - bottom.humidity_g_kg)
             .max(0.);
         flux.evaporation_mm = (forcing.evaporation_mm_h.max(0.) * hours)
-            .min(surface.pond_mm + surface.soil_mm)
+            .min(surface.pond_mm + surface.soil_mm + surface.intercepted_mm)
             .min(deficit * bottom.mass_kg_m2 / 1000.);
-        let pond_loss = surface.pond_mm.min(flux.evaporation_mm);
+        let canopy_loss = surface.intercepted_mm.min(flux.evaporation_mm);
+        surface.intercepted_mm -= canopy_loss;
+        let ground_loss = flux.evaporation_mm - canopy_loss;
+        let pond_loss = surface.pond_mm.min(ground_loss);
         surface.pond_mm -= pond_loss;
-        surface.soil_mm = (surface.soil_mm - (flux.evaporation_mm - pond_loss)).max(0.);
+        surface.soil_mm = (surface.soil_mm - (ground_loss - pond_loss)).max(0.);
         bottom.humidity_g_kg += flux.evaporation_mm * 1000. / bottom.mass_kg_m2;
         let exchange = (surface.temperature_c - bottom.temperature_c) * (1. - (-hours * 4.).exp());
         bottom.temperature_c += exchange;
         surface.temperature_c += (forcing.absorbed_w_m2 * hours * 3600.
             - 2.5e6 * flux.evaporation_mm
             - 1005. * bottom.mass_kg_m2 * exchange)
-            / 2e5;
+            / self.material.heat_capacity_j_m2_k;
         for i in 1..self.layers.len() {
             let (a, b) = (self.layers[i - 1], self.layers[i]);
             let fraction = (1. - (-forcing.mixing_per_h.max(0.) * hours).exp())
@@ -203,10 +223,20 @@ impl Column {
             air.liquid_g_kg *= 1. - fallout;
             air.ice_g_kg *= 1. - fallout;
         }
-        surface.pond_mm += flux.rain_mm;
-        surface.snow_mm += flux.snowfall_mm;
-        flux.runoff_mm = surface.pond_mm.min(forcing.runoff_mm_h.max(0.) * hours);
-        surface.pond_mm -= flux.runoff_mm;
+        surface.receive(flux.rain_mm, flux.snowfall_mm, self.material, &mut flux);
+        surface.phase_change(self.material.heat_capacity_j_m2_k, &mut flux);
+        if surface.temperature_c >= 0. {
+            flux.infiltrated_mm = surface
+                .pond_mm
+                .min(self.material.infiltration_mm_h * hours)
+                .min((self.material.soil_capacity_mm - surface.soil_mm).max(0.));
+            surface.pond_mm -= flux.infiltrated_mm;
+            surface.soil_mm += flux.infiltrated_mm;
+        }
+        let runoff = surface.pond_mm.min(forcing.runoff_mm_h.max(0.) * hours);
+        surface.pond_mm -= runoff;
+        flux.runoff_mm += runoff;
+        self.update_dust(hours, &mut flux);
         flux
     }
 }
