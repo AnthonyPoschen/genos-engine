@@ -14,6 +14,7 @@ struct Material {
 
 #[derive(Clone, Copy)]
 pub(super) struct Approach {
+    pub read_only_world: bool,
     pub sustained: bool,
     pub speed: f32,
     pub mass: f32,
@@ -58,7 +59,7 @@ pub(super) struct Response {
 }
 
 impl RoadCar {
-    pub(crate) fn enable_impacts(&mut self, config: &Value) -> Result<(), String> {
+    pub fn enable_impacts(&mut self, config: &Value) -> Result<(), String> {
         self.ride
             .as_ref()
             .ok_or("vehicle impact requires suspension")?;
@@ -66,17 +67,17 @@ impl RoadCar {
         Ok(())
     }
 
-    pub(crate) fn reset_damage(&self) {
+    pub fn reset_damage(&self) {
         if let Some(index) = &self.obstacles {
             index.reset_damage();
         }
     }
 
-    pub(crate) fn rear_condition(&self) -> Option<[f32; 2]> {
+    pub fn rear_condition(&self) -> Option<[f32; 2]> {
         self.impact.as_ref().map(Damage::rear_condition)
     }
 
-    pub(crate) fn condition(&self) -> Option<[f32; 2]> {
+    pub fn condition(&self) -> Option<[f32; 2]> {
         self.impact.as_ref().map(Damage::condition)
     }
 }
@@ -214,6 +215,7 @@ impl Damage {
         contact: Approach,
     ) -> Response {
         let Approach {
+            read_only_world,
             sustained,
             speed: closing,
             mass,
@@ -241,7 +243,7 @@ impl Damage {
         };
         self.force_n = self.force_n.max(force_n);
         let result = resistance
-            .filter(|(_, _, m)| impact || m.is_some())
+            .filter(|(_, _, m)| !read_only_world && (impact || m.is_some()))
             .and_then(|(_, resistance_kj, _)| {
                 let load = material.map(|m| Load {
                     material: m.strength,

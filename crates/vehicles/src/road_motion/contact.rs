@@ -21,7 +21,7 @@ pub(super) fn normal_at(p: Vec3, ground: &Ground<'_>, d: f32) -> Vec3 {
 }
 
 impl RoadCar {
-    pub(crate) fn set_guard(&mut self, center: Vec3, half: Vec3) {
+    pub fn set_guard(&mut self, center: Vec3, half: Vec3) {
         self.guard = Some((center, half));
     }
 
@@ -73,8 +73,9 @@ impl RoadCar {
         start: Mat4,
         end: Mat4,
         ride: Option<&Suspension>,
+        obstacles: Option<&super::Obstacles>,
     ) -> Option<(Hit, Vec3, Vec3)> {
-        let index = self.obstacles.as_ref()?;
+        let index = obstacles?;
         let r = self.axles.radius;
         let wheels = ride.into_iter().flat_map(|ride| {
             self.axles
@@ -109,8 +110,8 @@ impl RoadCar {
         ride: &Suspension,
         dt: f32,
         trees: &mut [&mut super::Tree],
+        obstacles: Option<&super::Obstacles>,
     ) {
-        let obstacles = self.obstacles.clone();
         let Some((centre, size)) = self.bounds else {
             return;
         };
@@ -127,11 +128,11 @@ impl RoadCar {
             let cached = held.take().and_then(|n| {
                 let from = Mat4::from_translation(n * 0.025) * start;
                 let to = Mat4::from_translation(-n * 0.003) * self.pose.body;
-                self.first_hit(from, to, None)
+                self.first_hit(from, to, None, obstacles)
                     .filter(|(hit, _, _)| hit.normal.dot(n) > 0.99)
             });
             let wall = cached.or_else(|| {
-                self.first_hit(start, self.pose.body, (!self.crawling()).then_some(ride))
+                self.first_hit(start, self.pose.body, (!self.crawling()).then_some(ride), obstacles)
             });
             let until = wall.map_or(1., |row| row.0.time);
             let end = self.pose.body;
@@ -146,7 +147,7 @@ impl RoadCar {
                 self.translate_body(hit.normal * (depth + 0.0002));
                 break;
             }
-            let (Some(index), Some((hit, center, half))) = (&obstacles, wall) else {
+            let (Some(index), Some((hit, center, half))) = (obstacles, wall) else {
                 break;
             };
             rows += 1;
@@ -169,6 +170,7 @@ impl RoadCar {
                         hit,
                         Hull::new(start, centre, size),
                         super::impact::Approach {
+                            read_only_world: self.read_only_world,
                             sustained: cached.is_some(),
                             speed: approach,
                             mass,

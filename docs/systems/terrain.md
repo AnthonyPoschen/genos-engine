@@ -544,7 +544,7 @@ passes through the same pieces, then remove a panel and query again.
 A fast wheel step could cross a thin rail with both endpoints clear.
 Run `cargo test -p genos-terrain --test collision` to check the crossing,
 the gap beside the rail and sliding into a corner. Run
-`cargo test -p genos-editor road_motion` to check stopping and reversing.
+`cargo test -p genos-vehicles road_motion` to check stopping and reversing.
 
 ## Code
 

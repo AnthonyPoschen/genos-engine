@@ -95,7 +95,7 @@ impl RoadCar {
                 .collect(),
         )
     }
-    pub(crate) fn readout(&self, key: &str) -> Value {
+    pub fn readout(&self, key: &str) -> Value {
         match key {
             "motion" => object([
                 ("payload_kg", self.ride.map_or(Value::Null, |r| num(r.tune.mass_kg - r.curb_mass))),

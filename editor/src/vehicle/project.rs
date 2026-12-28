@@ -260,6 +260,33 @@ impl PreviewVehicle {
         parked: &[Hull],
     ) -> Result<Option<View>, String> {
         self.vehicle.car.present(center, angles, speed, steer, &|p| live.terrain_height(p))?;
+        self.present_view(live, controls, parked)
+    }
+
+    /// Present an authoritative chassis with yaw, pitch and roll in radians.
+    /// Preserve the supplied attitude even in flight or on a bank.
+    ///
+    /// # Errors
+    /// The pose is invalid or the vehicle is no longer resident.
+    pub fn present_rigid(
+        &mut self,
+        live: &mut LiveScene,
+        center: Vec3,
+        angles: [f32; 3],
+        [speed, steer]: [f32; 2],
+        controls: Option<&Controls<'_>>,
+        parked: &[Hull],
+    ) -> Result<Option<View>, String> {
+        self.vehicle.car.present_rigid(center, angles, speed, steer)?;
+        self.present_view(live, controls, parked)
+    }
+
+    fn present_view(
+        &mut self,
+        live: &mut LiveScene,
+        controls: Option<&Controls<'_>>,
+        parked: &[Hull],
+    ) -> Result<Option<View>, String> {
         if let Some(driver) = controls {
             self.look(driver);
             let (_, throttle, _) = driver.driving(&mut self.vehicle.steer);

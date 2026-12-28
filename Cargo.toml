@@ -19,6 +19,7 @@ members = [
     "crates/meshkernel",
     "crates/scene-program",
     "crates/terrain",
+    "crates/vehicles",
     "crates/foliage",
     "crates/mesh",
     "crates/bake",

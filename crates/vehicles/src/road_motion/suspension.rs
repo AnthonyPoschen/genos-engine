@@ -43,8 +43,8 @@ use super::traction::Patch;
 use genos_physics::Body;
 
 #[derive(Clone, Copy)]
-pub(crate) struct Suspension {
-    pub tune: Tuning,
+pub struct Suspension {
+    pub(super) tune: Tuning,
     pub(super) curb_mass: f32,
     pub(super) curb_cg: Vec3,
     pub(super) curb_load: [f32; 4],

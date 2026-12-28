@@ -42,5 +42,6 @@ genos-math = { path = "../crates/math" }
 genos-audio = { path = "../crates/audio" }
 genos-physics = { path = "../crates/physics" }
 genos-terrain = { path = "../crates/terrain" }
+genos-vehicles = { path = "../crates/vehicles" }
 genos-workbench = { path = "../crates/workbench" }
 

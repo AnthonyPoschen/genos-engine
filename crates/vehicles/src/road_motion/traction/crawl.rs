@@ -17,12 +17,13 @@ impl RoadCar {
         &self,
         body: &Body,
         ride: &Suspension,
+        obstacles: Option<&crate::road_motion::Obstacles>,
     ) -> Vec<Contact> {
         let mut rows = Vec::new();
         if !self.crawling() {
             return rows;
         }
-        let (Some(index), Some((_, grip))) = (&self.obstacles, self.drive.crawl) else {
+        let (Some(index), Some((_, grip))) = (obstacles, self.drive.crawl) else {
             return rows;
         };
         let radius = self.axles.radius;
@@ -57,6 +58,7 @@ impl RoadCar {
         ride: &mut Suspension,
         mut rows: Vec<Contact>,
         dt: f32,
+        obstacles: Option<&crate::road_motion::Obstacles>,
     ) {
         let Some((torque, _)) = self.drive.crawl else {
             return;
@@ -78,7 +80,7 @@ impl RoadCar {
                 .fold(1_f32, f32::min);
             targets[2..].fill(throttle * 1.35 * grade.clamp(0., 1.));
         }
-        let budget = self.ground_rows(body, ride, &mut rows, torque, dt);
+        let budget = self.ground_rows(body, ride, &mut rows, torque, dt, obstacles);
         let drive = Motor {
             targets,
             budget,
@@ -100,14 +102,13 @@ impl RoadCar {
         rows: &mut Vec<Contact>,
         torque: f32,
         dt: f32,
+        obstacles: Option<&crate::road_motion::Obstacles>,
     ) -> [f32; 4] {
         let radius = self.axles.radius;
         let paths = self.axles.wheel_paths(self.rack_curvature());
         let mut budget = [0.; 4];
         for (i, p) in ride.patches.iter_mut().enumerate() {
-            let hit = self
-                .obstacles
-                .as_ref()
+            let hit = obstacles
                 .map_or_else(Default::default, |o| o.surface_contact(p.point));
             p.surface = hit.surface.unwrap_or_default();
             p.source = hit.source();

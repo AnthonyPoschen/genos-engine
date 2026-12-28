@@ -16,7 +16,7 @@ pub(super) struct Handling {
 }
 
 impl RoadCar {
-    pub(crate) fn settle(
+    pub fn settle(
         &mut self,
         seconds: f32,
         kg: f32,
@@ -52,7 +52,7 @@ impl RoadCar {
         self.axes().0 * self.speed + self.slide + Vec3::Y * self.handling.vertical
     }
 
-    pub(crate) fn tumbling(&self) -> bool {
+    pub fn tumbling(&self) -> bool {
         self.pose.body.cols[5] < 0.7
     }
 
@@ -134,6 +134,7 @@ impl RoadCar {
         base: &Ground<'_>,
         ground: &Ground<'_>,
         trees: &mut [&mut super::Tree],
+        obstacles: Option<&super::Obstacles>,
     ) -> Option<()> {
         let t = ride.tune;
         let cg = ride.cg;
@@ -159,18 +160,18 @@ impl RoadCar {
             body.velocity += field * dt;
         }
         ride.support(&self.axles, &mut self.pose, &mut body, ground, dt)?;
-        let contacts = self.tread_contacts(&body, &ride);
+        let contacts = self.tread_contacts(&body, &ride, obstacles);
         if contacts.is_empty() {
-            self.traction(&mut body, &mut ride, dt);
+            self.traction(&mut body, &mut ride, dt, obstacles);
         }
         if let Some(wheel) = t.wheel {
             body.velocity += field * dt;
             ride.compliant_support(wheel, &mut body, self.axles.track, dt, field.y);
         }
         if !contacts.is_empty() {
-            self.crawl(&mut body, &mut ride, contacts, dt);
+            self.crawl(&mut body, &mut ride, contacts, dt, obstacles);
         }
-        if let (Some(index), Some(hull)) = (&self.obstacles, self.hull()) {
+        if let (Some(index), Some(hull)) = (obstacles.filter(|_| !self.read_only_world), self.hull()) {
             let before = body.velocity;
             let reactions = ride.patches.map(|patch| (patch.point, -patch.impulse));
             index.step_with_body(dt, base, hull, &mut body, &reactions);
@@ -191,7 +192,7 @@ impl RoadCar {
             self.translate_body(delta);
         }
         self.terrain_contacts(&mut body, base, cg);
-        self.solid_contacts(&mut body, start, cg, &ride, dt, trees);
+        self.solid_contacts(&mut body, start, cg, &ride, dt, trees, obstacles);
         let nose = body.orientation.rotate(-Vec3::Z);
         self.yaw = nose.x.atan2(-nose.z);
         let (forward, right) = self.axes();

@@ -185,15 +185,24 @@ throttle, LB with RT reverses and LT applies the brake. The first 1%
 of trigger travel counts as released. Braking overrides throttle and
 telemetry records the applied fraction in `brake_pressure`.
 
-[RoadCar](../../../editor/src/road_motion.rs) uses the resident terrain,
+[RoadCar](../../../crates/vehicles/src/road_motion.rs) uses the resident terrain,
 steps and decks below each wheel. Missing ground stops travel. With
 suspension enabled, a 120 Hz step integrates linear and angular velocity,
 including during flight and rollovers. The chase camera pulls in near walls and overhangs.
 
 #### Project-owned wheeled vehicles
 
+The [headless solver](../../../crates/vehicles/src/lib.rs) lives in
+`genos-vehicles`. Games supply model settings, chassis bounds and loads.
+A server can borrow the terrain and parked hulls for each `step_on` call.
+Use `set_read_only_world(true)` during prediction and replay. Use
+`correct_rigid` on the stored chassis at the acknowledged tick for small
+corrections. Use `reset_rigid` after a teleport. Both accept yaw, pitch and
+roll in radians and world velocity in metres per second. Use `present_rigid`
+to display an authoritative pose without applying suspension a second time.
+
 Use `PreviewVehicle` for a complete vehicle preview. Use
-[`RoadVehicle`](../../../editor/src/road_motion/chassis.rs) for a project
+[`RoadVehicle`](../../../crates/vehicles/src/road_motion/chassis.rs) for a project
 that already owns its draws, attachments and camera. Both use the same
 `RoadCar` and settings parser. The latter requires suspension. Set
 `steering.axle` to `front` (default) or `rear`. Steering input still
@@ -296,7 +305,7 @@ and `damage.press_force_n` during a push. `damage.last_impact` keeps the
 normal, speed, impulse, energy split, end struck and number of released
 bodies. `motion.rubble_delta_mps` measures the velocity change from contact
 with moving pieces during the last update. Run
-`cargo test --release -p genos-editor --lib road_motion` for
+`cargo test --release -p genos-vehicles --lib road_motion` for
 the stair restart, airborne contact, rebound and breakage regressions.
 
 The [preview](../../../editor/src/vehicle.rs) moves three boxes with the
@@ -305,7 +314,7 @@ approximate the vehicle silhouette using the track, wheelbase and tyre radius.
 Check the ground in side light while driving and inspect the cab for false
 shadows. Reloading the scene or rebuilding its fixed geometry clears the preview.
 
-Run `cargo test -p genos-editor road_motion` for steering, reverse, tyre
+Run `cargo test -p genos-vehicles road_motion` for steering, reverse, tyre
 contact, ground changes and the terrain boundary. For a visual check, start
 parked, press V, drive on a bend and press C. Check the dashboard sightline
 and wheel contact. Park and use `scene.camera` to inspect the opposite side.
@@ -451,7 +460,7 @@ grip. Load sensitivity reduces the gain in grip as wheel load increases
 towards saturation. The water film is uniform. Pressure, tread drainage
 and speed determine the estimated loss of grip to water lift.
 
-With no `surfaces` table, the [tyre contact model](../../../editor/src/road_motion/traction.rs)
+With no `surfaces` table, the [tyre contact model](../../../crates/vehicles/src/road_motion/traction.rs)
 uses a curved rise in side force. Half of `peak_slip_rad` requests 75%
 of peak force. Beyond the peak, the force falls toward `sliding_ratio`.
 Slip angle also limits how much traction the motor can use. The contact

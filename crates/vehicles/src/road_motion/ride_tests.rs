@@ -355,6 +355,21 @@ fn approach(name: &str, speed: f32) -> Result<RoadCar, String> {
 }
 
 fn impact_at_speed(name: &str, speed: f32, guard: u32) -> Result<RoadCar, String> {
+    collide(name, speed, guard, false)
+}
+
+#[test]
+fn a_prediction_does_not_break_the_server_wall() -> Result<(), String> {
+    let name = "damage.house.front.wall.solid";
+    let predicted = collide(name, 13., 110, true)?;
+    assert!(predicted.blocked);
+    assert_eq!(predicted.obstacles.as_ref().unwrap().damage_revision(), 0);
+    let server = collide(name, 13., 110, false)?;
+    assert!(server.obstacles.as_ref().unwrap().is_destroyed("house", "front"));
+    Ok(())
+}
+
+fn collide(name: &str, speed: f32, guard: u32, read_only: bool) -> Result<RoadCar, String> {
     let mut car = truck()?;
     car.set_body(
         Vec3::Y,
@@ -370,6 +385,7 @@ fn impact_at_speed(name: &str, speed: f32, guard: u32) -> Result<RoadCar, String
         "collapse_after":2,"pieces":{{"timber":14,"wall":90,"support":140}}
     }}"#,
     ))?)?;
+    car.read_only_world = read_only;
     car.speed = speed;
     for _ in 0..240 {
         car.step(1. / 120., 0., 0., false, &FLAT);

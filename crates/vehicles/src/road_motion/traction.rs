@@ -323,7 +323,7 @@ impl RoadCar {
         split * engine
     }
 
-    pub(super) fn traction(&mut self, body: &mut Body, ride: &mut Suspension, dt: f32) {
+    pub(super) fn traction(&mut self, body: &mut Body, ride: &mut Suspension, dt: f32, obstacles: Option<&super::Obstacles>) {
         let profile = &self.tyres;
         let paths = self.axles.wheel_paths(self.rack_curvature());
         let start = body.velocity;
@@ -343,9 +343,7 @@ impl RoadCar {
         for (i, path) in paths.into_iter().enumerate() {
             let mut p = ride.patches[i];
             let at = p.point;
-            let hit = self
-                .obstacles
-                .as_ref()
+            let hit = obstacles
                 .map_or_else(Default::default, |o| o.surface_contact(at));
             p.surface = hit.surface.unwrap_or_default();
             p.source = hit.source();

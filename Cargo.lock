@@ -564,6 +564,7 @@ dependencies = [
  "genos-scene-program",
  "genos-terrain",
  "genos-ui",
+ "genos-vehicles",
  "genos-weapons",
  "genos-window",
  "genos-workbench",
@@ -1104,6 +1105,19 @@ version = "0.1.0"
 dependencies = [
  "genos-json",
  "genos-ui",
+]
+
+[[package]]
+name = "genos-vehicles"
+version = "0.1.0"
+dependencies = [
+ "genos-foliage",
+ "genos-json",
+ "genos-load",
+ "genos-math",
+ "genos-physics",
+ "genos-scene",
+ "genos-terrain",
 ]
 
 [[package]]

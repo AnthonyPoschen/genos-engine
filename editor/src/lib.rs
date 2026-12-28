@@ -26,12 +26,11 @@ mod materials;
 pub use game::{launch_game, launch_game_with_output};
 pub mod preview;
 pub mod audio_workstation;
-pub use road_motion::{RoadVehicle, VehicleLoadPoint};
+pub use genos_vehicles::{RoadVehicle, VehicleLoadPoint};
 pub use vehicle::{PreviewModel, PreviewVehicle};
 mod grass_brush;
 mod grades;
 mod group_refresh;
-mod road_motion;
 #[cfg(unix)]
 mod session_log;
 mod sound;

@@ -74,7 +74,7 @@ impl Payload {
 }
 
 impl RoadCar {
-    pub(crate) fn set_loads(
+    pub fn set_loads(
         &mut self,
         seconds: f32,
         points: &[VehicleLoadPoint],

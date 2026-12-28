@@ -424,19 +424,20 @@ fn power_limits_running_speed_and_body_drag_slows_coasting() -> Result<(), Strin
 
 #[test]
 fn keyboard_strokes_reach_the_axles_over_twenty_four_ticks() -> Result<(), String> {
-    use crate::preview::Controls;
-    use genos_input::{InputCode as K, InputSystem};
+    use crate::DriveInput;
     let mut car = loose_car()?;
     car.set_drive(&genos_json::parse(r#"{"low_torque_nm":1000,"cruise_torque_nm":1000,"shift_mps":6,"forward_mps":34,"reverse_mps":9,"rear_share":0.5,"front_bias":1,"rear_bias":1}"#)?)?;
-    let mut input = InputSystem::new();
-    for (key, held, expected) in [
-        (K::key_w, true, [0.5, 1.]),
-        (K::key_w, false, [0.5, 0.]),
-        (K::key_space, true, [0.5, 1.]),
-        (K::key_space, false, [0.5, 0.]),
+    for (gas, held, expected) in [
+        (true, 1., [0.5, 1.]),
+        (true, 0., [0.5, 0.]),
+        (false, 1., [0.5, 1.]),
+        (false, 0., [0.5, 0.]),
     ] {
-        input.set_key(key, held);
-        let command = Controls::sample(0.1, Some(&input), [0.; 2]).drive_input(&mut 0.);
+        let command = DriveInput {
+            enabled: true,
+            keyboard: if gas { [held, 0.] } else { [0., held] },
+            ..DriveInput::default()
+        };
         for pressure in expected {
             car.step_driver(0.1, Some(command), &FLAT, &mut []);
             let torque: f32 = car
@@ -446,7 +447,7 @@ fn keyboard_strokes_reach_the_axles_over_twenty_four_ticks() -> Result<(), Strin
                 .iter()
                 .map(|p| p.torque_nm)
                 .sum();
-            let expected_nm = if key == K::key_w {
+            let expected_nm = if gas {
                 pressure * 1000.
             } else {
                 0.
@@ -455,14 +456,16 @@ fn keyboard_strokes_reach_the_axles_over_twenty_four_ticks() -> Result<(), Strin
                 (torque - expected_nm).abs() < 0.1,
                 "{torque} vs {expected_nm}"
             );
-            if key == K::key_space {
+            if !gas {
                 assert!((car.pedal_pressure().1 - pressure).abs() < 0.0001);
             }
         }
     }
-    input.connect_gamepad(0, true, "pad");
-    input.set_gamepad_trigger(0, K::gamepad_right_trigger, 0.75);
-    let command = Controls::sample(DT, Some(&input), [0.; 2]).drive_input(&mut 0.);
+    let command = DriveInput {
+        enabled: true,
+        triggers: [0.75, 0.],
+        ..DriveInput::default()
+    };
     car.step_driver(DT, Some(command), &FLAT, &mut []);
     assert_eq!(car.pedal_pressure(), (0.75, 0.));
     Ok(())

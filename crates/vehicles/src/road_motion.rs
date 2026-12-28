@@ -1,4 +1,4 @@
-//! Vehicle preview on the editor's resident heightfield.
+//! Vehicle motion on a terrain heightfield.
 mod contact;
 mod chassis;
 pub use chassis::RoadVehicle;
@@ -94,7 +94,7 @@ pub(super) struct Steering {
 }
 
 #[derive(Clone)]
-pub(super) struct RoadCar {
+pub struct RoadCar {
     axles: Axles,
     ride: Option<Suspension>,
     payload: payload::Payload,
@@ -111,7 +111,8 @@ pub(super) struct RoadCar {
     guard: Option<(Vec3, Vec3)>,
     obstacles: Option<Arc<Obstacles>>,
     parked: Vec<Hull>,
-    pub(super) blocked: bool,
+    read_only_world: bool,
+    pub blocked: bool,
     hit: Option<genos_terrain::collision::Hit>,
     tree_hit: Option<trees::TreeHit>,
     slide: Vec3,
@@ -127,7 +128,7 @@ pub(super) struct RoadCar {
 }
 
 impl RoadCar {
-    pub(super) fn new(
+    pub fn new(
         eye: Vec3,
         yaw: f32,
         wheelbase: f32,
@@ -165,6 +166,7 @@ impl RoadCar {
             guard: None,
             obstacles: None,
             parked: Vec::new(),
+            read_only_world: false,
             blocked: false,
             hit: None,
             tree_hit: None,
@@ -181,47 +183,47 @@ impl RoadCar {
         })
     }
 
-    pub(super) fn set_rear_steering(&mut self, rear: bool) {
+    pub fn set_rear_steering(&mut self, rear: bool) {
         self.axles.rear_steer = rear;
     }
 
-    pub(super) fn set_steering(&mut self, rack: Steering) {
+    pub(crate) fn set_steering(&mut self, rack: Steering) {
         self.rack = rack;
     }
 
-    pub(super) fn suspend(&mut self, tuning: Tuning) {
+    pub(crate) fn suspend(&mut self, tuning: Tuning) {
         self.ride = Some(Suspension::new(tuning, &self.pose, &self.axles));
     }
 
-    pub(super) fn suspension(&self) -> Option<&Suspension> {
+    pub fn suspension(&self) -> Option<&Suspension> {
         self.ride.as_ref()
     }
 
-    pub(super) fn set_body(&mut self, center: Vec3, half: Vec3, obstacles: Option<Arc<Obstacles>>) {
+    pub fn set_body(&mut self, center: Vec3, half: Vec3, obstacles: Option<Arc<Obstacles>>) {
         self.bounds = Some((center, half));
         self.obstacles = obstacles;
     }
 
-    pub(super) fn roof_height(&self) -> Option<f32> {
+    pub fn roof_height(&self) -> Option<f32> {
         self.bounds.map(|(center, half)| center.y + half.y)
     }
 
-    pub(super) fn hull(&self) -> Option<Hull> {
+    pub fn hull(&self) -> Option<Hull> {
         self.bounds
             .map(|(center, half)| Hull::new(self.pose.body, center, half))
     }
 
-    pub(super) fn set_parked(&mut self, parked: &[Hull]) {
+    pub fn set_parked(&mut self, parked: &[Hull]) {
         self.parked.clear();
         self.parked.extend_from_slice(parked);
     }
 
-    pub(super) fn release_pedals(&mut self) {
+    pub fn release_pedals(&mut self) {
         self.pedals = crate::preview::Pedals::default();
         self.input = (0., 0., 0.);
     }
 
-    pub(super) fn park(&mut self) {
+    pub fn park(&mut self) {
         self.release_pedals();
         if let Some(ride) = &mut self.ride {
             for patch in &mut ride.patches {
@@ -249,11 +251,11 @@ impl RoadCar {
         }
     }
 
-    pub(super) fn steering_lock(&self) -> f32 {
+    pub fn steering_lock(&self) -> f32 {
         self.steering * (0.08 + 0.92 * self.steering.abs().max(self.reversal_span))
     }
 
-    pub(super) fn inner_degrees(&self) -> f32 {
+    pub fn inner_degrees(&self) -> f32 {
         self.rack.inner_degrees * self.steering_lock()
     }
 
@@ -262,29 +264,29 @@ impl RoadCar {
         tangent / (self.axles.wheelbase + 0.5 * self.axles.track * tangent.abs())
     }
 
-    pub(super) fn pedal_pressure(&self) -> (f32, f32) {
+    pub fn pedal_pressure(&self) -> (f32, f32) {
         (self.input.0, self.input.2)
     }
 
-    pub(super) fn speed(&self) -> f32 {
+    pub fn speed(&self) -> f32 {
         self.speed
     }
 
-    pub(super) fn yaw(&self) -> f32 {
+    pub fn yaw(&self) -> f32 {
         self.yaw
     }
 
-    pub(super) fn body(&self) -> [f32; 16] {
+    pub fn body(&self) -> [f32; 16] {
         self.pose.body.cols
     }
 
     /// At speed a wheel can cross a trunk between frames. Keep its path at the
     /// contact solver's time resolution so the plant sees each load once.
-    pub(super) fn foliage_steps(&self) -> impl Iterator<Item = (f32, &[Contact])> {
+    pub fn foliage_steps(&self) -> impl Iterator<Item = (f32, &[Contact])> {
         self.foliage.iter().map(|(dt, wheels)| (*dt, wheels.as_slice()))
     }
 
-    pub(super) fn stationary_contacts(&mut self, dt: f32) {
+    pub fn stationary_contacts(&mut self, dt: f32) {
         self.foliage.clear();
         self.foliage.push((dt, self.foliage_contacts(Vec3::ZERO)));
     }
@@ -314,7 +316,7 @@ impl RoadCar {
     /// For a single rigid mesh, account for changes in tyre
     /// deflection in the drawing only. At zero load the correction stops
     /// growing, so an airborne wheel still separates from the ground.
-    pub(super) fn drawn_travel(&self, i: usize) -> f32 {
+    pub fn drawn_travel(&self, i: usize) -> f32 {
         let Some(ride) = &self.ride else { return 0. };
         let travel = ride.travel[i];
         let Some(wheel) = ride.tune.wheel else { return travel; };
@@ -333,7 +335,7 @@ impl RoadCar {
 
     /// Scale the tyre vertically about its hub before drawing, leaving
     /// the rim, linkage and suspension travel independent of tyre load.
-    pub(super) fn wheel_part(&self, i: usize, mut pose: Mat4, extent: f32) -> Mat4 {
+    pub fn wheel_part(&self, i: usize, mut pose: Mat4, extent: f32) -> Mat4 {
         let Some(ride) = &self.ride else { return pose };
         let Some(wheel) = ride.tune.wheel else { return pose };
         let Some(rim) = wheel.rim_radius_m else { return pose };
@@ -347,7 +349,7 @@ impl RoadCar {
     }
 
     /// Front left, front right, rear left, rear right. Each mesh faces local +X.
-    pub(super) fn wheels(&self) -> [[f32; 16]; 4] {
+    pub fn wheels(&self) -> [[f32; 16]; 4] {
         let paths = self.axles.wheel_paths(self.rack_curvature());
         std::array::from_fn(|i| {
             let mut wheel = if self.ride.is_some() { self.pose.body } else { self.pose.road };
@@ -426,7 +428,7 @@ impl RoadCar {
         self.roll_by(travel);
     }
 
-    pub(super) fn present(
+    pub fn present(
         &mut self,
         center: Vec3,
         [yaw, pitch]: [f32; 2],
@@ -434,12 +436,33 @@ impl RoadCar {
         steer: f32,
         ground: &Ground<'_>,
     ) -> Result<(), &'static str> {
-        if ![center.x, center.y, center.z, yaw, pitch, speed, steer].into_iter().all(f32::is_finite) {
+        self.present_pose(center, [yaw, pitch, 0.], speed, steer, Some(ground))
+    }
+
+    pub fn present_rigid(
+        &mut self,
+        center: Vec3,
+        angles: [f32; 3],
+        speed: f32,
+        steer: f32,
+    ) -> Result<(), &'static str> {
+        self.present_pose(center, angles, speed, steer, None)
+    }
+
+    fn present_pose(
+        &mut self,
+        center: Vec3,
+        [yaw, pitch, roll]: [f32; 3],
+        speed: f32,
+        steer: f32,
+        terrain: Option<&Ground<'_>>,
+    ) -> Result<(), &'static str> {
+        if ![center.x, center.y, center.z, yaw, pitch, roll, speed, steer].into_iter().all(f32::is_finite) {
             return Err("non-finite vehicle pose");
         }
         // Local terrain supplies slope only. A different streamed level of
         // detail must never move the supplied chassis centre.
-        let pose = if pitch == 0. {
+        let pose = if let Some(ground) = terrain.filter(|_| pitch == 0.) {
             let base = ground(center);
             self.axles.place(center, yaw, &|p| {
                 Some(base.zip(ground(p)).map_or(center.y, |(origin, y)| center.y + (y - origin)))
@@ -447,7 +470,8 @@ impl RoadCar {
         } else {
             let body = Mat4::from_translation(center)
                 * Mat4::from_axis_angle(Vec3::Y, -yaw)
-                * Mat4::from_axis_angle(Vec3::X, pitch);
+                * Mat4::from_axis_angle(Vec3::X, pitch)
+                * Mat4::from_axis_angle(Vec3::Z, roll);
             let hubs = self.axles.offsets().map(|p| body.transform_point(p + Vec3::Y * self.axles.radius));
             Pose { body, road: body, hubs }
         };
@@ -459,7 +483,20 @@ impl RoadCar {
         self.speed = speed;
         self.reversal_span = 0.;
         self.steering = steer.clamp(-1., 1.);
-        self.pose = self.present_ride(pose)?;
+        self.pose = if terrain.is_some() {
+            self.present_ride(pose)?
+        } else {
+            self.resume_driving();
+            if let Some(ride) = &mut self.ride {
+                let mut fresh = Suspension::new(ride.tune, &pose, &self.axles);
+                fresh.curb_mass = ride.curb_mass;
+                fresh.curb_cg = ride.curb_cg;
+                fresh.curb_load = ride.curb_load;
+                fresh.cg = ride.cg;
+                *ride = fresh;
+            }
+            pose
+        };
         if travel.abs() <= self.axles.wheelbase {
             self.roll_by(travel);
         }
@@ -479,7 +516,7 @@ impl RoadCar {
     }
 
     /// Positive throttle drives forward along local -Z. Positive steering turns right.
-    pub(super) fn step_with_trees(
+    pub fn step_with_trees(
         &mut self,
         dt: f32,
         throttle: f32,
@@ -492,12 +529,24 @@ impl RoadCar {
         self.step_driver(dt, None, ground, trees);
     }
 
-    pub(super) fn step_driver(
+    pub fn step_driver(
         &mut self,
         dt: f32,
         driver: Option<crate::preview::DriveInput>,
         ground: &Ground<'_>,
         trees: &mut [&mut Tree],
+    ) {
+        let obstacles = self.obstacles.clone();
+        self.advance(dt, driver, ground, trees, obstacles.as_deref());
+    }
+
+    fn advance(
+        &mut self,
+        dt: f32,
+        driver: Option<crate::preview::DriveInput>,
+        ground: &Ground<'_>,
+        trees: &mut [&mut Tree],
+        obstacles: Option<&Obstacles>,
     ) {
         self.resume_driving();
         self.foliage.clear();
@@ -505,7 +554,6 @@ impl RoadCar {
         if let Some(impact) = self.impact.as_mut() {
             impact.force_n = 0.;
         }
-        let obstacles = self.obstacles.clone();
         let surface = |p: Vec3| {
             let y = ground(p)?;
             Some(
@@ -537,7 +585,7 @@ impl RoadCar {
             self.missing_ground = false;
             if let Some(ride) = self.ride {
                 if self
-                    .integrate(tick, ride, ground, &surface, trees)
+                    .integrate(tick, ride, ground, &surface, trees, obstacles)
                     .is_none()
                 {
                     self.missing_ground = true;
