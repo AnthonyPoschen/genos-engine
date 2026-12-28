@@ -19,7 +19,10 @@ struct Occ {
     // and sine of the turn about +Y (a square solid's yaw; 1 and 0 for no turn).
     vec4 bounce;
 };
-layout(std430, set = 0, binding = 0) readonly buffer SceneData {
+#ifndef GENOS_SCENE_BINDING
+#define GENOS_SCENE_BINDING 0
+#endif
+layout(std430, set = 0, binding = GENOS_SCENE_BINDING) readonly buffer SceneData {
     uint lamp_count;
     uint occ_count;
     uint obj_count;

@@ -183,6 +183,13 @@ impl WeatherGrid {
         Some(row * self.size[0] + col)
     }
 
+    /// Return the simulated column containing the position, including surface stores.
+    #[must_use]
+    pub fn column_at(&self, x: f64, z: f64, tick: u64) -> Option<&Column> {
+        (tick == self.tick).then_some(())?;
+        self.columns.get(self.index(x, z)?)
+    }
+
     #[must_use]
     pub fn weather_at(&self, [x, y, z]: [f64; 3], tick: u64) -> Option<Air> {
         if tick != self.tick {

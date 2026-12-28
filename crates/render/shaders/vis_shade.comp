@@ -9,6 +9,11 @@
 // with mip LOD selection and cotangent-frame normal perturbation, and writes the 6-word
 // Lighting v3 G-buffer record directly with zero 2x2 quad helper-lane waste.
 
+#extension GL_EXT_control_flow_attributes : require
+#define GENOS_SCENE_BINDING 18
+#include "scene_data.glsl"
+#include "scene_rays.glsl"
+#include "weather_surface.glsl"
 #include "lighting_pack.glsl"
 #include "nanite_common.glsl"
 #include "nanite_atlas.glsl"
@@ -496,6 +501,8 @@ void main() {
         uint voxel_cell = tri_id & 0x3Fu;
         float voxel_cy = float((voxel_cell >> 2u) & 3u) * (1.0 / 3.0);
         vec3 albedo = clamp(mat.base_color_factor.rgb * (0.72 + 0.36 * voxel_cy), vec3(0.0), vec3(1.0));
+        weather_surface(voxel_center + u.world_origin_and_pad.xyz, normal, true,
+                        albedo, normal, roughness, metallic);
         uint gbuf_flags = ((low_flags & 1u) != 0u ? GBUF_FLAG_BASE : 0u)
             | ((low_flags & 16u) != 0u ? GBUF_FLAG_PBR : 0u);
         gbuf.words[base + 0u] = floatBitsToUint(distance_m);
@@ -797,6 +804,9 @@ void main() {
         return;
     }
 
+    if (!inside_out && (inst_flags & NANITE_INST_FLAG_VIEWMODEL) == 0u) {
+        weather_surface(world_abs, vertex_normal, green, albedo, shading_normal, roughness, metallic);
+    }
     const float GBUF_BAYER[16] = float[16](
         0.0, 8.0, 2.0, 10.0,
         12.0, 4.0, 14.0, 6.0,

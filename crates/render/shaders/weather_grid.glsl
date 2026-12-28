@@ -22,8 +22,7 @@ float weather_column(uint at, vec4 edges, float ceiling, vec2 heights, float met
 
 // Walk tile boundaries in distance order, including rays entering from outside.
 // A 128 by 128 grid has at most 255 positive-length intervals per ray.
-float weather_depth(vec3 eye, vec3 ray, float limit) {
-    uint at = scene.weather_at;
+float weather_grid_depth(uint at, vec3 eye, vec3 ray, float limit) {
     uvec4 layout_word = scene.tail[at];
     ivec2 size = ivec2(layout_word.xy);
     vec2 origin = uintBitsToFloat(layout_word.zw);
@@ -62,6 +61,19 @@ float weather_depth(vec3 eye, vec3 ray, float limit) {
         if (any(lessThan(cell,ivec2(0))) || any(greaterThanEqual(cell,size))) break;
         crossing += mix(vec2(0.0),stride,advance);
         start = end;
+    }
+    return tau;
+}
+
+// Parent cells covered by a fine site have zero extinction in this upload.
+float weather_depth(vec3 eye, vec3 ray, float limit) {
+    uint at = scene.weather_at;
+    uint sites = scene.tail[at+1u].w;
+    float tau = 0.0;
+    for (uint i=0u; i<=sites && tau<16.0; ++i) {
+        tau += weather_grid_depth(at,eye,ray,limit);
+        uvec2 size = scene.tail[at].xy;
+        at += 3u + 2u*size.x*size.y;
     }
     return tau;
 }

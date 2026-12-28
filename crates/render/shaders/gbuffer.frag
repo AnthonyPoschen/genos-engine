@@ -34,6 +34,7 @@ layout(location = 0) out vec4 out_color;
 
 #include "scene_data.glsl"
 #include "scene_rays.glsl"
+#include "weather_surface.glsl"
 #include "lighting_pack.glsl"
 #include "material_atlas.glsl"
 #include "gbuffer_layout.glsl"
@@ -472,6 +473,9 @@ void main() {
     turf.xz /= max(.0001, 1. - paint.a);
     turf_material(from_eye.xz + mod(scene.eye.xz, 8.), turf.y, turf.x, turf.z, patches, albedo, n);
     albedo = albedo * (1. - paint.a) + paint.rgb;
+    if (!inside_out && (v_mat & MAT_VIEWMODEL) == 0u) {
+        weather_surface(world, normalize(v_normal), v_cutoff > 0.0, albedo, n, rough, metal);
+    }
     if (scene.relative_z != 0.) from_eye = curve_relative(from_eye);
     float dist = scene.view_up.w > 0.0
         ? max(dot(from_eye, scene.view_forward.xyz), 1.0e-6)

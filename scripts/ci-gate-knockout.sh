@@ -8,6 +8,9 @@ cd "$root"
 
 # binary:test:guard
 tests=(
+  "froxel_gpu:weather_surface_distinguishes_water_snow_and_shelter:weather_surface"
+  "froxel_gpu:visible_weather_matches_the_cpu_through_a_distant_bank:weather_grid"
+  "froxel_gpu:fog_transmission_stops_at_the_visible_wall:fog_depth"
   "gate_presented:small_leaves_have_surface_detail:leaf_detail"
   "gate_presented:leaves_transmit_backlight:leaf_light"
   "particles_light:a_dense_cloud_receives_indirect_light_from_the_cone_field:particle_bounce"
@@ -119,6 +122,7 @@ if ! grep -q '^knockout = \["genos-render/knockout"\]$' examples/stress/Cargo.to
 fi
 
 echo "==> presented-frame gates, guards on"
+cargo test -p genos-render --test froxel_gpu -- --test-threads=1 --nocapture
 cargo test -p genos-render --test particles_light -- --test-threads=1 --nocapture
 cargo test -p genos-render --test gate_presented -- --test-threads=1 --nocapture
 cargo test -p genos-render --test restir_moving_grain -- --test-threads=1 --nocapture

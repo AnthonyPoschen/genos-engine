@@ -7,10 +7,12 @@
 //! and the frame's own column buffer must match the CPU integral.
 //! Times are lavapipe timestamps, not RTX 4070 measurements.
 
+mod common;
+use common::PresentedFrame;
 use genos_render::{
     column_peak, composed_frame_camera, composed_frame_scene, inject, integrate_unshadowed,
     picture_mean_abs, picture_unchanged, DirectSun, FogDispatch, FogView, GridSize, Renderer,
-    World,
+    World, FOG_DEPTH, WEATHER_GRID, WEATHER_SURFACE,
 };
 use genos_scene::FogSettings;
 use genos_window::Window;
@@ -569,29 +571,40 @@ fn fog_transmission_stops_at_the_visible_wall() -> Result<(), String> {
                 falloff: 0.0,
             }];
         }
-        let mut draw = |enabled: bool, far: f32| -> Result<f64, String> {
+        let mut draw = |enabled: bool, far: f32| -> Result<(f64, u8), String> {
             camera.far = far;
             scene.fog.enabled = enabled;
-            let _ = owner.window.pump();
-            owner
-                .device
-                .draw(&World::from_scene(scene.clone()), &camera, true)?
-                .ok_or("no readback")?;
+            let frame = PresentedFrame::from_draw(
+                &mut owner.window,
+                &mut owner.device,
+                &World::from_scene(scene.clone()),
+                &camera,
+            );
             let image = owner.device.read_scene()?;
             let index = usize::try_from((image.height / 2) * image.width + image.width / 2)
                 .map_err(|e| e.to_string())?;
             assert!((image.distance_m[index] - f64::from(distance)).abs() < 1.0);
-            Ok(image.rgb[3 * index])
+            Ok((image.rgb[3 * index], frame.pixels[4 * index + 1]))
         };
         draw(false, 3000.0)?;
         let clear = draw(false, 3000.0)?;
-        assert!(clear > 0.1);
+        assert!(clear.0 > 0.1);
         for far in [3000.0, 6000.0] {
-            let transmission = draw(true, far)? / clear;
+            let (linear, display) = draw(true, far)?;
+            let transmission = linear / clear.0;
             eprintln!(
                 "wall {distance} m far {far} transmission {transmission} expected {expected}"
             );
-            assert!((transmission - expected).abs() < 0.01);
+            assert!(
+                (transmission - expected).abs() < 0.01,
+                "{transmission} vs {expected} (guard {FOG_DEPTH})"
+            );
+            if expected < 0.5 {
+                assert!(
+                    display.saturating_add(3) < clear.1,
+                    "{display} vs {clear:?} (guard {FOG_DEPTH})"
+                );
+            }
         }
     }
     Ok(())
@@ -614,12 +627,18 @@ fn visible_weather_matches_the_cpu_through_a_distant_bank() -> Result<(), String
     let grid =
         |middle: Column| WeatherGrid::new([-50., -275.], [1, 3], 100., vec![clear, middle, clear]);
     let mut draw = |field: Option<&WeatherGrid>| -> Result<[f64; 2], String> {
-        world.set_weather(field)?;
-        let _ = owner.window.pump();
-        let pixels = owner
-            .device
-            .draw(&world, &camera, true)?
-            .ok_or("no readback")?;
+        if let Some(field) = field {
+            let fine = WeatherGrid::new([-50., -175.], [2, 2], 50., vec![field.columns()[1]; 4])?;
+            let mut obscured = clear;
+            obscured.layers[0].aerosol_per_m = 1.;
+            let parent = grid(obscured)?;
+            world.set_nested_weather(&parent, [&fine])?;
+            assert!(world.set_nested_weather(&parent, [&fine, &fine]).is_err());
+        } else {
+            world.set_weather(None)?;
+        }
+        let pixels =
+            PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera).pixels;
         let image = owner.device.read_scene()?;
         let i = usize::try_from((image.height / 2) * image.width + image.width / 2)
             .map_err(|e| e.to_string())?;
@@ -634,7 +653,7 @@ fn visible_weather_matches_the_cpu_through_a_distant_bank() -> Result<(), String
     let haze = draw(Some(&grid(opaque)?))?;
     assert!(
         (empty[0] - haze[0]).abs() > 0.1,
-        "clear {empty:?} opaque {haze:?}"
+        "clear {empty:?} opaque {haze:?} (guard {WEATHER_GRID})"
     );
     assert!((empty[1] - haze[1]).abs() > 5.);
     let mut bank = clear;
@@ -664,5 +683,78 @@ fn visible_weather_matches_the_cpu_through_a_distant_bank() -> Result<(), String
     let hollow = draw(Some(&grid(bank)?))?;
     assert!((hollow[0] - below).abs() < 0.001);
     assert!((draw(None)?[0] - baseline[0]).abs() < 0.001);
+    Ok(())
+}
+
+#[test]
+fn weather_surface_distinguishes_water_snow_and_shelter() -> Result<(), String> {
+    use genos_scene::{
+        weather::{Column, WeatherGrid},
+        Ceiling, Light, Vec3,
+    };
+    let mut owner = open(192, 128)?;
+    let mut scene = wall_scene(10.).replace_parts(
+        vec![],
+        vec![],
+        vec![Light {
+            position: Vec3::new(0., 3., 0.),
+            direction: Vec3::ZERO,
+            color: [0.5; 3],
+        }],
+    );
+    scene.fog.enabled = false;
+    scene.floor.color = [0.38, 0.31, 0.22];
+    let mut camera = composed_frame_camera();
+    camera.set_pose(Vec3::new(0., 2.7, 1.), 0., -1.23);
+    for indoor in [false, true] {
+        scene.ceiling = indoor.then_some(Ceiling {
+            height: 4.,
+            color: [0.5; 3],
+        });
+        let mut world = World::from_scene(scene.clone());
+        let bare = Column::new(0., 10., 5., [0.; 2]);
+        let mut draw = |c: Column, nested: bool| -> Result<f64, String> {
+            if nested {
+                let region = WeatherGrid::new([-30., -10.], [2, 1], 20., vec![bare; 2])?;
+                let west = WeatherGrid::new([-30., -10.], [2, 2], 10., vec![bare; 4])?;
+                let site = WeatherGrid::new([-10.; 2], [2, 2], 10., vec![c; 4])?;
+                world.set_nested_weather(&region, [&west, &site])?;
+            } else {
+                world.set_weather(Some(&WeatherGrid::new([-10.; 2], [1, 1], 20., vec![c])?))?;
+            }
+            let frame =
+                PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+            Ok(frame.luma().iter().sum::<f64>()
+                / f64::from(owner.device.width() * owner.device.height()))
+        };
+        draw(bare, false)?;
+        let dry = draw(bare, false)?;
+        let mut damp = bare;
+        damp.material.erodible = 0.8;
+        damp.material.soil_capacity_mm = 25.;
+        damp.surface.soil_mm = 25.;
+        let wet = draw(damp, false)?;
+        let mut pond = bare;
+        pond.surface.pond_mm = 5.;
+        let pooled = draw(pond, false)?;
+        let mut snow = bare;
+        snow.surface.snow_mm = 12.;
+        let white = draw(snow, true)?;
+        let report = format!("indoor {indoor} dry {dry} wet {wet} pooled {pooled} snow {white} (guard {WEATHER_SURFACE})");
+        eprintln!("{report}");
+        if indoor {
+            assert!(
+                [wet, pooled, white]
+                    .iter()
+                    .all(|value| (dry - value).abs() < 6.),
+                "{report}"
+            );
+        } else {
+            assert!(
+                wet + 7.0 < pooled && pooled + 7.0 < dry && white > dry + 15.,
+                "{report}"
+            );
+        }
+    }
     Ok(())
 }

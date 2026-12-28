@@ -11,12 +11,73 @@ impl World {
     /// Rejects grids above 128 columns on either axis and values outside the
     /// renderer's finite range. A rejected update leaves the prior field intact.
     pub fn set_weather(&mut self, grid: Option<&WeatherGrid>) -> Result<(), String> {
-        self.weather = grid.map(encode).transpose()?;
+        let grid = grid.filter(|_| crate::gate::guard(crate::gate::WEATHER_GRID));
+        self.weather = grid.map(encode).transpose()?.map(Arc::from);
+        Ok(())
+    }
+
+    /// Replace complete parent cells with disjoint, finer grids.
+    ///
+    /// # Errors
+    /// Rejects partial cells, overlapping sites or more than 32,000 fine columns.
+    pub fn set_nested_weather<'a>(
+        &mut self,
+        regional: &WeatherGrid,
+        sites: impl IntoIterator<Item = &'a WeatherGrid>,
+    ) -> Result<(), String> {
+        let mut bytes = encode(regional)?;
+        let (base, shape, step) = regional.layout();
+        let mut used = vec![false; regional.columns().len()];
+        let mut count = 0_u32;
+        let mut cells = 0;
+        for site in sites {
+            let (origin, size, spacing) = site.layout();
+            cells += site.columns().len();
+            if cells > 32_000
+                || count == 32
+                || spacing >= step
+                || (step / spacing).fract().abs() > 1e-8
+            {
+                return Err("Invalid weather patch scale or budget".into());
+            }
+            let mut bounds = [0..0, 0..0];
+            for axis in 0..2 {
+                let start = (origin[axis] - base[axis]) / step;
+                let end = start
+                    + f64::from(u32::try_from(size[axis]).map_err(|e| e.to_string())?) * spacing
+                        / step;
+                let index = |v: f64| -> Result<usize, String> {
+                    let n = genos_math::floor_i32(v + 0.5);
+                    if (f64::from(n) - v).abs() > 1e-8 {
+                        return Err("Partial parent weather cell".into());
+                    }
+                    usize::try_from(n).map_err(|e| e.to_string())
+                };
+                bounds[axis] = index(start)?..index(end)?;
+                if bounds[axis].end > shape[axis] || bounds[axis].is_empty() {
+                    return Err("Weather patch outside region".into());
+                }
+            }
+            for z in bounds[1].clone() {
+                for x in bounds[0].clone() {
+                    let i = z * shape[0] + x;
+                    if std::mem::replace(&mut used[i], true) {
+                        return Err("Overlapping weather patches".into());
+                    }
+                    let at = 48 + i * 32;
+                    bytes[at..at + 32].fill(0);
+                }
+            }
+            bytes.extend(encode(site)?);
+            count += 1;
+        }
+        bytes[28..32].copy_from_slice(&count.to_ne_bytes());
+        self.weather = crate::gate::guard(crate::gate::WEATHER_GRID).then(|| bytes.into());
         Ok(())
     }
 }
 
-fn encode(grid: &WeatherGrid) -> Result<Arc<[u8]>, String> {
+fn encode(grid: &WeatherGrid) -> Result<Vec<u8>, String> {
     let (origin, size, spacing) = grid.layout();
     if size.iter().any(|&n| n > 128) {
         return Err(format!(
@@ -27,32 +88,57 @@ fn encode(grid: &WeatherGrid) -> Result<Arc<[u8]>, String> {
     for n in size {
         bytes.extend_from_slice(&u32::try_from(n).map_err(|e| e.to_string())?.to_ne_bytes());
     }
-    let mut push = |value: f64| -> Result<(), String> {
-        let v = f32_from_f64(value);
-        if !v.is_finite() {
-            return Err(format!("weather value {value} outside renderer range"));
-        }
-        bytes.extend_from_slice(&v.to_ne_bytes());
-        Ok(())
-    };
     if !f32_from_f64(spacing).is_normal() {
         return Err("invalid weather spacing for renderer".into());
     }
     let [bottom, a, b, c, d, top] = LAYER_EDGES_M;
     for value in [origin[0], origin[1], spacing, bottom, top, 0.0, a, b, c, d] {
-        push(value)?;
+        push(&mut bytes, value)?;
     }
+    let surfaces = crate::gate::guard(crate::gate::WEATHER_SURFACE);
     for column in grid.columns() {
-        push(column.ground_m)?;
+        push(&mut bytes, column.ground_m)?;
         for layer in column.layers {
             let extinction = layer.visible_extinction_per_m();
             if extinction < 0.0 {
                 return Err("negative visible extinction".into());
             }
-            push(extinction)?;
+            push(&mut bytes, extinction)?;
         }
-        push(0.0)?;
-        push(0.0)?;
+        if !surfaces {
+            bytes.extend_from_slice(&[0; 8]);
+            continue;
+        }
+        let m = column.material;
+        let s = column.surface;
+        let soil = s.soil_mm / m.soil_capacity_mm.max(0.01);
+        let canopy = s.intercepted_mm / m.interception_mm.max(0.01);
+        // Two unorm8 words. Water and ice cover at 10 mm, snow at 12 mm
+        // water equivalent. Keep the physical stores unchanged.
+        for channel in [
+            soil,
+            s.pond_mm / 10.,
+            s.snow_mm / 12.,
+            s.ice_mm / 10.,
+            canopy,
+            m.erodible,
+            f64::from(m.soil_capacity_mm == 0.),
+            m.shelter,
+        ] {
+            bytes.push(
+                u8::try_from(genos_math::floor_i32(channel.clamp(0., 1.) * 255. + 0.5))
+                    .map_err(|e| e.to_string())?,
+            );
+        }
     }
-    Ok(bytes.into())
+    Ok(bytes)
+}
+
+fn push(bytes: &mut Vec<u8>, value: f64) -> Result<(), String> {
+    let v = f32_from_f64(value);
+    if !v.is_finite() {
+        return Err(format!("weather value {value} outside renderer range"));
+    }
+    bytes.extend_from_slice(&v.to_ne_bytes());
+    Ok(())
 }

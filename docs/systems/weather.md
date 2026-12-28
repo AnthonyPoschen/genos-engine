@@ -49,3 +49,50 @@ with that regional state. Each incoming face samples the parent at its own
 position. The fine grid reports outgoing mass for the water budget.
 This exchange is one way. Adding a site leaves the regional solution unchanged.
 Keep the same sites across clients and restore both levels at the same tick.
+
+## Render a weather snapshot
+
+Call `World::set_weather(Some(&grid))` on the render thread when a new tick
+arrives. For nested weather call `World::set_nested_weather(&regional, sites)`.
+The upload contains a 48-byte header per grid and 32 bytes per column.
+Each site must replace whole regional cells without overlapping another site.
+The renderer accepts at most 128 columns per axis per grid, 32 sites
+and 32,000 fine columns. Invalid updates leave the previous upload intact.
+Pass `None` to `set_weather` on scene exit.
+
+Each camera ray crosses the XZ cells in order. Within a cell, split the
+segment at the five layer boundaries and integrate extinction up to the
+nearest visible surface. Extend the lowest layer down to the rendered ground
+when the terrain dips below the mean. Zero the covered regional columns
+before appending the fine grids. This keeps the deposited water and optical
+depth of a fine cell from adding to those of its parent.
+
+Wetness, interception, ice and snow use normalized eight-bit surface channels.
+Roof checks use the scene ceiling and an upward occlusion trace. The simulation
+retains the unquantized stores. The material response is an approximation.
+Current limits include a 32 m shelter trace and a single surface per column.
+
+## Light and clouds
+
+An `atmosphere` scene line specifies the clear-air extinction per km.
+A zero setting preserves legacy sunlight. With air enabled, the scene
+samples a 257 by 33 table of solar elevation sine and aerosol loading.
+Eight approximate scattering orders supply hemispheric fill. The unit
+reference uses the same model with 64 orders. This measures interpolation
+and truncation error only. A separate directional sky shader supplies the
+disk and forward scattering for the view and reflected rays.
+
+A `clouds` scene line specifies X and Z offsets in metres, base altitude
+in metres and fractional cover. The shader samples a 360 m layer with
+up to 20 view steps and four light steps. Shadows use the same profile.
+The cloud texture adds visual detail to the simulation. Its extinction
+is currently independent of the CPU liquid and ice integral.
+
+## Reproduce the render checks
+
+Run `cargo test --locked -p genos-render --test froxel_gpu -- --test-threads=1 --nocapture`.
+The wall test measures uniform extinction at two distances. The nested test
+places a fine bank over an opaque parent and compares transmission against
+the CPU. The surface check compares dry, wet, sheltered and snowy geometry.
+The knockout script registers the weather_grid, weather_surface and fog_depth
+guards. For visual comparisons use the game launcher's Hill Drive controls.

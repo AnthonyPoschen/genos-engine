@@ -63,7 +63,10 @@ pub(super) struct Targets {
 impl Gpu {
     pub(super) fn set_froxel_frame(&mut self, scene: &Scene, camera: &Camera, aspect: f32) {
         // The froxels are a perspective frustum. A parallel view draws no fog.
-        if !scene.fog.dispatches() || camera.parallel_half > 0.0 {
+        if !scene.fog.dispatches()
+            || camera.parallel_half > 0.0
+            || !crate::gate::guard(crate::gate::FOG_DEPTH)
+        {
             self.froxel_frame = None;
             self.froxel_vram = 0;
             return;

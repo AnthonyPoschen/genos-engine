@@ -15,6 +15,10 @@ pub const TEMPORAL_AA: &str = "temporal_aa";
 /// Per-frame scene defocus before the interface pass.
 pub const DEFOCUS: &str = "defocus";
 
+pub const WEATHER_SURFACE: &str = "weather_surface";
+pub const WEATHER_GRID: &str = "weather_grid";
+pub const FOG_DEPTH: &str = "fog_depth";
+
 /// The surface-cache value writes.
 ///
 /// Stage F0 knocks this out so a presented-frame test can prove it reads the
@@ -309,6 +313,9 @@ mod tests {
     #[test]
     fn a_named_guard_stays_on_in_the_shipping_build() {
         assert!(super::guard(super::CACHE_FILL));
+        assert!(super::guard(super::WEATHER_SURFACE));
+        assert!(super::guard(super::WEATHER_GRID));
+        assert!(super::guard(super::FOG_DEPTH));
         assert!(super::guard(super::TEMPORAL_AA));
         assert!(super::guard(super::DEFOCUS));
         assert!(super::guard(super::DIRECT_IN_COMPOSE));

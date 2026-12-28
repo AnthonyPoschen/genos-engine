@@ -461,6 +461,7 @@ pub(super) fn ensure_full_pipelines(
             binding(15, DESC_STORAGE_BUFFER),
             binding(16, DESC_STORAGE_BUFFER),
             binding(17, DESC_STORAGE_BUFFER),
+            binding(18, DESC_STORAGE_BUFFER),
         ];
         let (stage, _) = build_stage_n(gpu, &bindings, 4, vis_shade_spv(), 2, "nanite vis shade")?;
         pipes.shade = stage;
@@ -733,6 +734,7 @@ pub(super) fn update_flight_skin_descriptors(
             bufs.bin_offsets.buffer,
             skin_bones,
             skin_transforms,
+            gpu.frame_scene[0].buffer,
         ],
     )?;
     Ok(())
