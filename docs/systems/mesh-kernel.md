@@ -896,3 +896,30 @@ triangles and checks B15 at 20,000. It verifies 28 shared vertices per
 root, then compares the right ear to B14 on B10 validation.npz. Each
 view must improve in capped depth error without increasing misses.
 The portrait comparison now includes B14 as a separate baseline.
+
+### Fit and audit the B16 template
+
+Run `python tools/mesh/face_template.py POSES` with the directory from
+`dunlin-cage.py --b15`. Input faces, part assignments, vertex order and
+coordinates must follow B15. The adapter checks the published B15 mesh
+and uses its facial indices. `--rest-only` consumes only head.json.
+Otherwise it reads all eight targets and adds raise.json and frown.json.
+It overwrites the corresponding native files under genos-debug/dunlin-b16.
+Set `--out DIR` to choose a different output directory from the input.
+
+`--profile FILE` takes a JSON list of symmetric shape edits. Each has
+three XYZ vectors in mm. The center is relative to (0,1684,0) on the
+positive X half of the head. The radius sets the three positive falloff
+distances. The shift moves the centre. Falloff is the square of one
+minus squared normalised distance, clamped to zero outside the ellipsoid.
+The X shift fades over the central 20 mm and reverses on the other side.
+The same offsets apply across poses. See [planes.json](../../assets/source/dunlin-b16/planes.json).
+
+`python tools/mesh/face_flow.py HEAD.json [POSE.json ...]` prints JSON for
+closed native quad heads in Dunlin coordinates. It measures opposite
+edges at regular vertices and adjacent face normals. See the
+[B16 measurements](../plans/dunlin-b16.md) for masks and interpretation.
+Use `compare-portraits.py -- HEAD.json --b15` in Blender to include B15
+in the scan comparison and sample B15 instead of B12 for surface drift.
+`tools/mesh/test-face-template.sh` runs both profiles including native
+checks, the B15 comparison, expression sampling and the ear regression.

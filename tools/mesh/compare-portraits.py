@@ -13,6 +13,11 @@ root = Path(__file__).resolve().parents[2]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("candidate", type=Path, help="candidate native JSON")
 parser.add_argument("--out", type=Path, default=out, help="directory for residuals.csv")
+parser.add_argument(
+    "--b15",
+    action="store_true",
+    help="compare with B15 and measure depth relative to its surface instead of B12",
+)
 args = parser.parse_args(sys.argv[sys.argv.index("--") + 1 :])
 probe = runpy.run_path(str(root / "tools/mesh/verify-face-views.py"))
 source = root / "assets/source/dunlin-b11"
@@ -20,6 +25,9 @@ paths = {
     k: root / f"assets/built/dunlin-{k.lower()}/head.json"
     for k in ("B12", "B13", "B14")
 }
+baseline = "B15" if args.b15 else "B12"
+if args.b15:
+    paths[baseline] = root / "assets/built/dunlin-b15/head.json"
 paths["candidate"] = args.candidate.resolve()
 for label, path in paths.items():
     print(label, path, path.stat().st_mtime)
@@ -42,15 +50,15 @@ with np.load(source / "scan-fit.npz") as fit, np.load(source / "scan-test.npz") 
             [
                 tuple(hit)
                 for origin in grid.reshape(-1, 3)
-                if (hit := trees["B12"].ray_cast(origin, -d)[0]) is not None
+                if (hit := trees[baseline].ray_cast(origin, -d)[0]) is not None
             ]
         )
         for target, p in [
             ("Lee", fit["front"][:, :3] if name == "front" else test[name]),
-            ("B12", points),
+            (baseline, points),
         ]:
             masks = probe["regions"](p)
-            if target == "B12":
+            if target == baseline:
                 x, y, z = p.T
                 masks["eye_zone"] = (
                     np.hypot((abs(x) - 31.5) / 16, (y - 1684) / 10) <= 1.05
@@ -87,8 +95,8 @@ with (args.out / "residuals.csv").open("w") as fh:
     w = csv.DictWriter(fh, fieldnames=list(rows[0]), lineterminator="\n")
     w.writeheader()
     w.writerows(rows)
-for target in ("Lee", "B12"):
-    print(target, "B12  B13  B14  candidate  [mm / misses / total rays]")
+for target in ("Lee", baseline):
+    print(target, *trees, "[mm / misses / total rays]")
     for region in ("whole", "orbits", "eye_zone", "cheeks", "nose", "lips"):
         table = []
         for label in trees:

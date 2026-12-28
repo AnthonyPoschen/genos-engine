@@ -56,6 +56,15 @@ def verify(directory):
             gap = np.ptp(targets[j][lip, 1])
             print("lip gap", j, gap)
             assert gap > 4 if j else gap < 2
+    if len(faces) == 8080:
+        targets.extend(xyz(mesh(k)) for k in ["raise", "frown"])
+        x, y, z = rest.T
+        brow = (abs(abs(x) - 26) < 8) & (abs(y - 1704) < 6) & (z > 115)
+        assert brow.sum() > 10
+        for j in (8, 9):
+            travel = (targets[j] - rest)[brow, 1].mean()
+            print("brow travel mm", j, travel)
+            assert travel > 3 if j == 8 else travel < -1.8
     if len(faces) > 4096:
         # Both ears must share their roots with facial skin.
         ear = next(part for part in m["parts"] if part["name"] == "ear")
@@ -83,7 +92,7 @@ def verify(directory):
     sub = o.modifiers.new("Review", "SUBSURF")
     for level in (0, 1):
         sub.levels = level
-        for frame in range(41 if len(targets) > 5 else 17):
+        for frame in range(17 + 8 * (len(targets) - 5)):
             i = min(frame // 4, 3)
             t = frame / 4 - i
             start, end = targets[i : i + 2]

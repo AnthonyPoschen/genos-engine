@@ -549,3 +549,20 @@ Trace the bands from below the orbit past the wing to the jaw. Refit
 depth after redistributing the cheek edges. When inserting a support
 loop between two animated loops, preserve its rest offset and interpolate
 their motion. Retest at the original jaw gap and in combination with a smile.
+
+### Separate the layout from the surface fit
+
+Trace paths across the nose bridge and around the chin in a front view,
+then inspect their spacing and the brow silhouette at three quarters.
+Mark intended turns and places where loops end. A regular row may still
+produce a hard ridge when depth changes too fast. Compare edge bends,
+length ratios, adjacent face turns and pole locations separately.
+Do this on the cage before judging the smoothed face.
+
+In [B16](../../docs/plans/dunlin-b16.md) a continuous band across the
+brows initially made the worst 5% of row bends sharper. Smoothing depth
+locally helped. Raising the bridge too far intersected both lower lids.
+Fade edits before the moving lid rows. Transfer motion across the new
+support rows and retest the blink, frown and brow raise on two shapes.
+Check the original surface again after fitting. A cleaner wireframe
+can still lose the nose or soften an intentional brow overhang.
