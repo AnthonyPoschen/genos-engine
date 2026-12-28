@@ -400,6 +400,15 @@ impl Grass {
                         continue;
                     }
                 }
+                if self.exclusions.as_ref().is_some_and(|e| {
+                    e.blocks(
+                        [root.x, root.z],
+                        clump.grass_radius().unwrap_or(clump.height),
+                        false,
+                    )
+                }) {
+                    continue;
+                }
                 let Some(y) = ground(root.x, root.z).filter(|y| y.is_finite()) else {
                     continue;
                 };

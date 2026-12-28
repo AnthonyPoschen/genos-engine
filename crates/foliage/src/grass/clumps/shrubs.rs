@@ -112,7 +112,12 @@ impl Grass {
                                 else {
                                     continue;
                                 };
-                                if woody(&mesh) {
+                                if woody(&mesh)
+                                    && !self
+                                        .exclusions
+                                        .as_ref()
+                                        .is_some_and(|e| e.blocks(point, height, true))
+                                {
                                     out.push(Clump::seeded(root, Some(mesh), height, form, hash));
                                 }
                             }

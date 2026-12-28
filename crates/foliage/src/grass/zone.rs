@@ -5,7 +5,7 @@ use genos_math::f32_from_f64;
 
 type Point = [f32; 2];
 
-fn edges(points: &[Point]) -> impl Iterator<Item = (Point, Point)> + '_ {
+pub(super) fn edges(points: &[Point]) -> impl Iterator<Item = (Point, Point)> + '_ {
     points
         .iter()
         .copied()
@@ -90,6 +90,7 @@ pub(super) fn parse(value: &Value) -> Result<Vec<Point>, String> {
 
 #[derive(Clone, Copy)]
 pub(super) struct Area<'a> {
+    pub exclusions: Option<&'a super::exclusion::Exclusions>,
     pub layers: &'a [super::TerrainLayer],
     pub stroke: Stroke,
     pub polygon: Option<&'a [Point]>,
@@ -97,6 +98,9 @@ pub(super) struct Area<'a> {
 
 impl Area<'_> {
     pub fn grows(&self, x: f32, z: f32) -> bool {
+        if self.exclusions.is_some_and(|e| e.blocks([x, z], 0., false)) {
+            return false;
+        }
         self.layers.is_empty()
             || super::terrain::planted(
                 self.layers,
@@ -135,6 +139,7 @@ impl Grass {
     }
     pub(super) fn area(&self, index: usize, stroke: Stroke) -> Area<'_> {
         Area {
+            exclusions: self.exclusions.as_deref(),
             layers: self.terrain_layers(index),
             stroke,
             polygon: self.polygon(index),
@@ -142,7 +147,7 @@ impl Grass {
     }
 }
 
-fn distance(segments: impl Iterator<Item = (Point, Point)>, x: f32, z: f32) -> f32 {
+pub(super) fn distance(segments: impl Iterator<Item = (Point, Point)>, x: f32, z: f32) -> f32 {
     segments
         .map(|([a, b], [u, v])| {
             let (dx, dz) = (u - a, v - b);
@@ -152,7 +157,7 @@ fn distance(segments: impl Iterator<Item = (Point, Point)>, x: f32, z: f32) -> f
         .fold(f32::MAX, f32::min)
 }
 
-fn contains(segments: impl Iterator<Item = (Point, Point)>, x: f32, z: f32) -> bool {
+pub(super) fn contains(segments: impl Iterator<Item = (Point, Point)>, x: f32, z: f32) -> bool {
     let mut inside = false;
     for (a, b) in segments {
         if z < a[1].min(b[1]) || z > a[1].max(b[1]) {

@@ -6,6 +6,7 @@ mod canopy;
 pub use canopy::{CanopyPatch, SHRUB_RADIUS_M, TREE_RADIUS_M};
 mod clumps;
 pub use clumps::Clump;
+mod exclusion;
 mod forest;
 mod index;
 mod landscape;
@@ -68,6 +69,7 @@ pub struct Grass {
     mixes: BTreeMap<usize, palette::Palette>,
     tree_meshes: std::collections::BTreeSet<String>,
     litter: std::collections::BTreeSet<usize>,
+    exclusions: Option<Arc<exclusion::Exclusions>>,
     paint: index::Paint,
     canopy: canopy::Index,
     tiles: clumps::Tiles,

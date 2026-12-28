@@ -83,6 +83,9 @@ impl Grass {
                     .collect(),
             ),
         )]);
+        if let (Some(e), Value::Object(fields)) = (&self.exclusions, &mut doc) {
+            fields.push(("exclusions".into(), e.source.clone()));
+        }
         self.library.write(&mut doc);
         doc
     }
@@ -100,6 +103,7 @@ impl Grass {
             .and_then(Value::as_array)
             .ok_or("expected grass strokes")?;
         let mut grass = Self {
+            exclusions: super::exclusion::Exclusions::read(value)?,
             library: super::terrain::Library::read(value)?,
             ..Self::default()
         };

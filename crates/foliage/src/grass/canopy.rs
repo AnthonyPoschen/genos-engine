@@ -277,7 +277,19 @@ impl View<'_> {
                     }
                     self.field.canopy.layers.get(&id)
                 }) {
-                    for (sum, value) in layers.iter_mut().zip(values) {
+                    for (i, (sum, value)) in layers.iter_mut().zip(values).enumerate() {
+                        if value.cover > 0.
+                            && self.field.exclusions.as_ref().is_some_and(|e| {
+                                let height = value.weighted_height / value.cover;
+                                e.blocks(
+                                    [x + dx, z + dz],
+                                    if i == 1 { height * 0.5 } else { height },
+                                    true,
+                                )
+                            })
+                        {
+                            continue;
+                        }
                         sum.cover += value.cover;
                         sum.weighted_height += value.weighted_height;
                     }

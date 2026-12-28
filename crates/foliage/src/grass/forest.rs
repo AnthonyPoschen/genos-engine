@@ -104,9 +104,17 @@ impl Grass {
                         continue;
                     }
                     let [low, high] = stroke.length;
+                    let height = (low + (high - low) * unit(seed ^ 0x84d1_8563)) * scale;
+                    if self
+                        .exclusions
+                        .as_ref()
+                        .is_some_and(|e| e.blocks([x, z], height * 0.5, true))
+                    {
+                        continue;
+                    }
                     trees.push(Clump {
                         root: Vec3::new(x, 0., z),
-                        height: (low + (high - low) * unit(seed ^ 0x84d1_8563)) * scale,
+                        height,
                         yaw: TAU * unit(seed ^ 0x2317_bf13),
                         mesh: Some(mesh),
                         variant: 0,

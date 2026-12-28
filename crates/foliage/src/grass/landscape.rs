@@ -103,6 +103,7 @@ impl Grass {
             .get("strokes")
             .and_then(Value::as_array)
             .ok_or("expected grass strokes")?;
+        self.exclusions = super::exclusion::Exclusions::read(value)?;
         self.library = super::terrain::Library::read(value)?;
         for (id, value) in strokes.iter().enumerate() {
             let stroke = Stroke::from_json(value)?;
@@ -264,8 +265,10 @@ impl Grass {
                         ids.sort_unstable();
                         paint.clear();
                         let polygons = &self.polygons;
+                        let exclusions = self.exclusions.as_deref();
                         let stamps = &self.stamps;
                         paint.extend(ids.iter().map(|&id| super::zone::Area {
+                            exclusions,
                             stroke: self.ground_cover(id),
                             polygon: polygons.get(&id).map(Vec::as_slice),
                             layers: stamps.get(&id).map_or(&[], |s| &s.layers),

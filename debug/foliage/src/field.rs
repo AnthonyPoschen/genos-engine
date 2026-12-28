@@ -187,6 +187,7 @@ impl Trial {
             dump,
         );
         if let Value::Object(entries) = &mut state {
+            entries.push(("exclusions".into(), count(field.grass.exclusion_count())));
             entries.push(("tick".into(), int(field.tick.into())));
             entries.push(("step_us".into(), float(self.step_us)));
         }

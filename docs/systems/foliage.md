@@ -260,6 +260,33 @@ Omit `ground` for the usual grass material. The newest stroke determines
 the ground material at each point. A zero-density eraser clears both the
 plants and the ground layer.
 
+To keep the painted ground under buildings, paths and fences while blocking
+plant growth, include object footprints in the top-level paint document.
+
+```json
+{
+  "exclusions": [
+    {"polygon": [[5,2],[5,12],[6,12],[6,2]], "clearance": 1, "source": "garden wall"}
+  ],
+  "strokes": []
+}
+```
+
+Each simple polygon takes 3 to 256 world XZ corners in metres. Omit the
+closing duplicate. A generator can use the optional `source` to replace
+its footprints after moving objects. Exclusions apply across all strokes,
+including later repaints. Save and reload preserve them. The foliage
+viewer's stats report the count under `exclusions`.
+
+Grass clumps reserve their maximum wind radius and ground details reserve
+their height. Shrubs reserve one plant height and trees half their height
+for crown spread. Optional nonnegative `clearance` adds metres to both
+woody radii, defaulting to zero. Increase this margin for unusually broad
+or leaning plants. The distant canopy uses the same rule at its sampling
+points. Ground colour and hand-placed objects remain unchanged. To check
+repainting, streaming placement and persistence run
+`cargo test -p genos-foliage --test grass_exclusions`.
+
 Density controls how much of each tile's placement budget is used.
 Zero erases. Density reaches the full budget at 110 for brush heights
 below 0.35 m and 225 otherwise. Above those values, the placement count
