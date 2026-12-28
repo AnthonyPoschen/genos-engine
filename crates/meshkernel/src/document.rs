@@ -384,7 +384,8 @@ fn primitive_mesh(spec: &Value, face_budget: usize) -> Result<Mesh, String> {
         .get("kind")
         .and_then(Value::as_str)
         .ok_or("a primitive needs kind: cuboid, cylinder, uv_sphere, grid, lathe, loft or prism")?;
-    match kind {
+    let refinement = refinement_limits(spec, face_budget)?;
+    let built = match kind {
         "cuboid" => {
             only(spec, &["kind", "size"])?;
             primitives::cuboid(vec3(spec, "size", [1.0; 3])?)
@@ -415,12 +416,17 @@ fn primitive_mesh(spec: &Value, face_budget: usize) -> Result<Mesh, String> {
             )
         }
         "lathe" => {
-            only(spec, &["kind", "profile", "segments", "closed"])?;
+            only(spec, &["kind", "profile", "segments", "closed", "min_angle_deg", "triangle_budget"])?;
             let closed = match spec.get("closed") {
                 None | Some(Value::Null) => false,
                 Some(v) => v.as_bool().ok_or("closed is true or false")?,
             };
-            primitives::lathe(&points2(spec, "profile")?, count(spec, "segments", 24)?, closed)
+            let segments = count(spec, "segments", 24)?;
+            let mut profile = points2(spec, "profile")?;
+            if let Some((angle, budget)) = refinement {
+                profile = primitives::space_rings(&profile, segments, closed, angle, budget)?;
+            }
+            primitives::lathe(&profile, segments, closed)
         }
         "loft" => {
             only(spec, &["kind", "sections", "segments"])?;
@@ -440,13 +446,42 @@ fn primitive_mesh(spec: &Value, face_budget: usize) -> Result<Mesh, String> {
             primitives::loft(&sections, count(spec, "segments", 24)?, face_budget)
         }
         "prism" => {
-            only(spec, &["kind", "outline", "depth", "bevel", "segments"])?;
-            primitives::prism(&points2(spec, "outline")?, number(spec, "depth", 1.0)?, number(spec, "bevel", 0.0)?, count(spec, "segments", 2)?)
+            only(spec, &["kind", "outline", "depth", "bevel", "segments", "min_angle_deg", "triangle_budget"])?;
+            let outline = points2(spec, "outline")?;
+            let bevel = number(spec, "bevel", 0.0)?;
+            let segments = count(spec, "segments", 2)?;
+            if let Some((_, budget)) = refinement {
+                let steps = if bevel > 0.0 { u64::from(segments) } else { 0 };
+                let sides = u64::try_from(outline.len()).unwrap_or(u64::MAX).saturating_mul(2 + 4 * steps);
+                if sides > u64::try_from(budget).unwrap_or(u64::MAX) {
+                    return Err(format!("prism sides need {sides} triangles, budget is {budget}"));
+                }
+            }
+            primitives::prism(&outline, number(spec, "depth", 1.0)?, bevel, segments)
         }
         other => Err(format!(
             "{other} is not a primitive; use cuboid, cylinder, uv_sphere, grid, lathe, loft or prism"
         )),
+    }?;
+    match refinement {
+        Some((angle, budget)) => primitives::refined(built, angle, budget),
+        None => Ok(built),
     }
+}
+
+fn refinement_limits(spec: &Value, face_budget: usize) -> Result<Option<(f64, usize)>, String> {
+    if spec.get("min_angle_deg").is_none() && spec.get("triangle_budget").is_none() {
+        return Ok(None);
+    }
+    let angle = number(spec, "min_angle_deg", 0.0)?;
+    if !(angle > 0.0 && angle <= 60.0) {
+        return Err("min_angle_deg must be above 0 and at most 60".into());
+    }
+    let budget = count(spec, "triangle_budget", 0)?;
+    if budget == 0 {
+        return Err("min_angle_deg requires a positive triangle_budget".into());
+    }
+    Ok(Some((angle, face_budget.min(usize::try_from(budget).unwrap_or(usize::MAX)))))
 }
 
 /// A list of `[a, b]` number pairs under `key`.

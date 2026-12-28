@@ -848,7 +848,11 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
             ])
         }
         "junk_report" => {
-            only(command, &["command", "all", "part", "sliver_deg", "fold_deg", "top", "skip_intended"])?;
+            only(command, &["command", "all", "part", "sliver_deg", "fold_deg", "top", "skip_intended", "by_part"])?;
+            let by_part = match command.get("by_part") {
+                None => false,
+                Some(value) => value.as_bool().ok_or("by_part must be a boolean")?,
+            };
             let scope: std::collections::BTreeSet<u64> = if command.get("all").and_then(Value::as_bool) == Some(true) {
                 std::collections::BTreeSet::new()
             } else if let Some(name) = command.get("part").and_then(Value::as_str) {
@@ -859,10 +863,11 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                 mesh.selection.vertices.clone()
             };
             let top = usize::try_from(count(command, "top", 12)?).unwrap_or(12);
-            let found = mesh.junk_report(&scope, number(command, "sliver_deg", 10.0)?, number(command, "fold_deg", 100.0)?, top, command.get("skip_intended").and_then(Value::as_bool) == Some(true))?;
+            let found = mesh.junk_findings(&scope, number(command, "sliver_deg", 10.0)?, number(command, "fold_deg", 100.0)?, command.get("skip_intended").and_then(Value::as_bool) == Some(true))?;
             let worst: Vec<Value> = found
                 .worst
                 .iter()
+                .take(top)
                 .map(|j| {
                     object([
                         ("kind", string(j.kind)),
@@ -872,7 +877,7 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                     ])
                 })
                 .collect();
-            object([
+            let mut reply = object([
                 ("clean", Value::Bool(found.clean())),
                 ("faces", size(found.faces)),
                 ("degenerate", size(found.degenerate)),
@@ -880,7 +885,16 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                 ("folds", size(found.folds)),
                 ("intended_skipped", size(found.intended)),
                 ("worst", array(worst)),
-            ])
+            ]);
+            if by_part {
+                let groups = found.slivers_by_part(mesh).into_iter()
+                    .map(|(part, count)| object([("part", part.map_or(Value::Null, string)), ("slivers", size(count))]))
+                    .collect();
+                if let Value::Object(pairs) = &mut reply {
+                    pairs.push(("slivers_by_part".to_owned(), array(groups)));
+                }
+            }
+            reply
         }
         "select_subdivide" => {
             only(command, &["command"])?;

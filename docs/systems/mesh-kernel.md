@@ -35,6 +35,18 @@ This is stage 7 of the native mesh authoring plan. A `Mesh` is the checks' `Mode
 
 Every operation reports a `Change` (vertices and faces added and removed, by id), which is what a journal entry needs. An operation that fails says why and leaves the mesh as it was.
 
+### Prevent thin faces in a prism or lathe
+
+`junk_report` counts a face once if any of its fan triangles falls below `sliver_deg`. Set `by_part: true` to rank `slivers_by_part` by count. The smallest direct part containing all corners owns the face. Ties use the name. Unassigned faces use `null`. The `top` limit applies only to examples. Run the same query before and after an edit.
+
+For a new lathe or prism, set both `min_angle_deg` (above 0 through 60) and `triangle_budget` (positive integer) inside `primitive`. The limit applies to this primitive. The remaining document face budget also caps the triangle count. Without these options the construction stays unchanged.
+
+The lathe spaces extra rings along constant-radius spans according to the chord and angle. The kernel checks the same fan triangles as `junk_report`. It flips a diagonal only within a flat patch when both new angles improve the previous minimum. It bisects long edges on both sides together, favoring creases over similar-length diagonals. It keeps polygons whose original fan survived. Refined regions can become triangles. Keep the source cage for later subdivision.
+
+The kernel refuses degenerate input, exhausted budgets and a target it cannot reach in 20 rounds. Each round allows 16 passes over diagonals. The method cannot guarantee a solution for every outline. No partial edit enters the document. Check folds, silhouette, shading and total triangles separately.
+
+The [debug example](../../debug/mesh-kernel/README.md#test-thin-faces) shows the input and checks. The [revolver study](../plans/on-mars-3d-revolver.md#sliver-repair) records the tradeoffs.
+
 ### Loft a curved part
 
 Use `mesh.doc_open` with `native.primitive` for a new shape. Use `add_primitive` for one selected, undoable part in an existing document. The usual `at` and `rotate` apply to the whole loft. Sections stay parallel even when their centers follow a curve.

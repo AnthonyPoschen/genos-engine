@@ -33,6 +33,16 @@ cargo run -p genos-mesh-kernel-debug -- --master loft.primitive.json \
   --strokes 2 --undo 1 --mirror-strokes 2 --mirror-undo 1 --selects 0
 ```
 
+## Test thin faces
+
+Save this example as `strip.primitive.json`. Its original four long quads each contain a triangle below 10°.
+
+```json
+{"kind":"prism","outline":[[0,0],[1,0],[1,0.04],[0,0.04]],"depth":0.06,"min_angle_deg":10,"triangle_budget":256}
+```
+
+Run `genos-mesh-scale --master strip.primitive.json --strokes 0 --undo 0 --mirror-strokes 0 --mirror-undo 0 --selects 0`. Set the budget to 12 to check refusal. Run `cargo test -p genos-meshkernel --test hard_surface thin_prism` to check the angles, surface and undo.
+
 ## Scale check
 
 The 5 million face check runs on the test mannequin (the soldier master it used before was removed with the first soldier):

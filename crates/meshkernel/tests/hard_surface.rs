@@ -199,3 +199,51 @@ fn loft_counts_both_caps_and_existing_faces_against_the_document_limit() -> Resu
     assert_eq!(described(&mut docs, "cup"), (16, 0));
     Ok(())
 }
+
+#[test]
+fn thin_prism_refines_without_moving_its_outline_or_leaving_cracks() -> Result<(), String> {
+    let mut docs = Documents::new();
+    empty(&mut docs, "strip");
+    let build = |options: &str| format!(r#"{{"command":"add_primitive","part":"strip","primitive":{{"kind":"prism","outline":[[0,0],[1,0],[1,0.04],[0,0.04]],"depth":0.06{options}}}}}"#);
+    let inspect = r#"{"command":"junk_report","part":"strip","sliver_deg":10,"fold_deg":160}"#;
+    run(&mut docs, "strip", &build(""))?;
+    let baseline = run(&mut docs, "strip", inspect)?;
+    assert_eq!(baseline.get("slivers").and_then(Value::as_u64), Some(4));
+    docs.undo("strip", "agent")?;
+    let refused = run(&mut docs, "strip", &build(r#","min_angle_deg":10,"triangle_budget":12"#));
+    assert!(refused.is_err_and(|e| e.contains("triangles")));
+    assert_eq!(described(&mut docs, "strip").0, 0);
+    run(&mut docs, "strip", &build(r#","min_angle_deg":10,"triangle_budget":256"#))?;
+    let report = run(&mut docs, "strip", inspect)?;
+    assert_eq!(report.get("clean").and_then(Value::as_bool), Some(true));
+    let (faces, failures) = described(&mut docs, "strip");
+    assert!(faces > 6 && failures == 0);
+    let mesh = docs.value("strip")?;
+    let triangles: usize = mesh.model.faces.values().map(|f| f.len() - 2).sum();
+    assert!(triangles <= 256);
+    assert_eq!(mesh.model.faces.values().filter(|ids| ids.len() == 4).count(), 2, "retain the two clean ends");
+    let bounds = [[0.0, 1.0], [0.0, 0.04], [-0.03, 0.03]];
+    for ids in mesh.model.faces.values() {
+        assert!(bounds.iter().enumerate().any(|(axis, ends)| {
+            ends.iter().any(|end| ids.iter().all(|v| (mesh.model.vertices[v][axis] - end).abs() < 1e-12))
+        }), "every face lies on an original side");
+    }
+    docs.undo("strip", "agent")?;
+    assert_eq!(described(&mut docs, "strip").0, 0);
+    Ok(())
+}
+
+#[test]
+fn a_long_lathed_span_keeps_quad_rings_and_refuses_an_impossible_budget() -> Result<(), String> {
+    let make = |budget: u32| {
+        starting_mesh(&json(&format!(r#"{{"primitive":{{"kind":"lathe","profile":[[1,-10],[1,10]],"segments":12,"min_angle_deg":10,"triangle_budget":{budget}}}}}"#)))
+    };
+    assert!(make(48).is_err_and(|e| e.contains("triangles")));
+    let mesh = make(256)?;
+    let quads = mesh.model.faces.values().filter(|f| f.len() == 4).count();
+    assert!(quads > 12 && quads % 12 == 0);
+    assert_eq!(mesh.model.faces.len(), quads + 2);
+    let report = mesh.junk_report(&std::collections::BTreeSet::new(), 10.0, 160.0, 1, false)?;
+    assert!(report.clean(), "{report:?}");
+    Ok(())
+}

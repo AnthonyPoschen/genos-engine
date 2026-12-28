@@ -4,6 +4,9 @@ use std::f64::consts::PI;
 
 use crate::Mesh;
 
+mod refine;
+pub(crate) use refine::{refined, space_rings};
+
 /// Above zero; not a number is not.
 fn positive(x: f64) -> bool {
     x > 0.0

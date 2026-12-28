@@ -10,6 +10,11 @@ target, unless a task says so.
 Gap classes used in retros: (a) tool too rigid, (b) tool missing, (c) right
 tool missed, (d) tool not doing what it claims.
 
+## Slivers on machined parts
+
+- **Missed check (c).** The [revolver replay](../plans/on-mars-3d-revolver.md#sliver-repair) passed `check` with 412 sliver faces. Use `junk_report` with `all: true, by_part: true, top: 0` to rank the whole assembly in one call.
+- **Construction (a).** [Bounded refinement](mesh-kernel.md#prevent-thin-faces-in-a-prism-or-lathe) plus simpler bevels cleared all 412 warnings. The assembly grew from 2,344 to 3,662 triangles. The guard, spur and top strip lost their rounded highlights. Evaluate the close view before applying that tradeoff elsewhere.
+
 ## Curved hard-surface grips
 
 - **Missed check (c).** The [revolver trial](../plans/on-mars-3d-revolver.md) found 6 folds on a prism that passed `check`. One extra `junk_report` in the same batch caught them before subdivision.

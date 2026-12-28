@@ -62,7 +62,7 @@ Both versions return `check.ok=true`. The wide bevel produces 6 folds and the na
 
 ## What remains
 
-1. **High — whole prop.** The 2,344-triangle assembly still has 412 sliver warnings outside the grip. Sort them by part. Check the thin top strip first. Do not apply subdivision to every part.
+1. **Resolved — whole prop slivers.** The [repair trial](#sliver-repair) cleared all 412 warnings within the original budget. Do not apply subdivision to every part.
 2. **High — ambiguous pixel counts.** The isolated collar returned 0, 15 and 0 backfacing pixels at 899, 900 and 901 pixels. Yaw was 90°, pitch 0°, extent 0.3 and center the origin. Its geometry report was clean. Preserve the warning until a raster test explains the difference.
 3. **Resolved — edit cost.** The [native loft replay](#native-loft-replay) replaces the lathe and 13 sets of box selections, scales and moves.
 4. **Unverified.** The work used a single author and one side reference. Blinded review, an independent asset, UVs, final materials and the full art gates remain open. The screen captures show a study mesh.
@@ -89,3 +89,50 @@ I replayed the original 2e command array in an empty document. Its vertex coordi
 - **Refusal.** With a 97-face limit, the 98-face grip failed before allocation. The empty document kept its revision and zero vertices. The [kernel tests](../../crates/meshkernel/tests/hard_surface.rs) also check an existing part and undo.
 
 Run `cargo test -p genos-meshkernel --test hard_surface loft` for the command contracts. Follow the [debug replay](../../debug/mesh-kernel/README.md#test-a-native-loft) for a small independent example. The local study directory `genos-debug/loft/` holds the before and after command arrays, reports and `comparison.png`. Send each array to `mesh.doc_command` on a separate empty native document.
+
+## Sliver repair
+
+I reproduced the 412 warnings with the unchanged loft batch. The native topology check passed. The [part report](../systems/mesh-kernel.md#prevent-thin-faces-in-a-prism-or-lathe) identified 10 of the 22 parts. The guard was the largest contributor. The top strip had the smallest angle.
+
+| Original geometry | Flagged faces | Cause |
+|---|---:|---|
+| Prism quads | 270 | Long edges crossed very narrow bevel bands. The top strip also had long walls. |
+| Prism triangles | 44 | Cap triangulation joined widely separated outline points across narrow regions. |
+| Lathe quads | 96 | Straight spans were too long for the ring spacing. The upper tube also had thin end bands. |
+| Drum caps | 2 | The fan started at a perimeter vertex of each 40-sided polygon. |
+
+The counts by part were guard 94, frame 56, nose 48, spur 46, drum 42, lip 38, tab 32, upper 24, lower 16 and trim 16. The grip, collar and studs had no slivers.
+
+### Replay the comparison
+
+Start each run with an empty native document. Use the same 22 `add_primitive` commands as the loft replay. Keep the profile coordinates, placements, part names and circumference counts fixed.
+
+1. **Control.** Use the original commands unchanged.
+2. **Bevel changes alone.** Set prism `segments` to 1. Set `bevel` to 0 on the guard, spur and lip. The frame, nose and tab retain a single chamfer.
+3. **Final.** Keep those bevel changes. Add `"min_angle_deg":10,"triangle_budget":950` inside each of the 10 affected primitives. The per-part cap limits growth. Check the whole assembly separately.
+
+Run both commands on each document. Use `part` instead of `all` and a positive `top` to inspect individual examples.
+
+```json
+[
+  {"command":"check","triangle_budget":5000},
+  {"command":"junk_report","all":true,"by_part":true,"top":0,"sliver_deg":10,"fold_deg":160}
+]
+```
+
+| Run | Triangles | Sliver faces | Folds over 160° | Degenerate faces |
+|---|---:|---:|---:|---:|
+| Control | 2,344 | 412 | 0 | 0 |
+| Bevel changes alone | 1,924 | 192 | 0 | 0 |
+| Final, 22 commands | 3,662 | 0 | 0 | 0 |
+
+The original two-step bevels on the nose, frame, guard, spur and lip exceeded 950 triangles each during refinement. The kernel refused those trials. I changed the bevels to keep the total under 5,000. The new construction still costs 1,318 extra triangles. It retains 869 quads. Keep the source cage for subdivision.
+
+### What the checks establish
+
+- **Independent angle check.** I triangulated each saved face from its first vertex and used the three side lengths to compute its smallest angle. The control had 852 triangles under 10° across 412 faces. The minimum rose from 0.0688° to 10.0571°. No triangle failed after repair. I reopened the saved document and repeated the native report.
+- **Shape and shading.** At 900 pixels, the side masks matched. At yaw 55° and pitch 16°, the silhouette overlap was 0.9953. The oblique view lost 35 covered pixels and gained 228. The close clay view shows a stronger chamfer on the frame and sharper edges on the guard, spur and lip. The neutral engine render confirms the assembly still reads as a single prop.
+- **Separate warnings.** The default 100° fold test still flags 8 sharp edges. All 8 angles existed on the original parts. The 900-pixel side render still reports 30 backfacing pixels in both versions. Neither count measures slivers.
+- **Limits.** The repair changes the source geometry. It does not establish UV quality, material finish or production readiness.
+
+The local study folder `genos-debug/slivers/` contains the replay batches, saved meshes, counts and matched views. The [debug strip](../../debug/mesh-kernel/README.md#test-thin-faces) and [kernel test](../../crates/meshkernel/tests/hard_surface.rs) reproduce a thin face without the study files.

@@ -126,7 +126,7 @@ impl Mesh {
         Some((add(point, scale(toward, far)), scale(toward, -1.0)))
     }
 
-    fn part_of_face(&self, face: u64) -> Option<String> {
+    pub(crate) fn part_of_face(&self, face: u64) -> Option<String> {
         let corners = self.model.faces.get(&face)?;
         self.parts
             .values()
