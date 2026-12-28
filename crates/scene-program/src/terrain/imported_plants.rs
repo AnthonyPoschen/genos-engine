@@ -52,9 +52,18 @@ pub fn brush_mesh(dir: &std::path::Path, id: &str) -> Result<PlantMesh, String> 
     {
         return Err("expected grass:0 through grass:7 or a scene-relative .glb".into());
     }
-    let source = genos_load::FileSource::new(dir.join(path));
-    let model = genos_load::load_gltf(&source, &|_| Err(genos_load::LoadError::Unrecognized))
-        .map_err(|e| e.to_string())?;
+    let source = dir.join(path);
+    let resolved = genos_load::model_path(&source);
+    let model = if resolved != source {
+        // A cooked-only release carries the scene inside the sidecar. Pass
+        // the resolved path directly so brush input can never load a GLB
+        // with an external resolver, even if the file changes on disk.
+        genos_load::load_gltf_file_scoped(&resolved).map(|(model, _)| model)
+    } else {
+        let file = genos_load::FileSource::new(source);
+        genos_load::load_gltf(&file, &|_| Err(genos_load::LoadError::Unrecognized))
+    }
+    .map_err(|e| e.to_string())?;
     if model.instances.is_empty() {
         return Err("expected plant geometry".into());
     }
