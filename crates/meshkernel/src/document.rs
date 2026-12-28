@@ -643,7 +643,18 @@ fn flip_faces_cmd(mesh: &mut Mesh, command: &Value) -> Result<Value, String> {
 }
 
 fn subdivide_cmd(mesh: &mut Mesh, command: &Value) -> Result<Value, String> {
-    only(command, &["command", "levels", "creases", "crease_angle", "sharpness"])?;
+    only(command, &["command", "levels", "creases", "crease_angle", "sharpness", "parts"])?;
+    let mut scope = std::collections::BTreeSet::new();
+    if let Some(parts) = command.get("parts") {
+        let names = parts.as_array().filter(|a| !a.is_empty()).ok_or("parts must be a nonempty list of part names")?;
+        for name in names {
+            let vertices = mesh.part_vertices(name.as_str().ok_or("parts must contain part names")?, true)?;
+            if vertices.is_empty() {
+                return Err("a subdivision part has no vertices".into());
+            }
+            scope.extend(vertices);
+        }
+    }
     let levels = usize::try_from(count(command, "levels", 1)?).unwrap_or(usize::MAX);
     let mut creases = Vec::new();
     // `crease_angle`: every edge whose faces turn by more than this many
@@ -651,7 +662,12 @@ fn subdivide_cmd(mesh: &mut Mesh, command: &Value) -> Result<Value, String> {
     if let Some(angle) = command.get("crease_angle").filter(|v| !v.is_null()) {
         let angle = angle.as_f64().filter(|a| (0.0..180.0).contains(a)).ok_or("crease_angle is degrees, 0 to under 180")?;
         let sharpness = number(command, "sharpness", f64::from(u32::try_from(levels).unwrap_or(4)))?;
-        creases.extend(mesh.sharp_edges(angle).into_iter().map(|edge| (edge, sharpness)));
+        if !sharpness.is_finite() || sharpness < 0.0 {
+            return Err("sharpness must be finite and nonnegative".into());
+        }
+        creases.extend(mesh.sharp_edges(angle).into_iter()
+            .filter(|[a,b]| scope.is_empty() || (scope.contains(a) && scope.contains(b)))
+            .map(|edge| (edge, sharpness)));
     }
     for item in command
         .get("creases")
@@ -676,7 +692,7 @@ fn subdivide_cmd(mesh: &mut Mesh, command: &Value) -> Result<Value, String> {
     {
         return Err("creases is a list of [vertex, vertex, sharpness]".into());
     }
-    Ok(checked(&mesh.subdivide(levels, &creases)?, mesh))
+    Ok(checked(&mesh.subdivide_scope(levels, &creases, &scope)?, mesh))
 }
 
 /// The commands on UVs, skin and the checks. `None` when `name` is not one of them.
