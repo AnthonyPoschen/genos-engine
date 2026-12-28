@@ -242,6 +242,13 @@ void main() {
     if (exposure == 0.0) {
         exposure = 1.0;
     }
+    // Amplify only light that reached the eye. Fog and the scope already
+    // attenuated it, and the HUD has its own display pass.
+    uint gain_stops = (pc.s1.w >> 13u) & 7u;
+    if (gain_stops != 0u && !as_is) {
+        float signal = max(0.0, dot(c, SCOPE_LUMA)) * exp2(float(gain_stops));
+        c = vec3(0.12, 1.0, 0.27) * signal / (1.0 + signal);
+    }
     c *= exposure;
     c += lens_post;
     vec3 formed = (hdr.v.y > MODE_LO && hdr.v.y < MODE_HI)

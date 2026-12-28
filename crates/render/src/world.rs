@@ -647,6 +647,8 @@ pub struct World {
     pub effects: Vec<crate::effects::Particle>,
     /// World-space heat cones. Empty skips the distortion pass.
     pub heat: Vec<crate::heat::HeatSource>,
+    /// Image intensifier gain in stops for the HDR display pass. Zero bypasses it.
+    pub image_intensifier: u8,
     pub(crate) effect_stream: Option<crate::effects::Stream>,
     pub plant_culling: crate::foliage::PlantCulling,
     pub plant_occluder: Option<crate::foliage::TerrainOccluder>,
@@ -893,6 +895,7 @@ impl World {
             plant_occluder: None,
             effects: Vec::new(),
             heat: Vec::new(),
+            image_intensifier: 0,
             effect_stream: None,
             plant_wind: crate::foliage::plants::PlantWind::default(),
             scene,

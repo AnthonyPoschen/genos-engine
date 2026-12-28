@@ -1327,13 +1327,7 @@ impl Renderer {
             None
         };
         let eye = [camera.position.x, camera.position.y, camera.position.z];
-        if let Some(view) = &self.scope {
-            self.gpu.scope_portal = view.portal_words(camera);
-            self.gpu.scope_lens = view.lens_words(camera.view_tan, aspect, &lens);
-        } else {
-            self.gpu.scope_portal = [0; crate::scope::PORTAL_WORDS];
-            self.gpu.scope_lens = [0; crate::scope::LENS_WORDS];
-        }
+        self.gpu.prepare_optics(self.scope.as_ref(), camera, aspect, &lens, world.image_intensifier);
         checkpoint("water_request");
         self.begin_geometry(world.frame_budget_bytes);
         self.shapes.begin_frame();
