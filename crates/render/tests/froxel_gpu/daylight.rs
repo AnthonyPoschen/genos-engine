@@ -113,7 +113,9 @@ fn still_ocean(azimuth: f32, elevation: f32) -> Result<World, String> {
     use genos_scene::{Floor, Light, Scene};
     let mut scene = Scene::empty(Floor {
         position: Vec3::new(0., -80., 0.),
-        half_x: 300.,
+        // The narrowest pitch still keeps every seabed hit within 16 m of centre.
+        // Avoid building a 600 m wide voxel field during shader compilation.
+        half_x: 32.,
         half_z: 300.,
         color: [0.1; 3],
     });
