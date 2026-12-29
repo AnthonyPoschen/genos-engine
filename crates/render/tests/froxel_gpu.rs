@@ -548,6 +548,7 @@ fn fog_transmission_stops_at_the_visible_wall() -> Result<(), String> {
     let mut camera = composed_frame_camera();
     camera.far = 3000.0;
     camera.set_pose(Vec3::new(0.0, 1.0, 0.0), 0.0, 0.0);
+    let mut warmup = 128;
     for (distance, uniform, expected) in [
         (5.0, Some(0.1), 0.60653),
         (5.0, Some(0.001), 0.99501),
@@ -592,11 +593,12 @@ fn fog_transmission_stops_at_the_visible_wall() -> Result<(), String> {
             Ok((image.rgb[3 * index], frame.pixels[4 * index + 1]))
         };
         let near_limit = if distance >= 3000. { 6000. } else { 3000. };
-        // With a warm pipeline cache the clear wall can change through
-        // frame 41. Verify that lighting stays steady across the samples.
-        for _ in 0..48 {
+        // The first wall can still change after frame 48 during startup.
+        // Keep the clear reference and the post-fog drift check independent.
+        for _ in 0..warmup {
             draw(false, near_limit)?;
         }
+        warmup = 48;
         let clear = draw(false, near_limit)?;
         assert!(clear.0 > 0.1);
         let mut min_t = f64::INFINITY;

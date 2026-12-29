@@ -375,8 +375,11 @@ Disabling `weather_grid` left the difference at 85 in both views.
 
 Run `cargo test --locked -p genos-render --test froxel_gpu fog_transmission_stops -- --nocapture`.
 The fixture measures the centre of a white wall in scene-linear light with
-fixed exposure and zero fog albedo. Let lighting settle for 48 frames before
-taking the clear reference. On an RTX 4070 the clear 5 m wall changed from
+fixed exposure and zero fog albedo. Let lighting settle for 128 frames on the
+first wall and 48 on subsequent walls before taking the clear reference.
+A warm start occasionally moved from 0.38477 to 0.38672 between
+frames 49 and 56, enough to fail the independent drift check.
+On an RTX 4070 the clear 5 m wall changed from
 0.3721 to 0.3867 by frame 41. Sampling after 24 frames gave an apparent
 transmission of 0.6178 instead of 0.6065. Check the clear wall again after
 both far planes and reject drift of 0.5% or more. This check measures settled
