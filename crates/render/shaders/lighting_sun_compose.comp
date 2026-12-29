@@ -1,4 +1,5 @@
 #version 450
+#extension GL_EXT_control_flow_attributes : require
 #define GENOS_SUN_SHADER 1
 // Sun-step compose. The startup pipeline is lighting_compose.comp and does not
 // compile this file. One full-grid dispatch writes this frame's direct on

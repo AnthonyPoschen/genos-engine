@@ -21,7 +21,9 @@ pub(crate) fn encode_scene(pack: &Pack, mut bytes: Vec<u8>) -> Vec<u8> {
     };
     let weather = pack.weather.as_deref().unwrap_or_default();
     let shadow_header = if weather.is_empty() { 0 } else { 48 };
-    let room = (SCENE_CAPACITY - SCENE_TAIL - weather.len() - shadow_header) / 16
+    let flow = pack.cloud_flow.filter(|_| !weather.is_empty() && pack.clouds[3] == 0.);
+    let tile = flow.map_or(&[][..], |_| super::cloud_noise::volume());
+    let room = (SCENE_CAPACITY - SCENE_TAIL - weather.len() - shadow_header - tile.len()) / 16
         - projectors * 3 - pack.spotlights.len() * 2 - usize::from(pack.night_sky.is_some()) * 2;
     let mut lamp_count = pack.lamps.len().min(MAX_LAMPS);
     let mut occ_count = pack.occs.len().min(MAX_OCCLUDERS);
@@ -114,7 +116,9 @@ pub(crate) fn encode_scene(pack: &Pack, mut bytes: Vec<u8>) -> Vec<u8> {
     for value in pack.monitor.unwrap_or_default().into_iter().flatten() {
         push_f32(&mut bytes, value);
     }
-    for value in pack.clouds {
+    // Negative coverage selects simulated cloud detail. The authored sheet
+    // and the weather volume never use this uniform at the same time.
+    for value in flow.map_or(pack.clouds, |[x, z, seconds]| [x, z, seconds, -1.]) {
         push_f32(&mut bytes, value);
     }
     debug_assert_eq!(bytes.len(), SCENE_TAIL);
@@ -193,6 +197,7 @@ pub(crate) fn encode_scene(pack: &Pack, mut bytes: Vec<u8>) -> Vec<u8> {
     if !weather.is_empty() {
         // Only the resident graphics scene can point at the shelter and sun maps.
         // Offline draws and async copies keep these three words zero.
+        bytes.extend_from_slice(tile);
         bytes.resize(bytes.len() + shadow_header, 0);
         let offset = u32::try_from((bytes.len() - SCENE_TAIL) / 16).unwrap_or(0);
         bytes[weather_offset..weather_offset + 4].copy_from_slice(&offset.to_ne_bytes());

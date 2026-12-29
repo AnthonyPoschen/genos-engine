@@ -1,6 +1,6 @@
 //! Interpolate transported cloud extinction before both the eye and solar
 //! integrals. Blending the final colours would give two overlapping shadows.
-use super::{COLUMN_BYTES, World};
+use super::{World, COLUMN_BYTES};
 use std::sync::Arc;
 
 #[derive(Clone, Debug, Default)]
@@ -8,6 +8,8 @@ pub(in crate::world) struct CloudMotion {
     target: Option<(u64, Arc<[u8]>)>,
     changes: Arc<[Change]>,
     phase: f32,
+    previous_drift: Option<([f32; 2], f32)>,
+    current_drift: Option<([f32; 2], f32)>,
 }
 
 #[derive(Debug)]
@@ -105,7 +107,11 @@ fn changes(old: &[u8], new: &[u8]) -> Vec<Change> {
 
 fn atmosphere(field: &[u8]) -> &[u8] {
     let runoff = (word(field, 28) >> 8) as usize * 16;
-    if runoff == 0 { field } else { &field[..runoff] }
+    if runoff == 0 {
+        field
+    } else {
+        &field[..runoff]
+    }
 }
 
 impl World {
@@ -117,6 +123,7 @@ impl World {
         let motion = &mut self.cloud_motion;
         if let Some((last, prior)) = &motion.target {
             if *last != tick {
+                motion.previous_drift = motion.current_drift;
                 motion.changes = if last.checked_add(1) == Some(tick) {
                     changes(prior, field).into()
                 } else {
@@ -131,6 +138,7 @@ impl World {
                 }
             }
         }
+        motion.current_drift = self.cloud_drift;
         motion.target = Some((tick, field.clone()));
         motion.phase = if phase.is_finite() {
             phase.clamp(0., 1.)
@@ -152,6 +160,27 @@ impl World {
             return 0;
         }
         (motion.phase * 32.).floor() as u32
+    }
+
+    pub(crate) fn cloud_flow(&self) -> Option<[f32; 3]> {
+        let motion = &self.cloud_motion;
+        let old = motion
+            .previous_drift
+            .filter(|_| motion.phase < 1. && !motion.changes.is_empty());
+        let (mut wind, interval) = self.cloud_drift.or(old)?;
+        if let Some((prev, _)) = old {
+            for i in 0..2 {
+                wind[i] = prev[i] + (wind[i] - prev[i]) * motion.phase;
+            }
+        }
+        let time = motion.target.as_ref().map_or(0., |(tick, _)| {
+            if *tick == 0 {
+                0.
+            } else {
+                (((tick - 1) % 240) as f32 + motion.phase) * interval
+            }
+        });
+        Some([wind[0], wind[1], time])
     }
 
     pub(crate) fn weather_for_frame(&self) -> Option<Arc<[u8]>> {
@@ -213,8 +242,8 @@ impl World {
 #[test]
 fn transported_cloud_moves_across_a_fine_site_without_a_tick_jump() -> Result<(), String> {
     use genos_scene::{
-        Floor, Scene, Vec3,
         weather::{Column, WeatherGrid},
+        Floor, Scene, Vec3,
     };
     let mut world = World::from_scene(Scene::empty(Floor {
         position: Vec3::ZERO,

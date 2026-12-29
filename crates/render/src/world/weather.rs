@@ -32,6 +32,7 @@ impl World {
     pub fn set_weather(&mut self, grid: Option<&WeatherGrid>) -> Result<(), String> {
         let grid = grid.filter(|_| crate::gate::guard(crate::gate::WEATHER_GRID));
         self.replace_weather(grid.map(encode).transpose()?.map(|(bytes, _)| bytes.into()));
+        self.cloud_drift = None;
         Ok(())
     }
 
@@ -58,11 +59,15 @@ impl World {
     ) -> Result<(), String> {
         let (mut bytes, mut view_top) = encode(regional)?;
         let (base, shape, step) = regional.layout();
+        let cloudy = |grid: &WeatherGrid| grid.columns().iter().any(|c|
+            c.layers[3..].iter().any(|air| air.liquid_g_kg + air.ice_g_kg > 0.));
+        let mut detail = cloudy(regional);
         let mut used = vec![false; regional.columns().len()];
         let mut count = 0_u32;
         let mut cells = 0;
         for site in sites {
             let (origin, size, spacing) = site.layout();
+            detail |= cloudy(site);
             cells += site.columns().len();
             if cells > 32_000
                 || count == 32
@@ -131,6 +136,15 @@ impl World {
         }
         bytes[28..32].copy_from_slice(&count.to_ne_bytes());
         self.replace_weather(crate::gate::guard(crate::gate::WEATHER_GRID).then(|| bytes.into()));
+        self.cloud_drift = detail.then(|| {
+            // A single upper-level wind keeps the detail continuous at fine site borders.
+            let columns = regional.columns();
+            let wind = [0,1].map(|axis| {
+                let speed = columns.iter().map(|c| c.layers[4].wind_m_s[axis]).sum::<f64>() / columns.len() as f64;
+                f32_from_f64(speed)
+            });
+            (wind, f32_from_f64(regional.tick_seconds()))
+        });
         Ok(())
     }
 }

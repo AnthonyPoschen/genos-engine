@@ -90,3 +90,53 @@ fn sky_and_projected_sunlight_follow_cloud_phase() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn high_cloud_detail_advects_continuously_over_a_fixed_observer() -> Result<(), String> {
+    let mut owner = open(65, 65)?;
+    let mut scene = wall_scene(5.);
+    scene.fog.enabled = false;
+    scene.lighting.clouds[3] = 0.;
+    scene.sky = Some(Sky { color: [0.4; 3] });
+    scene.lighting.atmosphere_per_km = 0.12;
+    scene.light_mut(0).direction = Vec3::new(0.1, -1., -0.7).normalize();
+    let mut world = World::from_scene(scene);
+    let mut camera = composed_frame_camera();
+    camera.view_tan = 0.5;
+    camera.set_pose(Vec3::new(0., 20., 0.), 0., 1.1);
+    let mut column = Column::new(0., 25., 7., [12., -4.]);
+    column.layers[4].liquid_g_kg = 0.014;
+    let field = WeatherGrid::new([-4096.; 2], [8, 8], 1024., vec![column; 64])?;
+    let mut draw = |world: &World| -> Result<Vec<f64>, String> {
+        PresentedFrame::from_draw(&mut owner.window, &mut owner.device, world, &camera);
+        let image = owner.device.read_scene()?;
+        Ok(image.rgb.chunks_exact(3).map(|c| c[1]).collect())
+    };
+    let change = |a: &[f64], b: &[f64]| {
+        a.iter().zip(b).map(|(x, y)| (x - y).abs()).sum::<f64>() / a.len() as f64
+    };
+    world.set_weather(Some(&field))?;
+    let plain = draw(&world)?;
+    world.set_nested_weather(&field, [])?;
+    world.set_cloud_phase(1, 0.);
+    let initial = draw(&world)?;
+    let detail = change(&plain, &initial);
+    let mut previous = initial.clone();
+    let mut largest = 0_f64;
+    for step in 1..=20 {
+        world.set_cloud_phase(1, step as f32 / 20.);
+        let next = draw(&world)?;
+        largest = largest.max(change(&previous, &next));
+        previous = next;
+    }
+    let movement = change(&initial, &previous);
+    world.set_nested_weather(&field, [])?;
+    world.set_cloud_phase(2, 0.);
+    let boundary = change(&previous, &draw(&world)?);
+    eprintln!(
+        "cloud texture detail={detail} movement={movement} largest={largest} boundary={boundary}"
+    );
+    assert!(detail > 0.005 && movement > 0.005, "(guard weather_grid)");
+    assert!(largest < movement * 0.3 && boundary < 0.001);
+    Ok(())
+}

@@ -538,6 +538,34 @@ Run these checks with `cargo test --locked -p genos-render` and the arguments be
 - `--test froxel_gpu cloud_motion` compares the moon and a sunlit wall with five independent static fields.
 - `--test gate_presented cloud_over_the_floor` checks reflected light at 17 positions with the sun fixed.
 
+### Light inside a simulated bank
+
+When a nested field contains elevated condensate, Genos adds a periodic
+64³ Perlin–Worley volume to the scene buffer ahead of the shadow headers.
+It costs 256 KiB. The world generates the bytes once per process. A
+negative coverage value in the GPU uniform selects this field. An authored
+cloud sheet still uses positive coverage. The single-grid `set_weather`
+path remains the uniform reference.
+
+The ray integral tracks the mean distance to the visible cloud, weighted
+by its contribution to scattered light. Camera, glass and water rays use
+that position to sample the volume at three scales. A fourth sample toward
+the sun estimates which side of a billow receives light. The mean wind of
+the upper regional layer moves the texture. Two overlapping 120-second
+cycles limit stretching as this wind changes. This approximates local
+motion where winds differ across the region.
+
+The texture varies the scattered light. The optical depth, ground shadow
+and gameplay visibility still come from the transported columns. The
+texture cannot add a cloud above the grid ceiling or open a hole through
+an opaque bank. Cloud shadows retain the resolution of the solar grid.
+
+Run `cargo test --locked -p genos-render --lib cloud_tile` to check the
+tile boundaries and distribution. Use `cargo test --locked -p genos-render
+--test froxel_gpu high_cloud_detail -- --nocapture` for a fixed observer.
+The second test compares a uniform field with the textured field and checks
+20 intervals of motion, including the handover to the following tick.
+
 ## Temporal filtering
 
 Call `World::mark_transient_mesh(index)` after submitting a new set of rain

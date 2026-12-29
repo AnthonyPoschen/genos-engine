@@ -72,6 +72,7 @@
 //! lamp above an object colors the floor all around, a side lamp does not
 //! color the far side, and a lit wall brightens the near floor shadow.
 
+mod cloud_noise;
 mod scene;
 pub use scene::scene_bytes;
 pub(crate) use scene::{encode_scene, sky_scale};
@@ -225,6 +226,7 @@ pub struct Pack {
     pub(crate) weather: Option<std::sync::Arc<[u8]>>,
     pub atmosphere_per_km: f32,
     pub clouds: [f32; 4],
+    pub(crate) cloud_flow: Option<[f32; 3]>,
     pub night_sky: Option<genos_scene::NightSky>,
     pub fire: FireLight,
     pub puffs: Vec<Puff>,
@@ -909,6 +911,7 @@ pub(crate) fn pack_frame_with_lens(
         weather: world.weather_for_frame(),
         atmosphere_per_km: world.scene.lighting.atmosphere_per_km,
         clouds: world.scene.lighting.clouds,
+        cloud_flow: world.cloud_flow(),
         night_sky: world.scene.night_sky.filter(|_| world.scene.lighting.atmosphere_per_km > 0.),
         fire,
         puffs,

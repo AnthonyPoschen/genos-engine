@@ -1757,15 +1757,25 @@ fn storm_fringe_matches_aircraft_visibility() -> Result<(), String> {
                 Band::Visible,
             )
             .ok_or("missing storm ray")?;
-        let mut target = |world: &mut World| -> Result<f64, String> {
-            world.set_weather(Some(&field))?;
+        let mut target = |world: &mut World, detail: bool| -> Result<f64, String> {
+            if detail {
+                world.set_nested_weather(&field, [])?;
+            } else {
+                world.set_weather(Some(&field))?;
+            }
             PresentedFrame::from_draw(&mut owner.window, &mut owner.device, world, &camera);
             let image = owner.device.read_scene()?;
             let i = usize::try_from((image.height / 2) * image.width + image.width / 2)
                 .map_err(|e| e.to_string())?;
             Ok(image.rgb[3 * i])
         };
-        Ok((target(&mut white)? - target(&mut black)?, ray.transmission))
+        let uniform = target(&mut white, false)? - target(&mut black, false)?;
+        let contrast = target(&mut white, true)? - target(&mut black, true)?;
+        assert!(
+            (contrast - uniform).abs() < 0.002,
+            "cloud detail changed target contrast from {uniform} to {contrast}"
+        );
+        Ok((uniform, ray.transmission))
     };
     draw(1900., 0., 0.)?;
     for slope in [0., -0.32, 0.32] {
