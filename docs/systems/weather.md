@@ -6,6 +6,11 @@ Sample absolute altitude with `weather_at`. At a graded site pass the absolute p
 surface height to `air_over_terrain`. Use `air_above_ground` for a station
 relative to the simulated column. Use `visible_extinction_at` for sight
 above the local ceiling where a higher neighbour can still contribute.
+With local sites, pass their iterator to `visible_extinction_with_sites`
+on the regional grid. This selects the local field at the sample and
+excludes covered regional neighbours just outside its edge, matching
+`optics_with_sites`. The grids must agree on elapsed time even when the
+local grid advances ten times as often.
 The grid rejects queries outside its bounds or at a different tick. Keep snapshots for earlier ticks.
 
 For aircraft use `airflow_at([x, altitude, z], tick)`. It interpolates

@@ -314,17 +314,17 @@ impl WeatherGrid {
     /// neighbour's elevated cloud at the same absolute altitude before blending.
     #[must_use]
     pub fn air_over_terrain(&self, point: [f64; 3], ground: f64, tick: u64) -> Option<Air> {
-        self.sample_air(point, ground, tick, false, &[])
+        self.sample_air(point, ground, tick, false, std::iter::empty())
             .map(|s| s.0)
     }
 
-    fn sample_air(
+    fn sample_air<'a>(
         &self,
         [x, y, z]: [f64; 3],
         ground: f64,
         tick: u64,
         optical: bool,
-        masked: &[&Self],
+        masked: impl Iterator<Item = &'a Self> + Clone,
     ) -> Option<(Air, f64)> {
         let height = y - ground;
         if !height.is_finite() || height < 0. {
@@ -349,11 +349,12 @@ impl WeatherGrid {
             air.ice_g_kg = 0.;
             air.dust_mg_kg = 0.;
         }
+        let has_mask = masked.clone().next().is_some();
         for (index, weight) in self.climate_at(x, z)?.sources {
             if weight == 0. {
                 continue;
             }
-            let source_index = if masked.is_empty() {
+            let source_index = if !has_mask {
                 index
             } else {
                 let centre = |axis: usize, i: usize| -> Option<f64> {
@@ -364,7 +365,7 @@ impl WeatherGrid {
                 };
                 let cx = centre(0, index % self.size[0])?;
                 let cz = centre(1, index / self.size[0])?;
-                if masked.iter().any(|site| site.index(cx, cz).is_some()) {
+                if masked.clone().any(|site| site.index(cx, cz).is_some()) {
                     self.index(x, z)?
                 } else {
                     index

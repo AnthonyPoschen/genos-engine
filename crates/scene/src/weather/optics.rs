@@ -90,7 +90,39 @@ impl WeatherGrid {
     /// neighbours that extend past the local meteorological ceiling.
     #[must_use]
     pub fn visible_extinction_at(&self, point: [f64; 3], ground: f64, tick: u64) -> Option<f64> {
-        self.sample_air(point, ground, tick, true, &[])
+        self.sample_air(point, ground, tick, true, std::iter::empty())
+            .map(|s| s.0.visible_extinction_per_m())
+    }
+
+    /// Point query for sightlines with detailed terrain. As in optics_with_sites,
+    /// covered regional columns cannot contribute across a local grid edge.
+    #[must_use]
+    pub fn visible_extinction_with_sites<'a>(
+        &self,
+        point: [f64; 3],
+        ground: f64,
+        tick: u64,
+        sites: impl Iterator<Item = &'a Self> + Clone,
+    ) -> Option<f64> {
+        if self.tick != tick || self.index(point[0], point[2]).is_none() {
+            return None;
+        }
+        let mut local = None;
+        for site in sites.clone() {
+            if site.elapsed_seconds() != self.elapsed_seconds() {
+                return None;
+            }
+            if site.index(point[0], point[2]).is_some() {
+                if local.is_some() {
+                    return None;
+                }
+                local = Some(site);
+            }
+        }
+        if let Some(site) = local {
+            return site.visible_extinction_at(point, ground, site.tick);
+        }
+        self.sample_air(point, ground, tick, true, sites)
             .map(|s| s.0.visible_extinction_per_m())
     }
 
@@ -135,9 +167,15 @@ impl WeatherGrid {
         self.integrate(start, end, Some(band), sites, true)
     }
 
+    fn elapsed_seconds(&self) -> u128 {
+        u128::from(self.tick) * u128::from(self.step_seconds())
+    }
+
     fn synchronized(&self, tick: u64, sites: &[&Self]) -> bool {
-        let seconds = |grid: &Self| u128::from(grid.tick) * u128::from(grid.step_seconds());
-        tick == self.tick && sites.iter().all(|g| seconds(g) == seconds(self))
+        tick == self.tick
+            && sites
+                .iter()
+                .all(|g| g.elapsed_seconds() == self.elapsed_seconds())
     }
 
     /// Trace from a receiver toward the sun until the ray leaves the weather
@@ -301,7 +339,7 @@ impl WeatherGrid {
                     let p = point(t);
                     let floor = if extend { ground.min(p[1]) } else { ground };
                     let (air, fog_per_m) =
-                        active.sample_air(p, floor, active.tick, true, masked)?;
+                        active.sample_air(p, floor, active.tick, true, masked.iter().copied())?;
                     let distance = half * length;
                     segment.aerosol_depth += distance * air.aerosol_per_m * aerosol_scale;
                     segment.dust_depth += distance * air.dust_per_m();

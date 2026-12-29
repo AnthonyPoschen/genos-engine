@@ -501,6 +501,13 @@ fn nested_ray_replaces_a_masked_parent_and_keeps_absolute_distances() -> Result<
     let mut mist = clear();
     mist.layers[0].aerosol_per_m = 0.01;
     let mut site = WeatherGrid::new([0., 0.], [3, 3], 100., vec![mist; 9])?;
+    let edge = [-0.1, 1., 1.];
+    assert!(parent.visible_extinction_at(edge, 0., 0).ok_or("dust")? > 0.);
+    let sample = |site: &WeatherGrid, x| {
+        parent.visible_extinction_with_sites([x, 1., 1.], 0., 0, std::iter::once(site))
+    };
+    assert_eq!(sample(&site, edge[0]), Some(0.));
+    assert_eq!(sample(&site, 0.1), Some(0.01));
     for (x0, x1) in [(-200., 500.), (500., -200.)] {
         let ray = parent
             .optics_with_sites([x0, -1., 1.], [x1, -1., 1.], 0, Band::Visible, &[&site])
@@ -521,6 +528,7 @@ fn nested_ray_replaces_a_masked_parent_and_keeps_absolute_distances() -> Result<
         assert_eq!(sky.depth, 0.);
     }
     site.step(Forcing::default(), None);
+    assert_eq!(sample(&site, edge[0]), None);
     assert!(parent
         .optics_with_sites([0., 1., 1.], [1., 1., 1.], 0, Band::Visible, &[&site])
         .is_none());
