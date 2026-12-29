@@ -933,7 +933,10 @@ to check sky visibility through weather, lunar phase and floor lighting.
 
 With at least 64 KiB of weather columns, a directional light and enough
 free space in the resident scene, Genos traces a 176 × 104 grid across
-the perspective view each frame. Each sample stores transmission,
+the perspective view. An unchanged view, light, sea mode, weather field
+and cloud phase reuse that grid across TAA jitter. Moving the camera
+or advancing the clouds refreshes it. With `GENOS_SCENE_DELTA=1`,
+`weather_sky age_frames=0` marks a refresh. Each sample stores transmission,
 cloud contribution, low particle depth and weighted lighting. The
 renderer interpolates transmission before applying the current sky
 colour and celestial discs. Finite rays to opaque geometry, other

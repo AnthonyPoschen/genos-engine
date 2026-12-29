@@ -547,8 +547,15 @@ vec4 weather_grid_depth(uint at, vec3 eye, vec3 ray, float limit, bool solar, fl
 
 const uvec2 SKY_DIMS = uvec2(176,104);
 const uvec2 SEA_DIMS = uvec2(64,24);
+// The raster forward vector contains subpixel jitter. Keep the grid
+// fixed in world directions and project each jittered ray into it.
+vec3 sky_forward() {
+    return normalize(cross(scene.view_up.xyz,scene.view_right.xyz));
+}
 vec2 sky_scale() {
-    return vec2(scene.view_forward.w,1.0) * scene.view_right.w;
+    // Half a grid interval of padding on each side covers jitter at the edges.
+    return vec2(scene.view_forward.w,1.0) * scene.view_right.w *
+           (vec2(SKY_DIMS)/vec2(SKY_DIMS-1u));
 }
 
 #ifndef GENOS_SHADOW_BUILD
@@ -577,7 +584,7 @@ vec4 weather_path(vec3 eye, vec3 ray, float limit, bool solar, vec3 sun, out vec
 #ifndef GENOS_SHADOW_BUILD
     if (!solar && limit > 1e25 && all(equal(eye,scene.eye.xyz))) {
         uint base = scene.tail[at-4u].x;
-        float z = dot(ray,scene.view_forward.xyz);
+        float z = dot(ray,sky_forward());
         if (base != 0u && z > 0.0) {
             vec2 ndc = vec2(dot(ray,scene.view_right.xyz),dot(ray,scene.view_up.xyz))/(z*sky_scale());
             if (all(lessThanEqual(abs(ndc),vec2(1.0)))) {

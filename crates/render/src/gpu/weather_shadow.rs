@@ -51,9 +51,28 @@ impl Projection {
     }
 }
 
+// Only inputs to weather_sky.comp belong here. Colours and exposure
+// are applied by the consumers. The stable camera axes exclude TAA jitter.
+#[derive(Clone, PartialEq)]
+struct Sky {
+    eye: [f32; 3],
+    right: [f32; 3],
+    up: [f32; 3],
+    scale: [f32; 2],
+    sun: [f32; 3],
+    moon: Option<[f32; 3]>,
+    clouds: [f32; 4],
+    curved: bool,
+    scoped: bool,
+    sea: bool,
+    field: Arc<[u8]>,
+}
+
 #[derive(Default)]
 pub(super) struct Cache {
-    sky: Option<[f32; 3]>,
+    sky: Option<Sky>,
+    resident_sky: Option<Sky>,
+    sky_age: u64,
     header_at: usize,
     pending_shelter: Option<[f32; 3]>,
     shelter: Option<Shelter>,
@@ -88,7 +107,23 @@ impl Cache {
             && field.len() >= 65536
             && std::env::var_os("GENOS_FULL_SKY").is_none()
         {
-            self.sky = Some(sun);
+            let flow = pack.cloud_flow.filter(|_| pack.clouds[3] == 0.);
+            self.sky = Some(Sky {
+                eye: pack.eye,
+                right: pack.view_right,
+                up: pack.view_up,
+                scale: [pack.view_tan, pack.view_aspect],
+                sun,
+                moon: pack
+                    .night_sky
+                    .filter(|_| sun[1] < -0.06)
+                    .map(|s| [s.moon.x, s.moon.y, s.moon.z]),
+                clouds: flow.map_or(pack.clouds, |[x, z, t]| [x, z, t, -1.]),
+                curved: pack.terrain_horizon_m > 0.,
+                scoped: pack.scope_mask.is_some_and(|s| s.zoom > 1.),
+                sea: false,
+                field: field.clone(),
+            });
         }
         // Direct sun and lunar sky fill never need the projection together.
         if sun[1] < -0.06 {
@@ -117,6 +152,13 @@ impl Cache {
 }
 
 impl super::Renderer {
+    /// Frames since the regional sky and sea grids were traced, when active.
+    #[must_use]
+    pub fn weather_sky_age(&self) -> Option<u64> {
+        let cache = &self.gpu.weather_shadow;
+        cache.resident_sky.as_ref().map(|_| cache.sky_age)
+    }
+
     /// Frames since the last projected sunlight update. None means the
     /// renderer traces every weather shadow directly.
     #[must_use]
@@ -144,7 +186,12 @@ impl Gpu {
                 field: self.mesh_field_key,
                 base,
             });
-        let sky = self.weather_shadow.sky.filter(|_| active);
+        let mut sky = self.weather_shadow.sky.clone().filter(|_| active);
+        if let Some(next) = &mut sky {
+            next.sea = self.reflection.water_on;
+        } else {
+            self.weather_shadow.resident_sky = None;
+        }
         if sky.is_some() && self.lighting.weather_sky_pipe.is_null() {
             self.lighting.weather_sky_pipe =
                 self.make_compute_pipe(WEATHER_SKY_SPV, self.lighting.layout, "regional sky")?;
@@ -170,9 +217,9 @@ impl Gpu {
         }
         let start = self.weather_shadow.header_at;
         let mut words = [0u32; 16];
-        if let Some(light) = sky {
+        if let Some(light) = &sky {
             words[0] = u32::try_from((SKY_START - SCENE_TAIL) / 16).unwrap_or(0);
-            words[1..4].copy_from_slice(&light.map(f32::to_bits));
+            words[1..4].copy_from_slice(&light.sun.map(f32::to_bits));
         }
         let header = &mut words[4..];
         if let Some(map) = shelter {
@@ -191,18 +238,23 @@ impl Gpu {
         let upload = self.update_resident_scene();
         self.frame_bytes[start..start + 64].fill(0);
         upload?;
-        if sky.is_some() {
-            let rows = if self.reflection.water_on {
-                2 * SEA[1]
+        if let Some(next) = sky {
+            if self.weather_shadow.resident_sky.as_ref() == Some(&next) {
+                self.weather_shadow.sky_age = self.weather_shadow.sky_age.saturating_add(1);
             } else {
-                0
-            };
-            self.project_weather(
-                slot,
-                self.lighting.weather_sky_pipe,
-                SKY_START,
-                [SKY[0], SKY[1] + rows],
-            );
+                let rows = if next.sea { 2 * SEA[1] } else { 0 };
+                self.project_weather(
+                    slot,
+                    self.lighting.weather_sky_pipe,
+                    SKY_START,
+                    [SKY[0], SKY[1] + rows],
+                );
+                self.weather_shadow.resident_sky = Some(next);
+                self.weather_shadow.sky_age = 0;
+            }
+            if crate::scene_delta_trace() {
+                eprintln!("weather_sky age_frames={}", self.weather_shadow.sky_age);
+            }
         }
         if shelter.is_some() && self.weather_shadow.shelter != shelter {
             self.project_weather(

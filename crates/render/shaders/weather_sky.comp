@@ -18,7 +18,7 @@ void main() {
     uint leg = 0u;
     if (!ocean) {
         vec2 uv = (vec2(p)/vec2(SKY_DIMS-1u)*2.0-1.0)*sky_scale();
-        ray = normalize(scene.view_forward.xyz+uv.x*scene.view_right.xyz+uv.y*scene.view_up.xyz);
+        ray = normalize(sky_forward()+uv.x*scene.view_right.xyz+uv.y*scene.view_up.xyz);
         dest += p.y*SKY_DIMS.x+p.x;
     } else {
         // A logarithmic grid keeps the shoreline dense. Trace the incoming
@@ -42,7 +42,7 @@ void main() {
             vec2 side = abs(vec2(dot(ray,scene.view_right.xyz),dot(ray,scene.view_up.xyz)));
             vec2 scale = sky_scale();
             vec2 margin = 0.32*sqrt(1.0+scale*scale);
-            if (any(greaterThan(side,scale*dot(ray,scene.view_forward.xyz)+margin))) return;
+            if (any(greaterThan(side,scale*dot(ray,sky_forward())+margin))) return;
         }
         if (leg == 0u) {
             limit = length(delta);

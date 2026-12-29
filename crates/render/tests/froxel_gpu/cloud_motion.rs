@@ -339,6 +339,15 @@ fn regional_sky_preserves_the_direct_view_as_the_camera_turns() -> Result<(), St
         };
         let reference = draw(&local)?;
         let sky = draw(&regional)?;
+        assert_eq!(owner.device.weather_sky_age(), Some(0));
+        PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+        assert_eq!(owner.device.weather_sky_age(), Some(1));
+        world.set_cloud_phase(2, 0.5);
+        PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+        assert_eq!(owner.device.weather_sky_age(), Some(0));
+        camera.set_pose(Vec3::new(0., 20., 0.), yaw + 0.1, 1.0);
+        PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+        assert_eq!(owner.device.weather_sky_age(), Some(0));
         let error = sky
             .iter()
             .zip(&reference)
