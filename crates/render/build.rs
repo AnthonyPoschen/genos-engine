@@ -264,6 +264,8 @@ fn write_shader_glue(
         );
         append_shader(&mut glue_text, name, &spv);
     }
+    let shadow = compile("shaders/weather_shadow.comp", &out.join("weather_shadow.comp.spv"));
+    append_shader(&mut glue_text, "WEATHER_SHADOW_SPV", &shadow);
     let skin = compile("shaders/skin_cache.comp", &out.join("skin_cache.comp.spv"));
     append_shader(&mut glue_text, "SKIN_CACHE_SPV", &skin);
     let _scene_cull = compile("shaders/scene_cull.comp", &out.join("scene_cull.comp.spv"));
@@ -424,6 +426,7 @@ fn rerun_shader_pieces() {
         "atmosphere.glsl",
         "atmosphere_compose.glsl",
         "weather_grid.glsl",
+        "weather_shadow.comp",
         "weather_surface.glsl",
         "lighting_check.comp",
         "lighting_sh_drain.comp",

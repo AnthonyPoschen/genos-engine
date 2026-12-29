@@ -192,6 +192,7 @@ mod preview_materials;
 mod exposure;
 mod compute_batch;
 mod fog;
+mod weather_shadow;
 mod media_check;
 mod nanite_caps;
 mod nanite_pass;
@@ -2616,6 +2617,7 @@ struct Gpu {
     /// `[1]` names the same buffer). A frame copies only the 256-byte blocks that
     /// differ, from the staging buffer, in the frame's command stream.
     scene_shadow: Vec<u8>,
+    weather_shadow: weather_shadow::Cache,
     particle_buf: Buffer,
     overlay_atlas_buf: Buffer,
     overlay_atlas_key: u64,
@@ -3729,6 +3731,7 @@ impl Gpu {
                 frame_scene: [Buffer::empty(), Buffer::empty()],
                 frame_bytes: Vec::new(),
                 scene_shadow: Vec::new(),
+                weather_shadow: weather_shadow::Cache::default(),
                 compute_pool: std::ptr::null_mut(),
                 background: [0.0; 3],
                 audio_rays: Buffer::empty(),
@@ -4986,7 +4989,7 @@ impl Gpu {
             self.write_atlas_mode()?;
             self.init_fresh_atlas();
             self.diagnostics.pass(self.cmd, "scene_upload");
-            self.update_resident_scene()?;
+            self.upload_weather_scene(slot)?;
             self.update_resident_fields()?;
             self.cone.view_proj = *matrix;
             self.diagnostics.pass(self.cmd, "field_upload");
@@ -6173,6 +6176,7 @@ impl Gpu {
             self.make_buffer(fog::frame_scene_bytes(), 0x20 | 0x2, Memory::Device)?;
         self.frame_scene[1] = copy_buffer(&self.frame_scene[0]);
         self.scene_shadow.clear();
+        self.weather_shadow = weather_shadow::Cache::default();
         self.write_buffer(&self.particle_buf, &vec![0u8; 16])?;
         self.mesh_field_cap = 1 << 16;
         self.mesh_field =
@@ -6840,6 +6844,7 @@ impl Gpu {
                 self.lighting.last_ev100, self.hdr_output);
         }
         self.frame_bytes = pack::encode_scene(pack, std::mem::take(&mut self.frame_bytes));
+        self.weather_shadow.prepare(pack, self.frame_bytes.len());
         self.lighting.light_scene = lighting_scene_key(pack, &self.frame_bytes);
         self.lighting.trace_key = lighting_trace_key(pack);
         if self.cone.occluders != pack.occs {

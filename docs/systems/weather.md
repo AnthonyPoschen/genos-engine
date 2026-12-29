@@ -343,6 +343,37 @@ centres a box average gives 1/8, 3/4 and 1/8 of the central optical
 depth. The measured transmissions were 0.88930, 0.49262 and 0.88930
 against 0.88898, 0.49357 and 0.88898.
 
+### Reuse projected sunlight
+
+The resident scene stores 256 × 256 filtered transmissions on a 32 m
+lattice. Each cell uses one 16-byte word in the last MiB of the existing
+scene allocation. Only the graphics upload sets the two header words
+before the weather field. Async lighting and offline scene copies keep
+them zero and trace directly. A scene that needs the space for its own
+data, a weather upload under 4 KiB or a sun below 0.2 vertical cosine
+also uses direct rays.
+
+`weather_shadow.comp` traces toward the sun from a horizontal plane.
+Each receiver projects back to this plane along the same sun direction.
+Bilinear interpolation needs four valid texels. Reject a texel when the
+first 128 vertical metres have particle optical depth above 0.001.
+Inside low fog this preserves the amount of air above the receiver.
+Outside the map, outside its altitude interval or for another sun,
+use the direct trace. From −16 to 1024 m camera altitude the map covers
+receivers between −16 and 112 m. Elsewhere it covers the camera's
+128 m altitude band.
+
+The origin moves in 256 m increments and stays on the world lattice.
+A changed origin, sun or weather field replaces the map before the next
+draw. `Renderer::weather_shadow_age` returns zero on a rebuild, counts
+reused frames and returns `None` when disabled. `GENOS_SCENE_DELTA=1`
+logs the age, side and spacing.
+
+Run `cargo test --locked -p genos-render --test froxel_gpu projected_sunlight -- --nocapture`.
+The tiled and direct wall measurements must agree within 2% across a
+camera shift, sun change, bank replacement and two heights in and
+above fog. Check the frame ages alongside the readings.
+
 Run `cargo test --locked -p genos-render --test froxel_gpu projected_cloud_centroid -- --nocapture`
 for the projected position. The sheet begins 1 km above the receiver.
 At 45° its base projects 1 km away. The thickness of the sheet moves

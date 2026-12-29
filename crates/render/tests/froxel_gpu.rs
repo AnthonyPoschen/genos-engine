@@ -1254,3 +1254,78 @@ fn projected_cloud_centroid_stays_fixed_when_the_camera_moves() -> Result<(), St
     }
     Ok(())
 }
+
+#[test]
+fn projected_sunlight_reuses_only_matching_world_rays() -> Result<(), String> {
+    use genos_scene::{
+        weather::{Column, WeatherGrid},
+        Vec3,
+    };
+    let mut owner = open(65, 65)?;
+    let mut camera = composed_frame_camera();
+    camera.far = 3000.;
+    let mut scene = wall_scene(1800.);
+    scene.fog.enabled = false;
+    let mut world = World::from_scene(scene);
+    let mut draw = |eye_z: f32,
+                    height: f32,
+                    slope: f32,
+                    grid: &WeatherGrid,
+                    age: Option<u64>|
+     -> Result<f64, String> {
+        camera.set_pose(Vec3::new(0., height, eye_z), 0., 0.);
+        world.scene.light_mut(0).direction = Vec3::new(0., -1., -slope).normalize();
+        world.set_weather(Some(grid))?;
+        PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+        let image = owner.device.read_scene()?;
+        let i = usize::try_from((image.height / 2) * image.width + image.width / 2)
+            .map_err(|e| e.to_string())?;
+        assert!((image.distance_m[i] - 1800. - f64::from(eye_z)).abs() < 2.);
+        eprintln!(
+            "solar cache z={eye_z} y={height} slope={slope} age={:?} red={}",
+            owner.device.weather_shadow_age(),
+            image.rgb[3 * i]
+        );
+        assert_eq!(owner.device.weather_shadow_age(), age);
+        Ok(image.rgb[3 * i])
+    };
+    // Identical footprint and air at two resolutions. The single large
+    // column uses the direct trace and the tiled version uses the map.
+    let mut wet = Column::new(0., 12., 4., [0.; 2]);
+    wet.layers[3].liquid_g_kg = 0.014;
+    let dry = Column::new(0., 12., 4., [0.; 2]);
+    let tiled = |air| WeatherGrid::new([-2560.; 2], [10, 10], 512., vec![air; 100]);
+    let direct = WeatherGrid::new([-2560.; 2], [1, 1], 5120., vec![wet])?;
+    let cloud = tiled(wet)?;
+    let clear = tiled(dry)?;
+    let reference = draw(0., 6., 1., &direct, None)?;
+    let lit = draw(0., 6., 1., &clear, Some(0))?;
+    assert!(lit > reference * 1.5);
+    for (z, age) in [(0., 0), (125., 1), (256., 0), (257., 1)] {
+        let shaded = draw(z, 6., 1., &cloud, Some(age))?;
+        assert!((shaded / reference - 1.).abs() < 0.02);
+    }
+    let steep = draw(257., 6., 0.5, &cloud, Some(0))?;
+    let high = draw(257., 500., 0.5, &cloud, Some(1))?;
+    for (height, level) in [(6., steep), (500., high)] {
+        let traced = draw(257., height, 0.5, &direct, None)?;
+        assert!((level / traced - 1.).abs() < 0.02);
+    }
+    // A bank between the projection plane and the receiver must never
+    // shadow a wall above it. Inside it the remaining thickness matters.
+    let mut fog = dry;
+    fog.layers[1].liquid_g_kg = 0.02;
+    let mist = tiled(fog)?;
+    let fog_ray = WeatherGrid::new([-2560.; 2], [1, 1], 5120., vec![fog])?;
+    for height in [30., 90.] {
+        let traced = draw(0., height, 1., &fog_ray, None)?;
+        let measured = draw(0., height, 1., &mist, Some(0))?;
+        assert!(traced > 0. && (measured / traced - 1.).abs() < 0.02);
+        if height > 60. {
+            assert!((measured / lit - 1.).abs() < 0.02);
+        } else {
+            assert!(measured < 0.95 * lit);
+        }
+    }
+    Ok(())
+}

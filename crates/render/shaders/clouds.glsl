@@ -57,6 +57,8 @@ float procedural_sun(vec4 layer, vec3 origin, vec3 toward) {
 float cloud_sun(vec4 layer, vec3 origin, vec3 toward) {
     float light = procedural_sun(layer, origin, toward);
     if (scene.weather_at == 0u || toward.y <= 0.0) return light;
+    float cached = projected_sun(origin, toward);
+    if (cached >= 0.0) return light * cached;
     return light * exp(-weather_path(origin, toward, 1e30, true).x);
 }
 #endif

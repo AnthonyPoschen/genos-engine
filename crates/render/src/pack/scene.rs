@@ -20,7 +20,8 @@ pub(crate) fn encode_scene(pack: &Pack, mut bytes: Vec<u8>) -> Vec<u8> {
         0
     };
     let weather = pack.weather.as_deref().unwrap_or_default();
-    let room = (SCENE_CAPACITY - SCENE_TAIL - weather.len()) / 16
+    let shadow_header = if weather.is_empty() { 0 } else { 32 };
+    let room = (SCENE_CAPACITY - SCENE_TAIL - weather.len() - shadow_header) / 16
         - projectors * 3 - pack.spotlights.len() * 2;
     let mut lamp_count = pack.lamps.len().min(MAX_LAMPS);
     let mut occ_count = pack.occs.len().min(MAX_OCCLUDERS);
@@ -180,6 +181,9 @@ pub(crate) fn encode_scene(pack: &Pack, mut bytes: Vec<u8>) -> Vec<u8> {
         }
     }
     if !weather.is_empty() {
+        // Only the resident graphics scene can point at the projected map.
+        // Offline draws and async copies keep these two words zero.
+        bytes.resize(bytes.len() + shadow_header, 0);
         let offset = u32::try_from((bytes.len() - SCENE_TAIL) / 16).unwrap_or(0);
         bytes[weather_offset..weather_offset + 4].copy_from_slice(&offset.to_ne_bytes());
         bytes.extend_from_slice(weather);

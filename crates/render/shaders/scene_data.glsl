@@ -22,7 +22,11 @@ struct Occ {
 #ifndef GENOS_SCENE_BINDING
 #define GENOS_SCENE_BINDING 0
 #endif
-layout(std430, set = 0, binding = GENOS_SCENE_BINDING) readonly buffer SceneData {
+layout(std430, set = 0, binding = GENOS_SCENE_BINDING)
+#ifndef GENOS_SHADOW_BUILD
+readonly
+#endif
+buffer SceneData {
     uint lamp_count;
     uint occ_count;
     uint obj_count;
