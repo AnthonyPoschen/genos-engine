@@ -615,3 +615,17 @@ For tapered strips, map distance along the centreline to one UV axis
 and use the measured width at each station on the other. Give the tip
 finite width. A constant width left p95 stretch at 31.10 in
 [B19](../../docs/plans/dunlin-b19.md). The measured taper reduced it to 1.53.
+
+### Fitting a photographed sitter
+
+Lock scale, eye origin and camera before comparing the old and new heads.
+Measure visible profile depth and frontal half-width on the ungroomed
+surface. Inspect overlays too. The same contours used to fit a head
+cannot establish identity. Compare lid coverage, mouth slope and ear
+position separately. Record guessed colours for monochrome references.
+
+After moving the lips, isolate colour and inspect both corners without
+the beard. Recompute the cavity mask in lip coordinates. A fixed depth
+threshold painted black blocks on the [first B20 pass](../../assets/source/dunlin-b20/studio.jpg).
+Check the nape and under-chin planes after changing jaw width. Hide fine
+strands to see the actual coverage of a reduced groom.

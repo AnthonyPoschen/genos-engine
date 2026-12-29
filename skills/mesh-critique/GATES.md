@@ -93,6 +93,8 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
   the shoulder with lane paint hidden as well.
 
 ### Body and head
+
+- A clean shave exposed black corners on the [B20 mouth](../../assets/source/dunlin-b20/studio.jpg). Compare colour alone, clay and the lit mouth with hair hidden. A passing profile score cannot detect paint spilling out of the oral cavity. Check the lip seam again in the target viewer.
 - Separate closed skin from open hair strips. In [B19](../../docs/plans/dunlin-b19.md#repeat-the-checks), check each strip against its boundary pattern and prove that the skin and eyes remain closed. Compare UV area and stretch after export. One colour sample per strip collapsed all its UV faces.
 - Reopen the saved head with every expression at rest. In B18 both keys opened at full weight and the second included the first. Check each corner relative to the seam centre across different faces. Run [the saved-key test](../../docs/plans/dunlin-b18.md#repeat-the-test) on the cage and check intersections again after subdivision.
 

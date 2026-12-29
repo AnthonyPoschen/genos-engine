@@ -953,7 +953,7 @@ rays and B18 Blender file from LFS.
 
 ### Textured portrait check
 
-`tools/mesh/test-portrait.sh` takes no arguments. Use `--help` for usage.
+`tools/mesh/test-portrait.sh` defaults to B19. Use `--help` for usage.
 It checks [B19](../plans/dunlin-b19.md) using jq, the release mesh_do
 example and Blender. It writes a temporary native round trip under
 genos-debug and deletes it on exit. The verifier compares the saved
@@ -961,3 +961,14 @@ geometry and atlas with the Blender source. It uses
 `tools/mesh/groom_uv.py` to reconstruct strip coordinates from paired
 edge positions, a palette centre per strip and a vertical interval
 in a square atlas. The default interval runs from 0.85 to 0.98.
+
+Use `tools/mesh/test-portrait.sh --b20` for the [paired photo test](../plans/dunlin-b20.md).
+It requires both native portraits, the packed B20 source, its maps and
+the traces in assets/source/head. It replays the B20 fit from B19 and
+checks the saved result within 0.01 mm per coordinate. The Python library
+`tools/mesh/photo_fit.py` takes head vertices in millimetres relative to
+the eye origin (world Y 1.684 m), Y up, positive Z forward, zero-based
+quads and the trace directory. Its fit mutates a floating-point copy.
+The calibration and corrective shapes are specific to this head pair.
+The gate checks mean absolute contour errors against the same traces
+used for fitting. Inspect the overlays and material views separately.

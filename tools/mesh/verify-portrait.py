@@ -1,4 +1,4 @@
-"""Compare the saved B19 portrait with a native round trip and check the ribbon UVs."""
+"""Compare the saved B19 or B20 portrait with a native round trip and check the ribbon UVs."""
 
 import json
 import sys
@@ -11,9 +11,13 @@ from mathutils.bvhtree import BVHTree
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from groom_uv import ribbon_uv
 
-file = Path(sys.argv[sys.argv.index("--") + 1])
+args = sys.argv[sys.argv.index("--") + 1 :]
+file = Path(args[0])
+character = file.stem
+assert character in ("Evan", "William")
+version = "b19" if character == "Evan" else "b20"
 m = json.loads(file.read_text())["mesh"]
-assert m["texture"] == "assets/source/dunlin-b19/colour.png"
+assert m["texture"] == f"assets/source/dunlin-{version}/colour.png"
 for tex in ("colour.png", "normal.png", "roughness.png"):
     image = bpy.data.images[tex]
     assert image.packed_file and list(image.size) == [3072, 3072]
@@ -29,10 +33,13 @@ for i, q in enumerate(faces):
 labels = np.full(len(p), "", dtype="<U10")
 for part in m["parts"]:
     labels[np.array(part["vertices"]) - 1] = part["name"]
-assert set(labels) == {"Head", "Beard", "Brows", "Scalp"}
+expected_parts = {"Head", "Brows", "Scalp"}
+if version == "b19":
+    expected_parts.add("Beard")
+assert set(labels) == expected_parts
 assert (labels[faces] == labels[faces[:, 0:1]]).all()
 for label in sorted(set(labels)):
-    me = bpy.data.objects["Evan" if label == "Head" else label].data
+    me = bpy.data.objects[character if label == "Head" else label].data
     src = np.array([v.co[:] for v in me.vertices])[:, [0, 2, 1]] * [1, 1, -1]
     ids = np.flatnonzero(labels == label)
     assert np.allclose(src, p[ids], atol=1e-7, rtol=0)
@@ -49,6 +56,35 @@ for label in sorted(set(labels)):
             i < j and not set(q[i]) & set(q[j]) for i, j in tree.overlap(tree)
         )
         print("Closed head and eyes", len(q), "quads")
+        if version == "b20":
+            from photo_fit import fit, metrics
+
+            def score(vertices, faces=q):
+                return metrics(
+                    vertices * 1000 - [0, 1684, 0], faces, Path("assets/source/head")
+                )
+
+            reference = json.loads(Path(args[1]).read_text())["mesh"]
+            baseline_ids = next(
+                part["vertices"]
+                for part in reference["parts"]
+                if part["name"] == "Head"
+            )
+            baseline = np.array(reference["vertices"])[:, 1:][
+                np.array(baseline_ids) - 1
+            ]
+            assert np.array_equal(
+                np.array([face for _, face in reference["faces"][: len(q)]]) - 1, q
+            )
+            before, after = score(baseline), score(src)
+            fitted = fit(baseline * 1000 - [0, 1684, 0], q, Path("assets/source/head"))
+            error = np.abs(fitted - (src * 1000 - [0, 1684, 0])).max()
+            print("Maximum refit difference in mm", error)
+            assert error < 0.01
+            print("B19", before, "B20", after)
+            for key, limit in (("profile", 1.1), ("front", 1), ("lips", 2.3)):
+                assert before[key] > limit and after[key] < limit
+
     else:
         # Three quads per independent strip, with one eight-edge boundary.
         sections = src.reshape(-1, 4, 2, 3)
