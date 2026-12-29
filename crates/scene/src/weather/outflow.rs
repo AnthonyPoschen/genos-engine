@@ -20,8 +20,16 @@ fn growth(top: f64, centre: f64, half: f64) -> f64 {
 }
 
 impl Column {
-    pub(super) fn update_anvil(&mut self, seconds: f64, flux: &mut WaterFlux) {
-        if seconds <= 0. || (self.anvil_mm == 0. && self.layers[4].rain_water_g_kg() <= 0.4) {
+    pub(super) fn update_anvil(&mut self, seconds: f64, background_mm: f64, flux: &mut WaterFlux) {
+        if seconds <= 0. {
+            return;
+        }
+        let background = if self.ground_m < BANDS[3].0 - BANDS[3].1 {
+            background_mm.max(0.)
+        } else {
+            0.
+        };
+        if background == 0. && self.anvil_mm == 0. && self.layers[4].rain_water_g_kg() <= 0.4 {
             return;
         }
         let (centre, half, share) = BANDS[3];
@@ -40,12 +48,21 @@ impl Column {
             upper.liquid_g_kg -= lifted * 1000. / upper.mass_kg_m2;
             self.anvil_mm += lifted;
         } else {
+            // Relax toward the incoming high cloud only where it exceeds
+            // local outflow. Strong convection still supplies its own water.
+            let target = target.max(background);
+            if target > self.anvil_mm {
+                let gain = (target - self.anvil_mm) * -(-seconds / 240.).exp_m1();
+                self.anvil_mm += gain;
+                flux.cloud_in_mm += gain;
+                return;
+            }
             // Dry upper air entrains the detached condensate. Account for
             // this boundary loss without raining it through the warm deck.
             let loss = (self.anvil_mm - target) * -(-seconds / 240.).exp_m1();
             self.anvil_mm -= loss;
             flux.cloud_out_mm += loss;
-            if self.anvil_mm < 1e-5 {
+            if background == 0. && self.anvil_mm < 1e-5 {
                 flux.cloud_out_mm += self.anvil_mm;
                 self.anvil_mm = 0.;
             }
@@ -288,4 +305,23 @@ fn detached_cloud_moves_with_the_upper_wind_and_balances_water() -> Result<(), &
     }
     assert!(replay.columns().iter().all(|c| c.anvil_mm == 0.));
     Ok(())
+}
+
+#[test]
+fn upper_air_supplies_cloud_without_rain_or_a_tower() {
+    use super::Forcing;
+    let mut c = Column::new(0., 24., 0., [0.; 2]);
+    let before = c.water_mm();
+    let f = Forcing {
+        high_cloud_target_mm: 0.002,
+        ..Forcing::default()
+    };
+    let flux = c.advance(240., f);
+    let expected = 0.002 * (1. - (-1_f64).exp());
+    assert!((c.anvil_mm - expected).abs() < 1e-12);
+    assert!((c.water_mm() - before - flux.cloud_in_mm).abs() < 1e-10);
+    assert_eq!(flux.rain_mm + flux.snowfall_mm, 0.);
+    let dry = c.advance(240., Forcing::default());
+    assert!((c.anvil_mm + dry.cloud_out_mm - expected).abs() < 1e-12);
+    assert!(dry.cloud_out_mm > 0.);
 }

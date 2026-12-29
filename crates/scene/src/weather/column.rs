@@ -57,6 +57,8 @@ pub struct CloudExchange {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Forcing {
     pub cloud: CloudExchange,
+    /// Suspended water supplied by upper air independently of convective uplift.
+    pub high_cloud_target_mm: f64,
     pub absorbed_w_m2: f64,
     pub cooling_c_h: f64,
     pub evaporation_mm_h: f64,
@@ -334,7 +336,7 @@ impl Column {
             *depth = (available - out).clamp(0., 12.);
         }
         self.update_dust(hours, &mut flux);
-        self.update_anvil(hours * 3600., &mut flux);
+        self.update_anvil(hours * 3600., forcing.high_cloud_target_mm, &mut flux);
         flux
     }
 }
