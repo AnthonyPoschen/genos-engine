@@ -1,4 +1,4 @@
-"""Compare the saved B19 or B20 portrait with a native round trip and check the ribbon UVs."""
+"""Compare the saved portrait with a native round trip and check the ribbon UVs."""
 
 import json
 import sys
@@ -14,27 +14,31 @@ from groom_uv import ribbon_uv
 args = sys.argv[sys.argv.index("--") + 1 :]
 file = Path(args[0])
 character = file.stem
-assert character in ("Evan", "William")
-version = "b19" if character == "Evan" else "b20"
+version = {"Evan": "dunlin-b19", "William": "dunlin-b20", "Portrait": "fresh-portrait"}[
+    character
+]
 m = json.loads(file.read_text())["mesh"]
-assert m["texture"] == f"assets/source/dunlin-{version}/colour.png"
+assert m["texture"] == f"assets/source/{version}/colour.png"
 for tex in ("colour.png", "normal.png", "roughness.png"):
     image = bpy.data.images[tex]
     assert image.packed_file and list(image.size) == [3072, 3072]
-    assert (
-        bytes(image.packed_file.data) == Path(m["texture"]).with_name(tex).read_bytes()
-    )
+    source = Path(m["texture"]).with_name(tex)
+    if character == "Portrait" and tex != "colour.png":
+        source = Path("assets/source/dunlin-b19") / tex
+    assert bytes(image.packed_file.data) == source.read_bytes()
 p = np.array(m["vertices"])[:, 1:]
-faces = np.array([q for _, q in m["faces"]]) - 1
+# Native IDs survive part deletion. Only Blender uses dense indices here.
+index = {v[0]: i for i, v in enumerate(m["vertices"])}
+faces = np.array([[index[v] for v in q] for _, q in m["faces"]])
 uv = np.empty((len(faces), 4, 2))
 lookup = {(face, vertex): (u, v) for face, vertex, u, v in m["uvs"]}
-for i, q in enumerate(faces):
-    uv[i] = [lookup[i + 1, v + 1] for v in q]
+for i, (face_id, q) in enumerate(m["faces"]):
+    uv[i] = [lookup[face_id, v] for v in q]
 labels = np.full(len(p), "", dtype="<U10")
 for part in m["parts"]:
-    labels[np.array(part["vertices"]) - 1] = part["name"]
+    labels[[index[v] for v in part["vertices"]]] = part["name"]
 expected_parts = {"Head", "Brows", "Scalp"}
-if version == "b19":
+if character == "Evan":
     expected_parts.add("Beard")
 assert set(labels) == expected_parts
 assert (labels[faces] == labels[faces[:, 0:1]]).all()
@@ -56,7 +60,7 @@ for label in sorted(set(labels)):
             i < j and not set(q[i]) & set(q[j]) for i, j in tree.overlap(tree)
         )
         print("Closed head and eyes", len(q), "quads")
-        if version == "b20":
+        if character != "Evan":
             from photo_fit import fit, metrics
 
             def score(vertices, faces=q):
@@ -81,7 +85,7 @@ for label in sorted(set(labels)):
             error = np.abs(fitted - (src * 1000 - [0, 1684, 0])).max()
             print("Maximum refit difference in mm", error)
             assert error < 0.01
-            print("B19", before, "B20", after)
+            print("B19", before, character, after)
             for key, limit in (("profile", 1.1), ("front", 1), ("lips", 2.3)):
                 assert before[key] > limit and after[key] < limit
 
@@ -92,6 +96,17 @@ for label in sorted(set(labels)):
         expected = template + 8 * np.arange(len(sections))[:, None, None]
         assert np.array_equal(q, expected.reshape(-1, 4))
         centres = uv[rows][::3, :, 0].mean(1)
+        if character == "Portrait":
+            # The groom was warped with B19 UVs intact. Check the source ramp.
+            donor = bpy.data.libraries
+            with donor.load(
+                str(Path("assets/source/dunlin-b19/Evan.blend").resolve())
+            ) as (_, loaded):
+                loaded.objects = [label]
+            donor_mesh = loaded.objects[0].data
+            sections = np.array([v.co[:] for v in donor_mesh.vertices]).reshape(
+                sections.shape
+            )
         predicted = ribbon_uv(sections, centres).reshape(-1, 2)[q]
         assert np.allclose(predicted, uv[rows], atol=2e-6, rtol=0)
         print(label, len(sections), "ribbons")

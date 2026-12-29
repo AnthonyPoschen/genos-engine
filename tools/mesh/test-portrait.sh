@@ -1,14 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 name=Evan
-version=b19
+version=dunlin-b19
 strips=10170
 if [[ $# == 1 && $1 == --b20 ]]; then
     name=William
-    version=b20
+    version=dunlin-b20
     strips=8995
+elif [[ $# == 1 && $1 == --fresh ]]; then
+    name=Portrait
+    version=fresh-portrait
+    strips=7170
 elif (( $# )); then
-    echo "Usage: $0 [--b20]  Check B19 maps, UVs and hair or B20 with photo contours"
+    echo "Usage: $0 [--b20|--fresh]  Check B19 by default, B20 or the independent fit with photo contours"
     [[ $1 == --help ]] && exit 0
     exit 2
 fi
@@ -16,7 +20,7 @@ cd "$(dirname "$0")/../.."
 mkdir -p genos-debug
 tmp=$(mktemp -d genos-debug/portrait.XXXXXX)
 trap 'rm -rf "$tmp"' EXIT
-doc=assets/built/dunlin-$version/$name.gmesh
+doc=assets/built/$version/$name.gmesh
 probe=target/release/examples/mesh_do
 "$probe" "$doc" '{"command":"check","triangle_budget":130000}' --no-save --full |
     jq -e --argjson strips "$strips" '.failures==["topology: \($strips) open boundary loops"] and
@@ -26,7 +30,7 @@ save_roundtrip() {
     "$probe" "$1" "$(jq -nc --arg path "$tmp/$(basename "$1" .gmesh).json" '{command:"save",path:$path}')" --no-save --full
 }
 save_roundtrip "$doc"
-if [[ $version == b20 ]]; then
+if [[ $version != dunlin-b19 ]]; then
     save_roundtrip assets/built/dunlin-b19/Evan.gmesh
 fi
-blender -b "assets/source/dunlin-$version/$name.blend" --python-exit-code 1 -P tools/mesh/verify-portrait.py -- "$tmp/$name.json" "$tmp/Evan.json"
+blender -b "assets/source/$version/$name.blend" --python-exit-code 1 -P tools/mesh/verify-portrait.py -- "$tmp/$name.json" "$tmp/Evan.json"

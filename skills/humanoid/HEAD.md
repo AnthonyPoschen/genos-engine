@@ -629,3 +629,24 @@ the beard. Recompute the cavity mask in lip coordinates. A fixed depth
 threshold painted black blocks on the [first B20 pass](../../assets/source/dunlin-b20/studio.jpg).
 Check the nape and under-chin planes after changing jaw width. Hide fine
 strands to see the actual coverage of a reduced groom.
+
+### Repeat a portrait in another session
+
+For the B19 to Tilghman exercise, use [photo_fit.py](../../tools/mesh/photo_fit.py).
+Pass a floating copy of head and eye vertices in mm relative to world
+Y 1.684 m, zero-based head quads and the trace folder. For example,
+`fit(vertices_m * 1000 - [0, 1684, 0], quads, Path("assets/source/head"))`.
+The corrections encode this sitter. Use a different subject to evaluate
+generality. Keep native IDs when deleting parts and index UVs by both
+face and vertex ID.
+
+Mark the part on the photo and draw arrows on each side before transferring
+a groom. Moving roots with the scalp preserves the old sweep. Check the
+two directions, temple length, brow mass and nape against the photo where
+visible. After shaving, inspect the bare colour beneath the chin and from
+the ear to the lip. Repaint the mask using the fitted faces and their UVs.
+Removing ribbons alone leaves the painted roots behind.
+
+Use the [matched cameras and groom checks](../../docs/systems/mesh-kernel.md#review-a-second-attempt-on-the-same-portrait)
+for both attempts. Record which maps were inherited and which came from
+the new photos. Save the first failure before painting over it.

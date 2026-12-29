@@ -972,3 +972,41 @@ quads and the trace directory. Its fit mutates a floating-point copy.
 The calibration and corrective shapes are specific to this head pair.
 The gate checks mean absolute contour errors against the same traces
 used for fitting. Inspect the overlays and material views separately.
+
+### Review a second attempt on the same portrait
+
+Run from the checkout root with the release mesh_do example, NumPy, Pillow,
+Blender and jq. The GPU capture also needs Weston, Mesa lavapipe and the
+release editor. See the [fresh session results](../plans/fresh-portrait.md).
+
+```sh
+tools/mesh/test-portrait.sh --fresh
+python tools/mesh/check_groom.py --part-x-mm 25 assets/built/dunlin-b20/William.gmesh assets/built/fresh-portrait/Portrait.gmesh
+blender -b assets/source/dunlin-b20/William.blend --python-exit-code 1 -P tools/mesh/portrait-studio.py -- assets/source/fresh-portrait/Portrait.blend --out genos-debug/fresh-studio
+python tools/mesh/portrait-viewer.py assets/built/fresh-portrait/Portrait.gmesh --out genos-debug/fresh-viewer
+```
+
+- `--fresh` checks the independent fit against B19. It uses persistent
+  vertex and face IDs for UV lookup after beard deletion. It checks the
+  transferred strip UVs against their original B19 widths and separately
+  checks stretch on the deformed mesh.
+- `check_groom.py` takes one or more native paths and a required
+  `--part-x-mm` measured from the midline toward image right. It reads
+  root-first Scalp strips of four pairs. Within 50 mm of centre, above
+  30 mm and forward of Z 73 mm in eye-relative coordinates, it measures
+  signed lateral tip travel outside a 5 mm part margin. It reports the
+  count moving away from the part on each side. The dark count samples
+  quad centres on the lower chin (Y −130 to −110 mm, |X| under 22 mm)
+  below 65% of median cheek red in the colour atlas. These are inspection
+  aids for this head family. They cannot judge arbitrary haircuts or skin.
+- `portrait-studio.py` takes one packed Blender portrait in B19 coordinates.
+  The backdrop, lights and camera come from the Blender file opened with
+  `-b`. Use the same file for both runs. It renders four orthographic
+  views to `--out` (default `genos-debug/portrait-review`). Use separate
+  directories for each attempt. This assumes one static portrait per file.
+- `portrait-viewer.py` takes a textured native path. Use `--editor` to
+  override `target/release/genos-editor` and `--out` to override
+  `genos-debug/portrait-viewer`. It checks the opened document and GPU
+  renderer, waits for requested texture levels, then saves six views
+  including a low angle and a 30 cm close-up. Check the printed texture
+  kinds before comparing material response.
