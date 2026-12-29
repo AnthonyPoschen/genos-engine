@@ -223,7 +223,14 @@ vec2 weather_grid_depth(uint at, vec3 eye, vec3 ray, float limit, bool solar, fl
             // cannot change the colour of an opaque foreground cloud.
             if (!solar && segment.y > 0.0) {
                 float opacity = 1.0 - exp(-segment.x);
-                tau.y += exp(-tau.x) * opacity * (segment.y / max(segment.x,1e-8));
+                // Across the 40 m transition, shallow rays see both media.
+                // On a climb the lower bank screens the bright deck, and
+                // on descent the deck screens the lower bank.
+                float mixed = opacity * (segment.y / max(segment.x,1e-8));
+                float front = ray.y > 0.0 ? max(0.0,segment.x-segment.y) : 0.0;
+                float layered = exp(-front) * (1.0-exp(-segment.y));
+                float vertical = smoothstep(0.0,40.0,abs(y.y-y.x));
+                tau.y += exp(-tau.x) * mix(mixed,layered,vertical);
             }
             tau.x += segment.x;
         }

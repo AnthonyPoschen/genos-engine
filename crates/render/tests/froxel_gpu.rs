@@ -828,6 +828,36 @@ fn opaque_cloud_hides_the_far_bank_as_well_as_the_wall() -> Result<(), String> {
     eprintln!("wall={wall} cloud={inside} cloud with distant haze={behind}");
     assert!((inside - wall).abs() > 0.01);
     assert!((inside - behind).abs() < 0.003);
+    // A uniform storm has no visible cell faces. Shift the grid so the
+    // first 200 m of humid air and the opaque deck fall in different
+    // cells, then in one cell. The sky ray and physical column stay fixed.
+    let mut storm = Column::new(0., 24., 18.8, [0.; 2]);
+    for (layer, liquid) in storm.layers.iter_mut().zip([0.018, 0.026, 0.045, 4.5, 5.5]) {
+        layer.liquid_g_kg = liquid;
+    }
+    camera.set_pose(Vec3::new(0., 2., 0.), 0., 0.65);
+    world.scene.sky = Some(genos_scene::Sky {
+        color: [0.37, 0.49, 0.62],
+    });
+    world.scene.light_mut(0).direction = Vec3::new(0., -0.8, -0.6);
+    let mut sky = |offset| -> Result<f64, String> {
+        let grid = WeatherGrid::new([-512., -1536. + offset], [4, 8], 256., vec![storm; 32])?;
+        world.set_weather(Some(&grid))?;
+        let _ = PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+        let image = owner.device.read_scene()?;
+        let i = usize::try_from((image.height / 2) * image.width + image.width / 2)
+            .map_err(|e| e.to_string())?;
+        Ok(image.rgb[3 * i + 1])
+    };
+    let baseline = sky(0.)?;
+    for offset in [32., 64., 96., 128., 160., 192., 224., 248.] {
+        let shifted = sky(offset)?;
+        eprintln!("uniform storm green {baseline} shifted {offset} m {shifted}");
+        assert!(
+            (baseline - shifted).abs() < 0.01,
+            "moving grid by {offset} m changed the sky from {baseline} to {shifted}"
+        );
+    }
     Ok(())
 }
 

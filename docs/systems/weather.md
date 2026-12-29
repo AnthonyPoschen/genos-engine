@@ -327,10 +327,15 @@ cargo test --locked -p genos-render --test froxel_gpu -- --list |
     done
 ```
 
-Weight scattered light by the
-transmission from the eye to the segment. Scattering colour within each
-segment remains an approximation. Solar transmission depends on the sum
-of the optical depths, so it can visit the grids in storage order.
+Weight scattered light by the transmission from the eye to the segment.
+For a horizontal ray, mix elevated condensate and the remaining extinction
+by optical depth. As the vertical span of the segment grows from 0 to
+40 m (the width of the fog shoulder), blend toward two ordered layers.
+On ascent, attenuate the elevated source by the foreground bank. On descent,
+the elevated source comes first. This approximates the scattering colour
+when aerosol overlaps a cloud. It leaves total extinction unchanged.
+Solar transmission depends on the sum of the optical depths, so it can
+visit the grids in storage order.
 
 ## Temporal filtering
 
@@ -452,6 +457,11 @@ the bounce field while preserving the geometry used for shadow rays.
 The opaque cloud test places a haze bank behind the cloud and repeats
 the view with the foreground in a nested grid. Both should match the
 unobstructed view of the same cloud within 0.003 scene-linear units.
+The same test holds a sky ray fixed under a uniform storm and shifts the
+256 m grid in eight steps. Moving a cell face through the cloud base must
+change scene-linear green by less than 0.01. On the RTX 4070 the 128 m
+shift changed 0.3831 to 0.4927 with uniform mixing. All nine positions
+gave 0.3767 with the ordered layers.
 
 For display comparisons set `GENOS_SCENE_DELTA=1` and compare settled
 `atmosphere_upload` records. They include the camera, sky radiance,
