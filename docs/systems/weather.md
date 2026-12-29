@@ -316,6 +316,15 @@ At a grid origin of −900 m the sun ray clips the transition. The old hard
 edge gave unit transmission. The new GPU ratio was 0.8210 against 0.8208
 from the CPU. The test fails with `GENOS_KNOCKOUT=weather_shadows` and
 the `knockout` feature.
+Run `cargo test --locked -p genos-render --test froxel_gpu projected_cloud_centroid -- --nocapture`
+for the projected position. The sheet begins 1 km above the receiver.
+At 45° its base projects 1 km away. The thickness of the sheet moves
+the centre of the shadow about 21 m farther. Scan at 32 m intervals,
+weighting each sample by the lost fraction of direct light. Moving the
+camera back 125 m left the RTX 4070 centroid unchanged at 1020.86 m
+(CPU 1020.83 m). Raising the receiver 300 m reduced the offset to
+720.86 m. This measures the direct ray path without a shadow cache.
+
 The knockout script registers weather_grid, weather_surface, weather_shadows and fog_depth
 guards. For visual comparisons use the game launcher's Hill Drive controls.
 

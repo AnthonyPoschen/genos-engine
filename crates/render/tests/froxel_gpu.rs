@@ -1155,3 +1155,77 @@ fn low_fog_face_matches_the_cpu_through_a_cutting() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn projected_cloud_centroid_stays_fixed_when_the_camera_moves() -> Result<(), String> {
+    use genos_scene::{
+        weather::{Band, Column, WeatherGrid},
+        Vec3,
+    };
+
+    let mut owner = open(65, 65)?;
+    let mut camera = composed_frame_camera();
+    camera.far = 3000.;
+    let mut scene = wall_scene(1800.);
+    scene.fog.enabled = false;
+    scene.light_mut(0).direction = Vec3::new(0., -1., -1.).normalize();
+    let mut world = World::from_scene(scene);
+    let mut draw = |height: f32, eye_z: f32, field: Option<&WeatherGrid>| -> Result<f64, String> {
+        camera.set_pose(Vec3::new(0., height, eye_z), 0., 0.);
+        world.set_weather(field)?;
+        PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+        let image = owner.device.read_scene()?;
+        let i = usize::try_from((image.height / 2) * image.width + image.width / 2)
+            .map_err(|e| e.to_string())?;
+        assert!((image.distance_m[i] - 1800. - f64::from(eye_z)).abs() < 2.);
+        Ok(image.rgb[3 * i])
+    };
+    // The second layer starts tapering in at 8 m above its source terrain.
+    // This thin sheet starts at 1 km and has a 40 m equivalent thickness.
+    let mut sheet = Column::new(992., 12., 4., [0.; 2]);
+    sheet.layers[1].liquid_g_kg = 0.08;
+    let pitch = 32.;
+    let mut ground = None;
+    for (height, eye_z) in [(0., 0.), (0., 125.), (300., 0.)] {
+        let clear = draw(height, eye_z, None)?;
+        assert!(clear > 0.01);
+        let mut weight = [0.; 2];
+        let mut moment = [0.; 2];
+        // Scan the shadow along the solar azimuth by translating the
+        // isolated sheet relative to the same wall pixel.
+        for i in -5..=5 {
+            let offset = 1000. - f64::from(height) + pitch * f64::from(i);
+            let start = -1800. + offset - 48.;
+            let grid = WeatherGrid::new([-48., start], [1, 1], 96., vec![sheet])?;
+            let y = f64::from(height) + start + 1800.;
+            let reference = grid
+                .optics_with_sites(
+                    [0., y, start],
+                    [0., y + 95.999, start + 95.999],
+                    0,
+                    Band::Visible,
+                    &[],
+                )
+                .ok_or("sun ray")?;
+            let measured = draw(height, eye_z, Some(&grid))? / clear;
+            assert!(
+                (measured - reference.transmission).abs() < 0.03,
+                "solar transmission at {offset} m (guard {})",
+                genos_render::WEATHER_SHADOWS
+            );
+            for (j, t) in [reference.transmission, measured].into_iter().enumerate() {
+                let loss = (1. - t).max(0.);
+                weight[j] += loss;
+                moment[j] += loss * offset;
+            }
+        }
+        assert!(weight.iter().all(|w| *w > 0.5));
+        let [cpu, gpu] = [0, 1].map(|j| moment[j] / weight[j]);
+        eprintln!("shadow centroid height={height} eye_z={eye_z} CPU={cpu} GPU={gpu}");
+        assert!((gpu - cpu).abs() < pitch);
+        assert!((gpu + f64::from(height) - 1000.).abs() < pitch);
+        let initial = *ground.get_or_insert(gpu);
+        assert!((gpu + f64::from(height) - initial).abs() < 2.);
+    }
+    Ok(())
+}
