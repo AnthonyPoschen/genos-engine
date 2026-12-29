@@ -44,7 +44,11 @@ fn layers(bytes: &[u8], at: usize) -> [Layer; 2] {
         Layer {
             extinction,
             particles,
-            scale: f32::from(bytes[at + 34]),
+            scale: if bytes[at + 34] >= 192 {
+                f32::from(bytes[at + 34] - 1) + (1. + f32::from(bytes[at + 20])) / 256.
+            } else {
+                f32::from(bytes[at + 34])
+            },
             dust: f32::from(bytes[at + 35]),
         }
     })
@@ -65,9 +69,11 @@ fn changes(old: &[u8], new: &[u8]) -> Vec<Change> {
             return Vec::new();
         }
         let n = (word(new, at) * word(new, at + 4)) as usize;
-        let top = scalar(old, at + 20);
-        if top > scalar(new, at + 20) {
-            result.push(Change::Ceiling(at + 20, top));
+        for offset in [at + 20, at + 24] {
+            let top = scalar(old, offset);
+            if top > scalar(new, offset) {
+                result.push(Change::Ceiling(offset, top));
+            }
         }
         at += 48;
         for _ in 0..n {
@@ -225,9 +231,8 @@ impl World {
                             let left = p * (255. - a.dust);
                             let right = q * (255. - b.dust);
                             if left + right > 0. {
-                                bytes[at + 34] = ((left * a.scale + right * b.scale)
-                                    / (left + right))
-                                    .round() as u8;
+                                let scale = (left * a.scale + right * b.scale) / (left + right);
+                                super::store_shape(&mut bytes[at..], scale);
                             }
                             bytes[at + 35] = dust.round() as u8;
                         }
@@ -285,4 +290,18 @@ fn transported_cloud_moves_across_a_fine_site_without_a_tick_jump() -> Result<()
     world.set_cloud_phase(2, 0.25);
     assert_eq!(world.weather_for_frame(), world.weather);
     Ok(())
+}
+
+#[test]
+fn a_growing_tower_crosses_the_packed_height_intervals_smoothly() {
+    let mut column = [0_u8; COLUMN_BYTES];
+    let extinction = 0.234567_f32;
+    for frame in 0..=300 {
+        column[20..24].copy_from_slice(&extinction.to_ne_bytes());
+        let rise = 10240. * frame as f32 / 300.;
+        super::store_shape(&mut column, 191. + rise / 160.);
+        let upper = layers(&column, 0)[1];
+        assert!(((upper.scale - 191.) * 160. - rise).abs() <= 0.32);
+        assert!((upper.extinction / extinction - 1.).abs() < 0.000031);
+    }
 }

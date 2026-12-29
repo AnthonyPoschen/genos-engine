@@ -146,13 +146,22 @@ impl WeatherGrid {
     }
 
     fn upper_edges(&self, index: usize) -> (bool, impl Iterator<Item = f64>) {
-        let scale = self.upper_cloud_scale(index);
+        let stretch = (self.columns[index].cloud_top_m() - 720.) / 2280.;
+        let scale = if stretch > 1. {
+            1.
+        } else {
+            self.upper_cloud_scale(index)
+        };
         let storm = scale < 1. && self.storm_fraction(index, scale) > 0.;
-        let core = [800., 1350., 1900., 2450.].into_iter().filter_map(move |y| {
-            storm.then_some(UPPER_MID_M + (y - UPPER_MID_M) * scale)
-        });
+        let core = [800., 1350., 1900., 2450.]
+            .into_iter()
+            .filter_map(move |y| storm.then_some(UPPER_MID_M + (y - UPPER_MID_M) * scale));
         let deck = CLOUD_KNOTS[3..].iter().filter_map(move |&(y, _)| {
-            (scale < 1.).then_some(UPPER_MID_M + (y - UPPER_MID_M) * scale)
+            if stretch > 1. {
+                Some(720. + (y - 720.) * stretch)
+            } else {
+                (scale < 1.).then_some(UPPER_MID_M + (y - UPPER_MID_M) * scale)
+            }
         });
         (storm, core.chain(deck))
     }
@@ -435,13 +444,23 @@ impl WeatherGrid {
                     fog_per_m += weight * vertical * (a.liquid_extinction() + a.ice_extinction());
                 }
             }
-            let extent = if h >= CLOUD_KNOTS[3].0 && h < CLOUD_KNOTS[7].0 {
+            let top = if h >= 720. {
+                source.cloud_top_m()
+            } else {
+                3000.
+            };
+            let extent = if h >= CLOUD_KNOTS[3].0 && h < top && top == 3000. {
                 self.upper_cloud_scale(source_index)
             } else {
                 1.
             };
             let base = cloud_weights(h);
-            let upper = if extent == 1. {
+            let upper = if top > 3000. {
+                // Keep the base in place. Spread the same optical depth
+                // across the deeper column, leaving dust at its old height.
+                let stretch = (top - 720.) / 2280.;
+                cloud_weights(720. + (h - 720.) / stretch)[1] / stretch
+            } else if extent == 1. {
                 base[1]
             } else {
                 let y = (h - UPPER_MID_M) / extent;

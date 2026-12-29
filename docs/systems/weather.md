@@ -23,7 +23,7 @@ wind and density between layer centres at the same altitude above sea
 level in each neighbouring column. At a cutting it holds the nearest
 surface value. Above the highest centre it holds wind, temperature and
 humidity fixed and continues the 8,400 m pressure scale height. This
-extrapolation keeps lift continuous across the 3 km cloud ceiling. It
+extrapolation keeps lift continuous across the 3 km solver boundary. It
 does not predict upper-level weather. Solver stores and optical queries
 still use the finite columns. The caller provides a valid position and
 selects the active grid. Separate site boundaries can still differ.
@@ -195,7 +195,7 @@ measurements. For direct transmission run the `visible_weather` test.
 
 For horizontal and rising view rays, stop once the ray clears the highest
 air in the whole upload. The regional header includes every nested site's
-ground height plus 3000 m of air and a metre of rounding margin. Finish the
+highest optical top and a metre of rounding margin. Finish the
 last cell at its original endpoint to keep the same cloud sample positions.
 Descending rays can enter the air from above. Sun rays retain a separate
 per-grid limit for cloud shadows. Skip the cloud interpolation stencil when
@@ -225,12 +225,28 @@ The cutting test places parallel rays a centimetre either side of a
 cell face. CPU transmission was 0.68878 and 0.68899. The RTX 4070 and llvmpipe
 measured 0.68889 for both rays.
 
-Above 200 m the stored values are layer averages. For a full deck, taper the
+Above 200 m the stored values are layer averages. For a shallow full deck, taper the
 particle concentrations to zero at 200 and 3000 m and blend the layers
 from 720 to 880 m. The piecewise linear profiles in `CLOUD_KNOTS` have
 integrals of 600 and 2200 m. This preserves the vertical optical depth
 of each source layer. Leave the water stores, pressure and temperature
 unchanged. Convert mixing ratios to concentrations before interpolation.
+
+For deep convection, `Column::cloud_top_m` estimates an optical extension
+from the air at 1900 m. Growth increases with rain water up to 2 g/kg,
+relative humidity from 80 to 100%, temperature from 0 to 15 °C and a
+temperature drop of 6 to 12 °C from the lowest centre. Multiply these
+four ramps by the available height above the solver, up to 10.24 km
+and limited by a nominal 13.24 km above sea level. These thresholds
+are game calibration. There is no sounding above the solver.
+
+Stretch the upper cloud profile about its 720 m lower edge. Divide the
+concentration by the stretch to preserve the 2200 m integral. Split CPU
+ray segments at the transformed knots. The GPU uses the same profile
+and includes the previous and current heights during interpolation.
+Dust, aerosol, precipitation and airflow retain their own limits.
+`storm_fringe_matches_aircraft_visibility` compares the rendered target
+contrast to the CPU path while crossing a growing storm above 4 km.
 
 At a cloud edge, thin the upper droplet and ice profile around 1900 m
 above local ground. Estimate coverage from the combined liquid and ice

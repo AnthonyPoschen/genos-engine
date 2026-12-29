@@ -847,3 +847,35 @@ fn normalized_sun_reaches_each_map_edge() -> Result<(), &'static str> {
     }
     Ok(())
 }
+
+#[test]
+fn tropical_storm_redistributes_the_same_optical_depth_above_the_airfield(
+) -> Result<(), &'static str> {
+    let mut c = Column::new(0., 30., 20., [0.; 2]);
+    let upper = &mut c.layers[4];
+    upper.liquid_g_kg = 3.;
+    assert_eq!(c.cloud_top_m(), 3000.);
+    let upper = &mut c.layers[4];
+    upper.humidity_g_kg = saturation_g_kg(upper.temperature_c, upper.pressure_pa);
+    let sigma_wet = upper.visible_extinction_per_m();
+    assert_eq!(c.cloud_top_m(), 13240.);
+    let grid = WeatherGrid::new([0.; 2], [1, 1], 1000., vec![c])?;
+    let depth = grid
+        .solar_path([10., 0., 10.], [0., 1., 0.], 0, &[])
+        .ok_or("sun")?
+        .depth;
+    assert!((depth - sigma_wet * 2200.).abs() < 1e-7, "{depth}");
+    for height in [5000., 11000., 14000.] {
+        let ray = grid
+            .optics_between([10., height, 10.], [510., height, 10.], 0, Band::Visible)
+            .ok_or("flight")?;
+        if height < c.cloud_top_m() {
+            assert!(ray.transmission < 0.01);
+        } else {
+            assert_eq!(ray.transmission, 1.);
+        }
+    }
+    c.layers[0].temperature_c = c.layers[4].temperature_c;
+    assert_eq!(c.cloud_top_m(), 3000.);
+    Ok(())
+}

@@ -61,8 +61,15 @@ vec3 particle_at(uint grid, ivec2 size, ivec2 cell, vec2 heights) {
     }
     if (h.y <= 200.0 || all(equal(profile,vec2(0.0)))) return vec3(fog,0.0,1.0);
     vec2 shape = unpackUnorm4x8(scene.tail[at+2u].x).zw;
+    shape.x = round(shape.x * 255.0);
     float upper_weight = particle_profile(1,h.x,h.y);
-    if (profile.y > 0.0 && shape.x > 0.0 && shape.x < 1.0) {
+    if (profile.y > 0.0 && shape.x > 191.0) {
+        float step_m = 160.0*(shape.x-192.0) + 0.625*(1.0+float(upper.y & 255u));
+        float stretch = 1.0 + step_m/2280.0;
+        vec2 y = 720.0 + (h-720.0)/stretch;
+        upper_weight = mix(particle_profile(1,y.x,y.y)/stretch,upper_weight,shape.y);
+    } else if (profile.y > 0.0 && shape.x < 191.0) {
+        shape.x = (shape.x + 64.0) / 255.0;
         vec2 y = 1900.0 + (h - 1900.0) / shape.x;
         float dense = clamp((profile.y*(1.0-shape.y)-0.012)/0.018,0.0,1.0);
         // Match WeatherGrid::storm_fraction at sparsely filled edges.

@@ -201,7 +201,7 @@ impl WeatherGrid {
         let ceiling = std::iter::once(self)
             .chain(sites.iter().copied())
             .flat_map(|grid| &grid.columns)
-            .map(|column| column.ground_m + LAYER_EDGES_M[5])
+            .map(|column| column.ground_m + column.cloud_top_m())
             .fold(start[1], f64::max);
         let mut limit = (ceiling - start[1]) / toward[1];
         let mut edges = [0.; 3];

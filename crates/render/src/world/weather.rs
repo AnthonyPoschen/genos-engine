@@ -7,6 +7,20 @@ use std::sync::Arc;
 
 const COLUMN_BYTES: usize = 48;
 
+// A tower uses shape codes 192..255. Split each 160 m interval
+// into 256 steps using the low mantissa byte of upper extinction.
+// This keeps at least 15 mantissa bits (relative error < 0.0031%)
+// without widening every clear column or coarsening the dust fraction.
+fn store_shape(column: &mut [u8], shape: f32) {
+    if shape > 191. {
+        let step = ((shape - 191.) * 256.).round().max(1.) as u16 - 1;
+        column[34] = 192 + (step >> 8) as u8;
+        column[20] = step as u8;
+    } else {
+        column[34] = shape.round() as u8;
+    }
+}
+
 impl World {
     fn replace_weather(&mut self, next: Option<Arc<[u8]>>) {
         use std::hash::{Hash, Hasher};
@@ -167,7 +181,7 @@ fn encode(grid: &WeatherGrid) -> Result<(Vec<u8>, f32), String> {
     for value in [origin[0], origin[1], spacing, bottom, top, 0.0, a, b, c, d] {
         push(&mut bytes, value)?;
     }
-    let mut highest_ground = f32::MIN;
+    let mut highest_profile = f32::MIN;
     let mut shadow_top = f32::MIN;
     let shadows = crate::gate::guard(crate::gate::WEATHER_SHADOWS);
     let surfaces = crate::gate::guard(crate::gate::WEATHER_SURFACE);
@@ -178,15 +192,16 @@ fn encode(grid: &WeatherGrid) -> Result<(Vec<u8>, f32), String> {
         // even with weather_surface disabled. One unit is a quarter metre.
         let spread = u8::try_from(genos_math::floor_i32((width - 10.) * 4.))
             .map_err(|e| e.to_string())?;
+        let cloud_top = column.cloud_top_m();
         let profiles = [
             (bottom, a + 2.),
             (a - 2., b + width),
             (b - width, c + 20.),
             (c, d + 80.),
-            (d - 80., top),
+            (d - 80., cloud_top),
         ];
         push(&mut bytes, column.ground_m)?;
-        highest_ground = highest_ground.max(f32_from_f64(column.ground_m));
+        highest_profile = highest_profile.max(f32_from_f64(column.ground_m + cloud_top));
         for layer in column.layers {
             let extinction = layer.visible_extinction_per_m();
             if extinction < 0.0 {
@@ -239,12 +254,19 @@ fn encode(grid: &WeatherGrid) -> Result<(Vec<u8>, f32), String> {
         } else {
             0.
         };
-        for ratio in [grid.upper_cloud_scale(index), dust] {
-            bytes.push(
-                u8::try_from(genos_math::floor_i32(ratio.clamp(0., 1.) * 255. + 0.5))
-                    .map_err(|e| e.to_string())?,
-            );
-        }
+        // Codes 0..191 compress a shallow bank around 1900 m.
+        // Each higher code extends the top by 160 m from a fixed base.
+        let shape = if cloud_top > top {
+            191. + (cloud_top - top) / 160.
+        } else {
+            255. * grid.upper_cloud_scale(index) - 64.
+        };
+        bytes.push(0);
+        store_shape(&mut bytes[48 + index * COLUMN_BYTES..], f32_from_f64(shape));
+        bytes.push(
+            u8::try_from(genos_math::floor_i32(dust.clamp(0., 1.) * 255. + 0.5))
+                .map_err(|e| e.to_string())?,
+        );
         // Mark live columns. A masked regional cell must not interpolate
         // its neighbours back into a fine grid's ray integral.
         bytes.extend_from_slice(&1_u32.to_ne_bytes());
@@ -293,7 +315,7 @@ fn encode(grid: &WeatherGrid) -> Result<(Vec<u8>, f32), String> {
     bytes[20..24].copy_from_slice(&shadow_top.to_ne_bytes());
     // The full profile includes aerosols. Allow a metre for rounding at
     // cell crossings after converting ground heights to GPU precision.
-    let view_top = highest_ground + f32_from_f64(top) + 1.;
+    let view_top = highest_profile + 1.;
     bytes[24..28].copy_from_slice(&view_top.to_ne_bytes());
     Ok((bytes, view_top))
 }

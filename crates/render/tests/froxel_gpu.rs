@@ -1745,7 +1745,12 @@ fn storm_fringe_matches_aircraft_visibility() -> Result<(), String> {
     let mut black = World::from_scene(scene);
     let mut draw = |height, liquid, slope: f64| -> Result<(f64, f64), String> {
         camera.set_pose(Vec3::new(0., 6., 0.), 0., slope.atan() as f32);
-        let air = Column::new(6. + slope * 125. - height, 10., 5., [0.; 2]);
+        let tower = height > 3000.;
+        let mut air = Column::new(6. + slope * 125. - height, if tower { 30. } else { 10. }, 5., [0.; 2]);
+        if tower {
+            let a = &mut air.layers[4];
+            a.humidity_g_kg = genos_scene::weather::saturation_g_kg(a.temperature_c, a.pressure_pa);
+        }
         let mut cells = vec![air; 35];
         cells[22].layers[4].liquid_g_kg = liquid;
         let field = WeatherGrid::new([-250., -575.], [5, 7], 100., cells)?;
@@ -1792,6 +1797,8 @@ fn storm_fringe_matches_aircraft_visibility() -> Result<(), String> {
             (2220., 0.45),
             (1700., 0.02),
             (2100., 0.02),
+            // Saturated rising air extends the upper deck to about 4485 m.
+            (4435., 0.35),
         ] {
             let (wall, expected) = draw(height, liquid, slope)?;
             let measured = wall / clear;
