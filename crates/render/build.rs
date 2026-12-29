@@ -384,6 +384,21 @@ fn reflection_shaders(out: &std::path::Path) -> Vec<(&'static str, PathBuf)> {
     .collect()
 }
 
+const ATMOSPHERE_SHADERS: [&str; 12] = [
+    "media.glsl",
+    "media_check.comp",
+    "froxel_common.glsl",
+    "froxel_inject.comp",
+    "froxel_integrate.comp",
+    "froxel_compose.glsl",
+    "clouds.glsl",
+    "atmosphere.glsl",
+    "atmosphere_compose.glsl",
+    "weather_grid.glsl",
+    "weather_shadow.comp",
+    "weather_surface.glsl",
+];
+
 fn rerun_shader_pieces() {
     for piece in [
         "cone_common.glsl",
@@ -416,18 +431,10 @@ fn rerun_shader_pieces() {
         "lighting_cache_slots.glsl",
         "lighting_lamp_pick.glsl",
         "lighting_sun_compose.comp",
-        "media.glsl",
-        "media_check.comp",
-        "froxel_common.glsl",
-        "froxel_inject.comp",
-        "froxel_integrate.comp",
-        "froxel_compose.glsl",
-        "clouds.glsl",
-        "atmosphere.glsl",
-        "atmosphere_compose.glsl",
-        "weather_grid.glsl",
-        "weather_shadow.comp",
-        "weather_surface.glsl",
+    ]
+    .into_iter()
+    .chain(ATMOSPHERE_SHADERS)
+    .chain([
         "lighting_check.comp",
         "lighting_sh_drain.comp",
         "lighting_cascade_pub.comp",
@@ -488,7 +495,7 @@ fn rerun_shader_pieces() {
         "plant_skyline.glsl",
         "scene_cull.comp",
         "scene_hiz.comp",
-    ] {
+    ]) {
         println!("cargo:rerun-if-changed=shaders/{piece}");
     }
 }
