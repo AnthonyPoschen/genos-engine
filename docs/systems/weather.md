@@ -254,6 +254,21 @@ between a white and black wall to cancel the light added by the cloud.
 Comparing a single wall with a fully opaque cloud would mismeasure
 transmission because cloud brightness varies with optical depth.
 
+Run `cargo test --locked -p genos-render --test froxel_gpu storm_fringe -- --nocapture`
+to compare aircraft visibility with the centre pixel looking level, up and
+down. Each sloping ray climbs or drops 128 m over 400 m horizontally.
+The storm centre is 125 m from the eye. Keeping the wall 275 m beyond
+that centre avoids a filtered cloud shadow on the receiver, which would
+also dim the measured light.
+
+The shader already averages density over altitude. On a diagonal ray the
+horizontal blend changes across that same height interval. For upper clouds,
+use four samples when the occupied part crosses more than 4 m vertically
+and a tenth of a cell horizontally. Long segments still split at cell
+centres. The largest absolute transmission error across the twelve rays
+fell from 0.01280 to 0.00402 on an RTX 4070. Lavapipe also stayed below
+0.00402. The check allows 0.01.
+
 CPU sight rays split at the shifted knots too. For the GPU, the last
 two bytes of the particle fraction word hold the scale and the dust
 share of upper particle extinction as normalized bytes. Camera and sun

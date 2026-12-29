@@ -20,6 +20,7 @@ tests=(
   "froxel_gpu:weather_surface_uses_local_water_only_at_its_support:weather_surface"
   "froxel_gpu:opaque_cloud_hides_the_far_bank_as_well_as_the_wall:weather_grid"
   "froxel_gpu:visible_weather_matches_the_cpu_through_a_distant_bank:weather_grid"
+  "froxel_gpu:storm_fringe_matches_aircraft_visibility:weather_grid"
   "froxel_gpu:fog_transmission_stops_at_the_visible_wall:fog_depth"
   "gate_presented:small_leaves_have_surface_detail:leaf_detail"
   "gate_presented:leaves_transmit_backlight:leaf_light"

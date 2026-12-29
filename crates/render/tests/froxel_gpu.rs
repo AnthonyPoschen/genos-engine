@@ -1731,8 +1731,9 @@ fn storm_fringe_matches_aircraft_visibility() -> Result<(), String> {
     let mut owner = open(65, 65)?;
     let mut camera = composed_frame_camera();
     camera.far = 1000.;
-    camera.set_pose(Vec3::new(0., 6., 0.), 0., 0.);
-    let mut scene = wall_scene(250.);
+    // Leave 275 m between the storm centre and the receiver so the
+    // filtered cloud shadow cannot change the reference illumination.
+    let mut scene = wall_target(400., 150.);
     scene.fog.enabled = false;
     scene.light_mut(0).direction = Vec3::new(-1., -0.1, -0.25).normalize();
     // Subtract the black target from the white one to cancel cloud
@@ -1740,13 +1741,19 @@ fn storm_fringe_matches_aircraft_visibility() -> Result<(), String> {
     let mut white = World::from_scene(scene.clone());
     scene.wall_mut(0).color = [0.; 3];
     let mut black = World::from_scene(scene);
-    let mut draw = |height, liquid| -> Result<(f64, f64), String> {
-        let air = Column::new(6. - height, 10., 5., [0.; 2]);
-        let mut cells = vec![air; 25];
-        cells[12].layers[4].liquid_g_kg = liquid;
-        let field = WeatherGrid::new([-250., -375.], [5, 5], 100., cells)?;
+    let mut draw = |height, liquid, slope: f64| -> Result<(f64, f64), String> {
+        camera.set_pose(Vec3::new(0., 6., 0.), 0., slope.atan() as f32);
+        let air = Column::new(6. + slope * 125. - height, 10., 5., [0.; 2]);
+        let mut cells = vec![air; 35];
+        cells[22].layers[4].liquid_g_kg = liquid;
+        let field = WeatherGrid::new([-250., -575.], [5, 7], 100., cells)?;
         let ray = field
-            .optics_between([0., 6., 0.], [0., 6., -250.], 0, Band::Visible)
+            .optics_between(
+                [0., 6., 0.],
+                [0., 6. + slope * 400., -400.],
+                0,
+                Band::Visible,
+            )
             .ok_or("missing storm ray")?;
         let mut target = |world: &mut World| -> Result<f64, String> {
             world.set_weather(Some(&field))?;
@@ -1758,16 +1765,23 @@ fn storm_fringe_matches_aircraft_visibility() -> Result<(), String> {
         };
         Ok((target(&mut white)? - target(&mut black)?, ray.transmission))
     };
-    draw(1900., 0.)?;
-    let clear = draw(1900., 0.)?.0;
-    let opaque = draw(1900., 0.45)?.0;
-    assert!(clear > 0.01 && opaque.abs() < 0.001, "{clear} {opaque}");
-    for height in [1580., 1610., 2190., 2220.] {
-        let (wall, expected) = draw(height, 0.45)?;
-        let measured = wall / clear;
-        eprintln!("storm height={height} measured={measured} expected={expected}");
-        assert!((0.1..0.95).contains(&expected));
-        assert!((measured - expected).abs() < 0.01);
+    draw(1900., 0., 0.)?;
+    for slope in [0., -0.32, 0.32] {
+        let clear = draw(1900., 0., slope)?.0;
+        let opaque = draw(1900., 0.45, slope)?.0;
+        assert!(
+            clear > 0.01 && opaque.abs() < 0.001,
+            "(guard weather_grid) {clear} {opaque}"
+        );
+        for height in [1580., 1610., 2190., 2220.] {
+            let (wall, expected) = draw(height, 0.45, slope)?;
+            let measured = wall / clear;
+            eprintln!(
+                "storm height={height} slope={slope} measured={measured} expected={expected}"
+            );
+            assert!((0.1..0.95).contains(&expected));
+            assert!((measured - expected).abs() < 0.01);
+        }
     }
     Ok(())
 }

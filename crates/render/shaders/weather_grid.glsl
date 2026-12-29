@@ -153,6 +153,10 @@ vec2 weather_column(uint at, vec4 edges, float ceiling, vec2 heights, float metr
         // intervals without increasing the cost of horizontal or solar rays.
         if (!solar && span.x < low.x + 220.0 && abs(rise)*width > 32.0
                 && dot(delta,delta)*width*width > 0.01) steps = 4;
+        // Across a sloping storm fringe the horizontal weight and cloud
+        // density can both change rapidly even within a short cell.
+        if (!solar && span.y > low.x + 720.0 && abs(rise)*width > 4.0
+                && dot(delta,delta)*width*width > 0.01) steps = 4;
         // On a long ray through a regional cloud, a contributor can
         // occupy just one corner. Split at both cell centre lines so the
         // integration never jumps across a change of interpolation stencil.
