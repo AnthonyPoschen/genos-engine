@@ -51,6 +51,37 @@ impl Cyclic {
             roll: Axis::default(),
         }
     }
+    /// Pitch then roll. Each axis stores remaining mouse travel, stick and
+    /// mouse flap (rad), then stick and mouse body rates (rad/s).
+    pub fn state(&self) -> [[f32; 5]; 2] {
+        [&self.pitch, &self.roll].map(|a| {
+            [
+                a.requested,
+                a.stick_flap,
+                a.mouse_flap,
+                a.stick_rate,
+                a.mouse_rate,
+            ]
+        })
+    }
+
+    /// Restore both axes together, leaving the airframe calibration intact.
+    pub fn restore(&mut self, state: [[f32; 5]; 2]) -> Result<(), &'static str> {
+        if !state.iter().flatten().all(|v| v.is_finite()) {
+            return Err("Non-finite cyclic state");
+        }
+        [self.pitch, self.roll] = state.map(
+            |[requested, stick_flap, mouse_flap, stick_rate, mouse_rate]| Axis {
+                requested,
+                stick_flap,
+                mouse_flap,
+                stick_rate,
+                mouse_rate,
+            },
+        );
+        Ok(())
+    }
+
     pub fn reset(&mut self) {
         *self = Self::new(self.spec);
     }
@@ -174,3 +205,38 @@ impl Axis {
 }
 
 pub const HOVER_TRIM: f32 = 0.5;
+
+#[test]
+fn cyclic_resume_keeps_both_control_sources() {
+    let drive = Drive {
+        mass_kg: 1250.,
+        shaft_watts: 317000.,
+        rotor_hz: 7.875,
+        rotor_radius: 4.17,
+    };
+    let axis = Response {
+        radius: 1.,
+        moment: 5000.,
+        damping: 500.,
+        area_arm_squared: 2.,
+    };
+    let spec = CyclicSpec {
+        reference: drive,
+        pitch: axis,
+        roll: axis,
+        max_flap: 0.1,
+    };
+    let mut live = Cyclic::new(spec);
+    live.request(0.2, -0.3);
+    live.step(drive, 20., [-0.4, 0.35], 0.01);
+    let mut loaded = Cyclic::new(spec);
+    loaded.restore(live.state()).unwrap();
+    let mut invalid = live.state();
+    invalid[0][1] = 0.;
+    invalid[1][4] = f32::NAN;
+    assert!(loaded.restore(invalid).is_err());
+    for _ in 0..120 {
+        let advance = |c: &mut Cyclic| c.step(drive, 30., [0.; 2], 0.01).map(f32::to_bits);
+        assert_eq!(advance(&mut live), advance(&mut loaded));
+    }
+}
