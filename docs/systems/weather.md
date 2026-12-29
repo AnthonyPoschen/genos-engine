@@ -480,6 +480,23 @@ symmetric positions. This isolates light transport from weather evolution.
 The renderer hashes the packed field at upload time. Changing it refreshes
 the bounce field while preserving the geometry used for shadow rays.
 
+The local landscape grid can link 65,532 surfaces. Above that limit,
+scenes without a weather grid keep the original box of complete rows.
+With a weather grid, the renderer keeps the nearest complete spherical
+shells and blends them by distance from the eye. This prevents the
+blend from crossing a stationary receiver when a new grid arrives.
+The seventh header word records the box inset as a negative distance,
+the sphere radius as a positive distance or zero for an untrimmed grid.
+The shader reads this value from the resident grid during a replacement.
+Attaching or removing weather invalidates local geometry once. Changing
+the weather values leaves both local and distant geometry keys intact.
+
+Run `cargo test --locked -p genos-render --lib cone_field::ground::tests`.
+The crowded grid check inspects the retained coordinates and header in
+both modes. The weather change check exercises enable, a new cloud and
+disable on the same world. Verify the blend in motion with the Assault
+Element doorway walk and compare disabled views with matching terrain.
+
 After a complete landscape relight, a change to sunlight or weather can
 reuse the point lamps’ reflected contribution at each resident surface.
 Stage 12 retraces the suns and uses the same seven exchanges and two

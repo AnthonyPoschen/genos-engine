@@ -326,8 +326,10 @@ vec4 land_sample(vec3 pos, vec3 n, float near_weight) {
     vec3 local = pos - land_vec(land_base());
     float width = float(land_side()) * land_step();
     vec3 edge = min(local, vec3(width) - local);
-    float margin = min(edge.x, min(edge.y, edge.z));
     float radius = uintBitsToFloat(land_word(land_base()+6u));
+    // Negative values encode the legacy inset of the retained box.
+    edge += min(radius, 0.0);
+    float margin = min(edge.x, min(edge.y, edge.z));
     const float LAND_FADE = 6.0;
     float fade = smoothstep(0.0, LAND_FADE, margin);
     if (radius > 0.0) {

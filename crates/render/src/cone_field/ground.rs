@@ -29,6 +29,7 @@ struct Vertex {
 #[derive(Default)]
 pub(crate) struct Ground {
     pub(super) omit_floor: bool,
+    weather: bool,
     origin: V3,
     distant: bool,
     samples: Vec<FieldPoint>,
@@ -117,6 +118,7 @@ struct GroundInstance {
 #[derive(Default)]
 pub(crate) struct GroundSnapshot {
     omit_floor: bool,
+    weather: bool,
     terrain: Vec<Object>,
     casters: Vec<GroundInstance>,
     atlas: MaterialAtlas,
@@ -195,11 +197,13 @@ impl GroundSnapshot {
                 ..MaterialAtlas::default()
             }
         };
-        Self { omit_floor: hidden_floor(world), terrain, casters, atlas }
+        Self { omit_floor: hidden_floor(world), weather: world.weather.is_some(), terrain, casters, atlas }
     }
 
     pub(crate) fn resolve(&self, eye: V3, distant: bool) -> Ground {
-        GroundRaster::rasterize(self, eye, distant).resolve()
+        let mut ground = GroundRaster::rasterize(self, eye, distant).resolve();
+        ground.weather = self.weather;
+        ground
     }
 }
 
@@ -513,15 +517,28 @@ impl Ground {
         self.terrain = retained;
     }
 
-    // Keep the nearest complete spherical shells. Distant corners
-    // otherwise displace surfaces straight ahead of a walking camera.
-    fn visibility_radius_squared(&self) -> f32 {
+    // Only trim crowded local grids. Legacy scenes drop complete outer
+    // rows. With weather, keep the nearest complete spherical shells so
+    // distant corners cannot displace surfaces in front of a moving eye.
+    fn visibility_limits(&self) -> (f32, f32) {
         if self.distant || self.samples.len() <= MAX_SURFACES {
-            return 0.;
+            return (0., 0.);
         }
-        let mut distances: Vec<_> = self.samples.iter().map(|p| self.distance_squared(p.0)).collect();
-        let (_, edge, _) = distances.select_nth_unstable_by(MAX_SURFACES, f32::total_cmp);
-        *edge
+        if self.weather {
+            let mut distances: Vec<_> = self.samples.iter().map(|p| self.distance_squared(p.0)).collect();
+            let (_, edge, _) = distances.select_nth_unstable_by(MAX_SURFACES, f32::total_cmp);
+            (0., *edge)
+        } else {
+            let mut distances: Vec<_> = self.samples.iter().map(|p| self.edge_distance(p.0)).collect();
+            let excess = distances.len() - MAX_SURFACES;
+            let (_, edge, _) = distances.select_nth_unstable_by(excess - 1, f32::total_cmp);
+            (((*edge / STEP).floor() + 1.) * STEP, 0.)
+        }
+    }
+
+    fn edge_distance(&self, at: V3) -> f32 {
+        let half = half_extent(false);
+        sub(at, self.origin).into_iter().map(|x| half - (x - half).abs()).fold(half, f32::min)
     }
 
     fn distance_squared(&self, at: V3) -> f32 {
@@ -541,7 +558,7 @@ impl Ground {
         {
             return 0;
         }
-        let radius_squared = self.visibility_radius_squared();
+        let (inset, radius_squared) = self.visibility_limits();
         let side = grid_side(self.distant);
         let step = spacing(self.distant);
         let plane = usize::from(side).pow(2);
@@ -554,9 +571,12 @@ impl Ground {
         let mut low = f32::MAX;
         let mut high = f32::MIN;
         words.resize(HEADER + 7 * plane, 0);
-        words[6] = radius_squared.sqrt().to_bits();
+        // A negative inset or positive radius travels with the field.
+        // The old field can still be drawn while its replacement builds.
+        words[6] = (radius_squared.sqrt() - inset).to_bits();
         for (&(at, normal, _, color), &terrain) in self.samples.iter().zip(&self.terrain) {
-            if radius_squared > 0. && self.distance_squared(at) >= radius_squared {
+            if (inset > 0. && self.edge_distance(at) < inset)
+                || (radius_squared > 0. && self.distance_squared(at) >= radius_squared) {
                 continue;
             }
             count += 1;
@@ -704,6 +724,11 @@ pub(crate) fn geometry_key(world: &World, eye: Option<V3>, distant: &[V3]) -> u6
         return 0;
     }
     let mut hash = DefaultHasher::new();
+    // Only switching modes changes the local sample selection. Clouds
+    // moving within a weather field must not rebuild geometry.
+    if eye.is_some() && world.weather.is_some() {
+        true.hash(&mut hash);
+    }
     hidden_floor(world).hash(&mut hash);
     world.color_atlas.key.hash(&mut hash);
     for caster in &world.landscape {
@@ -783,6 +808,7 @@ mod tests {
         // uploaded columns at large world coordinates in both draw orders.
         let mut ground = super::Ground {
             origin: [-80_896., 40., 74_400.],
+            weather: true,
             underside_samples: 4 * 128 * 128,
             ..super::Ground::default()
         };
@@ -818,6 +844,19 @@ mod tests {
                 assert!(super::dot(delta, delta) < first_missing);
             }
             ground.samples.reverse();
+        }
+        // In legacy mode 90 by 90 on eight decks fits the 16-bit
+        // directory. The next complete square (92 by 92) does not.
+        ground.weather = false;
+        let mut bytes = Vec::new();
+        assert_eq!(ground.append_visibility(&mut bytes), 90 * 90 * 8);
+        let word = |i: usize| f32::from_le_bytes(std::array::from_fn(|j| bytes[i * 4 + j]));
+        assert_eq!(word(6), -4.75);
+        for i in 0..90 * 90 * 8 {
+            let start = 7 + 7 * 128 * 128 + 10 * i;
+            for axis in [0, 2] {
+                assert!((word(start + axis) - centre[axis]).abs() < 11.25);
+            }
         }
     }
 
@@ -937,6 +976,29 @@ mod tests {
         });
         let eye = [center[0], center[1] + 1.6, center[2]];
         (world, eye)
+    }
+
+    #[test]
+    fn changing_weather_only_reselects_local_surfaces_on_enable_and_disable() -> Result<(), String> {
+        use genos_scene::weather::{Column, WeatherGrid};
+        let (mut world, eye) = regional_ground();
+        let key = |world: &World| super::ground_key(world, eye, &[]);
+        let legacy = key(&world);
+        let distant = super::geometry_key(&world, None, &[]);
+        let mut wet = Column::new(0., 20., 8., [0.; 2]);
+        let mut active = None;
+        for liquid in [0., 0.25] {
+            wet.layers[3].liquid_g_kg = liquid;
+            world.set_weather(Some(&WeatherGrid::new([0.; 2], [1, 1], 256., vec![wet])?))?;
+            assert_ne!(key(&world), legacy);
+            assert_eq!(*active.get_or_insert(key(&world)), key(&world));
+            assert_eq!(super::geometry_key(&world, None, &[]), distant);
+            assert!(super::GroundSnapshot::capture(&world, eye, &[]).resolve(eye, false).weather);
+        }
+        world.set_weather(None)?;
+        assert_eq!(key(&world), legacy);
+        assert!(!super::GroundSnapshot::capture(&world, eye, &[]).resolve(eye, false).weather);
+        Ok(())
     }
 
     #[test]
