@@ -99,7 +99,7 @@ bool landscape_blocked(uvec2 p, vec3 normal, vec3 toward) {
     vec3 eye = lighting_eye_origin(p);
     uint pixel = p.y * pc.dims.x + p.x;
     float distance_m = uintBitsToFloat(gbuf_word(pixel, 0u));
-    vec3 origin = lighting_eye_dir(p) * distance_m
+    vec3 origin = lighting_surface_offset(p, distance_m)
         + normal * (dot(normal, toward) < 0.0 ? -LANDSCAPE_LIFT : LANDSCAPE_LIFT + gbuf_recess(pixel));
     return landscape_occluded(eye, origin, toward);
 }

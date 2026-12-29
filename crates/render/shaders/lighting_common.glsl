@@ -247,6 +247,17 @@ vec3 lighting_eye_dir(uvec2 p) {
                      + ndc.y * t * scene.view_up.xyz);
 }
 
+#include "curvature.glsl"
+
+// The depth buffer measures the projected surface. Lighting probes and
+// shadow triangles use the original mesh height. Undo the horizon drop
+// before adding the eye, while the offset still has millimetre precision.
+vec3 lighting_surface_offset(uvec2 p, float dist) {
+    vec3 offset = lighting_eye_dir(p) * dist;
+    if (scene.relative_z != 0.0) offset.y += curve_drop(offset.xz);
+    return offset;
+}
+
 // Slim G-buffer surface read: position and normal only (2 words instead of 5).
 bool lighting_pos_normal(uvec2 p, out vec3 pos, out vec3 n) {
     uint pixel = p.y * pc.dims.x + p.x;
@@ -256,7 +267,7 @@ bool lighting_pos_normal(uvec2 p, out vec3 pos, out vec3 n) {
     if (!(dist > 0.0)) {
         return false;
     }
-    pos = lighting_eye_origin(p) + lighting_eye_dir(p) * dist;
+    pos = lighting_eye_origin(p) + lighting_surface_offset(p, dist);
     n = lighting_unpack_normal(gbuf_word(pixel, 1u));
     return true;
 }
@@ -273,7 +284,7 @@ bool lighting_surface(uvec2 p, out vec3 pos, out vec3 n, out vec3 albedo, out bo
     if (!(dist > 0.0)) {
         return false;
     }
-    pos = lighting_eye_origin(p) + lighting_eye_dir(p) * dist;
+    pos = lighting_eye_origin(p) + lighting_surface_offset(p, dist);
     n = lighting_unpack_normal(g.y);
     vec4 a = unpackUnorm4x8(g.z);
     albedo = a.rgb;

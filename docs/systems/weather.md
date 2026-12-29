@@ -796,6 +796,23 @@ Moving a dense bank from behind the test pane to in front reduced the
 green channel difference between pane and background from 85 to zero.
 Disabling `weather_grid` left the difference at 85 in both views.
 
+### Sunlight on a curved horizon
+
+Terrain cameras project distant geometry down by the horizon drop.
+The original mesh and the lighting field still use the surveyed height.
+When reading surface depth, `lighting_surface_offset` adds the drop back
+to the eye-relative position before the shadow query. Keep the original
+distance for fog and keep the original mesh for real blockers.
+
+At 220 m the drop is about 3.8 mm. That can put the sun ray below
+its own receiver even after the 3 mm surface offset and 1 mm ray start.
+Run `cargo test --locked -p genos-render --test gate_presented curved_runway -- --nocapture`.
+Before the correction an unobstructed panel had direct luma 167 at
+150 m and zero at 240 m. The corrected panel stays at 167 at 150, 240,
+400 and 1000 m on an RTX 4070. An overhead panel outside the sight line
+reduces the reading to zero at every distance. With `landscape_sun`
+disabled the overhead panel has no effect and the check fails.
+
 ## Measure a neutral target
 
 Run the GPU checks in separate processes, as in `scripts/ci-gate-knockout.sh`.

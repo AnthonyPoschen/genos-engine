@@ -3096,3 +3096,84 @@ mod streaks;
 fn translucent_streaks_obey_depth_and_share_the_particle_pass() {
     streaks::check();
 }
+
+#[test]
+fn curved_runway_keeps_sunlight_and_real_shadows() {
+    use genos_load::{GltfMesh, GltfScene, MeshInstance, PbrMaterial, Primitive};
+    use genos_scene::{HdrSettings, Light, LightingPreset, LightingSettings, Vec3};
+
+    let (_gpu, mut owner) = open_size(129, 129);
+    let mut world = card::empty_world();
+    world.terrain_horizon_m = 64000.;
+    world.scene.lighting = LightingSettings::preset(LightingPreset::High);
+    world.scene.hdr = HdrSettings::legacy_bytes();
+    world.scene.push_light(Light {
+        position: Vec3::ZERO,
+        direction: Vec3::new(-1., -1., 0.),
+        color: [3.; 3],
+    });
+    let centre = Vec3::new(-80620., 22., 73200.);
+    let mesh = |r: f32| GltfMesh {
+        primitives: vec![Primitive {
+            positions: vec![[-r, 0., -r], [-r, 0., r], [r, 0., r], [r, 0., -r]],
+            normals: vec![[0., 1., 0.]; 4],
+            indices: vec![0, 1, 2, 0, 2, 3],
+            material: Some(0),
+            ..Primitive::default()
+        }],
+        ..GltfMesh::default()
+    };
+    let instance = |mesh, at: Vec3| {
+        let mut transform = genos_render::identity_pose();
+        transform[12..15].copy_from_slice(&[at.x, at.y, at.z]);
+        MeshInstance {
+            mesh,
+            transform,
+            node_name: None,
+            skin: None,
+        }
+    };
+    let model = GltfScene {
+        meshes: vec![mesh(10.), mesh(2.)],
+        instances: vec![
+            instance(0, centre),
+            instance(1, centre + Vec3::new(6., 6., 0.)),
+        ],
+        materials: vec![PbrMaterial {
+            metallic: 0.,
+            ..PbrMaterial::default()
+        }],
+        ..GltfScene::default()
+    };
+    let blocker = world
+        .add_landscape_instances(&model)
+        .find_map(|(i, k)| (i == 1).then_some(k))
+        .expect("overhead blocker");
+    let mut camera = Camera::opening();
+    camera.far = 65000.;
+    camera.view_tan = 0.035;
+    let view = DebugView {
+        mode: ViewMode::Direct,
+        ..DebugView::default()
+    };
+    for distance in [150_f32, 240., 400., 1000.] {
+        camera.set_pose(
+            centre + Vec3::new(0., distance * 0.15, distance),
+            0.,
+            -0.15_f32.atan(),
+        );
+        let mut sample = |hidden| {
+            world.objects[blocker].hidden = hidden;
+            let frame = settled(&mut owner.window, &mut owner.device, &world, &camera, view);
+            frame.luma()[64 * 129 + 64]
+        };
+        let lit = sample(true);
+        let shaded = sample(false);
+        eprintln!("runway distance={distance} lit={lit} shaded={shaded}");
+        assert!(
+            lit > 80. && shaded < lit * 0.25,
+            "distance {distance} (guard {})",
+            genos_render::LANDSCAPE_SUN
+        );
+    }
+}
