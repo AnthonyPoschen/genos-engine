@@ -33,12 +33,20 @@ vec3 cloud_integral(vec4 layer, vec3 eye, vec3 ray, float limit, vec3 sky, vec3 
     float t = span.x;
     vec3 radiance = vec3(0.0);
     float rim = pow(max(dot(ray,sun),0.0),8.0);
-    for (int i=0; i<20 && t<span.y && trans>0.008; ++i) {
-        float stride = min(span.y-t,max(28.0,(span.y-t)/float(20-i)));
+    // All directions share the same distances. Starting at the nearest
+    // possible cloud keeps vertical rays detailed even from high above.
+    float start = abs(eye.y - clamp(eye.y,layer.z,layer.z+CLOUD_HEIGHT));
+    // Edges are 28 * (1.125^i - 1) / 0.125 metres from start. Skip
+    // intervals before entry without shifting the samples along the ray.
+    float index = floor(log2(1.0 + max(t-start,0.0)/224.0) / log2(1.125));
+    float edge = 224.0 * (exp2(index * log2(1.125)) - 1.0);
+    for (int i=0; i<49 && t<span.y && trans>0.008; ++i) {
+        edge = edge * 1.125 + 28.0;
+        float stride = max(0.0,min(span.y,start+edge)-t);
         vec3 p = eye+ray*(t+0.5*stride);
         float density = cloud_volume(layer,p);
         if (density<=0.0) {
-            t += max(stride,min(120.0,2.0*stride));
+            t += stride;
             continue;
         }
         float opacity = 1.0-exp(-0.012*density*stride);

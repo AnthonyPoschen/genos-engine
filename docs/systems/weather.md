@@ -600,7 +600,18 @@ closely that model matches a measured sky.
 
 A `clouds` scene line specifies X and Z offsets in metres, base altitude
 in metres and fractional cover. The shader samples a 360 m layer with
-up to 20 view steps and four light steps. Shadows use the same profile.
+four light steps. View intervals start at 28 m and grow by 12.5% up
+to the 60 km limit, with a maximum of 49 steps. All rays share the same
+distance intervals measured from the shortest distance to the layer.
+The shader skips intervals before entry and stops at the surface, layer
+exit or 0.8% transmission. Shadows use the same profile.
+
+Run `cargo test --locked -p genos-render --test froxel_gpu cloud_height -- --nocapture`
+to check horizontal banding inside the layer. At 1,241 m, distributing
+samples by exit distance put the first horizontal sample 1.5 km away.
+The peak deviation of a row from its neighbours in scene-linear green
+fell from 0.180 to 0.0155 on Lavapipe.
+
 This optional procedural layer adds extinction outside the simulation.
 Set cover to zero for a gameplay comparison. In this mode the grid alone
 determines cloud transmission. The view and water reflections

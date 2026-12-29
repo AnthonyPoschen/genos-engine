@@ -439,3 +439,42 @@ fn distant_sea_tracks_the_reflected_sun_across_a_bank() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn cloud_height_keeps_neighbouring_sightlines_continuous() -> Result<(), String> {
+    let mut owner = open(768, 320)?;
+    let mut camera = composed_frame_camera();
+    let mut scene = wall_scene(5.);
+    scene.fog.enabled = false;
+    scene.sky = Some(Sky {
+        color: [0.3675, 0.48, 0.615],
+    });
+    scene.lighting.atmosphere_per_km = 0.12;
+    scene.lighting.clouds = [0., 0., 1050., 0.48];
+    scene.light_mut(0).direction = Vec3::new(0.78, -1., 0.57);
+    scene.light_mut(0).color = [5.12, 4.88, 4.56];
+    let world = World::from_scene(scene);
+    // At this crossing the old first sample moved up to 1.5 km away
+    // on near-horizontal rays, leaving clear stripes through nearby cloud.
+    for (height, pitch) in [(1241.17, -0.206), (1100., 0.)] {
+        camera.set_pose(Vec3::new(-80900.92, height, 65460.527), -6.351396, pitch);
+        let _ = PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+        let image = owner.device.read_scene()?;
+        let width = image.width as usize;
+        // Compare row means in scene-linear green. This rejects coherent
+        // bands while allowing local changes across a billowing edge.
+        let rows: Vec<_> = image
+            .rgb
+            .chunks_exact(3 * width)
+            .map(|row| row.iter().skip(1).step_by(3).sum::<f64>() / width as f64)
+            .collect();
+        assert!(rows.iter().any(|&v| v < 0.6) && rows.iter().any(|&v| v > 1.4));
+        let peak = rows
+            .windows(3)
+            .map(|r| (r[1] - (r[0] + r[2]) * 0.5).abs())
+            .fold(0., f64::max);
+        eprintln!("cloud height {height} m peak row deviation {peak}");
+        assert!(peak < 0.02, "cloud bands at {height} m, deviation {peak}");
+    }
+    Ok(())
+}
