@@ -637,6 +637,7 @@ pub struct World {
     transient_meshes: std::collections::HashMap<usize, std::sync::Weak<Vec<[f32; 3]>>>,
     pub(crate) weather_light_key: u64,
     pub(crate) weather: Option<std::sync::Arc<[u8]>>,
+    cloud_motion: weather::CloudMotion,
     /// Upper bound on resident shape blocks and particle images. This is
     /// an admission limit, not an up-front allocation.
     pub frame_budget_bytes: u64,
@@ -909,6 +910,7 @@ impl World {
             transient_meshes: Default::default(),
             weather_light_key: 0,
             weather: None,
+            cloud_motion: Default::default(),
             frame_budget_bytes: crate::budget::DEFAULT_BUDGET,
             terrain_horizon_m: 0.0,
             vegetation_focal_px: 624.,

@@ -906,7 +906,7 @@ pub(crate) fn pack_frame_with_lens(
         floor_color: world.scene.floor.color,
         ceiling: ceiling_of(&world.scene),
         sky: sky_of(&world.scene),
-        weather: world.weather.clone(),
+        weather: world.weather_for_frame(),
         atmosphere_per_km: world.scene.lighting.atmosphere_per_km,
         clouds: world.scene.lighting.clouds,
         night_sky: world.scene.night_sky.filter(|_| world.scene.lighting.atmosphere_per_km > 0.),

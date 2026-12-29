@@ -1257,6 +1257,19 @@ fn cloud_over_the_floor_dims_reflected_sun_and_releases_it() -> Result<(), Strin
             "bounce jump at {i}"
         );
     }
+    // Move the bank onto the floor over a single tick with the sun held still.
+    let bank = |cells| WeatherGrid::new([-1280., -256.], [5, 1], 512., cells);
+    world.set_weather(Some(&bank(vec![cloud, dry, dry, dry, dry])?))?;
+    world.set_cloud_phase(0, 0.);
+    PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+    world.set_weather(Some(&bank(vec![dry, dry, cloud, dry, dry])?))?;
+    let phases = (0..=16).map(|i| {
+        world.set_cloud_phase(1, i as f32 / 16.);
+        wall_rgb(&PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera))[0]
+    }).collect::<Vec<_>>();
+    eprintln!("cloud bounce during interpolation {phases:?}");
+    assert!(phases[0] > phases[16] + 20);
+    assert!(phases.windows(2).all(|w| w[1] <= w[0] + 2 && w[0] <= w[1] + 8));
     Ok(())
 }
 

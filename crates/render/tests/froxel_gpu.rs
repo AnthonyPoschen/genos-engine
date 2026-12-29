@@ -8,6 +8,8 @@
 //! Times are lavapipe timestamps, not RTX 4070 measurements.
 
 mod common;
+#[path = "froxel_gpu/cloud_motion.rs"]
+mod cloud_motion;
 #[path = "froxel_gpu/daylight.rs"]
 mod daylight;
 use common::PresentedFrame;

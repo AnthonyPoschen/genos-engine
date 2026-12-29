@@ -513,6 +513,31 @@ when aerosol overlaps a cloud. It leaves total extinction unchanged.
 Solar transmission depends on the sum of the optical depths, so it can
 visit the grids in storage order.
 
+### Animate cloud transport between updates
+
+Call `World::set_cloud_phase(tick, fraction)` after the weather upload and
+on every intervening draw. Use the regional tick and the elapsed fraction
+of its real interval. A newly received field is the destination. Each
+frame interpolates the upper two layers from the previous field before
+the camera, reflection and sunlight rays integrate optical depth. The
+renderer retains the union of the two altitude bounds during the move.
+Low fog, runoff and the simulation stay on their current tick. The
+display can therefore trail gameplay visibility by one weather interval.
+
+The first field, a changed grid layout and skipped ticks display immediately.
+Call `World::reset_cloud_motion()` on a camera cut or session change.
+Replacing the runoff patch alone keeps the current transition. With
+`GENOS_SCENE_DELTA=1`, look for `cloud_motion phase=` and the count of
+changes. A fixed sun used to leave reflected light unchanged through the
+entire transition. The bounce cache now refreshes at 32 intervals per
+tick. Direct light uses the current frame.
+
+Run these checks with `cargo test --locked -p genos-render` and the arguments below.
+
+- `--lib transported_cloud_moves` checks the centre of the cloud at 60 Hz over two 64 m advances.
+- `--test froxel_gpu cloud_motion` compares the moon and a sunlit wall with five independent static fields.
+- `--test gate_presented cloud_over_the_floor` checks reflected light at 17 positions with the sun fixed.
+
 ## Temporal filtering
 
 Call `World::mark_transient_mesh(index)` after submitting a new set of rain

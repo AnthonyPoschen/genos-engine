@@ -1,3 +1,5 @@
+mod motion;
+pub(super) use motion::CloudMotion;
 use super::World;
 use genos_math::f32_from_f64;
 use genos_scene::weather::{RunoffPatch, WeatherGrid, LAYER_EDGES_M};
@@ -15,6 +17,9 @@ impl World {
             bytes.hash(&mut key);
             key.finish()
         });
+        if next.is_none() {
+            self.reset_cloud_motion();
+        }
         self.weather = next;
     }
 

@@ -1,0 +1,92 @@
+//! A fixed observer sees a front cross the light path between weather ticks.
+use super::{composed_frame_camera, open, wall_scene, PresentedFrame, World};
+use genos_scene::{
+    solar_angles, sun_angles, sun_direction,
+    weather::{Column, WeatherGrid},
+    NightSky, Sky, Vec3,
+};
+
+#[test]
+fn sky_and_projected_sunlight_follow_cloud_phase() -> Result<(), String> {
+    let mut owner = open(65, 65)?;
+    for moon in [false, true] {
+        let mut scene = wall_scene(if moon { 5. } else { 1800. });
+        scene.fog.enabled = false;
+        scene.lighting.clouds[3] = 0.;
+        let mut camera = composed_frame_camera();
+        if moon {
+            scene.sky = Some(Sky { color: [0.4; 3] });
+            scene.lighting.atmosphere_per_km = 0.12;
+            let (az, el) = solar_angles(15., 1., 20.);
+            scene.light_mut(0).direction = sun_direction(az, el, 1.);
+            let sky = NightSky::at(15., 1., 20., 0.5);
+            let (yaw, pitch) = sun_angles(-sky.moon);
+            scene.night_sky = Some(sky);
+            camera.view_tan = 0.015;
+            camera.set_pose(Vec3::new(0., 20., 0.), yaw.to_radians(), pitch.to_radians());
+        } else {
+            scene.light_mut(0).direction = Vec3::new(0., -1., -1.).normalize();
+            camera.far = 3000.;
+            camera.set_pose(Vec3::new(0., 6., 0.), 0., 0.);
+        }
+        let grid = |fraction: f32| {
+            let mut column = Column::new(0., 12., 4., [0.; 2]);
+            column.layers[3].liquid_g_kg = 0.008 * f64::from(fraction);
+            WeatherGrid::new([-2560.; 2], [10, 10], 512., vec![column; 100])
+        };
+        let mut sample = |world: &World| -> Result<f64, String> {
+            PresentedFrame::from_draw(&mut owner.window, &mut owner.device, world, &camera);
+            if !moon {
+                assert!(
+                    owner.device.weather_shadow_age().is_some(),
+                    "(guard weather_grid)"
+                );
+            }
+            let image = owner.device.read_scene()?;
+            let centre = usize::try_from((image.height / 2) * image.width + image.width / 2)
+                .map_err(|e| e.to_string())?;
+            Ok(image.rgb[3 * centre + 1])
+        };
+        // Extinction scales with liquid water in this layer. Compare with
+        // independent static draws, since brightness itself is nonlinear.
+        let phases = [0., 0.25, 0.5, 0.75, 1.];
+        let mut reference = [0.; 5];
+        let mut world = World::from_scene(scene);
+        for (value, phase) in reference.iter_mut().zip(phases) {
+            world.set_weather(Some(&grid(phase)?))?;
+            *value = sample(&world)?;
+        }
+        eprintln!("moon={moon} static green={reference:?}");
+        assert!(reference[0] > reference[4] * 1.5, "(guard weather_grid)");
+        let clear = grid(0.)?;
+        let wet = grid(1.)?;
+        world.set_weather(Some(&clear))?;
+        world.set_cloud_phase(0, 0.);
+        let check = |value: f64, target: f64| {
+            assert!(
+                (value - target).abs() < 0.02 * reference[0],
+                "moon={moon} green={value} expected={target}"
+            );
+        };
+        check(sample(&world)?, reference[0]);
+        world.set_weather(Some(&wet))?;
+        for (phase, expected) in phases.into_iter().zip(reference) {
+            // A runoff refresh can re-upload the current grid mid-tick.
+            if phase > 0.5 {
+                world.set_weather(Some(&wet))?;
+            }
+            world.set_cloud_phase(1, phase);
+            check(sample(&world)?, expected);
+        }
+        world.set_weather(Some(&clear))?;
+        world.set_cloud_phase(2, 0.);
+        check(sample(&world)?, reference[4]);
+        world.set_cloud_phase(2, 0.5);
+        check(sample(&world)?, reference[2]);
+        // A skipped tick cannot borrow a cloud from before the cut.
+        world.set_weather(Some(&wet))?;
+        world.set_cloud_phase(5, 0.);
+        check(sample(&world)?, reference[4]);
+    }
+    Ok(())
+}
