@@ -443,6 +443,10 @@ void main() {
         return;
     }
     if (v_shade < 0.0) {
+        // The opaque depth copy is reversed Z. Skip the wave, reflection
+        // and weather rays behind land even when discard delays depth tests.
+        // Keep the hardware test for overlapping water and the scoped view.
+        if (depth > gl_FragCoord.z) discard;
         out_color = vec4(sampled_surface(uv, depth), 1.0);
         return;
     }
