@@ -3,6 +3,8 @@ mod airflow;
 pub use airflow::Airflow;
 mod column;
 mod optics;
+mod outflow;
+pub use outflow::CloudOutflow;
 mod runoff;
 pub use runoff::*;
 mod snapshot;
@@ -22,6 +24,7 @@ pub struct WeatherGrid {
     size: [usize; 2],
     spacing_m: f64,
     columns: Vec<Column>,
+    outflow: outflow::Cache,
     normals: Vec<Climate>,
     tick: u64,
 }
@@ -145,6 +148,9 @@ impl WeatherGrid {
     }
 
     fn storm_fraction(&self, index: usize, scale: f64) -> f64 {
+        if scale > 1. {
+            return (scale - 2.).clamp(0., 1.);
+        }
         let upper = self.columns[index].layers[4];
         let sigma = upper.liquid_extinction() + upper.ice_extinction();
         let dense = ((sigma - 0.012) / 0.018).clamp(0., 1.);
@@ -156,18 +162,15 @@ impl WeatherGrid {
     }
 
     fn upper_edges(&self, index: usize) -> (bool, impl Iterator<Item = f64>) {
-        let stretch = self.upper_cloud_scale(index);
-        let scale = stretch.min(1.);
-        let storm = scale < 1. && self.storm_fraction(index, scale) > 0.;
+        let scale = self.upper_cloud_scale(index);
+        let storm = scale != 1. && self.storm_fraction(index, scale) > 0.;
+        let pivot = if scale > 1. { 720. } else { UPPER_MID_M };
+        let edge = move |y| pivot + (y - pivot) * scale;
         let core = [800., 1350., 1900., 2450.]
             .into_iter()
-            .filter_map(move |y| storm.then_some(UPPER_MID_M + (y - UPPER_MID_M) * scale));
+            .filter_map(move |y| storm.then_some(edge(y)));
         let deck = CLOUD_KNOTS[3..].iter().filter_map(move |&(y, _)| {
-            if stretch > 1. {
-                Some(720. + (y - 720.) * stretch)
-            } else {
-                (scale < 1.).then_some(UPPER_MID_M + (y - UPPER_MID_M) * scale)
-            }
+            (scale != 1.).then_some(edge(y))
         });
         (storm, core.chain(deck))
     }
@@ -204,6 +207,7 @@ impl WeatherGrid {
             size,
             spacing_m,
             columns,
+            outflow: outflow::Cache::default(),
             normals,
             tick: 0,
         })
@@ -262,6 +266,7 @@ impl WeatherGrid {
         }
         Self::validate_columns(&columns)?;
         self.columns = columns;
+        self.outflow.0.take();
         Ok(())
     }
 
@@ -450,25 +455,41 @@ impl WeatherGrid {
                     fog_per_m += weight * vertical * (a.liquid_extinction() + a.ice_extinction());
                 }
             }
+            let spread = &self.cloud_outflow()[source_index];
+            if (2700.0..11600.).contains(&y) {
+                for ((centre, half, _), sigma) in outflow::BANDS.into_iter().zip(spread.extinction)
+                {
+                    let strength = (1. - (y - centre).abs() / half).max(0.);
+                    air.liquid_g_kg +=
+                        weight * strength * sigma * DROPLET_RADIUS_M / (1.5e-6 * density);
+                }
+            }
             let extent = if h >= CLOUD_KNOTS[3].0 && h < source.cloud_top_m() {
                 self.upper_cloud_scale(source_index)
             } else {
                 1.
             };
             let base = cloud_weights(h);
-            let upper = if extent > 1. {
-                // Keep the base in place. Spread the same optical depth
-                // across the deeper column, leaving dust at its old height.
-                cloud_weights(720. + (h - 720.) / extent)[1] / extent
-            } else if extent == 1. {
+            let upper = if extent == 1. {
                 base[1]
             } else {
-                let y = (h - UPPER_MID_M) / extent;
+                // Grow towers about the base, taper shallow margins about
+                // the middle. Dust always retains the solver profile.
+                let pivot = if extent > 1. { 720. } else { UPPER_MID_M };
+                let y = pivot + (h - pivot) / extent - UPPER_MID_M;
                 let deck = cloud_weights(UPPER_MID_M + y)[1];
                 // A cubic B-spline tapers cloud margins without changing
                 // the integrated water path. Both bases integrate to 2200 m.
                 let t = y.abs() / 1100.;
                 let core = (16. / 3.) * ((1. - t).max(0.).powi(3) - 4. * (0.5 - t).max(0.).powi(3));
+                // A deep tower retains a wet base. The triangular part
+                // integrates to 590 m, leaving 1610 m for the crown.
+                let core = if extent > 1. {
+                    let foot = ((y + 1180.) / 160.).min(-y / 1020.).max(0.);
+                    foot + core * (1610. / 2200.)
+                } else {
+                    core
+                };
                 (deck + self.storm_fraction(source_index, extent) * (core - deck)) / extent
             };
             for (offset, vertical) in [base[0], upper].into_iter().enumerate() {
@@ -477,7 +498,12 @@ impl WeatherGrid {
                 }
                 let sample = source.layers[3 + offset];
                 let scale = weight * sample.density_kg_m3() / density;
-                air.liquid_g_kg += scale * vertical * sample.liquid_g_kg;
+                let retained = if offset == 1 {
+                    1. - spread.diverted
+                } else {
+                    1.
+                };
+                air.liquid_g_kg += scale * vertical * sample.liquid_g_kg * retained;
                 air.ice_g_kg += scale * vertical * sample.ice_g_kg;
                 air.dust_mg_kg += scale * base[offset] * sample.dust_mg_kg;
             }

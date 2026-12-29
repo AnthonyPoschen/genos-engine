@@ -107,8 +107,8 @@ fn high_cloud_detail_advects_continuously_over_a_fixed_observer() -> Result<(), 
     let mut column = Column::new(0., 25., 7., [12., -4.]);
     column.layers[4].liquid_g_kg = 0.014;
     let field = WeatherGrid::new([-4096.; 2], [8, 8], 1024., vec![column; 64])?;
-    let mut draw = |world: &World| -> Result<Vec<f64>, String> {
-        PresentedFrame::from_draw(&mut owner.window, &mut owner.device, world, &camera);
+    let mut draw = |world: &World, camera: &_| -> Result<Vec<f64>, String> {
+        PresentedFrame::from_draw(&mut owner.window, &mut owner.device, world, camera);
         let image = owner.device.read_scene()?;
         Ok(image.rgb.chunks_exact(3).map(|c| c[1]).collect())
     };
@@ -116,27 +116,63 @@ fn high_cloud_detail_advects_continuously_over_a_fixed_observer() -> Result<(), 
         a.iter().zip(b).map(|(x, y)| (x - y).abs()).sum::<f64>() / a.len() as f64
     };
     world.set_weather(Some(&field))?;
-    let plain = draw(&world)?;
+    let plain = draw(&world, &camera)?;
     world.set_nested_weather(&field, [])?;
     world.set_cloud_phase(1, 0.);
-    let initial = draw(&world)?;
+    let initial = draw(&world, &camera)?;
     let detail = change(&plain, &initial);
     let mut previous = initial.clone();
     let mut largest = 0_f64;
     for step in 1..=20 {
         world.set_cloud_phase(1, step as f32 / 20.);
-        let next = draw(&world)?;
+        let next = draw(&world, &camera)?;
         largest = largest.max(change(&previous, &next));
         previous = next;
     }
     let movement = change(&initial, &previous);
     world.set_nested_weather(&field, [])?;
     world.set_cloud_phase(2, 0.);
-    let boundary = change(&previous, &draw(&world)?);
+    let boundary = change(&previous, &draw(&world, &camera)?);
     eprintln!(
         "cloud texture detail={detail} movement={movement} largest={largest} boundary={boundary}"
     );
     assert!(detail > 0.005 && movement > 0.005, "(guard weather_grid)");
     assert!(largest < movement * 0.3 && boundary < 0.001);
+    // Thicken a nearby wisp in front of a fixed opaque cloud 10 km
+    // farther away. The distant texture should fade in place. Sampling
+    // at the mean distance sweeps unrelated noise through the clear gap.
+    camera.set_pose(Vec3::new(0., 1900., 0.), 0., 0.);
+    camera.view_tan = 0.025;
+    let mut previous = Vec::new();
+    let mut variation = 0.;
+    let mut first = Vec::new();
+    for step in 0..=16 {
+        let mut cells = vec![Column::new(0., 24., 5., [0.; 2]); 8 * 56];
+        for row in [4, 5, 6, 48] {
+            for cell in &mut cells[row * 8..row * 8 + 8] {
+                cell.layers[4].liquid_g_kg = if row == 48 {
+                    f64::from(step) * 0.002
+                } else {
+                    0.05
+                };
+            }
+        }
+        let grid = WeatherGrid::new([-1024., -14336.], [8, 56], 256., cells)?;
+        world.set_nested_weather(&grid, [])?;
+        world.set_cloud_phase(10, 1.);
+        let frame = draw(&world, &camera)?;
+        if step == 0 {
+            first = frame.clone();
+        } else {
+            variation += change(&previous, &frame);
+        }
+        previous = frame;
+    }
+    let fade = change(&first, &previous);
+    eprintln!("separated clouds fade={fade} variation={variation}");
+    assert!(
+        fade > 0.001 && variation < 2. * fade,
+        "(guard weather_grid)"
+    );
     Ok(())
 }

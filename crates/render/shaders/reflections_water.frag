@@ -50,7 +50,8 @@ const float COS_T_FLOOR = 0.05;
 // The opaque pass can see either a seabed or the sky behind this water.
 // Neither supplies the colour of the air between the eye and the waves.
 vec3 weather_over_water(vec3 surface, vec3 ray, float range) {
-    vec4 depth = weather_path(water.eye.xyz, ray, range, false);
+    vec4 lighting;
+    vec4 depth = weather_path(water.eye.xyz, ray, range, false, water.sun.xyz, lighting);
     vec3 sun = water.sun.xyz;
     vec3 direct = water.sunlight.rgb / max(water.sun.y, 0.01);
     vec3 air = sky_radiance(water.eye.y, ray, sun, direct, scene.sky.rgb, water.sunlight.w, false);
@@ -61,7 +62,7 @@ vec3 weather_over_water(vec3 surface, vec3 ray, float range) {
     if (opacity < 1e-6) return surface;
     // Remove transmitted sky, leaving only in-scattered light. Form the
     // source colour before weighting it in the display-space composite.
-    vec3 scatter = regional_radiance(depth, water.eye.xyz, ray, air, layer - air * sheet,
+    vec3 scatter = regional_radiance(depth, lighting, ray, air, layer - air * sheet,
                                       direct, scene.sky.rgb, sun);
     vec3 c = max(scatter, vec3(0.0)) * (water.display.x / opacity);
     vec3 formed = water.display.y > 0.5 ? agx_eval(c)

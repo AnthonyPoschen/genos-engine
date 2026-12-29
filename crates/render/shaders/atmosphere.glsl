@@ -56,40 +56,10 @@ vec3 cloud_view(vec4 layer, vec3 eye, vec3 ray, float limit, vec3 sky, vec3 dire
     return cloud_integral(layer,eye,ray,limit,sky,direct,ambient,sun,trans);
 }
 
-// 64 cubed periodic Perlin-Worley field directly before the three map headers.
-float billow_texel(ivec3 cell) {
-    uvec3 p = uvec3(cell) & uvec3(63u);
-    uint i = p.x + 64u*p.y + 4096u*p.z;
-    uint bits = scene.tail[scene.weather_at-3u-16384u+(i>>4u)][(i>>2u)&3u];
-    return float((bits >> (8u*(i&3u))) & 255u) / 255.0;
-}
-
-float billow(vec3 p) {
-    ivec3 a = ivec3(floor(p));
-    vec3 w = fract(p);
-    vec4 x = mix(vec4(billow_texel(a),billow_texel(a+ivec3(0,1,0)),
-                      billow_texel(a+ivec3(0,0,1)),billow_texel(a+ivec3(0,1,1))),
-                 vec4(billow_texel(a+ivec3(1,0,0)),billow_texel(a+ivec3(1,1,0)),
-                      billow_texel(a+ivec3(1,0,1)),billow_texel(a+ivec3(1,1,1))),w.x);
-    vec2 y = mix(x.xz,x.yw,w.y);
-    return mix(y.x,y.y,w.z);
-}
-
-// Follow the upper wind. Overlap two advection intervals to stop wind
-// changes from dragging fine structure kilometres after a long session.
-float cloud_texture(vec3 point, float scale) {
-    float t = fract(scene.clouds.z / 120.0);
-    vec3 velocity = vec3(scene.clouds.x,0.0,scene.clouds.y);
-    vec3 a = (point - velocity*(120.0*t))/32.0;
-    vec3 b = (point - velocity*(120.0*fract(t+0.5)))/32.0;
-    float w = smoothstep(0.0,0.5,abs(t-0.5));
-    return mix(billow(a*scale),billow(b*scale),w);
-}
-
 // Use a single scattering estimate for the elevated part of the column.
 // A thick layer predominantly receives diffuse skylight. Light travelling
 // nearly along the sun direction also sees the forward scattering lobe.
-vec3 regional_radiance(vec4 depth, vec3 eye, vec3 ray, vec3 air, vec3 target, vec3 direct, vec3 ambient, vec3 sun) {
+vec3 regional_radiance(vec4 depth, vec4 lighting, vec3 ray, vec3 air, vec3 target, vec3 direct, vec3 ambient, vec3 sun) {
     float sunward = pow(max(0.0, dot(ray,sun)), 8.0);
     float trans = exp(-depth.x);
     float cloud_weight = clamp(depth.y / max(1e-6,1.0-trans),0.0,1.0);
@@ -100,29 +70,14 @@ vec3 regional_radiance(vec4 depth, vec3 eye, vec3 ray, vec3 air, vec3 target, ve
     // the full horizon as the path becomes opaque. Keep direct contrast
     // at exp(-depth.x) for both the camera and reflections.
     float veil = (1.0-exp(-depth.z))*trans;
-    if (scene.clouds.w == -1.0 && scene.weather_at >= 16387u && depth.y > 0.0001) {
-        float distance_m = depth.w / depth.y;
-        vec3 p = eye + ray * distance_m;
-        // Shape the scattered light without changing the integrated
-        // transmission used for aircraft visibility and target contrast.
-        // Keep the trilinear fetch loop compact even in shaders that
-        // compose several reflected rays.
-        vec4 taps;
-        [[dont_unroll]] for (int i=0;i<4;++i) {
-            float scale = i==1 ? 3.8 : i==2 ? 10.5 : 1.35;
-            taps[i] = cloud_texture(i==3 ? p+80.0*sun : p,scale);
-        }
-        float body = taps.x;
-        float n = dot(taps.xyz,vec3(0.60,0.28,0.12));
-        float toward = taps.w;
-        float rim = smoothstep(0.05,0.55,body-toward);
-        float edge = smoothstep(0.36,0.68,n + 0.48*cloud_weight - 0.20);
-        float detail = smoothstep(100.0,450.0,distance_m)*(1.0-smoothstep(14000.0,40000.0,distance_m));
+    if (lighting.w > 0.0) {
+        // Each contribution was lit at its own position before blending.
+        vec3 response = lighting.xyz / lighting.w;
         float visible = smoothstep(0.0,0.65,depth.y);
-        float relief = clamp(0.5 + 0.92*(body-toward) + 1.1*(n-0.5),0.0,1.0);
-        vec3 lit = ambient*(0.66+0.52*relief) + direct*(0.049+relief*(0.26+0.2*sunward)+0.09*rim);
+        vec3 lit = ambient * response.x + direct * response.y;
+        float detail = clamp(lighting.w / max(depth.y,1e-6),0.0,1.0);
         cloud = mix(cloud,lit,detail*visible*0.84);
-        cloud_weight *= mix(1.0,edge,0.35*detail*(1.0-smoothstep(0.6,1.0,depth.y)));
+        cloud_weight *= mix(1.0,response.z,0.35*detail*(1.0-smoothstep(0.6,1.0,depth.y)));
     }
     vec3 source = mix(air,cloud,cloud_weight);
     return mix(source,target,trans) - air * (0.9 * veil * (1.0-cloud_weight));
@@ -136,8 +91,9 @@ vec3 reflected_air(vec3 point, vec3 ray, vec3 sun, vec3 direct, vec3 ambient,
     vec3 sky = mix(air, sky_radiance(point.y, ray, sun, direct, ambient, extinction, true), sharpness);
     vec3 target = cloud_view(layer, point, ray, 1e30, sky, direct, ambient, sun);
     if (scene.weather_at == 0u) return target;
-    vec4 depth = weather_path(point, ray, 1e30, false);
-    return regional_radiance(depth, point, ray, air, target, direct, ambient, sun);
+    vec4 lighting;
+    vec4 depth = weather_path(point, ray, 1e30, false, sun, lighting);
+    return regional_radiance(depth, lighting, ray, air, target, direct, ambient, sun);
 }
 
 float air_transmission(vec3 eye, vec3 ray, float range, float extinction) {

@@ -200,8 +200,18 @@ impl WeatherGrid {
         self.index(start[0], start[2])?;
         let ceiling = std::iter::once(self)
             .chain(sites.iter().copied())
-            .flat_map(|grid| &grid.columns)
-            .map(|column| column.ground_m + column.cloud_top_m())
+            .flat_map(|grid| grid.columns.iter().zip(grid.cloud_outflow()))
+            .map(|(column, spread)| {
+                let mut top = column.ground_m + column.cloud_top_m();
+                for ((centre, half, _), sigma) in
+                    super::outflow::BANDS.into_iter().zip(spread.extinction)
+                {
+                    if sigma > 0. {
+                        top = top.max(centre + half);
+                    }
+                }
+                top
+            })
             .fold(start[1], f64::max);
         let mut limit = (ceiling - start[1]) / toward[1];
         let mut edges = [0.; 3];
@@ -319,6 +329,16 @@ impl WeatherGrid {
                     for (lo, hi) in active.columns[index].fog_ramps() {
                         cut(active.columns[index].ground_m + lo);
                         cut(active.columns[index].ground_m + hi);
+                    }
+                    for ((centre, half, _), sigma) in super::outflow::BANDS
+                        .into_iter()
+                        .zip(active.cloud_outflow()[index].extinction)
+                    {
+                        if sigma > 0. {
+                            cut(centre - half);
+                            cut(centre);
+                            cut(centre + half);
+                        }
                     }
                     let (has_core, edges) = active.upper_edges(index);
                     storm |= has_core;

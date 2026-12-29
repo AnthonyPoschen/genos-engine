@@ -158,7 +158,8 @@ partial coverage rejection and checkpoint replay.
 
 Call `World::set_weather(Some(&grid))` on the render thread when a new tick
 arrives. For nested weather call `World::set_nested_weather(&regional, sites)`.
-The upload contains a 48-byte header per grid and 48 bytes per column.
+The upload contains a 48-byte header per grid and 64 bytes per column.
+The final four floats give peak visible extinction in the spreading layers.
 Each site must replace whole regional cells without overlapping another site.
 The renderer accepts at most 128 columns per axis per grid, 32 sites
 and 32,000 fine columns. Invalid updates leave the previous upload intact.
@@ -248,6 +249,41 @@ and includes the previous and current heights during interpolation.
 Dust, aerosol, precipitation and airflow retain their own limits.
 `storm_fringe_matches_aircraft_visibility` compares the rendered target
 contrast to the CPU path while crossing a growing storm above 4 km.
+
+Once the depth scale goes from two to three, blend the upper deck into a
+cubic crown with a triangular base. The base accounts for 590 m of the
+2200 m integral. The crown accounts for the remaining 1610 m. This keeps
+the lower part wet as the top rounds off.
+
+### Storm outflow
+
+Above the solver, `weather/outflow.rs` redistributes part of the optical
+depth from the strongest updrafts. A triangular vertical profile has an
+integral equal to its half thickness. Divide the source optical depth
+by that thickness and distribute it with normalised horizontal weights.
+
+| Centre above sea level | Half thickness | Maximum share of the source liquid path |
+| --- | --- | --- |
+| 3.9 km | 1.2 km | 0.4% |
+| 5.9 km | 1.35 km | 0.6% |
+| 8.1 km | 1.5 km | 0.9% |
+| 10.5 km | 1.1 km | 3.2% |
+
+The highest band spreads farther downwind and has a common 11.6 km top.
+The storm core can rise above it. The other bands have different widths
+and lateral offsets so the sides vary with height. The highest resolved
+wind provides the direction. The elevations and drift distances are
+calibrated approximations. The model has no upper wind sounding,
+prognostic ice transport or measured tropopause.
+
+The cache lives for one grid state. Rebuild it on demand after transport
+or replacement. Each grid confines outflow to its own bounds, so leave
+room around a storm in a review site. The CPU test
+`a_mature_tower_spreads_downwind_without_an_extra_water_source` checks
+the summed vertical optical depth, a clear gap below the anvil and
+invalidation when the storm disappears.
+
+### Shallow cloud edges
 
 At a cloud edge, thin the upper droplet and ice profile around 1900 m
 above local ground. Estimate coverage from the combined liquid and ice
@@ -564,10 +600,15 @@ negative coverage value in the GPU uniform selects this field. An authored
 cloud sheet still uses positive coverage. The single-grid `set_weather`
 path remains the uniform reference.
 
-The ray integral tracks the mean distance to the visible cloud, weighted
-by its contribution to scattered light. Camera, glass and water rays use
-that position to sample the volume at three scales. A fourth sample toward
-the sun estimates which side of a billow receives light. The mean wind of
+Camera, glass and water rays shade each contributing interval at its
+local centre of extinction. They accumulate the result front to back.
+A wisp in front of a distant tower must fade across the tower without
+dragging the sampled position across kilometres of clear sky. The
+shader samples three noise scales plus one point toward the sun. Dense
+lower columns receive less light than the upper flanks. Contributions
+below 0.001 retain the base scattering without extra noise reads.
+
+The mean wind of
 the upper regional layer moves the texture. Two overlapping 120-second
 cycles limit stretching as this wind changes. This approximates local
 motion where winds differ across the region.
@@ -582,6 +623,9 @@ tile boundaries and distribution. Use `cargo test --locked -p genos-render
 --test froxel_gpu high_cloud_detail -- --nocapture` for a fixed observer.
 The second test compares a uniform field with the textured field and checks
 20 intervals of motion, including the handover to the following tick.
+It also thickens a foreground cloud in 16 steps with a fixed cloud
+about 10 km behind it. Total colour variation during the fade must stay
+below twice the difference between the first and last images.
 
 ## Temporal filtering
 

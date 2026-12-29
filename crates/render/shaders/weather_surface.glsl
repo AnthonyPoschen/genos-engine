@@ -22,7 +22,7 @@ void surface_sample(uint at, vec2 position, out vec4 water, out vec4 material) {
     for (int i = 0; i < 4; ++i) {
         ivec2 offset = ivec2(i & 1, i >> 1);
         ivec2 cell = clamp(lo + offset, ivec2(0), size - 1);
-        uvec4 state = scene.tail[at + 5u + 3u * uint(cell.y * size.x + cell.x)];
+        uvec4 state = scene.tail[at + 5u + 4u * uint(cell.y * size.x + cell.x)];
         if (state.y == 0u) continue;
         vec2 weights = mix(1.0 - f, f, vec2(offset));
         float w = weights.x * weights.y;
@@ -86,14 +86,14 @@ float weather_surface(vec3 world, vec3 geometric, bool foliage, inout vec3 color
     uint at = scene.weather_at;
     if (at == 0u || geometric.y <= 0.05) return 0.0;
     uint count = scene.tail[at + 1u].w & 255u;
-    uint child = at + 3u + 3u * scene.tail[at].x * scene.tail[at].y;
+    uint child = at + 3u + 4u * scene.tail[at].x * scene.tail[at].y;
     vec2 position;
     for (uint i = 0u; i < count; ++i) {
         if (surface_cell(child, world.xz, position)) {
             at = child;
             break;
         }
-        child += 3u + 3u * scene.tail[child].x * scene.tail[child].y;
+        child += 3u + 4u * scene.tail[child].x * scene.tail[child].y;
     }
     if (!surface_cell(at, world.xz, position)) return 0.0;
     vec4 water, material;

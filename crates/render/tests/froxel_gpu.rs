@@ -1799,6 +1799,8 @@ fn storm_fringe_matches_aircraft_visibility() -> Result<(), String> {
             (2100., 0.02),
             // Saturated rising air extends the upper deck to about 4488 m.
             (4466., 0.93),
+            // Cross the cubic crown of an isolated deep cell.
+            (11040., 2.15),
         ] {
             let (wall, expected) = draw(height, liquid, slope)?;
             let measured = wall / clear;
@@ -1809,5 +1811,38 @@ fn storm_fringe_matches_aircraft_visibility() -> Result<(), String> {
             assert!((measured - expected).abs() < 0.01);
         }
     }
+    // At 10.5 km the eye sees the anvil, over 3 km downwind from
+    // the only wet solver column. Keep the wall beyond the grid.
+    let mut wall = wall_target(850., 150.);
+    wall.wall_mut(0).base += 10499.;
+    wall.fog.enabled = false;
+    wall.light_mut(0).direction = Vec3::new(-0.1, -1., -0.25).normalize();
+    camera.set_pose(Vec3::new(0., 10500., 0.), 0., 0.);
+    let mut bright = World::from_scene(wall.clone());
+    wall.wall_mut(0).color = [0.; 3];
+    let mut dark = World::from_scene(wall);
+    let mut contrast = |water| -> Result<(f64, f64), String> {
+        let mut cells = vec![Column::new(0., 30., 10., [8., 0.]); 61];
+        let a = &mut cells[17].layers[4];
+        a.humidity_g_kg = genos_scene::weather::saturation_g_kg(a.temperature_c, a.pressure_pa);
+        a.liquid_g_kg = water;
+        let grid = WeatherGrid::new([-7808., -320.], [61, 1], 256., cells)?;
+        let ray = grid.optics_between([0., 10500., -64.001], [0., 10500., -320.], 0, Band::Visible);
+        let mut sample = |world: &mut World| -> Result<f64, String> {
+            world.set_nested_weather(&grid, [])?;
+            PresentedFrame::from_draw(&mut owner.window, &mut owner.device, world, &camera);
+            let frame = owner.device.read_scene()?;
+            Ok(frame.rgb[3 * (32 * 65 + 32)])
+        };
+        Ok((
+            sample(&mut bright)? - sample(&mut dark)?,
+            ray.ok_or("missing anvil")?.transmission,
+        ))
+    };
+    let base = contrast(0.)?.0;
+    let (wall, expected) = contrast(3.)?;
+    let measured = wall / base;
+    eprintln!("downwind anvil measured={measured} expected={expected}");
+    assert!((0.1..0.95).contains(&expected) && (measured - expected).abs() < 0.01);
     Ok(())
 }

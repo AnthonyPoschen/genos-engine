@@ -16,6 +16,7 @@ pub(in crate::world) struct CloudMotion {
 enum Change {
     Ceiling(usize, f32),
     Support(usize, u32),
+    Outflow(usize, f32, f32),
     Cloud(usize, [Layer; 2], [Layer; 2]),
 }
 
@@ -95,6 +96,11 @@ fn changes(old: &[u8], new: &[u8]) -> Vec<Change> {
                         result.push(Change::Support(at + 36, union));
                     }
                 }
+                for k in (at + 48..at + COLUMN_BYTES).step_by(4) {
+                    if word(old, k) != word(new, k) {
+                        result.push(Change::Outflow(k, scalar(old, k), scalar(new, k)));
+                    }
+                }
                 if (old[at + 30..at + 34] != [0; 4] || new[at + 30..at + 34] != [0; 4])
                     && (old[at + 16..at + 24] != new[at + 16..at + 24]
                         || old[at + 30..at + 36] != new[at + 30..at + 36])
@@ -105,7 +111,10 @@ fn changes(old: &[u8], new: &[u8]) -> Vec<Change> {
             at += COLUMN_BYTES;
         }
     }
-    if !result.iter().any(|c| matches!(c, Change::Cloud(..))) {
+    if !result
+        .iter()
+        .any(|c| matches!(c, Change::Cloud(..) | Change::Outflow(..)))
+    {
         result.clear();
     }
     result
@@ -211,6 +220,10 @@ impl World {
                 Change::Ceiling(at, top) => bytes[at..at + 4].copy_from_slice(&top.to_ne_bytes()),
                 Change::Support(at, bounds) => {
                     bytes[at..at + 4].copy_from_slice(&bounds.to_ne_bytes())
+                }
+                Change::Outflow(at, from, to) => {
+                    let value = from * (1. - t) + to * t;
+                    bytes[at..at + 4].copy_from_slice(&value.to_ne_bytes());
                 }
                 Change::Cloud(at, from, to) => {
                     for i in 0..2 {

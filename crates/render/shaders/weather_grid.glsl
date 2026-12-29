@@ -35,13 +35,33 @@ float storm_mean(vec2 t) {
     return (16.0/3.0)*dot(d*d*d,vec2(1.0,-4.0));
 }
 
+// Altitudes are absolute. The shoulders and wind-spread anvil must
+// remain level across changes in the ground underneath them.
+const vec4 spread_centre = vec4(3900.0,5900.0,8100.0,10500.0);
+const vec4 spread_half = vec4(1200.0,1350.0,1500.0,1100.0);
+vec4 spread_integral(vec4 t) {
+    vec4 d = max(1.0-abs(t),vec4(0.0));
+    return 0.5*sign(t)*(1.0-d*d);
+}
+float spread_at(uint at, vec2 heights) {
+    if (heights.y <= 2700.0 || heights.x >= 11600.0) return 0.0;
+    vec4 density = uintBitsToFloat(scene.tail[at+3u]);
+    if (all(equal(density,vec4(0.0)))) return 0.0;
+    vec4 a = (heights.x-spread_centre)/spread_half;
+    vec4 b = (heights.y-spread_centre)/spread_half;
+    vec4 profile = heights.y-heights.x > 1.0
+        ? (spread_integral(b)-spread_integral(a))/(b-a)
+        : max(1.0-abs(0.5*(a+b)),vec4(0.0));
+    return dot(density,profile);
+}
+
 // Evaluate each contributing profile at the same absolute altitude.
 // Blending mixing ratios first would lift the whole bank at a cell face.
 // The third component is live support. Normalize only after filtering
 // so a fine site's masked parent cannot introduce a step at a cell face.
 vec3 particle_at(uint grid, ivec2 size, ivec2 cell, vec2 heights) {
     cell = clamp(cell,ivec2(0),size-1);
-    uint at = grid + 3u + 3u*uint(cell.y*size.x+cell.x);
+    uint at = grid + 3u + 4u*uint(cell.y*size.x+cell.x);
     if (scene.tail[at+2u].y == 0u) return vec3(0.0);
     uvec4 upper = scene.tail[at+1u];
     vec2 fraction = vec2(unpackUnorm2x16(upper.w).y,unpackUnorm2x16(scene.tail[at+2u].x).x);
@@ -59,7 +79,8 @@ vec3 particle_at(uint grid, ivec2 size, ivec2 cell, vec2 heights) {
         vec3 fog_profile = uintBitsToFloat(scene.tail[at].yzw) * fog_fraction;
         fog = dot(fog_profile,vec3(1.0,ramps.xy)-ramps);
     }
-    if (h.y <= 200.0 || all(equal(profile,vec2(0.0)))) return vec3(fog,0.0,1.0);
+    float spread = spread_at(at,heights);
+    if (h.y <= 200.0 || all(equal(profile,vec2(0.0)))) return vec3(fog+spread,spread,1.0);
     vec2 shape = unpackUnorm4x8(scene.tail[at+2u].x).zw;
     shape.x = round(shape.x * 255.0);
     float upper_weight = particle_profile(1,h.x,h.y);
@@ -67,7 +88,10 @@ vec3 particle_at(uint grid, ivec2 size, ivec2 cell, vec2 heights) {
         float step_m = 160.0*(shape.x-192.0) + 0.625*(1.0+float(upper.y & 255u));
         float stretch = 1.0 + step_m/2280.0;
         vec2 y = 720.0 + (h-720.0)/stretch;
-        upper_weight = mix(particle_profile(1,y.x,y.y)/stretch,upper_weight,shape.y);
+        float foot = mean_ramp(y.x,y.y,720.0,880.0)-mean_ramp(y.x,y.y,880.0,1900.0);
+        float core = foot + (1610.0/2200.0)*storm_mean((y-1900.0)/1100.0);
+        float tower = mix(particle_profile(1,y.x,y.y),core,clamp(stretch-2.0,0.0,1.0));
+        upper_weight = mix(tower/stretch,upper_weight,shape.y);
     } else if (profile.y > 0.0 && shape.x < 191.0) {
         shape.x = (shape.x + 64.0) / 255.0;
         vec2 y = 1900.0 + (h - 1900.0) / shape.x;
@@ -78,7 +102,7 @@ vec3 particle_at(uint grid, ivec2 size, ivec2 cell, vec2 heights) {
         float cloud = mix(particle_profile(1,y.x,y.y),storm_mean((y-1900.0)/1100.0),storm) / shape.x;
         upper_weight = mix(cloud,upper_weight,shape.y);
     }
-    float elevated = profile.x*particle_profile(0,h.x,h.y)+profile.y*upper_weight;
+    float elevated = spread + profile.x*particle_profile(0,h.x,h.y)+profile.y*upper_weight;
     return vec3(fog+elevated,elevated,1.0);
 }
 
@@ -221,10 +245,96 @@ vec2 weather_column(uint at, vec4 edges, float ceiling, vec2 heights, float metr
     return metres * (particles+vec2(vertical_tau/abs(h.y-h.x),0.0));
 }
 
+// 64 cubed periodic Perlin-Worley field directly before the three map headers.
+float billow_texel(ivec3 cell) {
+    uvec3 p = uvec3(cell) & uvec3(63u);
+    uint i = p.x + 64u*p.y + 4096u*p.z;
+    uint bits = scene.tail[scene.weather_at-3u-16384u+(i>>4u)][(i>>2u)&3u];
+    return float((bits >> (8u*(i&3u))) & 255u) / 255.0;
+}
+
+float billow(vec3 p) {
+    ivec3 a = ivec3(floor(p));
+    vec3 w = fract(p);
+    vec4 x = mix(vec4(billow_texel(a),billow_texel(a+ivec3(0,1,0)),
+                      billow_texel(a+ivec3(0,0,1)),billow_texel(a+ivec3(0,1,1))),
+                 vec4(billow_texel(a+ivec3(1,0,0)),billow_texel(a+ivec3(1,1,0)),
+                      billow_texel(a+ivec3(1,0,1)),billow_texel(a+ivec3(1,1,1))),w.x);
+    vec2 y = mix(x.xz,x.yw,w.y);
+    return mix(y.x,y.y,w.z);
+}
+
+// Follow the upper wind. Overlap two advection intervals to stop wind
+// changes from dragging fine structure kilometres after a long session.
+float cloud_texture(vec3 point, float scale) {
+    float t = fract(scene.clouds.z / 120.0);
+    vec3 velocity = vec3(scene.clouds.x,0.0,scene.clouds.y);
+    vec3 a = (point - velocity*(120.0*t))/32.0;
+    vec3 b = (point - velocity*(120.0*fract(t+0.5)))/32.0;
+    float w = smoothstep(0.0,0.5,abs(t-0.5));
+    return mix(billow(a*scale),billow(b*scale),w);
+}
+
+// Approximate the light reaching a visible cloud patch. Only the eye
+// path uses this estimate. Direct shadows still integrate the full ray.
+float sunward_density(uint grid, ivec2 size, ivec2 cell, float altitude) {
+    cell = clamp(cell,ivec2(0),size-1);
+    uint at = grid + 3u + 4u*uint(cell.y*size.x+cell.x);
+    if (scene.tail[at+2u].y == 0u) return 0.0;
+    vec4 spread = max(1.0-abs((altitude-spread_centre)/spread_half),vec4(0.0));
+    float sigma = dot(spread,uintBitsToFloat(scene.tail[at+3u]));
+    float h = altitude-uintBitsToFloat(scene.tail[at].x);
+    uint packed = scene.tail[at+2u].x;
+    uint code = (packed >> 16u) & 255u;
+    uvec4 upper = scene.tail[at+1u];
+    float top = code >= 192u ? 3000.0 + float(code-192u)*160.0 + 0.625*float(1u+(upper.y & 255u))
+                             : 1900.0+1100.0*float(code+64u)/255.0;
+    float depth = uintBitsToFloat(upper.y)*unpackUnorm2x16(packed).x;
+    float fill = smoothstep(720.0,1250.0,h)*(1.0-smoothstep(0.64*top,top,h));
+    return sigma + depth * fill * (2280.0 / (top-720.0));
+}
+
+float probe_density(uint grid, ivec2 size, vec2 uv, float y) {
+    vec2 f = fract(uv-0.5);
+    ivec2 lo = ivec2(floor(uv-0.5));
+    return mix(mix(sunward_density(grid,size,lo,y),sunward_density(grid,size,lo+ivec2(1,0),y),f.x),
+               mix(sunward_density(grid,size,lo+ivec2(0,1),y),sunward_density(grid,size,lo+ivec2(1),y),f.x),f.y);
+}
+
+// Evaluate the noise inside the contributing cell. Blending distances
+// across clear air would sample an unrelated stretch of sky whenever
+// the foreground cloud becomes translucent.
+vec4 cloud_response(vec3 p, vec3 ray, vec3 sun, float distance_m, float sigma) {
+    // Within one fine weather cell the eye resolves the integrated veil.
+    // Fade in distant relief only beyond that footprint.
+    float detail = smoothstep(256.0,600.0,distance_m)*(1.0-smoothstep(14000.0,40000.0,distance_m));
+    if (detail <= 0.0) return vec4(0.0);
+    vec4 taps;
+#ifndef GENOS_SHADOW_BUILD
+    [[dont_unroll]]
+#endif
+    for (int i=0;i<4;++i) {
+        float scale = i==1 ? 3.8 : i==2 ? 10.5 : 1.35;
+        taps[i] = cloud_texture(i==3 ? p+80.0*sun : p,scale);
+    }
+    float n = dot(taps.xyz,vec3(0.60,0.28,0.12));
+    float gradient = taps.x - taps.w;
+    float rim = smoothstep(0.05,0.55,gradient);
+    float relief = clamp(0.5 + 0.92*gradient + 1.1*(n-0.5),0.0,1.0);
+    float sunward = pow(max(0.0,dot(ray,sun)),8.0);
+    // A short sunward sample separates shaded bases from lit rims.
+    // Scattered skylight still reaches the interior of a dense core.
+    float shade = (1.0-exp(-sigma*240.0))*smoothstep(0.002,0.010,sigma);
+    float diffuse = (0.64+0.52*relief)*(1.0-0.54*shade);
+    float direct = (0.049+relief*(0.29+0.2*sunward)+0.09*rim)*(1.0-0.92*shade);
+    return detail*vec4(diffuse,direct,smoothstep(0.36,0.68,n+0.28),1.0);
+}
+
 // Walk tile boundaries in distance order, including rays entering from outside.
 // A 128 by 128 grid has at most 255 positive-length intervals per ray.
 vec4 weather_grid_depth(uint at, vec3 eye, vec3 ray, float limit, bool solar, float air_end,
-                        inout float cursor, uint previous, out uint child) {
+                        inout float cursor, uint previous, out uint child,
+                        vec3 sun, float incoming, inout vec4 lighting) {
     child = 0u;
     uvec4 layout_word = scene.tail[at];
     ivec2 size = ivec2(layout_word.xy);
@@ -263,7 +373,7 @@ vec4 weather_grid_depth(uint at, vec3 eye, vec3 ray, float limit, bool solar, fl
     for (int i = 0; i < size.x + size.y; i++) {
         float end = min(stop, min(crossing.x, crossing.y));
         if (end > start) {
-            uint column = at + 3u + 3u * uint(cell.y * size.x + cell.x);
+            uint column = at + 3u + 4u * uint(cell.y * size.x + cell.x);
             if (!solar && scene.tail[column+2u].y == 0u) {
                 // Parent and child may round the same exit differently.
                 // A straight ray cannot re-enter a rectangular patch, so
@@ -293,7 +403,17 @@ vec4 weather_grid_depth(uint at, vec3 eye, vec3 ray, float limit, bool solar, fl
                 float vertical = smoothstep(0.0,40.0,abs(y.y-y.x));
                 float source = exp(-tau.x) * mix(mixed,layered,vertical);
                 tau.y += source;
-                tau.w += source * mix(start,end,centre);
+                float weight = incoming * source;
+                if (weight > 0.001 && scene.clouds.w == -1.0 && scene.weather_at >= 16387u) {
+                    float distance_m = mix(start,end,centre);
+                    vec3 point = eye + distance_m * ray;
+                    vec3 probe = point + sun * 300.0;
+                    vec2 uv = (probe.xz - origin) / shape.x;
+                    float sigma = 0.0;
+                    if (all(greaterThanEqual(uv,vec2(0.0))) && all(lessThan(uv,vec2(size))))
+                        sigma = probe_density(at,size,uv,probe.y);
+                    lighting += weight * cloud_response(point,ray,sun,distance_m,sigma);
+                }
             }
             tau.x += segment.x;
             tau.z += low_depth;
@@ -312,7 +432,8 @@ vec4 weather_grid_depth(uint at, vec3 eye, vec3 ray, float limit, bool solar, fl
 }
 
 // Parent cells covered by a fine site have zero extinction in this upload.
-vec4 weather_path(vec3 eye, vec3 ray, float limit, bool solar) {
+vec4 weather_path(vec3 eye, vec3 ray, float limit, bool solar, vec3 sun, out vec4 lighting) {
+    lighting = vec4(0.0);
     uint at = scene.weather_at;
     uvec4 header = scene.tail[at+1u];
     uint sites = header.w & 255u;
@@ -332,13 +453,14 @@ vec4 weather_path(vec3 eye, vec3 ray, float limit, bool solar) {
     uint visits = solar ? sites + 1u : sites * 2u + 1u;
     for (uint i=0u; i<visits && tau.x<16.0; ++i) {
         uint child;
-        vec4 part = weather_grid_depth(grid,eye,ray,limit,solar,air_end,cursor,previous,child);
-        if (!solar) tau.yw += exp(-tau.x) * part.yw;
+        vec4 part = weather_grid_depth(grid,eye,ray,limit,solar,air_end,cursor,previous,child,
+                                       sun,exp(-tau.x),lighting);
+        if (!solar) tau.y += exp(-tau.x) * part.y;
         tau.xz += part.xz;
         if (!solar && cursor >= air_end) break;
         if (solar) {
             uvec2 size = scene.tail[grid].xy;
-            grid += 3u + 3u*size.x*size.y;
+            grid += 3u + 4u*size.x*size.y;
             cursor = 0.0;
         } else if (grid != at) {
             previous = grid;
@@ -350,6 +472,11 @@ vec4 weather_path(vec3 eye, vec3 ray, float limit, bool solar) {
         }
     }
     return tau;
+}
+
+vec4 weather_path(vec3 eye, vec3 ray, float limit, bool solar) {
+    vec4 unused;
+    return weather_path(eye,ray,limit,solar,vec3(0.0),unused);
 }
 
 float weather_depth(vec3 eye, vec3 ray, float limit) {

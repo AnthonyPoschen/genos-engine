@@ -5,7 +5,7 @@ use genos_math::f32_from_f64;
 use genos_scene::weather::{RunoffPatch, WeatherGrid, LAYER_EDGES_M};
 use std::sync::Arc;
 
-const COLUMN_BYTES: usize = 48;
+const COLUMN_BYTES: usize = 64;
 
 // A tower uses shape codes 192..255. Split each 160 m interval
 // into 256 steps using the low mantissa byte of upper extinction.
@@ -187,6 +187,9 @@ fn encode(grid: &WeatherGrid) -> Result<(Vec<u8>, f32), String> {
     let surfaces = crate::gate::guard(crate::gate::WEATHER_SURFACE);
     let mut support = vec![(f64::INFINITY, f64::NEG_INFINITY); grid.columns().len()];
     for (index, column) in grid.columns().iter().enumerate() {
+        let outflow = &grid.cloud_outflow()[index];
+        let mut column = *column;
+        column.layers[4].liquid_g_kg *= 1. - outflow.diverted;
         let width = column.fog_half_width_m();
         // The low seven bits of the sealed flag carry the fog profile
         // even with weather_surface disabled. One unit is a quarter metre.
@@ -194,15 +197,27 @@ fn encode(grid: &WeatherGrid) -> Result<(Vec<u8>, f32), String> {
             .map_err(|e| e.to_string())?;
         let scale = grid.upper_cloud_scale(index);
         let cloud_top = top + (scale - 1.).max(0.) * 2280.;
+        let extra = outflow.extinction.iter().any(|&v| v > 0.);
+        let upper_top = if extra {
+            cloud_top.max(11600. - column.ground_m)
+        } else {
+            cloud_top
+        };
+        // The shelf is anchored to sea level even over elevated terrain.
+        let upper_bottom = if extra {
+            (d - 80.).min(2700. - column.ground_m)
+        } else {
+            d - 80.
+        };
         let profiles = [
             (bottom, a + 2.),
             (a - 2., b + width),
             (b - width, c + 20.),
             (c, d + 80.),
-            (d - 80., cloud_top),
+            (upper_bottom, upper_top),
         ];
         push(&mut bytes, column.ground_m)?;
-        highest_profile = highest_profile.max(f32_from_f64(column.ground_m + cloud_top));
+        highest_profile = highest_profile.max(f32_from_f64(column.ground_m + upper_top));
         for layer in column.layers {
             let extinction = layer.visible_extinction_per_m();
             if extinction < 0.0 {
@@ -224,7 +239,7 @@ fn encode(grid: &WeatherGrid) -> Result<(Vec<u8>, f32), String> {
                 .map_err(|e| e.to_string())?;
             // particle_at reconstructs its profile from this exact u16.
             bytes.extend_from_slice(&part.to_le_bytes());
-            if part == 0 {
+            if part == 0 && !(layer == 4 && extra) {
                 continue;
             }
             if shadows {
@@ -273,6 +288,9 @@ fn encode(grid: &WeatherGrid) -> Result<(Vec<u8>, f32), String> {
         bytes.extend_from_slice(&1_u32.to_ne_bytes());
         if !surfaces {
             bytes.extend_from_slice(&[0, 0, 0, 0, 0, 0, spread, 0]);
+            for sigma in outflow.extinction {
+                push(&mut bytes, sigma)?;
+            }
             continue;
         }
         let m = column.material;
@@ -295,6 +313,9 @@ fn encode(grid: &WeatherGrid) -> Result<(Vec<u8>, f32), String> {
                 u8::try_from(genos_math::floor_i32(channel.clamp(0., 1.) * 255. + 0.5))
                     .map_err(|e| e.to_string())?,
             );
+        }
+        for sigma in outflow.extinction {
+            push(&mut bytes, sigma)?;
         }
     }
     for (i, (lo, hi)) in support.into_iter().enumerate() {

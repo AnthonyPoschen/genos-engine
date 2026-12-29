@@ -170,6 +170,7 @@ impl WeatherGrid {
             self.columns[i].surface.pond_mm += pond;
             self.columns[i].surface.snow_mm += snow;
         }
+        self.outflow.0.take();
         self.tick += 1;
         report
     }
