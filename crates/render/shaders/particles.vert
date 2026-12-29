@@ -56,6 +56,22 @@ void main() {
         }
         float z = sphere.z;
         vec2 corner = vec2(x, y);
+        if (pc.right.w < 0.) {
+            // The streak lies in the image plane at its centre depth.
+            // Project its velocity as well as its position.
+            volume_id = -2;
+            vec2 motion = material.xy - (sphere.xy / z) * material.z;
+            float pixel = 2. * projection.x * z / pc.up.w;
+            float len = length(motion);
+            vec2 along = len > 1.e-7 ? motion / len : vec2(0., 1.);
+            float width = max(r, .75 * pixel);
+            v_shade *= r / width;
+            vec2 offset = along * (x * (len + width)) + vec2(-along.y, along.x) * y * width;
+            ray = corner;
+            gl_Position = vec4((sphere.xy + offset) / (vec2(projection.x,-projection.y) * z),
+                               projection.z / max(z, projection.z), 1.);
+            return;
+        }
         if (z <= r) {
             ray = projection.xy * corner;
         } else {

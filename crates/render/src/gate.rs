@@ -14,6 +14,7 @@ pub const WEATHER_HISTORY: &str = "weather_history";
 
 /// Keep transient meshes out of temporal colour history.
 pub const TRANSIENT_HISTORY: &str = "transient_history";
+pub const STREAKS: &str = "streaks";
 
 /// Reproject native-resolution colour across frames.
 pub const TEMPORAL_AA: &str = "temporal_aa";
@@ -326,6 +327,7 @@ mod tests {
         assert!(super::guard(super::FOG_DEPTH));
         assert!(super::guard(super::TEMPORAL_AA));
         assert!(super::guard(super::TRANSIENT_HISTORY));
+        assert!(super::guard(super::STREAKS));
         assert!(super::guard(super::WEATHER_HISTORY));
         assert!(super::guard(super::DEFOCUS));
         assert!(super::guard(super::DIRECT_IN_COMPOSE));

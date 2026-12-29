@@ -648,6 +648,8 @@ pub struct World {
     pub(crate) plants: std::collections::HashMap<usize, crate::foliage::spatial::Batch>,
     pub(crate) plant_branches: std::collections::HashMap<usize, crate::foliage::plants::BranchRange>,
     pub effects: Vec<crate::effects::Particle>,
+    /// Depth-tested translucent motion streaks for this frame.
+    pub streaks: Vec<crate::effects::Streak>,
     /// World-space heat cones. Empty skips the distortion pass.
     pub heat: Vec<crate::heat::HeatSource>,
     /// Image intensifier gain in stops for the HDR display pass. Zero bypasses it.
@@ -916,6 +918,7 @@ impl World {
             plant_culling: crate::foliage::PlantCulling::default(),
             plant_occluder: None,
             effects: Vec::new(),
+            streaks: Vec::new(),
             heat: Vec::new(),
             image_intensifier: 0,
             effect_stream: None,

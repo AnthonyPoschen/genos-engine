@@ -87,6 +87,7 @@ fn sim_groups(budget: u32) -> u32 {
 /// One frame's emitter, camera axes, and the matrix the depth test uses.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Job {
+    streaks: u32,
     projection: [f32; 4],
     origin: [f32; 3],
     rate: f32,
@@ -224,6 +225,11 @@ impl Gpu {
         let settings = &world.scene.particles;
         let quality = self.lighting.override_settings.as_ref().unwrap_or(&world.scene.lighting).particle_quality;
         crate::effect_draw::pack(world, camera, aspect, quality != genos_scene::ParticleQuality::Low, &mut self.effect_bytes);
+        let streaks = if crate::gate::guard(crate::gate::STREAKS) {
+            crate::effects::pack_streaks(&world.streaks, camera, aspect, &mut self.effect_bytes)
+        } else {
+            0
+        };
         self.effect_frame = world.effect_stream.as_ref()
             .filter(|_| camera.parallel_half <= 0.)
             .and_then(|s| s.frame(camera, aspect));
@@ -237,6 +243,7 @@ impl Gpu {
         let up = [up.x, up.y, up.z];
         let budget = if settings.dispatches() { settings.clamped_budget() } else { 64 };
         self.particle_job = Some(Job {
+            streaks,
             projection: [camera.view_tan * aspect, camera.view_tan, CAMERA_NEAR, camera.far],
             origin: settings.origin,
             rate: settings.rate,
@@ -920,6 +927,13 @@ impl Gpu {
                         (self.fns.cmd_draw_indirect)(self.cmd, flight.effect_draw.buffer, 0, 1, 16);
                     } else {
                         (self.fns.cmd_draw)(self.cmd, 6, flight.effect_count, 0, 0);
+                    }
+                    if job.streaks > 0 && clear {
+                        // The HDR pass has scene depth. Draw the appended
+                        // records separately from the simulation's live set.
+                        write_f32(&mut push, 76, &[-1.]);
+                        (self.fns.cmd_push)(self.cmd, layout, 1, 0, 96, push.as_ptr().cast());
+                        (self.fns.cmd_draw)(self.cmd, 6, job.streaks, 0, flight.effect_count);
                     }
                 }
             }

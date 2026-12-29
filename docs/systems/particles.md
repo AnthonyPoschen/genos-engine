@@ -2,6 +2,20 @@
 
 World-space effects use GPU simulation and volumetric lighting. The original single-emitter pass remains available. Owner: Engine. Extends the CPU particles in `crates/render/src/particles.rs` and the [rendering extras plan](rendering/extras-plan.md) "Particles"; binds to [fog design](fog-and-volumetric-lighting-design.md) (#76), [HDR design](hdr-output-design.md) (#75), [GI design](gi-design.md).
 
+## Short translucent streaks
+
+Supply `World.streaks` each frame for fast, thin objects such as raindrops.
+Each `effects::Streak` has a world-space centre, half the displacement
+during exposure, a radius in metres, linear RGB radiance and opacity.
+Keeping displacement separate preserves small motion at large coordinates.
+The perspective pass culls before upload and accepts up to 65,536 visible
+records. Subpixel widths reduce opacity. The HDR particle pass checks
+opaque scene depth, including when the display output is SDR. Streaks
+do not add light to the volume. Clear the list when the effect ends.
+
+Run `cargo test --locked -p genos-render --test gate_presented translucent_streaks_obey_depth_and_share_the_particle_pass`
+to check occlusion, opacity, coexistence with GPU simulation and removal.
+
 ## 1. Goal
 Thousands to a million GPU-simulated particles per scene (sparks, smoke, dust, rain, magic), emitters defined as data, lit by the same lights/GI, fogged, HDR-correct, sorted or order-independent, inside a per-preset budget.
 

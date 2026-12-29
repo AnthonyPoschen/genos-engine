@@ -65,6 +65,7 @@ tests=(
   "gate_presented:landscape_walls_stop_sun_and_sky_bounce_when_closed:landscape_visibility"
   "gate_presented:hangar::dense_landscape_keeps_the_near_walls_closed:landscape_visibility"
   "gate_presented:a_near_lamp_survives_a_crowded_landscape_and_still_casts_shadows:landscape_sun"
+  "gate_presented:translucent_streaks_obey_depth_and_share_the_particle_pass:streaks"
   "gate_presented:transient_snow_releases_the_background_in_one_frame:transient_history"
   "gate_presented:temporal_aa_stabilises_a_pan_across_thin_ribs:temporal_aa"
   "gate_presented:landscape_props_block_the_sun_until_hidden:landscape_sun"

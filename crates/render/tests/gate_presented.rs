@@ -2970,3 +2970,11 @@ fn haze_over_deep_water_is_independent_of_the_seabed() -> Result<(), String> {
     );
     Ok(())
 }
+
+#[path = "gate_presented/streaks.rs"]
+mod streaks;
+
+#[test]
+fn translucent_streaks_obey_depth_and_share_the_particle_pass() {
+    streaks::check();
+}

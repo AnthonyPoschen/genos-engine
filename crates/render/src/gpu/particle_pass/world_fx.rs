@@ -84,19 +84,21 @@ impl Gpu {
 
     pub(super) fn prepare_world_effects(&mut self, slot: usize) -> Result<(), String> {
         let gpu = self.effect_frame.is_some();
+        let streaks = self.particle_job.map_or(0, |job| job.streaks);
         let count = self.effect_frame.as_ref().map_or_else(
-            || u32::try_from(self.effect_bytes.len() / 48).unwrap_or_default(),
+            || u32::try_from(self.effect_bytes.len() / 48).unwrap_or_default() - streaks,
             |f| f.stream.capacity.next_power_of_two(),
         );
+        let total = count + streaks;
         let pass = self.particle_pass.as_ref().ok_or("missing effects pass")?;
         let flight = &pass.flights[slot];
         let replace =
-            count > 0 && (count as usize > flight.effect_capacity || gpu != flight.simulated);
+            total > 0 && (total as usize > flight.effect_capacity || gpu != flight.simulated);
         if replace {
-            let size = u64::from(count.next_power_of_two());
+            let size = u64::from(total.next_power_of_two());
             let effects = self.make_buffer(
                 size * 48,
-                0x20,
+                0x22,
                 if gpu { Memory::Device } else { Memory::Upload },
             )?;
             let volume = self.make_buffer(size * 128, 0x20, Memory::Device)?;
@@ -111,10 +113,10 @@ impl Gpu {
         let pass = self.particle_pass.as_mut().ok_or("missing effects pass")?;
         let f = &mut pass.flights[slot];
         f.effect_count = count;
-        if count > 0 {
+        if total > 0 {
             f.simulated = gpu;
         }
-        let effects = if count > 0 {
+        let effects = if total > 0 {
             f.effects.buffer
         } else {
             f.params.buffer
@@ -129,7 +131,7 @@ impl Gpu {
         pass.bytes = flight_buffer_bytes(pass);
         write_storage_bindings_from(self, set, 1, &[effects, params, volume])?;
         let Some(frame) = self.effect_frame.take() else {
-            if count > 0 {
+            if total > 0 {
                 let pass = self.particle_pass.as_ref().ok_or("missing effects pass")?;
                 self.write_buffer(&pass.flights[slot].effects, &self.effect_bytes)?;
             }
@@ -137,6 +139,20 @@ impl Gpu {
         };
         let result = self.record_effects(slot, &frame);
         self.effect_frame = Some(frame);
+        if streaks > 0 {
+            // The GPU owns the prefix. Append beyond its full capacity,
+            // never inside the indirect draw's variable live range.
+            let start = self.effect_bytes.len() - streaks as usize * 48;
+            let mut offset = u64::from(count) * 48;
+            for chunk in self.effect_bytes[start..].chunks(65_536) {
+                let size = chunk.len() as u64;
+                unsafe {
+                    (self.fns.cmd_update_buffer)(self.cmd, effects, offset, size, chunk.as_ptr().cast());
+                }
+                offset += size;
+            }
+            memory_barrier(self, 0x1000, 0x8, 0x1000, 0x20);
+        }
         result
     }
     fn record_effects(&mut self, slot: usize, frame: &Frame) -> Result<(), String> {

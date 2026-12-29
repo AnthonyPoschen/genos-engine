@@ -75,6 +75,15 @@ vec4 cloud() {
 }
 
 void main() {
+    if (volume_id == -2) {
+        uint index = uint(gl_FragCoord.y)*uint(material.w)+uint(gl_FragCoord.x);
+        float depth = abs(unpackHalf2x16(scene.px[index].y).y);
+        float distance_m = length(sphere.xyz + ray.x * material.xyz);
+        float a = v_shade * smoothstep(0., .025, depth - distance_m)
+                * max(0., 1. - ray.y*ray.y) * (1. - smoothstep(.12, 1., abs(ray.x)));
+        out_color = vec4(v_albedo*a, a);
+        return;
+    }
     if (material.w == 0.) {
         float a = clamp(v_shade,0.,1.);
         out_color = vec4(v_albedo*a,a);

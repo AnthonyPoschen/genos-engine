@@ -4,6 +4,9 @@ mod stream;
 pub use stream::{EffectStats, GpuEffects};
 pub(crate) use stream::{Stream, Frame};
 mod wind;
+mod streak;
+pub use streak::Streak;
+pub(crate) use streak::pack_streaks;
 
 pub use crate::effect_draw::present;
 pub use wind::{ForceField, Wind};
