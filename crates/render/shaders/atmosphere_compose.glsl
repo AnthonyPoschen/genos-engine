@@ -7,7 +7,7 @@ vec3 outdoor_radiance(uvec2 pixel, vec3 surface, float metres, bool background) 
         vec3 eye = lighting_eye_origin(pixel);
         vec3 ray = lighting_eye_dir(pixel);
         float limit = background ? 1e30 : metres;
-        vec2 depth = weather_path(eye, ray, limit, false);
+        vec3 depth = weather_path(eye, ray, limit, false);
         if (scene.tail_at.w == 0u) return mix(scene.sky.rgb, surface, exp(-depth.x));
         Lamp sun = scene_lamp(grid_word(scene.grid_at.z));
         vec3 air = sky_radiance(eye.y, ray, -sun.pos.xyz, sun.color.rgb, scene.sky.rgb, extinction, false);

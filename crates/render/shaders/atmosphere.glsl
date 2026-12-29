@@ -59,14 +59,19 @@ vec3 cloud_view(vec4 layer, vec3 eye, vec3 ray, float limit, vec3 sky, vec3 dire
 // Use a single scattering estimate for the elevated part of the column.
 // A thick layer predominantly receives diffuse skylight. Light travelling
 // nearly along the sun direction also sees the forward scattering lobe.
-vec3 regional_radiance(vec2 depth, vec3 ray, vec3 air, vec3 target, vec3 direct, vec3 ambient, vec3 sun) {
+vec3 regional_radiance(vec3 depth, vec3 ray, vec3 air, vec3 target, vec3 direct, vec3 ambient, vec3 sun) {
     float sunward = pow(max(0.0, dot(ray,sun)), 8.0);
     float trans = exp(-depth.x);
     float cloud_weight = clamp(depth.y / max(1e-6,1.0-trans),0.0,1.0);
     float light = sqrt(max(0.0,1.0-depth.y));
     vec3 cloud = ambient * (0.68 + 0.45*light) + direct * (0.055 + light * (0.27 + 0.25*sunward));
+    // Near a dark surface, a short path through dense low particles
+    // receives less diffuse fill than the unobstructed horizon. Restore
+    // the full horizon as the path becomes opaque. Keep direct contrast
+    // at exp(-depth.x) for both the camera and reflections.
+    float veil = (1.0-exp(-depth.z))*trans;
     vec3 source = mix(air,cloud,cloud_weight);
-    return mix(source,target,trans);
+    return mix(source,target,trans) - air * (0.9 * veil * (1.0-cloud_weight));
 }
 
 // Shared by the water and pane passes. Fog on the eye leg is separate
@@ -77,7 +82,7 @@ vec3 reflected_air(vec3 point, vec3 ray, vec3 sun, vec3 direct, vec3 ambient,
     vec3 sky = mix(air, sky_radiance(point.y, ray, sun, direct, ambient, extinction, true), sharpness);
     vec3 target = cloud_view(layer, point, ray, 1e30, sky, direct, ambient, sun);
     if (scene.weather_at == 0u) return target;
-    vec2 depth = weather_path(point, ray, 1e30, false);
+    vec3 depth = weather_path(point, ray, 1e30, false);
     return regional_radiance(depth, ray, air, target, direct, ambient, sun);
 }
 

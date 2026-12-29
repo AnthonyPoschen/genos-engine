@@ -49,7 +49,7 @@ const float COS_T_FLOOR = 0.05;
 // The opaque pass can see either a seabed or the sky behind this water.
 // Neither supplies the colour of the air between the eye and the waves.
 vec3 weather_over_water(vec3 surface, vec3 ray, float range) {
-    vec2 depth = weather_path(water.eye.xyz, ray, range, false);
+    vec3 depth = weather_path(water.eye.xyz, ray, range, false);
     vec3 sun = water.sun.xyz;
     vec3 direct = water.sunlight.rgb / max(water.sun.y, 0.01);
     vec3 air = sky_radiance(water.eye.y, ray, sun, direct, scene.sky.rgb, water.sunlight.w, false);

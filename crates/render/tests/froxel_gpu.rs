@@ -1672,3 +1672,46 @@ fn weather_surface_uses_local_water_only_at_its_support() -> Result<(), String> 
     assert!((below - dry).abs() < 6.);
     Ok(())
 }
+
+#[test]
+fn ground_fog_keeps_near_dark_surfaces_distinct_from_the_horizon() -> Result<(), String> {
+    use genos_scene::{
+        weather::{Column, WeatherGrid},
+        Sky, Vec3,
+    };
+    let mut owner = open(64, 64)?;
+    let mut scene = wall_scene(100.);
+    scene.sky = Some(Sky { color: [0.4; 3] });
+    scene.fog.enabled = false;
+    scene.wall_mut(0).color = [0.; 3];
+    let mut world = World::from_scene(scene);
+    let mut camera = composed_frame_camera();
+    let mut air = Column::new(0., 20., 5., [0.; 2]);
+    air.layers[0].liquid_g_kg = 1.;
+    air.layers[0].liquid_g_kg = 0.1 / air.layers[0].visible_extinction_per_m();
+    let grid = WeatherGrid::new([-100., -150.], [1, 1], 200., vec![air])?;
+    world.set_weather(Some(&grid))?;
+    let mut draw = |distance: f32| -> Result<f64, String> {
+        camera.set_pose(Vec3::new(0., 2., distance - 100.), 0., 0.);
+        PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+        let image = owner.device.read_scene()?;
+        let i = usize::try_from((image.height / 2) * image.width + image.width / 2)
+            .map_err(|e| e.to_string())?;
+        assert!((image.distance_m[i] - f64::from(distance)).abs() < 0.1);
+        Ok(image.rgb[3 * i + 1])
+    };
+    draw(90.)?;
+    let horizon = draw(90.)?;
+    assert!(horizon > 0.1);
+    for (distance, low, high) in [
+        (2., 0.02, 0.09),
+        (5., 0.12, 0.24),
+        (10., 0.35, 0.5),
+        (30., 0.87, 0.96),
+    ] {
+        let veil = draw(distance)? / horizon;
+        eprintln!("ground fog at {distance} m has {veil} of the horizon radiance");
+        assert!((low..high).contains(&veil));
+    }
+    Ok(())
+}

@@ -171,6 +171,28 @@ when the terrain dips below the mean. Zero the covered regional columns
 before appending the fine grids. This keeps the deposited water and optical
 depth of a fine cell from adding to those of its parent.
 
+### Foreground fog contrast
+
+Check a dark target as well as transmission. A black target in uniform
+fog used to receive the full horizon colour weighted by opacity. At
+0.1/m that filled 39% of the horizon brightness into a 5 m view, even
+though the target distance at 5% transmission was correct.
+
+The view ray now tracks low particle depth separately. Let T be total
+transmission and P the opacity of droplets, ice and dust in the lowest
+three layers. Reduce the air contribution by 0.9 × P × T times its
+source radiance, weighted by the non-cloud share. The 0.9 is a visual
+calibration for short paths. The correction vanishes in clear air and
+at the opaque limit. It leaves the surface multiplier T, solar shadows,
+and CPU sight queries unchanged. Water and glass use the same calculation.
+
+Run `cargo test --locked -p genos-render --test froxel_gpu ground_fog -- --nocapture`.
+The black wall at 2, 5, 10 and 30 m measured 4.8%, 17.9%, 42.3% and
+90.8% of the 90 m green channel in linear light. These are brightness
+measurements. For direct transmission run the `visible_weather` test.
+
+### Ray traversal
+
 For horizontal and rising view rays, stop once the ray clears the highest
 air in the whole upload. The regional header includes every nested site's
 ground height plus 3000 m of air and a metre of rounding margin. Finish the

@@ -102,8 +102,9 @@ float solar_sample(uint grid, ivec2 size, vec2 p, vec2 heights) {
 // Return total optical depth and the contribution of the two elevated
 // layers' condensate and dust. The latter changes the source of scattered
 // light without attenuating a second time.
-vec2 weather_column(uint at, vec4 edges, float ceiling, vec2 heights, float metres, bool solar,
+vec2 weather_column(uint at, vec4 edges, float ceiling, vec2 heights, float metres, bool solar, out float low_depth,
                     uint grid, ivec2 size, vec2 start, vec2 delta) {
+    low_depth = 0.0;
     if (scene.tail[at+2u].y == 0u) return vec2(0.0);
     vec4 low = uintBitsToFloat(scene.tail[at]);
     vec2 high = uintBitsToFloat(scene.tail[at + 1u].xy);
@@ -147,6 +148,7 @@ vec2 weather_column(uint at, vec4 edges, float ceiling, vec2 heights, float metr
         }
     }
     if (solar) return metres * particles;
+    low_depth = metres * max(particles.x - particles.y, 0.0);
     low.yzw *= 1.0 - first.xyz;
     // Continue the bottom layer down to detailed terrain below the mean.
     float base = min(h.x,h.y);
@@ -166,7 +168,7 @@ vec2 weather_column(uint at, vec4 edges, float ceiling, vec2 heights, float metr
 
 // Walk tile boundaries in distance order, including rays entering from outside.
 // A 128 by 128 grid has at most 255 positive-length intervals per ray.
-vec2 weather_grid_depth(uint at, vec3 eye, vec3 ray, float limit, bool solar, float air_end,
+vec3 weather_grid_depth(uint at, vec3 eye, vec3 ray, float limit, bool solar, float air_end,
                         inout float cursor, uint previous, out uint child) {
     child = 0u;
     uvec4 layout_word = scene.tail[at];
@@ -175,7 +177,7 @@ vec2 weather_grid_depth(uint at, vec3 eye, vec3 ray, float limit, bool solar, fl
     vec4 shape = uintBitsToFloat(scene.tail[at + 1u]);
     // Upward solar rays can stop at the highest cloudy layer in this grid.
     if (solar) {
-        if (eye.y >= shape.y) return vec2(0.0);
+        if (eye.y >= shape.y) return vec3(0.0);
         limit = min(limit, (shape.y-eye.y) / max(ray.y, 1e-20));
     }
     vec4 edges = uintBitsToFloat(scene.tail[at + 2u]);
@@ -187,22 +189,22 @@ vec2 weather_grid_depth(uint at, vec3 eye, vec3 ray, float limit, bool solar, fl
     vec2 entry = min(t0,t1), exit_m = max(t0,t1);
     for (int i = 0; i < 2; i++) {
         if (step_cell[i] == 0) {
-            if (p[i] < 0.0 || p[i] >= float(size[i])) return vec2(0.0);
+            if (p[i] < 0.0 || p[i] >= float(size[i])) return vec3(0.0);
             entry[i] = 0.0;
             exit_m[i] = limit;
         }
     }
     float start = max(cursor, max(entry.x,entry.y));
     float stop = min(limit, min(exit_m.x,exit_m.y));
-    if (start >= stop) return vec2(0.0);
+    if (start >= stop) return vec3(0.0);
     if (start >= air_end) {
         cursor = limit;
-        return vec2(0.0);
+        return vec3(0.0);
     }
     ivec2 cell = clamp(ivec2(floor(p + ray.xz * (start / shape.x))), ivec2(0), size - 1);
     vec2 edge = vec2(cell + max(step_cell,ivec2(0)));
     vec2 crossing = mix((edge - p) * stride * vec2(step_cell), vec2(stop), equal(step_cell,ivec2(0)));
-    vec2 tau = vec2(0.0);
+    vec3 tau = vec3(0.0);
     for (int i = 0; i < size.x + size.y; i++) {
         float end = min(stop, min(crossing.x, crossing.y));
         if (end > start) {
@@ -220,7 +222,8 @@ vec2 weather_grid_depth(uint at, vec3 eye, vec3 ray, float limit, bool solar, fl
             }
             vec2 y = eye.y + ray.y * vec2(start,end);
             vec2 step_xz = ray.xz / shape.x;
-            vec2 segment = weather_column(column, edges, 3000.0, y, end - start, solar,
+            float low_depth;
+            vec2 segment = weather_column(column, edges, 3000.0, y, end - start, solar, low_depth,
                                   at, size, p + step_xz*start, step_xz*(end-start));
             // Integrate the elevated source front to back. A distant bank
             // cannot change the colour of an opaque foreground cloud.
@@ -236,6 +239,7 @@ vec2 weather_grid_depth(uint at, vec3 eye, vec3 ray, float limit, bool solar, fl
                 tau.y += exp(-tau.x) * mix(mixed,layered,vertical);
             }
             tau.x += segment.x;
+            tau.z += low_depth;
         }
         // Finish the crossing cell at its original endpoint to preserve
         // the quadrature locations of partially occupied intervals.
@@ -251,7 +255,7 @@ vec2 weather_grid_depth(uint at, vec3 eye, vec3 ray, float limit, bool solar, fl
 }
 
 // Parent cells covered by a fine site have zero extinction in this upload.
-vec2 weather_path(vec3 eye, vec3 ray, float limit, bool solar) {
+vec3 weather_path(vec3 eye, vec3 ray, float limit, bool solar) {
     uint at = scene.weather_at;
     uvec4 header = scene.tail[at+1u];
     uint sites = header.w & 255u;
@@ -259,10 +263,10 @@ vec2 weather_path(vec3 eye, vec3 ray, float limit, bool solar) {
     float air_end = limit;
     if (!solar && ray.y >= 0.0) {
         float rise = uintBitsToFloat(header.z) - eye.y;
-        if (rise <= 0.0) return vec2(0.0);
+        if (rise <= 0.0) return vec3(0.0);
         if (ray.y > 0.0) air_end = min(limit,rise/ray.y);
     }
-    vec2 tau = vec2(0.0);
+    vec3 tau = vec3(0.0);
     float cursor = 0.0;
     uint grid = at;
     uint previous = 0u;
@@ -271,9 +275,9 @@ vec2 weather_path(vec3 eye, vec3 ray, float limit, bool solar) {
     uint visits = solar ? sites + 1u : sites * 2u + 1u;
     for (uint i=0u; i<visits && tau.x<16.0; ++i) {
         uint child;
-        vec2 part = weather_grid_depth(grid,eye,ray,limit,solar,air_end,cursor,previous,child);
+        vec3 part = weather_grid_depth(grid,eye,ray,limit,solar,air_end,cursor,previous,child);
         if (!solar) tau.y += exp(-tau.x) * part.y;
-        tau.x += part.x;
+        tau.xz += part.xz;
         if (!solar && cursor >= air_end) break;
         if (solar) {
             uvec2 size = scene.tail[grid].xy;
