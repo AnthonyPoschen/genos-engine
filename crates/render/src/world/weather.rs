@@ -1,6 +1,6 @@
 use super::World;
 use genos_math::f32_from_f64;
-use genos_scene::weather::{WeatherGrid, LAYER_EDGES_M};
+use genos_scene::weather::{RunoffPatch, WeatherGrid, LAYER_EDGES_M};
 use std::sync::Arc;
 
 const COLUMN_BYTES: usize = 48;
@@ -38,6 +38,18 @@ impl World {
         &mut self,
         regional: &WeatherGrid,
         sites: impl IntoIterator<Item = &'a WeatherGrid>,
+    ) -> Result<(), String> {
+        self.set_weather_with_runoff(regional, sites, None)
+    }
+
+    /// Attach a metre-scale patch without changing the atmospheric grid.
+    /// # Errors
+    /// Rejects invalid nested grids or malformed catchments.
+    pub fn set_weather_with_runoff<'a>(
+        &mut self,
+        regional: &WeatherGrid,
+        sites: impl IntoIterator<Item = &'a WeatherGrid>,
+        patch: Option<&RunoffPatch>,
     ) -> Result<(), String> {
         let (mut bytes, mut view_top) = encode(regional)?;
         let (base, shape, step) = regional.layout();
@@ -92,6 +104,26 @@ impl World {
             count += 1;
         }
         bytes[24..28].copy_from_slice(&view_top.to_ne_bytes());
+        if let Some(patch) = patch.filter(|_| crate::gate::guard(crate::gate::WEATHER_SURFACE)) {
+            if patch.cells.len() != RunoffPatch::SIDE.pow(2) || !patch.origin.into_iter().all(f32::is_finite) {
+                return Err("Invalid runoff patch".into());
+            }
+            // Low byte remains the nested-grid count. Upper bits locate
+            // the patch relative to weather_at in 16-byte words.
+            count |= u32::try_from(bytes.len() / 16).map_err(|e| e.to_string())? << 8;
+            for value in [patch.origin[0], patch.origin[1], RunoffPatch::SIDE as f32, 0.] {
+                bytes.extend(value.to_ne_bytes());
+            }
+            for sample in &patch.cells {
+                let c = sample.unwrap_or_default();
+                if !c.height_m.is_finite() || !c.water_mm.is_finite() || c.water_mm < 0. {
+                    return Err("Invalid runoff sample".into());
+                }
+                for value in [c.height_m, c.water_mm, f32::from(c.sealed), f32::from(sample.is_some())] {
+                    bytes.extend(value.to_ne_bytes());
+                }
+            }
+        }
         bytes[28..32].copy_from_slice(&count.to_ne_bytes());
         self.replace_weather(crate::gate::guard(crate::gate::WEATHER_GRID).then(|| bytes.into()));
         Ok(())

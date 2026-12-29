@@ -723,3 +723,28 @@ fn dilute_cloud_extinguishes_light_without_wetting_the_ground() {
     c.layers[4].liquid_g_kg += 0.5;
     assert!(c.advance(10., forcing).rain_mm > 0.);
 }
+
+#[test]
+fn rain_wets_then_pools_and_drains_at_material_specific_rates() -> Result<(), &'static str> {
+    let mut c = Column::new(0., 25., 10., [0.; 2]);
+    c.material.infiltration_mm_h = 7.;
+    c.material.soil_capacity_mm = 50.;
+    let mut grid = WeatherGrid::new([0.; 2], [1,1], 256., vec![c])?;
+    let forcing = Forcing { rain_mm_h: 9., runoff_mm_h: 6., ..Default::default() };
+    grid.step(forcing, None);
+    let first = grid.columns()[0].surface;
+    assert!(first.pond_mm > 0. && first.standing_mm() == 0.);
+    for _ in 1..360 { grid.step(forcing, None); }
+    let wet = grid.columns()[0].surface;
+    assert!(wet.paving_mm[0] > wet.paving_mm[1] && wet.paving_mm[1] > wet.pond_mm);
+    assert!(wet.standing_mm() > 0.);
+    let mut restored = WeatherGrid::restore(&grid.snapshot())?;
+    assert_eq!(restored, grid);
+    for _ in 0..120 {
+        restored.step(Forcing { rain_mm_h: 0., ..forcing }, None);
+    }
+    let after = restored.columns()[0].surface;
+    assert!(after.paving_mm[1] < wet.paving_mm[1] && after.paving_mm[0] < wet.paving_mm[0]);
+    assert!(after.paving_mm[0]-after.paving_mm[1] > wet.paving_mm[0]-wet.paving_mm[1]);
+    Ok(())
+}

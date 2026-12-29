@@ -3,6 +3,8 @@ mod airflow;
 pub use airflow::Airflow;
 mod column;
 mod optics;
+mod runoff;
+pub use runoff::*;
 mod snapshot;
 mod surface;
 #[cfg(test)]
@@ -185,6 +187,8 @@ impl WeatherGrid {
                 || !s.temperature_c.is_finite()
                 || ![
                     s.pond_mm,
+                    s.paving_mm[0],
+                    s.paving_mm[1],
                     s.soil_mm,
                     s.snow_mm,
                     s.ice_mm,

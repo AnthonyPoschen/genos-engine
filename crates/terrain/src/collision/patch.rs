@@ -49,6 +49,8 @@ impl Surface {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SurfaceContact {
     pub surface: Option<Surface>,
+    /// Fraction of the available road drain capacity, in percent.
+    pub drain_percent: u8,
     layer: Layer,
 }
 
@@ -105,6 +107,13 @@ impl Patches {
                 }
                 (label != Surface::Mud || name.trim().eq_ignore_ascii_case("mud")).then_some(label)
             });
+            let drain_percent = name.split('.').chain(
+                part.material.and_then(|m| materials.get(m))
+                    .and_then(|m| m.name.as_deref()).unwrap_or_default().split_whitespace()
+            ).find_map(|token| {
+                if token == "drained" { return Some(100); }
+                token.strip_prefix("drain=")?.parse::<u8>().ok().filter(|v| *v <= 100)
+            }).unwrap_or(0);
             if surface.is_none() && layer == Layer::Overlay {
                 continue;
             }
@@ -113,7 +122,7 @@ impl Patches {
                 return Err(error);
             }
             self.surfaces
-                .resize(self.index.faces.len(), SurfaceContact { surface, layer });
+                .resize(self.index.faces.len(), SurfaceContact { surface, layer, drain_percent });
         }
         Ok(())
     }
@@ -159,6 +168,7 @@ impl Obstacles {
         SurfaceContact {
             surface: hit.and_then(|m| m.surface),
             layer: Layer::Terrain,
+            drain_percent: 0,
         }
     }
 
@@ -300,7 +310,7 @@ mod tests {
             instances: vec![
                 place("yard.gravel", 0., 0.014),
                 place("panel.metal.ground", 0., 0.030),
-                place("bridge.asphalt.deck", 0., 0.40),
+                place("bridge.drain=70.asphalt.deck", 0., 0.40),
                 place("track.gravel", 3., 0.014),
                 place("unnamed.deck", 3., 0.030),
             ],
@@ -317,6 +327,8 @@ mod tests {
         assert_eq!(panel.surface, Some(Surface::Metal));
         let bridge = at(0.2, 0.9);
         assert_eq!(bridge.source(), "deck");
+        assert_eq!(bridge.drain_percent, 70);
+        assert_eq!(panel.drain_percent, 0);
         assert_eq!(bridge.surface, Some(Surface::Pavement));
         let unlabelled = at(3.2, 0.5);
         assert_eq!(unlabelled.source(), "deck");

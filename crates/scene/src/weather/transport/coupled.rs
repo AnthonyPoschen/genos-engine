@@ -143,6 +143,9 @@ impl WeatherGrid {
                 }
                 s.temperature_c += weight * c.surface.temperature_c;
                 s.pond_mm += weight * c.surface.pond_mm;
+                for (sum, value) in s.paving_mm.iter_mut().zip(c.surface.paving_mm) {
+                    *sum += weight * value;
+                }
                 s.soil_mm += weight * c.surface.soil_mm;
                 s.snow_mm += weight * c.surface.snow_mm;
                 s.ice_mm += weight * c.surface.ice_mm;

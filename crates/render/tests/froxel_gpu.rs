@@ -1598,3 +1598,47 @@ fn moonlight_reaches_an_open_floor() -> Result<(), String> {
     assert!((set - new).abs() < 0.1 * new);
     Ok(())
 }
+
+#[test]
+fn weather_surface_uses_local_water_only_at_its_support() -> Result<(), String> {
+    use genos_scene::{
+        weather::{Catchment, Column, RunoffPatch, WeatherGrid},
+        Light, Vec3,
+    };
+    let mut owner = open(192, 128)?;
+    let mut scene = wall_scene(10.).replace_parts(
+        vec![],
+        vec![],
+        vec![Light {
+            position: Vec3::new(0., 3., 0.),
+            direction: Vec3::ZERO,
+            color: [0.5; 3],
+        }],
+    );
+    scene.fog.enabled = false;
+    scene.floor.color = [0.38, 0.31, 0.22];
+    let mut camera = composed_frame_camera();
+    camera.set_pose(Vec3::new(0., 2.7, 1.), 0., -1.23);
+    let mut world = World::from_scene(scene);
+    let bare = Column::new(0., 10., 5., [0.; 2]);
+    let regional = WeatherGrid::new([-10.; 2], [1, 1], 20., vec![bare])?;
+    let fine = WeatherGrid::new([-10.; 2], [2, 2], 10., vec![bare; 4])?;
+    let mut sample = |height_m, water_mm| -> Result<f64, String> {
+        let patch = RunoffPatch::resolve([-40.; 2], |_, _| {
+            Some(Catchment { height_m, water_mm, sealed: true })
+        });
+        world.set_weather_with_runoff(&regional, [&fine], Some(&patch))?;
+        let frame = PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+        Ok(frame.luma().iter().sum::<f64>() / f64::from(owner.device.width() * owner.device.height()))
+    };
+    sample(0., 0.)?;
+    let dry = sample(0., 0.)?;
+    let film = sample(0., 0.2)?;
+    let flood = sample(0., 12.)?;
+    let below = sample(-2., 12.)?;
+    eprintln!("runoff dry {dry} film {film} flood {flood} below {below}");
+    assert!(film + 8. < dry, "(guard {WEATHER_SURFACE})");
+    assert!((film - flood).abs() > 5.);
+    assert!((below - dry).abs() < 6.);
+    Ok(())
+}

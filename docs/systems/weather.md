@@ -290,6 +290,31 @@ extinction, including aerosols, at float precision. Water samples the
 resident scene buffer and fades into the already composited background
 as transmission falls. This last mix is in display space.
 
+The surface keeps all free water in `pond_mm` for mass conservation.
+`Surface::standing_mm` excludes the initial 0.2 mm film. Infiltration
+ramps up with contact over that first film. Drainage increases with head
+up to the configured rate at 2 mm. The two `paving_mm` values forecast
+plain and drained hard surfaces at 0.15 and 0.75 of that rate. They use the
+same exposed rain and evaporative demand, with no soil intake and a 12 mm
+overflow limit. They describe alternative materials within a cell and
+are excluded from the column mass balance. Snapshots with nonzero paving
+use GWTHR003. Older snapshots load with zero pavement history.
+
+`World::set_weather_with_runoff` accepts an optional `RunoffPatch`.
+Its geometry comes from metre-spaced support heights and collision material
+labels. A node such as `bridge.drain=70.asphalt.deck` specifies 70% drain
+capacity. A material name can also include a separate `drain=70` word.
+The patch resolves eight simultaneous downhill transfers by hydraulic head.
+It retains the wet film even on a steep grade. The outer eight cells
+isolate the visible interior from the patch boundary. A height comparison
+keeps water below a bridge from appearing on the bridge.
+
+The low eight bits of the regional site count hold the grid count. The
+upper 24 bits locate the optional patch in 16-byte words relative to
+`weather_at`. A zero offset retains the original layout. Run
+`cargo test --locked -p genos-render --test froxel_gpu weather_surface -- --test-threads=1`
+to compare a film, standing water, a lower support and sheltered geometry.
+
 Wetness, interception, ice and snow use normalized eight-bit surface channels.
 The shader evaluates wetness at each neighbouring cell centre using that
 cell's saturation curve. It then interpolates surface responses and

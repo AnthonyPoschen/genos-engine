@@ -15,6 +15,7 @@ tests=(
   "froxel_gpu:projected_cloud_centroid_stays_fixed_when_the_camera_moves:weather_shadows"
   "froxel_gpu:projected_sunlight_reuses_only_matching_world_rays:weather_shadows"
   "froxel_gpu:weather_surface_distinguishes_water_snow_and_shelter:weather_surface"
+  "froxel_gpu:weather_surface_uses_local_water_only_at_its_support:weather_surface"
   "froxel_gpu:opaque_cloud_hides_the_far_bank_as_well_as_the_wall:weather_grid"
   "froxel_gpu:visible_weather_matches_the_cpu_through_a_distant_bank:weather_grid"
   "froxel_gpu:fog_transmission_stops_at_the_visible_wall:fog_depth"

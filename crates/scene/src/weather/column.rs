@@ -20,7 +20,11 @@ pub struct Air {
 pub struct Surface {
     pub temperature_c: f64,
     pub soil_mm: f64,
+    /// All free surface water, including the initial wet film.
     pub pond_mm: f64,
+    /// Response of exposed pavement without and with drains. These
+    /// alternative material depths do not add water to the cell budget.
+    pub paving_mm: [f64; 2],
     pub snow_mm: f64,
     pub ice_mm: f64,
     pub intercepted_mm: f64,
@@ -275,16 +279,34 @@ impl Column {
         surface.receive(flux.rain_mm, flux.snowfall_mm, self.material, &mut flux);
         surface.phase_change(self.material.heat_capacity_j_m2_k, &mut flux);
         if surface.temperature_c >= 0. {
+            // Only part of the pore network is in contact with a shallow
+            // film. Saturate the intake rate once the film covers the cell.
+            let contact = (surface.pond_mm / Surface::FILM_MM).min(1.);
             flux.infiltrated_mm = surface
                 .pond_mm
-                .min(self.material.infiltration_mm_h * hours)
+                .min(self.material.infiltration_mm_h * hours * contact)
                 .min((self.material.soil_capacity_mm - surface.soil_mm).max(0.));
             surface.pond_mm -= flux.infiltrated_mm;
             surface.soil_mm += flux.infiltrated_mm;
         }
-        let runoff = surface.pond_mm.min(forcing.runoff_mm_h.max(0.) * hours);
+        // A thin film drains slowly. Deeper water approaches the site's
+        // rated drainage. The actual outflow can never exceed the store.
+        let drainage = (surface.pond_mm / 2.).min(1.);
+        let runoff = surface.pond_mm.min(forcing.runoff_mm_h.max(0.) * hours * drainage);
         surface.pond_mm -= runoff;
         flux.runoff_mm += runoff;
+        // Compare equal rain on hard surfaces within the same land cell.
+        // No infiltration. Flow into drains increases with the available
+        // head. Limit long-lived excess to the local overflow depth.
+        let rain = flux.external_mm + flux.rain_mm;
+        let drying = (forcing.evaporation_mm_h.max(0.) * hours)
+            .min(deficit * self.layers[0].mass_kg_m2 / 1000.);
+        for (depth, multiplier) in surface.paving_mm.iter_mut().zip([0.15, 0.75]) {
+            let available = (*depth + rain - drying).max(0.);
+            let out = forcing.runoff_mm_h.max(0.) * multiplier * hours
+                * (available / 2.).min(1.);
+            *depth = (available - out).clamp(0., 12.);
+        }
         self.update_dust(hours, &mut flux);
         flux
     }

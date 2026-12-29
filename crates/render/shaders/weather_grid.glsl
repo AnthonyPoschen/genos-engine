@@ -251,7 +251,7 @@ vec2 weather_grid_depth(uint at, vec3 eye, vec3 ray, float limit, bool solar, fl
 vec2 weather_path(vec3 eye, vec3 ray, float limit, bool solar) {
     uint at = scene.weather_at;
     uvec4 header = scene.tail[at+1u];
-    uint sites = header.w;
+    uint sites = header.w & 255u;
     // Global ceiling includes higher terrain in every nested site.
     float air_end = limit;
     if (!solar && ray.y >= 0.0) {

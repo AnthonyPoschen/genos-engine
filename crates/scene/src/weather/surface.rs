@@ -48,6 +48,14 @@ impl SurfaceMaterial {
 }
 
 impl Surface {
+    /// Depth needed for continuous wetting before depressions start to fill.
+    pub const FILM_MM: f64 = 0.2;
+
+    #[must_use]
+    pub fn standing_mm(self) -> f64 {
+        (self.pond_mm - Self::FILM_MM).max(0.)
+    }
+
     pub(super) fn receive(
         &mut self,
         rain: f64,
