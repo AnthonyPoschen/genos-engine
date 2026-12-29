@@ -602,3 +602,16 @@ Save each shape key from the basis with the others at zero. Reopen the
 file, check the starting values, and compare intermediate vertex positions
 to the intended targets. Inspect intersections on both the cage and its
 subdivision. Keep the view that shows the defect even if the other passes.
+
+## Check a textured portrait with the groom removed
+
+Lock the camera. Compare untextured clay, painted skin with hair meshes
+hidden, and the full groom. The painted roots can hide a gap even with
+all strips off. Look under the moustache and along the lower lid in clay.
+Check the crown from behind in the actual viewer once maps settle.
+List which hair layers and maps reached it.
+
+For tapered strips, map distance along the centreline to one UV axis
+and use the measured width at each station on the other. Give the tip
+finite width. A constant width left p95 stretch at 31.10 in
+[B19](../../docs/plans/dunlin-b19.md). The measured taper reduced it to 1.53.

@@ -950,3 +950,14 @@ without arguments to regenerate the heads, compare the base ear to
 B17, and verify the saved keys with Blender. Use `--help` for usage.
 The test uses the same prerequisites as B17 plus the B10 validation
 rays and B18 Blender file from LFS.
+
+### Textured portrait check
+
+`tools/mesh/test-portrait.sh` takes no arguments. Use `--help` for usage.
+It checks [B19](../plans/dunlin-b19.md) using jq, the release mesh_do
+example and Blender. It writes a temporary native round trip under
+genos-debug and deletes it on exit. The verifier compares the saved
+geometry and atlas with the Blender source. It uses
+`tools/mesh/groom_uv.py` to reconstruct strip coordinates from paired
+edge positions, a palette centre per strip and a vertical interval
+in a square atlas. The default interval runs from 0.85 to 0.98.

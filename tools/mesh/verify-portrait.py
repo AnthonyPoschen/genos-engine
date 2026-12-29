@@ -1,0 +1,61 @@
+"""Compare the saved B19 portrait with a native round trip and check the ribbon UVs."""
+
+import json
+import sys
+from pathlib import Path
+
+import bpy
+import numpy as np
+from mathutils.bvhtree import BVHTree
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from groom_uv import ribbon_uv
+
+file = Path(sys.argv[sys.argv.index("--") + 1])
+m = json.loads(file.read_text())["mesh"]
+assert m["texture"] == "assets/source/dunlin-b19/colour.png"
+for tex in ("colour.png", "normal.png", "roughness.png"):
+    image = bpy.data.images[tex]
+    assert image.packed_file and list(image.size) == [3072, 3072]
+    assert (
+        bytes(image.packed_file.data) == Path(m["texture"]).with_name(tex).read_bytes()
+    )
+p = np.array(m["vertices"])[:, 1:]
+faces = np.array([q for _, q in m["faces"]]) - 1
+uv = np.empty((len(faces), 4, 2))
+lookup = {(face, vertex): (u, v) for face, vertex, u, v in m["uvs"]}
+for i, q in enumerate(faces):
+    uv[i] = [lookup[i + 1, v + 1] for v in q]
+labels = np.full(len(p), "", dtype="<U10")
+for part in m["parts"]:
+    labels[np.array(part["vertices"]) - 1] = part["name"]
+assert set(labels) == {"Head", "Beard", "Brows", "Scalp"}
+assert (labels[faces] == labels[faces[:, 0:1]]).all()
+for label in sorted(set(labels)):
+    me = bpy.data.objects["Evan" if label == "Head" else label].data
+    src = np.array([v.co[:] for v in me.vertices])[:, [0, 2, 1]] * [1, 1, -1]
+    ids = np.flatnonzero(labels == label)
+    assert np.allclose(src, p[ids], atol=1e-7, rtol=0)
+    rows = labels[faces[:, 0]] == label
+    q = np.array([poly.vertices[:] for poly in me.polygons])
+    assert np.array_equal(ids[q], faces[rows])
+    tex = np.array([loop.uv[:] for loop in me.uv_layers.active.data]).reshape(-1, 4, 2)
+    assert np.allclose(tex * [1, -1] + [0, 1], uv[rows], atol=2e-7, rtol=0)
+    if label == "Head":
+        directed = set(zip(q.ravel(), np.roll(q, 1, 1).ravel(), strict=True))
+        assert len(directed) == q.size and all((j, i) in directed for i, j in directed)
+        tree = BVHTree.FromPolygons(src, q)
+        assert not any(
+            i < j and not set(q[i]) & set(q[j]) for i, j in tree.overlap(tree)
+        )
+        print("Closed head and eyes", len(q), "quads")
+    else:
+        # Three quads per independent strip, with one eight-edge boundary.
+        sections = src.reshape(-1, 4, 2, 3)
+        template = np.array([[0, 2, 3, 1], [2, 4, 5, 3], [4, 6, 7, 5]])
+        expected = template + 8 * np.arange(len(sections))[:, None, None]
+        assert np.array_equal(q, expected.reshape(-1, 4))
+        centres = uv[rows][::3, :, 0].mean(1)
+        predicted = ribbon_uv(sections, centres).reshape(-1, 2)[q]
+        assert np.allclose(predicted, uv[rows], atol=2e-6, rtol=0)
+        print(label, len(sections), "ribbons")
