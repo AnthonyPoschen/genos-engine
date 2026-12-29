@@ -302,3 +302,54 @@ fn regional_crown_matches_aircraft_visibility_above_the_anvil() -> Result<(), St
     assert!((0.1..0.99).contains(&expected) && (measured - expected).abs() < 0.01);
     Ok(())
 }
+
+#[test]
+fn regional_sky_preserves_the_direct_view_as_the_camera_turns() -> Result<(), String> {
+    let mut owner = open(129, 97)?;
+    let mut scene = wall_scene(5.);
+    scene.fog.enabled = false;
+    scene.lighting.clouds[3] = 0.;
+    scene.sky = Some(Sky { color: [0.4; 3] });
+    scene.lighting.atmosphere_per_km = 0.12;
+    scene.light_mut(0).direction = Vec3::new(0.1, -1., -0.7).normalize();
+    let mut world = World::from_scene(scene);
+    let mut camera = composed_frame_camera();
+    camera.view_tan = 0.25;
+    // Both grids cover the entire ray to the ceiling. Only the larger
+    // upload uses the shared sky. A half-cloudy field reveals stale views.
+    let field = |n: usize| {
+        let mut cells = vec![Column::new(0., 25., 7., [12., -4.]); n * n];
+        for row in cells.chunks_exact_mut(n) {
+            for cell in &mut row[..n / 2] {
+                cell.layers[4].liquid_g_kg = 0.08;
+            }
+        }
+        WeatherGrid::new([-(n as f64) * 512.; 2], [n, n], 1024., cells)
+    };
+    let local = field(16)?;
+    let regional = field(32)?;
+    let mut means = Vec::new();
+    for yaw in [-1.2, 0., 1.2] {
+        camera.set_pose(Vec3::new(0., 20., 0.), yaw, 1.0);
+        let mut draw = |grid| -> Result<Vec<f64>, String> {
+            world.set_nested_weather(grid, [])?;
+            world.set_cloud_phase(2, 0.);
+            PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+            Ok(owner.device.read_scene()?.rgb)
+        };
+        let reference = draw(&local)?;
+        let sky = draw(&regional)?;
+        let error = sky
+            .iter()
+            .zip(&reference)
+            .map(|(x, y)| (x - y).abs())
+            .sum::<f64>()
+            / sky.len() as f64;
+        let mean = sky.iter().sum::<f64>() / sky.len() as f64;
+        eprintln!("regional sky yaw={yaw} mean={mean} mean absolute error={error}");
+        assert!(error < 0.01);
+        means.push(mean);
+    }
+    assert!((means[0] - means[2]).abs() > 0.01);
+    Ok(())
+}

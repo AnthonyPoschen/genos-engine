@@ -929,6 +929,33 @@ to move a cloud across a full moon and repeat with a new moon.
 Run `cargo test --locked -p genos-render --test froxel_gpu moon -- --test-threads=1 --nocapture`
 to check sky visibility through weather, lunar phase and floor lighting.
 
+### Regional sky and sea sampling
+
+With at least 64 KiB of weather columns, a directional light and enough
+free space in the resident scene, Genos traces a 176 × 104 grid across
+the perspective view each frame. Each sample stores transmission,
+cloud contribution, low particle depth and weighted lighting. The
+renderer interpolates transmission before applying the current sky
+colour and celestial discs. Finite rays to opaque geometry, other
+camera origins and out-of-view directions keep the direct trace.
+Set `GENOS_FULL_SKY=1` to trace the sky and sea directly for comparison.
+
+Distant sea uses 64 azimuths and 24 logarithmic radii from 128 m to
+131,072 m around the observer. At each point the renderer separately
+integrates the air in front of the water, the sky reflected by a
+level surface and transmission toward the sun or moon. The two angular
+neighbours wrap at the azimuth seam. Wave normals still determine
+the Fresnel term, celestial highlights and screen-space reflection
+direction at each pixel. The reflected sun and moon discs retain their
+direct rays so a narrow bank can block a bright glint. A sharp bank
+narrower than the grid spacing can soften in the reflection.
+Large waves can shift the reflected bank relative to the glint. Water more than 4 m from mean sea level,
+nearby water and submerged views keep the direct path.
+
+Run the `froxel_gpu` cases `regional_sky_preserves_the_direct_view_as_the_camera_turns`
+and `distant_sea_tracks_the_reflected_sun_across_a_bank` to compare
+the shared and direct traces as the camera turns and changes altitude.
+
 Glass and water sample the same sky and cloud field along the reflected
 ray. Treat the path from the eye to the pane separately. The background
 already contains scattered light, so the glass pass scales both its

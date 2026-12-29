@@ -397,3 +397,45 @@ fn coastal_descent_tracks_one_cloud_on_glass_water_and_land() -> Result<(), Stri
     }
     Ok(())
 }
+
+#[test]
+fn distant_sea_tracks_the_reflected_sun_across_a_bank() -> Result<(), String> {
+    use genos_scene::weather::{Column, WeatherGrid};
+    let mut owner = open(129, 129)?;
+    let mut camera = composed_frame_camera();
+    camera.view_tan = 0.04;
+    let mut world = still_ocean(0., 45.)?;
+    for height in [180., 224., 300.] {
+        camera.set_pose(Vec3::new(0., height, 0.), 0., -45_f32.to_radians());
+        let mut samples = Vec::new();
+        for x in [-256., 0., 256.] {
+            // Add clear columns on both sides to enable the regional cache
+            // without changing the central eye, reflected or solar paths.
+            let mut draw = |width: usize| -> Result<u8, String> {
+                let mut cells = vec![Column::new(0., 12., 4., [0.; 2]); width * 36];
+                for row in 3..10 {
+                    for col in width / 2 - 2..width / 2 + 2 {
+                        cells[row * width + col].layers[3].liquid_g_kg = 0.5;
+                    }
+                }
+                let bank =
+                    WeatherGrid::new([x - 16. * width as f64, -1152.], [width, 36], 32., cells)?;
+                world.set_weather(Some(&bank))?;
+                let frame = PresentedFrame::from_draw(
+                    &mut owner.window,
+                    &mut owner.device,
+                    &world,
+                    &camera,
+                );
+                Ok(frame.pixels[4 * (64 * 129 + 64) + 1])
+            };
+            let direct = draw(20)?;
+            let cached = draw(32)?;
+            eprintln!("reflected sun height={height} x={x} direct={direct} cached={cached}");
+            assert!(direct.abs_diff(cached) <= 5);
+            samples.push(cached);
+        }
+        assert!(samples[0].min(samples[2]) > samples[1].saturating_add(80));
+    }
+    Ok(())
+}

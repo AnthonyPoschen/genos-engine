@@ -20,7 +20,7 @@ pub(crate) fn encode_scene(pack: &Pack, mut bytes: Vec<u8>) -> Vec<u8> {
         0
     };
     let weather = pack.weather.as_deref().unwrap_or_default();
-    let shadow_header = if weather.is_empty() { 0 } else { 48 };
+    let shadow_header = if weather.is_empty() { 0 } else { 64 };
     let flow = pack.cloud_flow.filter(|_| !weather.is_empty() && pack.clouds[3] == 0.);
     let tile = flow.map_or(&[][..], |_| super::cloud_noise::volume());
     let room = (SCENE_CAPACITY - SCENE_TAIL - weather.len() - shadow_header - tile.len()) / 16
@@ -195,8 +195,8 @@ pub(crate) fn encode_scene(pack: &Pack, mut bytes: Vec<u8>) -> Vec<u8> {
         }
     }
     if !weather.is_empty() {
-        // Only the resident graphics scene can point at the shelter and sun maps.
-        // Offline draws and async copies keep these three words zero.
+        // Only the resident graphics scene can point at the sky, shelter and sun maps.
+        // Offline draws and async copies keep these four words zero.
         bytes.extend_from_slice(tile);
         bytes.resize(bytes.len() + shadow_header, 0);
         let offset = u32::try_from((bytes.len() - SCENE_TAIL) / 16).unwrap_or(0);

@@ -341,7 +341,7 @@ vec2 weather_column(uint at, vec4 edges, float ceiling, vec2 heights, float metr
 float billow_texel(ivec3 cell) {
     uvec3 p = uvec3(cell) & uvec3(63u);
     uint i = p.x + 64u*p.y + 4096u*p.z;
-    uint bits = scene.tail[scene.weather_at-3u-16384u+(i>>4u)][(i>>2u)&3u];
+    uint bits = scene.tail[scene.weather_at-4u-16384u+(i>>4u)][(i>>2u)&3u];
     return float((bits >> (8u*(i&3u))) & 255u) / 255.0;
 }
 
@@ -499,7 +499,7 @@ vec4 weather_grid_depth(uint at, vec3 eye, vec3 ray, float limit, bool solar, fl
                 float source = exp(-tau.x) * mix(mixed,layered,vertical);
                 tau.y += source;
                 float weight = incoming * source;
-                if (weight > 0.001 && scene.clouds.w == -1.0 && scene.weather_at >= 16387u) {
+                if (weight > 0.001 && scene.clouds.w == -1.0 && scene.weather_at >= 16388u) {
                     float distance_m = mix(start,end,centre);
                     // A glancing ray can split the same visible surface
                     // over adjacent columns. Recombine nearby contributions
@@ -545,10 +545,50 @@ vec4 weather_grid_depth(uint at, vec3 eye, vec3 ray, float limit, bool solar, fl
     return tau;
 }
 
-// Parent cells covered by a fine site have zero extinction in this upload.
+const uvec2 SKY_DIMS = uvec2(176,104);
+const uvec2 SEA_DIMS = uvec2(64,24);
+vec2 sky_scale() {
+    return vec2(scene.view_forward.w,1.0) * scene.view_right.w;
+}
+
+#ifndef GENOS_SHADOW_BUILD
+// Filter transmission and premultiplied scattering across the sky.
+// Stars, discs and scattering phase are still evaluated per pixel.
+void sky_sample(uint index, float weight, inout vec4 depth, inout vec4 lighting) {
+    uvec4 v = scene.tail[index];
+    depth += weight * vec4(unpackHalf2x16(v.x),unpackHalf2x16(v.y));
+    lighting += weight * vec4(unpackHalf2x16(v.z),unpackHalf2x16(v.w));
+}
+
+vec4 sky_filter(uint a, uint b, uint stride, vec2 f, out vec4 lighting) {
+    lighting = vec4(0.0);
+    vec4 d = vec4(0.0);
+    sky_sample(a,(1.0-f.x)*(1.0-f.y),d,lighting);
+    sky_sample(b,f.x*(1.0-f.y),d,lighting);
+    sky_sample(a+stride,(1.0-f.x)*f.y,d,lighting);
+    sky_sample(b+stride,f.x*f.y,d,lighting);
+    return vec4(-log(max(1e-7,d.x)),d.yzw);
+}
+#endif
+
 vec4 weather_path(vec3 eye, vec3 ray, float limit, bool solar, vec3 sun, out vec4 lighting) {
     lighting = vec4(0.0);
     uint at = scene.weather_at;
+#ifndef GENOS_SHADOW_BUILD
+    if (!solar && limit > 1e25 && all(equal(eye,scene.eye.xyz))) {
+        uint base = scene.tail[at-4u].x;
+        float z = dot(ray,scene.view_forward.xyz);
+        if (base != 0u && z > 0.0) {
+            vec2 ndc = vec2(dot(ray,scene.view_right.xyz),dot(ray,scene.view_up.xyz))/(z*sky_scale());
+            if (all(lessThanEqual(abs(ndc),vec2(1.0)))) {
+                vec2 p = (ndc*0.5+0.5)*vec2(SKY_DIMS-1u);
+                uvec2 cell = min(uvec2(p),SKY_DIMS-2u);
+                uint a = base + cell.y*SKY_DIMS.x + cell.x;
+                return sky_filter(a,a+1u,SKY_DIMS.x,p-vec2(cell),lighting);
+            }
+        }
+    }
+#endif
     uvec4 header = scene.tail[at+1u];
     uint sites = header.w & 255u;
     // Global ceiling includes higher terrain in every nested site.

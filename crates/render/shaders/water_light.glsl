@@ -5,6 +5,33 @@
 const vec3 EXTINCTION = vec3(0.51, 0.235, 0.176);
 const vec3 DOWNWARD = vec3(0.295, 0.097, 0.065);
 
+// Share the integrated paths over distant sea. The normal, Fresnel
+// response, celestial discs and wave animation remain per fragment.
+bool sea_cached = false;
+vec4 sea_view, sea_view_light, sea_sky, sea_sky_light;
+void sample_sea_air() {
+    if (scene.weather_at == 0u || water.eye.y < 0.0 || water.clouds.w > 0.0) return;
+    uint base = scene.tail[scene.weather_at-4u].x;
+    if (base == 0u) return;
+    float radius = length(v_pos.xz);
+    float level = water.eye.y + v_pos.y + water.sun.w*curve_drop(v_pos.xz);
+    if (radius < 128.0 || radius > 131072.0 || abs(level) > 4.0) return;
+    vec2 p = vec2(fract(atan(v_pos.z,v_pos.x)/6.28318530718)*float(SEA_DIMS.x),
+                  (log2(radius)-7.0)*(float(SEA_DIMS.y-1u)/10.0));
+    uvec2 cell = min(uvec2(p),SEA_DIMS-uvec2(1,2));
+    uint row = base + SKY_DIMS.x*SKY_DIMS.y + cell.y*SEA_DIMS.x;
+    uint a = row+cell.x, b = row+(cell.x+1u)%SEA_DIMS.x;
+    uint offset = SEA_DIMS.x*SEA_DIMS.y;
+    sea_view = sky_filter(a,b,SEA_DIMS.x,p-vec2(cell),sea_view_light);
+    sea_sky = sky_filter(a+offset,b+offset,SEA_DIMS.x,p-vec2(cell),sea_sky_light);
+    sea_cached = true;
+}
+
+float water_sun() {
+    if (sea_cached) return sea_sky.w;
+    return cloud_sun(water.clouds, water.eye.xyz + v_pos, water.sun.xyz);
+}
+
 vec3 water_light(vec3 ray) {
     const float diffuse_sun = 0.205;
     const float forward_gain = 0.53;
@@ -16,7 +43,8 @@ vec3 water_light(vec3 ray) {
     float forward = pow(max(0.0, dot(ray, water.sun.xyz)), phase_exponent);
     float angle = fill + sky_gain * clamp(ray.y + grazing_fill, 0.0, 1.0);
     float direct = diffuse_sun + up_gain * max(ray.y, 0.0) + forward_gain * forward;
-    return v_appearance.rgb * (water.ambient.rgb * lunar_visibility(water.eye.xyz + v_pos) * angle + water.sunlight.rgb * direct * cloud_sun(water.clouds, water.eye.xyz + v_pos, water.sun.xyz));
+    float moon = lunar_visibility(water.eye.xyz + v_pos,sea_cached ? sea_sky.w : -1.0);
+    return v_appearance.rgb * (water.ambient.rgb * moon * angle + water.sunlight.rgb * direct * water_sun());
 }
 
 // Analytic integral of exp(-extinction*t - downward*depth(t)) along
@@ -37,6 +65,17 @@ vec3 through_water(vec3 background, float distance, float start_depth, vec3 ray,
 vec3 sky_reflection(vec3 reflected) {
     if (water.sunlight.w > 0.0) {
         vec3 direct = water.sunlight.rgb / max(water.sun.y, 0.01);
+        // A disc can be much narrower and brighter than an angular
+        // interval. Keep its actual reflected path through a cloud edge.
+        bool disc = dot(reflected,water.sun.xyz) > 0.99995;
+        if (scene.night_at != 0u && water.sun.y < -0.06)
+            disc = dot(reflected,uintBitsToFloat(scene.tail[scene.night_at].xyz)) > 0.99995;
+        if (sea_cached && !disc) {
+            float y = water.eye.y+v_pos.y;
+            vec3 air = sky_radiance(y,reflected,water.sun.xyz,direct,water.ambient.rgb,water.sunlight.w,false);
+            vec3 sky = sky_radiance(y,reflected,water.sun.xyz,direct,water.ambient.rgb,water.sunlight.w,true);
+            return regional_radiance(sea_sky,sea_sky_light,reflected,air,sky,direct,water.ambient.rgb,water.sun.xyz);
+        }
         return reflected_air(water.eye.xyz + v_pos, reflected, water.sun.xyz, direct,
                              water.ambient.rgb, water.sunlight.w, water.clouds, 1.0);
     }
@@ -64,5 +103,5 @@ vec3 crest_light(vec3 incident, vec3 normal) {
     float alignment = max(0.0, dot(incident.xz, water.sun.xz));
     float side = max(0.0, dot(normal, water.sun.xyz));
     float grazing = mix(1.0, overhead, clamp(dot(normal, -incident), 0.0, 1.0));
-    return v_appearance.rgb * tint * water.sunlight.rgb * cloud_sun(water.clouds, water.eye.xyz + v_pos, water.sun.xyz) * crest * grazing * (alignment + wrap * side);
+    return v_appearance.rgb * tint * water.sunlight.rgb * water_sun() * crest * grazing * (alignment + wrap * side);
 }

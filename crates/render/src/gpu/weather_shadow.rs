@@ -1,5 +1,5 @@
 //! Project direct sunlight onto a world-aligned patch shared by all surface passes.
-use super::{Gpu, Pack, WEATHER_SHADOW_SPV, WEATHER_SHELTER_SPV};
+use super::{Gpu, Pack, WEATHER_SHADOW_SPV, WEATHER_SHELTER_SPV, WEATHER_SKY_SPV};
 use crate::pack::{SCENE_CAPACITY, SCENE_TAIL};
 use std::sync::Arc;
 
@@ -9,6 +9,11 @@ const SPACING: f32 = 32.;
 const START: usize = SCENE_CAPACITY - 256 * 256 * 16;
 
 const SHELTER_START: usize = START - 256 * 256 * 16;
+
+// Match SKY_DIMS and SEA_DIMS in weather_grid.glsl.
+const SKY: [u32; 2] = [176, 104];
+const SEA: [u32; 2] = [64, 24];
+const SKY_START: usize = SHELTER_START - (SKY[0] * SKY[1] + 2 * SEA[0] * SEA[1]) as usize * 16;
 
 #[derive(Clone, Copy, PartialEq)]
 struct Shelter {
@@ -48,6 +53,7 @@ impl Projection {
 
 #[derive(Default)]
 pub(super) struct Cache {
+    sky: Option<[f32; 3]>,
     header_at: usize,
     pending_shelter: Option<[f32; 3]>,
     shelter: Option<Shelter>,
@@ -59,11 +65,12 @@ pub(super) struct Cache {
 impl Cache {
     pub(super) fn prepare(&mut self, pack: &Pack, bytes: usize) {
         self.pending = None;
+        self.sky = None;
         self.pending_shelter = None;
         let Some(field) = pack.weather.as_ref().filter(|f| !f.is_empty()) else {
             return;
         };
-        self.header_at = bytes - field.len() - 48;
+        self.header_at = bytes - field.len() - 64;
         if bytes <= SHELTER_START {
             let [x, y, z] = pack.eye.map(|v| (v / 8.).round() * 8.);
             self.pending_shelter = Some([x - 32., y + 48., z - 32.]);
@@ -76,6 +83,13 @@ impl Cache {
             return;
         };
         let mut sun = lamp.pos.map(|v| -v);
+        if bytes <= SKY_START
+            && pack.view_parallel == 0.0
+            && field.len() >= 65536
+            && std::env::var_os("GENOS_FULL_SKY").is_none()
+        {
+            self.sky = Some(sun);
+        }
         // Direct sun and lunar sky fill never need the projection together.
         if sun[1] < -0.06 {
             if let Some(sky) = pack.night_sky.filter(|sky| sky.illuminated > 0.) {
@@ -130,7 +144,12 @@ impl Gpu {
                 field: self.mesh_field_key,
                 base,
             });
-        if sun.is_none() && shelter.is_none() {
+        let sky = self.weather_shadow.sky.filter(|_| active);
+        if sky.is_some() && self.lighting.weather_sky_pipe.is_null() {
+            self.lighting.weather_sky_pipe =
+                self.make_compute_pipe(WEATHER_SKY_SPV, self.lighting.layout, "regional sky")?;
+        }
+        if sun.is_none() && shelter.is_none() && sky.is_none() {
             self.weather_shadow.resident = None;
             self.weather_shadow.shelter = None;
             return self.update_resident_scene();
@@ -150,7 +169,12 @@ impl Gpu {
             )?;
         }
         let start = self.weather_shadow.header_at;
-        let mut header = [0u32; 12];
+        let mut words = [0u32; 16];
+        if let Some(light) = sky {
+            words[0] = u32::try_from((SKY_START - SCENE_TAIL) / 16).unwrap_or(0);
+            words[1..4].copy_from_slice(&light.map(f32::to_bits));
+        }
+        let header = &mut words[4..];
         if let Some(map) = shelter {
             header[0] = u32::try_from((SHELTER_START - SCENE_TAIL) / 16).unwrap_or(0);
             header[1..4].copy_from_slice(&map.base.map(f32::to_bits));
@@ -158,17 +182,35 @@ impl Gpu {
         if let Some(next) = &sun {
             header[4..].copy_from_slice(&next.header());
         }
-        for (word, value) in self.frame_bytes[start..start + 48]
+        for (word, value) in self.frame_bytes[start..start + 64]
             .chunks_exact_mut(4)
-            .zip(header)
+            .zip(words)
         {
             word.copy_from_slice(&value.to_ne_bytes());
         }
         let upload = self.update_resident_scene();
-        self.frame_bytes[start..start + 48].fill(0);
+        self.frame_bytes[start..start + 64].fill(0);
         upload?;
+        if sky.is_some() {
+            let rows = if self.reflection.water_on {
+                2 * SEA[1]
+            } else {
+                0
+            };
+            self.project_weather(
+                slot,
+                self.lighting.weather_sky_pipe,
+                SKY_START,
+                [SKY[0], SKY[1] + rows],
+            );
+        }
         if shelter.is_some() && self.weather_shadow.shelter != shelter {
-            self.project_weather(slot, self.lighting.weather_shelter_pipe, SHELTER_START);
+            self.project_weather(
+                slot,
+                self.lighting.weather_shelter_pipe,
+                SHELTER_START,
+                [SIDE; 2],
+            );
             if crate::scene_delta_trace() {
                 eprintln!("weather_shelter rebuilt side={SIDE}");
             }
@@ -186,7 +228,7 @@ impl Gpu {
         {
             self.weather_shadow.age = cache.age.saturating_add(1);
         } else {
-            self.project_weather(slot, self.lighting.weather_shadow_pipe, START);
+            self.project_weather(slot, self.lighting.weather_shadow_pipe, START, [SIDE; 2]);
             self.weather_shadow.resident = Some(next);
             self.weather_shadow.age = 0;
         }
@@ -199,7 +241,7 @@ impl Gpu {
         Ok(())
     }
 
-    fn project_weather(&mut self, slot: usize, pipe: super::Handle, start: usize) {
+    fn project_weather(&mut self, slot: usize, pipe: super::Handle, start: usize, dims: [u32; 2]) {
         // The previous flight can still be sampling the same allocation.
         self.memory_barrier(0x10000, 0x800, 0x20 | 0x40 | 0x1000, 0x20 | 0x40);
         let set = self.lighting.sets[slot];
@@ -217,7 +259,7 @@ impl Gpu {
                 std::ptr::null(),
             );
             (self.fns.cmd_bind_pipe)(self.cmd, 1, pipe);
-            (self.fns.cmd_dispatch)(self.cmd, SIDE / 8, SIDE / 8, 1);
+            (self.fns.cmd_dispatch)(self.cmd, dims[0] / 8, dims[1] / 8, 1);
         }
         self.memory_barrier(0x800, 0x10000, 0x40, 0x20);
         self.scene_shadow.truncate(start);

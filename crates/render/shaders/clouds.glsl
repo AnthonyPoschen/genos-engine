@@ -63,7 +63,7 @@ float cloud_sun(vec4 layer, vec3 origin, vec3 toward) {
 }
 // Only the lunar share of NightSky::ambient_scale travels through the
 // cloud toward the moon. Preserve twilight and the moonless sky floor.
-float lunar_visibility(vec3 origin) {
+float lunar_visibility(vec3 origin, float cached) {
     if (scene.night_at == 0u || scene.tail_at.w == 0u ||
         (scene.weather_at == 0u && scene.clouds.w <= 0.0)) return 1.0;
     float night = smoothstep(0.06, 0.22, scene_lamp(grid_word(scene.grid_at.z)).pos.y);
@@ -71,6 +71,11 @@ float lunar_visibility(vec3 origin) {
     float lunar = night * 2.65 * moon.w * moon.w * max(0.0, moon.y);
     if (lunar <= 0.0) return 1.0;
     float base = mix(1.0, 0.35, night);
-    return (base + lunar * cloud_sun(scene.clouds, origin, moon.xyz)) / (base + lunar);
+    float light = cached >= 0.0 ? cached : cloud_sun(scene.clouds, origin, moon.xyz);
+    return (base + lunar * light) / (base + lunar);
+}
+
+float lunar_visibility(vec3 origin) {
+    return lunar_visibility(origin,-1.0);
 }
 #endif

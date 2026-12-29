@@ -501,6 +501,7 @@ pub(crate) struct Lighting {
     /// Sun compose. Built the first time a small sun step needs it.
     sun_pipe: Handle,
     weather_shadow_pipe: Handle,
+    weather_sky_pipe: Handle,
     weather_shelter_pipe: Handle,
     /// Display pass (AgX or the shoulder). Built the first HDR frame.
     agx_pipe: Handle,
@@ -899,6 +900,7 @@ impl Default for Lighting {
             sun_gpu_slice: 0,
             sun_pipe: std::ptr::null_mut(),
             weather_shadow_pipe: std::ptr::null_mut(),
+            weather_sky_pipe: std::ptr::null_mut(),
             weather_shelter_pipe: std::ptr::null_mut(),
             agx_pipe: std::ptr::null_mut(),
             bloom_pipe: std::ptr::null_mut(),
@@ -5598,6 +5600,7 @@ impl Gpu {
                 .chain(std::iter::once(&mut self.lighting.gbuffer_pipe))
                 .chain(std::iter::once(&mut self.lighting.sun_pipe))
                 .chain(std::iter::once(&mut self.lighting.weather_shadow_pipe))
+                .chain(std::iter::once(&mut self.lighting.weather_sky_pipe))
                 .chain(std::iter::once(&mut self.lighting.weather_shelter_pipe))
                 .chain(std::iter::once(&mut self.lighting.agx_pipe))
                 .chain(std::iter::once(&mut self.lighting.bloom_pipe))

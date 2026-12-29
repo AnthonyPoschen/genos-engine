@@ -51,7 +51,9 @@ const float COS_T_FLOOR = 0.05;
 // Neither supplies the colour of the air between the eye and the waves.
 vec3 weather_over_water(vec3 surface, vec3 ray, float range) {
     vec4 lighting;
-    vec4 depth = weather_path(water.eye.xyz, ray, range, false, water.sun.xyz, lighting);
+    vec4 depth;
+    if (sea_cached) { depth = sea_view; lighting = sea_view_light; }
+    else depth = weather_path(water.eye.xyz, ray, range, false, water.sun.xyz, lighting);
     vec3 sun = water.sun.xyz;
     vec3 direct = water.sunlight.rgb / max(water.sun.y, 0.01);
     vec3 air = sky_radiance(water.eye.y, ray, sun, direct, scene.sky.rgb, water.sunlight.w, false);
@@ -348,6 +350,7 @@ vec3 sampled_surface(vec2 uv, float depth) {
                                       : water.surface.w > 0.0;
     vec3 horizon = normalize(mix(normal, sea_up, unresolved));
     vec3 facing = below ? -normal : horizon;
+    if (!below) sample_sea_air();
     float ratio = below ? 1.0 / WATER_IOR : WATER_IOR;
     float fresnel = reflection_fresnel(ratio, max(0.0, dot(facing, -incident)));
     vec3 reflected = reflection_mirror_dir(incident, facing);
