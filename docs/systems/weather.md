@@ -186,8 +186,22 @@ The CPU splits rays at centres, faces and contributing profile knots.
 Two Gauss points integrate the product of the linear vertical profile
 and bilinear horizontal weights on each interval. The GPU integrates
 the vertical ramps and approximates the horizontal weights at midpoints.
-It takes two samples for horizontal spans longer than half a cell.
-Slanted rays in a steep horizontal gradient can still differ.
+Clip the particle interval to the neighbourhood altitude bounds before
+choosing horizontal samples. Multiply each result by its fraction of
+the original interval. Aerosols still use the entire interval. Horizontal
+spans longer than half a cell use two samples over the clipped interval.
+Shorter spans use one. A steep gradient can still produce differences
+when several low and high layers share one bound.
+
+Run `cargo test --locked -p genos-render --test froxel_gpu descending_across -- --nocapture`.
+A 45° descending ray ends at a wall 6 m above ground. Move a 256 m
+weather grid along the ray to put the lower fog layer at five offsets.
+At −40 m the old midpoint estimate transmitted 65.93% against the CPU
+reference of 63.29%. After clipping, the RTX 4070 gave 63.84%.
+The maximum absolute difference over all five offsets was 0.00553.
+An experiment with up to eight vertical samples reduced the error to
+0.00029 but still showed a stepped outline at the edge of a bank viewed
+from 813 m above ground.
 
 The existing live word now stores outward-rounded minimum and maximum
 altitudes for the 3 × 3 neighbourhood in metres, each biased by 32768.

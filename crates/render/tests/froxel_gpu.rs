@@ -1329,3 +1329,50 @@ fn projected_sunlight_reuses_only_matching_world_rays() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn descending_across_a_thin_fog_bank_samples_the_occupied_segment() -> Result<(), String> {
+    use genos_scene::{
+        weather::{Band, Column, WeatherGrid},
+        Vec3,
+    };
+    let mut owner = open(65, 65)?;
+    let mut camera = composed_frame_camera();
+    camera.far = 1000.;
+    camera.set_pose(Vec3::new(0., 256., 0.), 0., -std::f32::consts::FRAC_PI_4);
+    let mut scene = wall_scene(250.);
+    // Sunlight leaves the eastern boundary immediately at the wall.
+    scene.light_mut(0).direction = Vec3::new(-1., -0.1, -1.).normalize();
+    scene.fog.enabled = false;
+    let mut world = World::from_scene(scene);
+    let mut draw = |field: &WeatherGrid| -> Result<f64, String> {
+        world.set_weather(Some(field))?;
+        PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+        let image = owner.device.read_scene()?;
+        let i = usize::try_from((image.height / 2) * image.width + image.width / 2)
+            .map_err(|e| e.to_string())?;
+        assert!((image.distance_m[i] - 250. * 2_f64.sqrt()).abs() < 1.);
+        Ok(image.rgb[3 * i])
+    };
+    let clear = Column::new(0., 10., 5., [0.; 2]);
+    let make = |offset, column| {
+        WeatherGrid::new([-255.99, -384. + offset], [1, 2], 256., vec![column, clear])
+    };
+    let empty = draw(&make(0., clear)?)?;
+    let mut opaque = clear;
+    opaque.layers[1].aerosol_per_m = 1.;
+    let haze = draw(&make(0., opaque)?)?;
+    assert!((empty - haze).abs() > 0.1);
+    let mut fog = clear;
+    fog.layers[1].liquid_g_kg = 0.06;
+    for offset in [-40., -8., 0., 8., 40.] {
+        let grid = make(offset, fog)?;
+        let ray = grid
+            .optics_with_sites([0., 256., 0.], [0., 6., -250.], 0, Band::Visible, &[])
+            .ok_or("missing optical query")?;
+        let measured = (draw(&grid)? - haze) / (empty - haze);
+        eprintln!("descent offset={offset} GPU {measured} CPU {}", ray.transmission);
+        assert!((measured - ray.transmission).abs() < 0.01);
+    }
+    Ok(())
+}

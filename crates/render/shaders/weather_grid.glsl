@@ -113,15 +113,28 @@ vec2 weather_column(uint at, vec4 edges, float ceiling, vec2 heights, float metr
     vec2 span = vec2(min(heights.x,heights.y),max(heights.x,heights.y));
     vec2 envelope = vec2(bounds & 65535u,bounds >> 16u) - 32768.0;
     if (bounds == 2u || (bounds > 2u && (envelope.x == -32768.0 || span.y > envelope.x) && span.x < envelope.y)) {
-        // Subdivide long horizontal intervals only in occupied space.
+        // Clip to the union of the contributing profiles. On descent the
+        // middle of a cell can be hundreds of metres from its fog bank.
+        // Keep the full segment below for the clear-air integral.
+        vec2 occupied = vec2(0.0,1.0);
+        float rise = heights.y - heights.x;
+        if (bounds > 2u && abs(rise) > 1e-4) {
+            vec2 cuts = (envelope - heights.x) / rise;
+            if (envelope.x == -32768.0) cuts.x = rise > 0.0 ? 0.0 : 1.0;
+            occupied = clamp(vec2(min(cuts.x,cuts.y),max(cuts.x,cuts.y)),0.0,1.0);
+        }
+        float width = occupied.y - occupied.x;
+        // Keep two samples across a sloping cell even if the remaining
+        // occupied span is short. The vertical ramps integrate analytically.
         int steps = dot(delta,delta) > 0.25 ? 2 : 1;
+        float weight = width/float(steps);
         for (int i=0;i<steps;++i) {
-            vec2 ends = vec2(i,i+1)/float(steps);
+            vec2 ends = occupied.x + vec2(i,i+1)*weight;
             vec2 y = mix(heights.xx,heights.yy,ends);
             vec2 interval = vec2(min(y.x,y.y),max(y.x,y.y));
             vec2 p = start + (ends.x+ends.y)*0.5*delta;
-            if (solar) particles.x += solar_sample(grid,size,p,interval,at)/float(steps);
-            else particles += particle_sample(grid,size,p,interval,at)/float(steps);
+            if (solar) particles.x += solar_sample(grid,size,p,interval,at)*weight;
+            else particles += particle_sample(grid,size,p,interval,at)*weight;
         }
     }
     if (solar) return metres * particles;
