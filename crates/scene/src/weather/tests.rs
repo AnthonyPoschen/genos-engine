@@ -773,6 +773,33 @@ fn a_cloud_along_a_fine_site_keeps_its_gradient_across_parent_faces() -> Result<
 }
 
 #[test]
+fn a_small_cloud_fades_into_clear_air_before_its_vertical_limit() -> Result<(), &'static str> {
+    let mut cells = vec![clear(); 25];
+    cells[12].layers[4].liquid_g_kg = 0.02;
+    let sigma = cells[12].layers[4].visible_extinction_per_m();
+    let grid = WeatherGrid::new([0.; 2], [5, 5], 256., cells)?;
+    // One filled centre contributes 9/81 of the kernel. At one third
+    // thickness, 1600 m and 2200 m are 67 m inside the cloud margins.
+    for h in [1600., 2200.] {
+        let a = [640., h, 640.];
+        let b = [640., h, 704.];
+        let ray = grid
+            .optics_between(a, b, 0, Band::Visible)
+            .ok_or("margin")?;
+        assert!(
+            (0.95..1.).contains(&ray.transmission),
+            "{h}: {}",
+            ray.transmission
+        );
+    }
+    let through = grid
+        .optics_between([640., 0., 640.], [640., 3100., 640.], 0, Band::Visible)
+        .ok_or("vertical")?;
+    assert!((through.depth - 2200. * sigma).abs() < 1e-8);
+    Ok(())
+}
+
+#[test]
 fn a_dense_storm_has_translucent_shoulders_and_conserves_vertical_depth() -> Result<(), &'static str> {
     let mut storm = clear();
     storm.layers[4].liquid_g_kg = 0.45;

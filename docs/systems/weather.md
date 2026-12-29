@@ -241,14 +241,17 @@ this average. These are visual calibration choices. Divide concentration
 by the scale to conserve the column integral. Dust keeps its original
 profile. Dry columns skip this calculation.
 
-Dense margins also taper toward the top and bottom. Blend the deck
-into a symmetric cubic B-spline as liquid plus ice extinction rises
-from 0.012 to 0.030 per metre. Fade this change out as thickness goes
+Cloud margins taper toward the top and bottom. Blend the deck into
+a symmetric cubic B-spline as liquid plus ice extinction rises from
+0.012 to 0.030 per metre. At a sparse edge, use at least the blend
+that rises from zero to one as weighted coverage falls from 4/9 to
+2/9. This lets an isolated light cloud fade at its margins while a
+continuous deck keeps its plateau. Fade the blend out as thickness goes
 from 75% to 100%. Both profiles integrate to 2200 m before compression.
 The GPU integrates the spline over the sampled height interval. The CPU
 uses three Gauss points for a sloping storm ray because the product
 of bilinear horizontal weights and a cubic profile can have degree five.
-Run the scene test `a_dense_storm` to check vertical depth and split
+Run the scene tests `a_small_cloud` and `a_dense_storm` to check vertical depth and split
 diagonal queries. The render test `storm_fringe` measures the difference
 between a white and black wall to cancel the light added by the cloud.
 Comparing a single wall with a fully opaque cloud would mismeasure
@@ -265,9 +268,10 @@ The shader already averages density over altitude. On a diagonal ray the
 horizontal blend changes across that same height interval. For upper clouds,
 use four samples when the occupied part crosses more than 4 m vertically
 and a tenth of a cell horizontally. Long segments still split at cell
-centres. The largest absolute transmission error across the twelve rays
+centres. The largest absolute transmission error across the twelve dense storm rays
 fell from 0.01280 to 0.00402 on an RTX 4070. Lavapipe also stayed below
-0.00402. The check allows 0.01.
+0.00402. The check also samples six rays through a lighter isolated
+cloud at 0.02 g/kg. All eighteen rays must stay within 0.01.
 
 CPU sight rays split at the shifted knots too. For the GPU, the last
 two bytes of the particle fraction word hold the scale and the dust

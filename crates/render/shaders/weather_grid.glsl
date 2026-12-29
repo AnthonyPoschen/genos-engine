@@ -65,7 +65,9 @@ vec3 particle_at(uint grid, ivec2 size, ivec2 cell, vec2 heights) {
     if (profile.y > 0.0 && shape.x > 0.0 && shape.x < 1.0) {
         vec2 y = 1900.0 + (h - 1900.0) / shape.x;
         float dense = clamp((profile.y*(1.0-shape.y)-0.012)/0.018,0.0,1.0);
-        float storm = dense * min(1.0,4.0*(1.0-shape.x));
+        // Match WeatherGrid::storm_fraction at sparsely filled edges.
+        float sparse = clamp(3.5 - 6.0*shape.x,0.0,1.0);
+        float storm = max(sparse,dense) * min(1.0,4.0*(1.0-shape.x));
         float cloud = mix(particle_profile(1,y.x,y.y),storm_mean((y-1900.0)/1100.0),storm) / shape.x;
         upper_weight = mix(cloud,upper_weight,shape.y);
     }

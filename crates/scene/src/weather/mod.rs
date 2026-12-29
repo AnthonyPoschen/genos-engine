@@ -137,7 +137,12 @@ impl WeatherGrid {
     fn storm_fraction(&self, index: usize, scale: f64) -> f64 {
         let upper = self.columns[index].layers[4];
         let sigma = upper.liquid_extinction() + upper.ice_extinction();
-        ((sigma - 0.012) / 0.018).clamp(0., 1.) * (4. * (1. - scale)).min(1.)
+        let dense = ((sigma - 0.012) / 0.018).clamp(0., 1.);
+        // At a sparse edge, a flat deck exposes the outline of each
+        // contributing cell. Round the profile from four ninths down
+        // to two ninths occupied, preserving the integrated water path.
+        let sparse = (3.5 - 6. * scale).clamp(0., 1.);
+        dense.max(sparse) * (4. * (1. - scale)).min(1.)
     }
 
     fn upper_edges(&self, index: usize) -> (bool, impl Iterator<Item = f64>) {
@@ -441,7 +446,7 @@ impl WeatherGrid {
             } else {
                 let y = (h - UPPER_MID_M) / extent;
                 let deck = cloud_weights(UPPER_MID_M + y)[1];
-                // A cubic B-spline tapers dense storm margins without changing
+                // A cubic B-spline tapers cloud margins without changing
                 // the integrated water path. Both bases integrate to 2200 m.
                 let t = y.abs() / 1100.;
                 let core = (16. / 3.) * ((1. - t).max(0.).powi(3) - 4. * (0.5 - t).max(0.).powi(3));

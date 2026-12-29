@@ -1773,8 +1773,15 @@ fn storm_fringe_matches_aircraft_visibility() -> Result<(), String> {
             clear > 0.01 && opaque.abs() < 0.001,
             "(guard weather_grid) {clear} {opaque}"
         );
-        for height in [1580., 1610., 2190., 2220.] {
-            let (wall, expected) = draw(height, 0.45, slope)?;
+        for (height, liquid) in [
+            (1580., 0.45),
+            (1610., 0.45),
+            (2190., 0.45),
+            (2220., 0.45),
+            (1700., 0.02),
+            (2100., 0.02),
+        ] {
+            let (wall, expected) = draw(height, liquid, slope)?;
             let measured = wall / clear;
             eprintln!(
                 "storm height={height} slope={slope} measured={measured} expected={expected}"
