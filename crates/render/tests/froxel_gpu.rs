@@ -1099,3 +1099,59 @@ fn temporal_history_follows_a_sudden_weather_change() -> Result<(), String> {
     );
     Ok(())
 }
+
+#[test]
+fn low_fog_face_matches_the_cpu_through_a_cutting() -> Result<(), String> {
+    use genos_scene::{
+        weather::{Band, Column, WeatherGrid},
+        Vec3,
+    };
+    let mut owner = open(65, 65)?;
+    let mut camera = composed_frame_camera();
+    camera.far = 1000.;
+    camera.set_pose(Vec3::new(0., 6., 0.), 0., 0.);
+    let mut scene = wall_scene(250.);
+    scene.light_mut(0).direction = Vec3::new(-1., -0.1, -1.).normalize();
+    scene.fog.enabled = false;
+    let mut world = World::from_scene(scene);
+    let mut draw = |field: &WeatherGrid| -> Result<f64, String> {
+        world.set_weather(Some(field))?;
+        PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+        let image = owner.device.read_scene()?;
+        let i = usize::try_from((image.height / 2) * image.width + image.width / 2)
+            .map_err(|e| e.to_string())?;
+        assert!((image.distance_m[i] - 250.).abs() < 1.);
+        Ok(image.rgb[3 * i])
+    };
+    // The light ray exits the narrow grid before it reaches the bank.
+    let clear = Column::new(0., 10., 5., [0.; 2]);
+    let make = |x: f64, a, b| {
+        WeatherGrid::new(
+            [-50. - x, -275.],
+            [2, 6],
+            50.,
+            vec![
+                clear, clear, clear, clear, a, b, a, b, clear, clear, clear, clear,
+            ],
+        )
+    };
+    let empty = draw(&make(0., clear, clear)?)?;
+    let mut opaque = clear;
+    opaque.layers[0].aerosol_per_m = 1.;
+    let haze = draw(&make(0., opaque, opaque)?)?;
+    assert!((empty - haze).abs() > 0.1);
+    let mut fog = clear;
+    fog.ground_m = 20.;
+    fog.layers[0].liquid_g_kg = 0.04;
+    for x in [-0.01, 0.01] {
+        let grid = make(x, fog, clear)?;
+        let ray = grid
+            .optics_with_sites([0., 6., 0.], [0., 6., -250.], 0, Band::Visible, &[])
+            .ok_or("missing optical query")?;
+        let measured = (draw(&grid)? - haze) / (empty - haze);
+        eprintln!("fog edge x={x} GPU {measured} CPU {}", ray.transmission);
+        assert!((0.6..0.8).contains(&measured));
+        assert!((measured - ray.transmission).abs() < 0.01);
+    }
+    Ok(())
+}

@@ -17,7 +17,7 @@ pub struct Segment {
     pub dust_depth: f64,
     pub liquid_depth: f64,
     pub ice_depth: f64,
-    /// Portion of liquid and ice depth from layers below 200 m.
+    /// Portion of liquid and ice depth from the lowest three source layers.
     pub fog_depth: f64,
 }
 
@@ -76,11 +76,11 @@ impl Air {
         self.dust_mg_kg * self.density_kg_m3() * super::DUST_EXTINCTION_M2_MG
     }
 
-    fn liquid_extinction(self) -> f64 {
+    pub(super) fn liquid_extinction(self) -> f64 {
         1.5e-6 * self.liquid_g_kg * self.density_kg_m3() / DROPLET_RADIUS_M
     }
 
-    fn ice_extinction(self) -> f64 {
+    pub(super) fn ice_extinction(self) -> f64 {
         1.5e-3 * self.ice_g_kg * self.density_kg_m3() / (917. * ICE_RADIUS_M)
     }
 }
@@ -91,7 +91,7 @@ impl WeatherGrid {
     #[must_use]
     pub fn visible_extinction_at(&self, point: [f64; 3], ground: f64, tick: u64) -> Option<f64> {
         self.sample_air(point, ground, tick, true, &[])
-            .map(Air::visible_extinction_per_m)
+            .map(|s| s.0.visible_extinction_per_m())
     }
 
     #[must_use]
@@ -216,6 +216,10 @@ impl WeatherGrid {
                     if w == 0. {
                         continue;
                     }
+                    for (lo, hi) in super::FOG_RAMPS {
+                        cut(active.columns[index].ground_m + lo);
+                        cut(active.columns[index].ground_m + hi);
+                    }
                     for edge in active.upper_edges(index) {
                         cut(active.columns[index].ground_m + edge);
                     }
@@ -246,18 +250,14 @@ impl WeatherGrid {
                 for t in [mid - offset, mid + offset] {
                     let p = point(t);
                     let floor = if extend { ground.min(p[1]) } else { ground };
-                    let air = active.sample_air(p, floor, active.tick, true, masked)?;
+                    let (air, fog_per_m) =
+                        active.sample_air(p, floor, active.tick, true, masked)?;
                     let distance = half * length;
                     segment.aerosol_depth += distance * air.aerosol_per_m * aerosol_scale;
                     segment.dust_depth += distance * air.dust_per_m();
                     segment.liquid_depth += distance * air.liquid_extinction();
                     segment.ice_depth += distance * air.ice_extinction();
-                    let layer = LAYER_EDGES_M.partition_point(|&h| h <= p[1] - floor) - 1;
-                    if layer < 3 {
-                        let fog = active.columns[column].layers[layer];
-                        segment.fog_depth +=
-                            distance * (fog.liquid_extinction() + fog.ice_extinction());
-                    }
+                    segment.fog_depth += distance * fog_per_m;
                 }
                 depth += segment.aerosol_depth
                     + segment.dust_depth

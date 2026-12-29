@@ -559,3 +559,36 @@ fn contracting_a_cloud_edge_preserves_water_and_leaves_dust_in_place() -> Result
     }
     Ok(())
 }
+
+#[test]
+fn low_fog_blends_between_columns_and_keeps_its_vertical_depth() -> Result<(), &'static str> {
+    let mut wet = clear();
+    wet.layers[0].liquid_g_kg = 0.04;
+    wet.layers[1].ice_g_kg = 0.015;
+    wet.layers[2].dust_mg_kg = 0.1;
+    let grid = WeatherGrid::new([-100., 0.], [2, 1], 100., vec![wet, clear()])?;
+    let trace = |x, y| {
+        grid.optics_between([x, y, 10.], [x, y, 90.], 0, Band::Visible)
+            .ok_or("missing ray")
+    };
+    for height in [2., 10., 30., 50., 100., 200.] {
+        let centre = trace(-50., height)?.depth;
+        assert!(centre > 0.);
+        let west = trace(-0.001, height)?.depth;
+        let east = trace(0.001, height)?.depth;
+        assert!((west - east).abs() < 0.00003 * centre);
+        assert!((west + east - centre).abs() < 1e-10);
+        let below = trace(0., height - 0.001)?.depth;
+        let above = trace(0., height + 0.001)?.depth;
+        assert!((below - above).abs() < 0.001);
+    }
+    let ray = grid
+        .optics_between([-50., 0., 50.], [-50., 250., 50.], 0, Band::Visible)
+        .ok_or("missing vertical ray")?;
+    let fog: f64 = ray.segments.iter().map(|s| s.fog_depth).sum();
+    let expected = 10. * wet.layers[0].visible_extinction_per_m()
+        + 40. * wet.layers[1].visible_extinction_per_m();
+    assert!((fog - expected).abs() < 1e-10);
+    assert!((ray.depth - fog - 150. * wet.layers[2].dust_per_m()).abs() < 1e-10);
+    Ok(())
+}

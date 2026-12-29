@@ -141,6 +141,18 @@ per-grid limit for cloud shadows. Skip the cloud interpolation stencil when
 all neighbouring particle fractions round to zero in the upload. The full
 extinction still contributes to visibility.
 
+For the lowest three layers, blend droplet, ice and dust concentrations
+between neighbouring centres at the same absolute height. Transition
+linearly over 8–12, 40–60 and 180–220 m above each source column.
+The symmetric ramps preserve the optical depth of 10, 40 and 150 m
+of uniform air respectively. The bottom layer continues into cuttings.
+The fog diagnostic counts liquid and ice from these three sources,
+including the taper above 200 m. This changes optical queries only.
+
+The cutting test places parallel rays a centimetre either side of a
+cell face. CPU transmission was 0.68878 and 0.68899. The RTX 4070 and llvmpipe
+measured 0.68889 for both rays.
+
 Above 200 m the stored values are layer averages. For a full deck, taper the
 particle concentrations to zero at 200 and 3000 m and blend the layers
 from 720 to 880 m. The piecewise linear profiles in `CLOUD_KNOTS` have
@@ -180,8 +192,8 @@ Slanted rays in a steep horizontal gradient can still differ.
 The existing live word now stores outward-rounded minimum and maximum
 altitudes for the 3 × 3 neighbourhood in metres, each biased by 32768.
 Zero marks a masked parent, one an empty neighbourhood and two an
-unbounded lookup. Skip elevated particles outside the bounds. Retain
-local surface fog and aerosols. Each grid clamps at its own boundaries.
+unbounded lookup. A zero lower half extends to any depth below ground.
+Skip particles outside the bounds. Retain local aerosol extinction. Each grid clamps at its own boundaries.
 
 Direct sun rays traverse the same five layers from the receiver toward
 the sun. Each layer stores the fraction of extinction due to droplets,

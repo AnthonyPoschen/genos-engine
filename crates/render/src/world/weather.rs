@@ -120,6 +120,13 @@ fn encode(grid: &WeatherGrid) -> Result<(Vec<u8>, f32), String> {
     let mut shadow_top = f32::MIN;
     let shadows = crate::gate::guard(crate::gate::WEATHER_SHADOWS);
     let surfaces = crate::gate::guard(crate::gate::WEATHER_SURFACE);
+    let profiles = [
+        (bottom, a + 2.),
+        (a - 2., b + 10.),
+        (b - 10., c + 20.),
+        (c, d + 80.),
+        (d - 80., top),
+    ];
     let mut support = vec![(f64::INFINITY, f64::NEG_INFINITY); grid.columns().len()];
     for (index, column) in grid.columns().iter().enumerate() {
         push(&mut bytes, column.ground_m)?;
@@ -134,13 +141,7 @@ fn encode(grid: &WeatherGrid) -> Result<(Vec<u8>, f32), String> {
         // The view integrates all extinction. Direct sunlight already has
         // a clear-air model, so only trace the additional cloud and dust.
         // Store each fraction at 16 bits beside the full-precision total.
-        let mut particles = [false; 5];
-        for ((air, ceiling), present) in column
-            .layers
-            .into_iter()
-            .zip(&LAYER_EDGES_M[1..])
-            .zip(&mut particles)
-        {
+        for (layer, (air, (bottom, top))) in column.layers.into_iter().zip(profiles).enumerate() {
             let total = air.visible_extinction_per_m();
             let fraction = if total > 0. {
                 (1. - air.aerosol_per_m / total).clamp(0., 1.)
@@ -150,26 +151,25 @@ fn encode(grid: &WeatherGrid) -> Result<(Vec<u8>, f32), String> {
             let part = u16::try_from(genos_math::floor_i32(fraction * 65535. + 0.5))
                 .map_err(|e| e.to_string())?;
             // particle_at reconstructs its profile from this exact u16.
-            *present = part != 0;
-            if shadows && *present {
-                // Lower cloud particles overlap the upper layer by 80 m.
-                let top = if *ceiling == d { d + 80. } else { *ceiling };
-                shadow_top = shadow_top.max(f32_from_f64(column.ground_m + top));
-            }
             bytes.extend_from_slice(&part.to_le_bytes());
-        }
-        // Each point can see the four closest centres. A conservative
-        // 3x3 union allows empty intervals to skip the whole stencil.
-        for (layer, bottom, top) in [(3, c, d + 80.), (4, d - 80., top)] {
-            if !particles[layer] {
+            if part == 0 {
                 continue;
             }
+            if shadows {
+                shadow_top = shadow_top.max(f32_from_f64(column.ground_m + top));
+            }
+            // A conservative 3x3 union covers every four-centre stencil.
             let x = index % size[0];
             let z = index / size[0];
             for row in z.saturating_sub(1)..=(z + 1).min(size[1] - 1) {
                 for col in x.saturating_sub(1)..=(x + 1).min(size[0] - 1) {
                     let (lo, hi) = &mut support[row * size[0] + col];
-                    *lo = lo.min(column.ground_m + bottom);
+                    // The first layer extends down into terrain cuttings.
+                    *lo = if layer == 0 {
+                        -32768.
+                    } else {
+                        lo.min(column.ground_m + bottom)
+                    };
                     *hi = hi.max(column.ground_m + top);
                 }
             }
@@ -219,10 +219,10 @@ fn encode(grid: &WeatherGrid) -> Result<(Vec<u8>, f32), String> {
         }
     }
     for (i, (lo, hi)) in support.into_iter().enumerate() {
-        if lo > hi {
+        if hi == f64::NEG_INFINITY {
             continue;
         } // 1 means live but empty, 0 is a masked parent.
-        let bounds = if lo < -32767. || hi > 32766. {
+        let bounds = if lo < -32768. || !(-32767.0..=32766.0).contains(&hi) {
             2 // Outside the packed altitude range, always sample.
         } else {
             let lower =

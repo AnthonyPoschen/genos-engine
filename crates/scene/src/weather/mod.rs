@@ -37,6 +37,15 @@ pub struct ClimateSample {
     pub sources: [(usize, f64); 4],
 }
 
+// Symmetric transitions conserve each low layer's vertical particle
+// integral. Continue the first layer into cuttings below surveyed ground.
+const FOG_RAMPS: [(f64, f64); 3] = [(8., 12.), (40., 60.), (180., 220.)];
+
+fn fog_weights(height: f64) -> [f64; 3] {
+    let [a, b, c] = FOG_RAMPS.map(|(lo, hi)| ((height - lo) / (hi - lo)).clamp(0., 1.));
+    [1. - a, a - b, b - c]
+}
+
 // Piecewise linear optical reconstruction. Each basis has the same integral
 // as its source layer (600 and 2200 m). The shoulders return the mass lost
 // to the outer tapers. Keep in sync with weather_grid.glsl and shadow_top.
@@ -278,6 +287,7 @@ impl WeatherGrid {
     #[must_use]
     pub fn air_over_terrain(&self, point: [f64; 3], ground: f64, tick: u64) -> Option<Air> {
         self.sample_air(point, ground, tick, false, &[])
+            .map(|s| s.0)
     }
 
     fn sample_air(
@@ -287,7 +297,7 @@ impl WeatherGrid {
         tick: u64,
         optical: bool,
         masked: &[&Self],
-    ) -> Option<Air> {
+    ) -> Option<(Air, f64)> {
         let height = y - ground;
         if !height.is_finite() || height < 0. {
             return None;
@@ -305,7 +315,8 @@ impl WeatherGrid {
             *column.layers.get(layer)?
         };
         let density = air.density_kg_m3();
-        if layer >= 3 {
+        let mut fog_per_m = 0.;
+        if optical || layer >= 3 {
             air.liquid_g_kg = 0.;
             air.ice_g_kg = 0.;
             air.dust_mg_kg = 0.;
@@ -333,6 +344,18 @@ impl WeatherGrid {
             };
             let source = &self.columns[source_index];
             let h = y - source.ground_m;
+            if optical && h < FOG_RAMPS[2].1 {
+                for (a, vertical) in source.layers.iter().zip(fog_weights(h)) {
+                    if vertical == 0. {
+                        continue;
+                    }
+                    let scale = weight * vertical * a.density_kg_m3() / density;
+                    air.liquid_g_kg += scale * a.liquid_g_kg;
+                    air.ice_g_kg += scale * a.ice_g_kg;
+                    air.dust_mg_kg += scale * a.dust_mg_kg;
+                    fog_per_m += weight * vertical * (a.liquid_extinction() + a.ice_extinction());
+                }
+            }
             let extent = if h >= CLOUD_KNOTS[3].0 && h < CLOUD_KNOTS[7].0 {
                 self.upper_cloud_scale(source_index)
             } else {
@@ -355,6 +378,6 @@ impl WeatherGrid {
                 air.dust_mg_kg += scale * base[offset] * sample.dust_mg_kg;
             }
         }
-        Some(air)
+        Some((air, fog_per_m))
     }
 }

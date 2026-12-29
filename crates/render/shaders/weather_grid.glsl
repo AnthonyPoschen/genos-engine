@@ -23,15 +23,26 @@ float particle_profile(int layer, float a, float b) {
 
 // Evaluate each contributing profile at the same absolute altitude.
 // Blending mixing ratios first would lift the whole bank at a cell face.
-float particle_at(uint grid, ivec2 size, ivec2 cell, vec2 heights, uint fallback) {
+vec2 particle_at(uint grid, ivec2 size, ivec2 cell, vec2 heights, uint fallback) {
     cell = clamp(cell,ivec2(0),size-1);
     uint at = grid + 3u + 3u*uint(cell.y*size.x+cell.x);
     if (scene.tail[at+2u].y == 0u) at = fallback;
     uvec4 upper = scene.tail[at+1u];
     vec2 fraction = vec2(unpackUnorm2x16(upper.w).y,unpackUnorm2x16(scene.tail[at+2u].x).x);
     vec2 profile = uintBitsToFloat(upper.xy) * fraction;
-    if (all(equal(profile,vec2(0.0)))) return 0.0;
     vec2 h = heights - uintBitsToFloat(scene.tail[at].x);
+    // Average the three low particle profiles over the vertical span.
+    // The symmetric ramps match FOG_RAMPS in the CPU optical query.
+    float fog = 0.0;
+    if (h.x < 220.0 && (upper.z != 0u || (upper.w & 65535u) != 0u)) {
+        vec3 ramps = vec3(mean_ramp(h.x,h.y,8.0,12.0),
+                          mean_ramp(h.x,h.y,40.0,60.0),
+                          mean_ramp(h.x,h.y,180.0,220.0));
+        vec3 fog_fraction = vec3(unpackUnorm2x16(upper.z),unpackUnorm2x16(upper.w).x);
+        vec3 fog_profile = uintBitsToFloat(scene.tail[at].yzw) * fog_fraction;
+        fog = dot(fog_profile,vec3(1.0,ramps.xy)-ramps);
+    }
+    if (h.y <= 200.0 || all(equal(profile,vec2(0.0)))) return vec2(fog,0.0);
     vec2 shape = unpackUnorm4x8(scene.tail[at+2u].x).zw;
     float upper_weight = particle_profile(1,h.x,h.y);
     if (profile.y > 0.0 && shape.x > 0.0 && shape.x < 1.0) {
@@ -39,17 +50,18 @@ float particle_at(uint grid, ivec2 size, ivec2 cell, vec2 heights, uint fallback
         float cloud = particle_profile(1,y.x,y.y) / shape.x;
         upper_weight = mix(cloud,upper_weight,shape.y);
     }
-    return profile.x*particle_profile(0,h.x,h.y)+profile.y*upper_weight;
+    float elevated = profile.x*particle_profile(0,h.x,h.y)+profile.y*upper_weight;
+    return vec2(fog+elevated,elevated);
 }
 
-float particle_sample(uint grid, ivec2 size, vec2 p, vec2 heights, uint fallback) {
+vec2 particle_sample(uint grid, ivec2 size, vec2 p, vec2 heights, uint fallback) {
     vec2 q = p - 0.5;
     ivec2 lo = ivec2(floor(q));
     vec2 f = fract(q);
-    float a = particle_at(grid,size,lo,heights,fallback);
-    float b = particle_at(grid,size,lo+ivec2(1,0),heights,fallback);
-    float c = particle_at(grid,size,lo+ivec2(0,1),heights,fallback);
-    float d = particle_at(grid,size,lo+ivec2(1,1),heights,fallback);
+    vec2 a = particle_at(grid,size,lo,heights,fallback);
+    vec2 b = particle_at(grid,size,lo+ivec2(1,0),heights,fallback);
+    vec2 c = particle_at(grid,size,lo+ivec2(0,1),heights,fallback);
+    vec2 d = particle_at(grid,size,lo+ivec2(1,1),heights,fallback);
     return mix(mix(a,b,f.x),mix(c,d,f.x),f.y);
 }
 
@@ -67,11 +79,11 @@ vec2 weather_column(uint at, vec4 edges, float ceiling, vec2 heights, float metr
     vec2 cloud = high * vec2(first.w, unpackUnorm2x16(fraction.z).x);
     vec2 h = heights - low.x;
     high -= cloud;
-    float elevated = 0.0;
+    vec2 particles = vec2(0.0);
     uint bounds = scene.tail[at+2u].y;
     vec2 span = vec2(min(heights.x,heights.y),max(heights.x,heights.y));
     vec2 envelope = vec2(bounds & 65535u,bounds >> 16u) - 32768.0;
-    if (bounds == 2u || (bounds > 2u && span.y > envelope.x && span.x < envelope.y)) {
+    if (bounds == 2u || (bounds > 2u && (envelope.x == -32768.0 || span.y > envelope.x) && span.x < envelope.y)) {
         // Subdivide long horizontal intervals only in occupied space.
         int steps = dot(delta,delta) > 0.25 ? 2 : 1;
         for (int i=0;i<steps;++i) {
@@ -79,27 +91,25 @@ vec2 weather_column(uint at, vec4 edges, float ceiling, vec2 heights, float metr
             vec2 y = mix(heights.xx,heights.yy,ends);
             vec2 interval = vec2(min(y.x,y.y),max(y.x,y.y));
             vec2 p = start + (ends.x+ends.y)*0.5*delta;
-            elevated += particle_sample(grid,size,p,interval,at)/float(steps);
+            particles += particle_sample(grid,size,p,interval,at)/float(steps);
         }
     }
-    if (solar) {
-        low.yzw *= first.xyz;
-        high = vec2(0.0);
-    }
+    if (solar) return metres * particles;
+    low.yzw *= 1.0 - first.xyz;
     // Continue the bottom layer down to detailed terrain below the mean.
     float base = min(h.x,h.y);
     float top = min(max(h.x,h.y),ceiling);
     if (h.x == h.y) {
-        if (h.x >= ceiling) return metres*vec2(elevated);
+        if (h.x >= ceiling) return metres*particles;
         float sigma = h.x < edges.x ? low.y : h.x < edges.y ? low.z :
                       h.x < edges.z ? low.w : h.x < edges.w ? high.x : high.y;
-        return metres * vec2(sigma+elevated,elevated);
+        return metres * (particles+vec2(sigma,0.0));
     }
-    if (top <= base) return metres*vec2(elevated);
+    if (top <= base) return metres*particles;
     vec4 cut = clamp(edges, base, top);
     float vertical_tau = dot(cut - vec4(base,cut.xyz), vec4(low.yzw,high.x))
                        + (top - cut.w) * high.y;
-    return metres * vec2(vertical_tau/abs(h.y-h.x)+elevated,elevated);
+    return metres * (particles+vec2(vertical_tau/abs(h.y-h.x),0.0));
 }
 
 // Walk tile boundaries in distance order, including rays entering from outside.
