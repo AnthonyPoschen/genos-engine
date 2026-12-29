@@ -157,7 +157,27 @@ impl WeatherGrid {
         {
             return Err("invalid weather grid extent or column count");
         }
-        for c in &columns {
+        Self::validate_columns(&columns)?;
+        let normals = columns
+            .iter()
+            .map(|c| Climate {
+                temperature_c: c.surface.temperature_c,
+                humidity_g_kg: c.layers[0].humidity_g_kg,
+                wind_m_s: c.layers[0].wind_m_s,
+            })
+            .collect();
+        Ok(Self {
+            origin_xz,
+            size,
+            spacing_m,
+            columns,
+            normals,
+            tick: 0,
+        })
+    }
+
+    fn validate_columns(columns: &[Column]) -> Result<(), &'static str> {
+        for c in columns {
             let s = c.surface;
             let valid = |v: f64| v.is_finite() && v >= 0.;
             if !c.material.valid()
@@ -194,22 +214,20 @@ impl WeatherGrid {
                 return Err("invalid initial weather column");
             }
         }
-        let normals = columns
-            .iter()
-            .map(|c| Climate {
-                temperature_c: c.surface.temperature_c,
-                humidity_g_kg: c.layers[0].humidity_g_kg,
-                wind_m_s: c.layers[0].wind_m_s,
-            })
-            .collect();
-        Ok(Self {
-            origin_xz,
-            size,
-            spacing_m,
-            columns,
-            normals,
-            tick: 0,
-        })
+        Ok(())
+    }
+
+    /// Replace the current state while keeping the grid's climate and simulation time.
+    ///
+    /// # Errors
+    /// Invalid columns or a changed column count leave the grid untouched.
+    pub fn replace_columns(&mut self, columns: Vec<Column>) -> Result<(), &'static str> {
+        if columns.len() != self.columns.len() {
+            return Err("weather column count changed");
+        }
+        Self::validate_columns(&columns)?;
+        self.columns = columns;
+        Ok(())
     }
 
     /// Minimum map corner in meters, column counts along X and Z, and spacing in meters.
@@ -409,4 +427,21 @@ impl WeatherGrid {
         }
         Some((air, fog_per_m))
     }
+}
+
+#[test]
+fn replace_weather_preserves_clock_and_normals() -> Result<(), &'static str> {
+    let original = Column::new(0., 20., 5., [0.; 2]);
+    let mut grid = WeatherGrid::new([0.; 2], [1, 1], 256., vec![original])?;
+    grid.tick = 17;
+    let normal = grid.climate_at(1., 1.).ok_or("climate")?.normal;
+    let snow = Column::new(0., -5., 1., [2.; 2]);
+    grid.replace_columns(vec![snow])?;
+    assert_eq!(grid.climate_at(1., 1.).ok_or("climate")?.normal, normal);
+    let mut bad = snow;
+    bad.layers[0].humidity_g_kg = -1.;
+    assert!(grid.replace_columns(vec![bad]).is_err());
+    assert!(grid.replace_columns(vec![]).is_err());
+    assert_eq!(grid.column_at(1., 1., 17), Some(&snow));
+    Ok(())
 }

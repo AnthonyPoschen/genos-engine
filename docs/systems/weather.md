@@ -13,6 +13,11 @@ excludes covered regional neighbours just outside its edge, matching
 local grid advances ten times as often.
 The grid rejects queries outside its bounds or at a different tick. Keep snapshots for earlier ticks.
 
+For a transient editor preview, clone the grid and call `replace_columns`
+on the copy. The edit preserves the simulation tick and climate normals.
+Invalid columns or a count mismatch leave the copy unchanged. Apply the
+same preview to overlapping local grids before uploading the nested field.
+
 For aircraft use `airflow_at([x, altitude, z], tick)`. It interpolates
 wind and density between layer centres at the same altitude above sea
 level in each neighbouring column. At a cutting it holds the nearest
