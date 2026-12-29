@@ -109,12 +109,8 @@ fn clear_sky_matches_integrated_air_columns() -> Result<(), String> {
     Ok(())
 }
 
-#[test]
-fn still_water_mirrors_the_solar_disk() -> Result<(), String> {
+fn still_ocean(azimuth: f32, elevation: f32) -> Result<World, String> {
     use genos_scene::{Floor, Light, Scene};
-    let mut owner = open(129, 129)?;
-    let mut camera = composed_frame_camera();
-    camera.view_tan = 0.04;
     let mut scene = Scene::empty(Floor {
         position: Vec3::new(0., -80., 0.),
         half_x: 300.,
@@ -131,12 +127,20 @@ fn still_water_mirrors_the_solar_disk() -> Result<(), String> {
     scene.sky = Some(Sky { color: [0.4; 3] });
     scene.set_lights(vec![Light {
         position: Vec3::ZERO,
-        direction: sun_direction(1., 20., 1.),
+        direction: sun_direction(azimuth, elevation, 1.),
         color: [1.; 3],
     }]);
     scene.reflections.water = true;
     scene.water.add_ocean(0., 80., vec![])?;
-    let world = World::from_scene(scene);
+    Ok(World::from_scene(scene))
+}
+
+#[test]
+fn still_water_mirrors_the_solar_disk() -> Result<(), String> {
+    let mut owner = open(129, 129)?;
+    let mut camera = composed_frame_camera();
+    camera.view_tan = 0.04;
+    let world = still_ocean(1., 20.)?;
     let mut centroid = |pitch: f32| {
         camera.set_pose(Vec3::new(0., 5., 0.), 0., pitch.to_radians());
         let frame =
@@ -169,5 +173,69 @@ fn still_water_mirrors_the_solar_disk() -> Result<(), String> {
         (sky[0] - water[0]).abs() < 1. && (sky[1] + water[1] - 128.).abs() < 1.,
         "(guard water_light) disk {sky:?} reflection {water:?}"
     );
+    Ok(())
+}
+
+#[test]
+fn moving_bank_shades_the_reflected_disk_under_a_clear_sun() -> Result<(), String> {
+    use genos_scene::weather::{Column, WeatherGrid};
+    let mut owner = open(129, 129)?;
+    let mut camera = composed_frame_camera();
+    camera.view_tan = 0.04;
+    camera.set_pose(Vec3::new(0., 112., 0.), 0., -45_f32.to_radians());
+    let mut world = still_ocean(0., 45.)?;
+    // The central ray hits the ocean at z=-112. At 736 m altitude
+    // the reflected ray is at z=-848 and the eye's sun ray at -624.
+    let clear = Column::new(0., 12., 4., [0.; 2]);
+    let mut samples = Vec::new();
+    for step in -12..=12 {
+        let x = f64::from(step) * 8.;
+        let mut columns = vec![clear; 11 * 34];
+        for row in 4..7 {
+            for col in 4..7 {
+                columns[row * 11 + col].layers[3].liquid_g_kg = 0.5;
+            }
+        }
+        let bank = WeatherGrid::new([x - 176., -1024.], [11, 34], 32., columns)?;
+        let toward = [
+            0.,
+            std::f64::consts::FRAC_1_SQRT_2,
+            -std::f64::consts::FRAC_1_SQRT_2,
+        ];
+        let sun = |p| {
+            bank.solar_path(p, toward, 0, &[])
+                .map(|ray| ray.transmission)
+                .ok_or("missing solar path")
+        };
+        let t = sun([0., 0., -112.])?;
+        assert!(sun([0., 112., 0.])? > 0.99);
+        world.set_weather(Some(&bank))?;
+        let frame =
+            PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+        let green = frame.pixels[4 * (64 * 129 + 64) + 1];
+        eprintln!("x={x} t={t} green={green}");
+        samples.push((t, green));
+    }
+    assert!(samples[0].0 > 0.99 && samples[12].0 < 0.001);
+    let (clear, shaded) = (samples[0].1, samples[12].1);
+    assert!(
+        clear.abs_diff(shaded) > 80 && clear > shaded,
+        "(guard weather_grid) {samples:?}"
+    );
+    for (i, &(t, green)) in samples.iter().enumerate() {
+        let mirror = samples[samples.len() - 1 - i].1;
+        assert!(green.abs_diff(mirror) <= 3, "asymmetric crossing at {i}");
+        if i < 12 {
+            assert!(
+                samples[i + 1].1 <= green.saturating_add(3),
+                "glint brightened at {i}"
+            );
+        }
+        if t > 0.99 {
+            assert!(green.abs_diff(clear) <= 3, "glint missing at {i}");
+        } else if t < 0.01 {
+            assert!(green.abs_diff(shaded) <= 10, "glint leaked at {i}");
+        }
+    }
     Ok(())
 }

@@ -709,6 +709,15 @@ already contains scattered light, so the glass pass scales both its
 premultiplied colour and opacity by transmission to the pane. This is
 a display-space approximation. It avoids adding foreground fog twice.
 
+Run `cargo test --locked -p genos-render --test froxel_gpu moving_bank -- --nocapture`
+to check the solar reflection. A 96 m bank crosses the reflected ray
+in 8 m steps. At 736 m altitude the eye and water rays are 224 m apart.
+The eye keeps over 99% direct sunlight throughout. On an RTX 4070 the
+centre pixel's green channel went from 255 to 19 and back to 255 in
+25 frames. Disabling the weather grid left it at 255. The test checks
+the direction and symmetry of the change in the presented image.
+Use the CPU path for physical transmission through the cloud.
+
 With a weather grid, water integrates scattering only as far as the
 surface. The old pass sampled the opaque background as the colour of the
 foreground air. This exposed the edge of submerged terrain in aerial views.
