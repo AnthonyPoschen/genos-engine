@@ -40,6 +40,16 @@ void surface_sample(uint at, vec2 position, out vec4 water, out vec4 material) {
     material /= max(total, 1e-6);
 }
 
+bool mesh_sheltered(vec3 world) {
+    uvec4 config = scene.tail[scene.weather_at - 3u];
+    if (config.x == 0u) return false;
+    vec2 q = (world.xz - uintBitsToFloat(config.yw))*4.0;
+    if (any(lessThan(q,vec2(0))) || any(greaterThanEqual(q,vec2(256)))) return false;
+    vec4 plane = uintBitsToFloat(scene.tail[config.x + uint(q.y)*256u + uint(q.x)]);
+    float clearance = plane.x + dot(plane.yz, (fract(q)-0.5)*0.25) - world.y;
+    return plane.w > 0.0 && clearance > 0.04 && clearance <= 32.0;
+}
+
 void weather_surface(vec3 world, vec3 geometric, bool foliage, inout vec3 color,
                      inout vec3 normal, inout float roughness, inout float metallic) {
     uint at = scene.weather_at;
@@ -58,6 +68,7 @@ void weather_surface(vec3 world, vec3 geometric, bool foliage, inout vec3 color,
     vec4 water, material;
     surface_sample(at, position, water, material);
     if (all(equal(water,vec4(0.0))) && material.x == 0.0) return;
+    if (mesh_sheltered(world)) return;
     if (has_roof() && world.y <= scene.ceiling.x && floor_span(world.xz)) return;
     if (!occ_grid_empty() && scene_segment_blocked(world + vec3(0,0.04,0),
                                                   world + vec3(0,32,0))) return;

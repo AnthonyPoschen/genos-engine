@@ -868,25 +868,58 @@ fn weather_surface_distinguishes_water_snow_and_shelter() -> Result<(), String> 
         Ceiling, Light, Vec3,
     };
     let mut owner = open(192, 128)?;
-    let mut scene = wall_scene(10.).replace_parts(
-        vec![],
-        vec![],
-        vec![Light {
-            position: Vec3::new(0., 3., 0.),
-            direction: Vec3::ZERO,
-            color: [0.5; 3],
-        }],
-    );
-    scene.fog.enabled = false;
-    scene.floor.color = [0.38, 0.31, 0.22];
-    let mut camera = composed_frame_camera();
-    camera.set_pose(Vec3::new(0., 2.7, 1.), 0., -1.23);
-    for indoor in [false, true] {
-        scene.ceiling = indoor.then_some(Ceiling {
+    // First look under the panel, then at its exposed slope, then remove it.
+    for (indoor, mesh) in [(false, false), (true, false), (true, true), (false, true), (false, false)] {
+        let above = mesh && !indoor;
+        let height = if above { 4. } else { 0. };
+        let mut scene = wall_scene(10.).replace_parts(
+            vec![],
+            vec![],
+            vec![Light {
+                position: Vec3::new(0., height + 3., 0.),
+                direction: Vec3::ZERO,
+                color: [0.5; 3],
+            }],
+        );
+        scene.fog.enabled = false;
+        scene.floor.color = [0.38, 0.31, 0.22];
+        let mut camera = composed_frame_camera();
+        camera.set_pose(Vec3::new(0., height + 2.7, 1.), 0., -1.23);
+        scene.ceiling = (indoor && !mesh).then_some(Ceiling {
             height: 4.,
             color: [0.5; 3],
         });
         let mut world = World::from_scene(scene.clone());
+        if mesh {
+            use genos_load::{GltfMesh, GltfScene, MeshInstance, PbrMaterial, Primitive};
+            world.add_landscape(&GltfScene {
+                meshes: vec![GltfMesh {
+                    primitives: vec![Primitive {
+                        positions: vec![
+                            [-6., 1., -6.], [-6., 1., 6.],
+                            [6., 7., 6.], [6., 7., -6.],
+                        ],
+                        indices: vec![0, 1, 2, 0, 2, 3],
+                        normals: vec![[-0.447214, 0.894427, 0.]; 4],
+                        material: Some(0),
+                        ..Primitive::default()
+                    }],
+                    ..GltfMesh::default()
+                }],
+                instances: vec![MeshInstance {
+                    mesh: 0,
+                    transform: genos_render::identity_pose(),
+                    node_name: None,
+                    skin: None,
+                }],
+                materials: vec![PbrMaterial {
+                    base_color: [0.38, 0.31, 0.22, 1.],
+                    metallic: 0.,
+                    ..PbrMaterial::default()
+                }],
+                ..GltfScene::default()
+            });
+        }
         let bare = Column::new(0., 10., 5., [0.; 2]);
         let mut draw = |c: Column, nested: bool| -> Result<f64, String> {
             if nested {
@@ -915,7 +948,7 @@ fn weather_surface_distinguishes_water_snow_and_shelter() -> Result<(), String> 
         let mut snow = bare;
         snow.surface.snow_mm = 12.;
         let white = draw(snow, true)?;
-        if !indoor {
+        if !indoor && !mesh {
             // Slide a dry/saturated boundary across the same patch of floor.
             // Far from the boundary both endpoints must retain their contrast.
             let mut patch = |offset: f64| -> Result<f64, String> {
@@ -949,7 +982,7 @@ fn weather_surface_distinguishes_water_snow_and_shelter() -> Result<(), String> 
                 "boundary {samples:?} (guard {WEATHER_SURFACE})"
             );
         }
-        let report = format!("indoor {indoor} dry {dry} wet {wet} pooled {pooled} snow {white} (guard {WEATHER_SURFACE})");
+        let report = format!("indoor {indoor} mesh {mesh} dry {dry} wet {wet} pooled {pooled} snow {white} (guard {WEATHER_SURFACE})");
         eprintln!("{report}");
         if indoor {
             assert!(
@@ -958,6 +991,8 @@ fn weather_surface_distinguishes_water_snow_and_shelter() -> Result<(), String> 
                     .all(|value| (dry - value).abs() < 6.),
                 "{report}"
             );
+        } else if above {
+            assert!(wet + 10. < dry && white > dry + 10., "{report}");
         } else {
             assert!(
                 wet + 7.0 < pooled && pooled + 7.0 < dry && white > dry + 15.,

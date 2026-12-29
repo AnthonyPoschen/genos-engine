@@ -264,6 +264,8 @@ fn write_shader_glue(
         );
         append_shader(&mut glue_text, name, &spv);
     }
+    let shelter = compile("shaders/weather_shelter.comp", &out.join("weather_shelter.comp.spv"));
+    append_shader(&mut glue_text, "WEATHER_SHELTER_SPV", &shelter);
     let shadow = compile("shaders/weather_shadow.comp", &out.join("weather_shadow.comp.spv"));
     append_shader(&mut glue_text, "WEATHER_SHADOW_SPV", &shadow);
     let skin = compile("shaders/skin_cache.comp", &out.join("skin_cache.comp.spv"));
@@ -384,7 +386,7 @@ fn reflection_shaders(out: &std::path::Path) -> Vec<(&'static str, PathBuf)> {
     .collect()
 }
 
-const ATMOSPHERE_SHADERS: [&str; 13] = [
+const ATMOSPHERE_SHADERS: [&str; 14] = [
     "media.glsl",
     "media_check.comp",
     "froxel_common.glsl",
@@ -397,6 +399,7 @@ const ATMOSPHERE_SHADERS: [&str; 13] = [
     "atmosphere_compose.glsl",
     "weather_grid.glsl",
     "weather_shadow.comp",
+    "weather_shelter.comp",
     "weather_surface.glsl",
 ];
 
@@ -459,6 +462,7 @@ fn rerun_shader_pieces() {
         "scene_rays.glsl",
         "restir_reach.glsl",
         "mesh_field.glsl",
+        "landscape_query.glsl",
         "landscape_sun.glsl",
         "reflections.glsl",
         "reflections_frame.comp",

@@ -272,9 +272,21 @@ renormalizes the weights after excluding covered parent cells. Sampling
 clamps at the edge of each grid. The GPU test slides a wet boundary
 40 cm across a fixed floor patch and checks both the transition and the
 contrast at the dry and saturated endpoints.
-Roof checks use the scene ceiling and an upward occlusion trace. The simulation
-retains the unquantized stores. The material response is an approximation.
-Current limits include a 32 m shelter trace and a single surface per column.
+Roof checks use the scene ceiling and an upward occlusion trace. With lighting
+active, the renderer also traces the landscape triangle tree from above on
+a 64 m square around the camera. Each 25 cm sample stores the top plane so
+that a pitched panel can receive rain while the floor stays dry. The map
+moves in 8 m steps and refreshes when the mesh field changes. It uses 1 MiB
+of spare scene storage beside the sunlight map. If either allocation would
+overlap scene data, the renderer skips the mesh shelter map.
+
+The mesh check covers vertical gaps over 4 cm through 32 m. Narrow gaps
+and overhangs can fall between samples. Only the highest hit within the
+96 m vertical scan counts, so a tall canopy can hide a lower roof.
+The simulation retains one unquantized surface store per column. Shelter
+changes the rendered response, without changing that store.
+The GPU check compares a floor in the open, under a scene ceiling, under
+a mesh roof and in the open again after removing the mesh.
 
 ## Light and clouds
 

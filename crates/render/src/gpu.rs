@@ -4990,8 +4990,9 @@ impl Gpu {
             self.write_atlas_mode()?;
             self.init_fresh_atlas();
             self.diagnostics.pass(self.cmd, "scene_upload");
-            self.upload_weather_scene(slot)?;
+            // Rain shelter samples the current landscape instance tree.
             self.update_resident_fields()?;
+            self.upload_weather_scene(slot)?;
             self.cone.view_proj = *matrix;
             self.diagnostics.pass(self.cmd, "field_upload");
             self.cone_upload()?;
