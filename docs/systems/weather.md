@@ -736,6 +736,29 @@ separate the transmitted sky from the reflection. On an RTX 4070 the
 green channel difference fell from 90 to 5 and recovered to 97.
 With the weather grid disabled the difference stayed above 89.
 
+Run `cargo test --locked -p genos-render --test froxel_gpu coastal_descent -- --nocapture`
+for the three receivers in one moving view. The camera descends from 118 to
+106 m along the reflected sun ray while the cloud moves 192 m across it.
+The left half of the disk reflects from horizontal glass above a slope.
+The right half reflects from the ocean. A second pass hides the glass to
+measure its contribution without interrupting the first pass. The CPU
+checks that sunlight at the eye stays above 99% and transmission at the
+receivers falls below 1% in the middle of the crossing.
+
+The 49 frames use fixed exposure at 129 × 129. On both the RTX 4070 and
+Lavapipe, the largest Low/High difference at the three pixels was six
+green codes. The table gives the lowest clear reading and highest shaded
+reading. The glass column gives the change when the pane is hidden.
+
+| Preset | Slope | Glass difference | Ocean |
+| --- | ---: | ---: | ---: |
+| Low | 155 → 131 | 101 → 16 | 255 → 19 |
+| High | 152 → 129 | 101 → 13 | 255 → 19 |
+
+Disabling `weather_grid` through the knockout feature removes the dip
+on all three receivers. This test measures contrast in the presented
+image. Use the separate direct-light slope check for linear radiance.
+
 With a weather grid, water integrates scattering only as far as the
 surface. The old pass sampled the opaque background as the colour of the
 foreground air. This exposed the edge of submerged terrain in aerial views.
@@ -756,10 +779,37 @@ Disabling `weather_grid` left the difference at 85 in both views.
 
 ## Measure a neutral target
 
+Run the GPU checks in separate processes, as in `scripts/ci-gate-knockout.sh`.
+Even with one test thread, lighting workers from earlier scenes continued
+building fields while the next test ran. A combined run exceeded 7 GiB
+on an RTX 4070. All 23 tests passed separately under a 6 GiB process
+group limit. To repeat on a Linux desktop with a systemd user session,
+run this from the engine root with the Vulkan driver selected.
+
+```bash
+set -euo pipefail
+suite=(cargo test --locked -p genos-render --test froxel_gpu --)
+names=$("${suite[@]}" --list | sed -n 's/: test$//p')
+test -n "$names"
+while read -r name; do
+  systemd-run --user --wait -P --working-directory="$PWD" \
+    -p MemoryMax=6G -p MemorySwapMax=0 --setenv=WAYLAND_DISPLAY \
+    --setenv=VK_DRIVER_FILES "${suite[@]}" "$name" --exact
+done <<< "$names"
+```
+
 Run `cargo test --locked -p genos-render --test froxel_gpu fog_transmission_stops -- --nocapture`.
 The fixture measures the centre of a white wall in scene-linear light with
 fixed exposure and zero fog albedo. Let lighting settle for 128 frames on the
 first wall and 48 on subsequent walls before taking the clear reference.
+The wall half-width and half-height are 40% of range up to 16 m,
+with a minimum of 6% of range to keep the centre clear of the edges.
+The original sweep exceeded a 5 GiB memory limit on Lavapipe. Reducing
+only the 5 km target still exceeded that limit. Sizing the targets at
+all ranges brought peak memory to 2 GiB in the isolated test. All 60
+readings stayed within 0.00025 of the reference. With `fog_depth`
+disabled, the first reading rose to 1 instead of 0.60653.
+
 A warm start occasionally moved from 0.38477 to 0.38672 between
 frames 49 and 56, enough to fail the independent drift check.
 On an RTX 4070 the clear 5 m wall changed from

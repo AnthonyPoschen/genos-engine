@@ -176,9 +176,19 @@ fn still_water_mirrors_the_solar_disk() -> Result<(), String> {
     Ok(())
 }
 
+fn coastal_bank(x: f64) -> Result<genos_scene::weather::WeatherGrid, &'static str> {
+    use genos_scene::weather::{Column, WeatherGrid};
+    let mut cells = vec![Column::new(0., 12., 4., [0.; 2]); 11 * 34];
+    for row in 4..7 {
+        for col in 4..7 {
+            cells[row * 11 + col].layers[3].liquid_g_kg = 0.5;
+        }
+    }
+    WeatherGrid::new([x - 176., -1024.], [11, 34], 32., cells)
+}
+
 #[test]
 fn moving_bank_shades_the_reflected_disk_under_a_clear_sun() -> Result<(), String> {
-    use genos_scene::weather::{Column, WeatherGrid};
     let mut owner = open(129, 129)?;
     let mut camera = composed_frame_camera();
     camera.view_tan = 0.04;
@@ -186,17 +196,10 @@ fn moving_bank_shades_the_reflected_disk_under_a_clear_sun() -> Result<(), Strin
     let mut world = still_ocean(0., 45.)?;
     // The central ray hits the ocean at z=-112. At 736 m altitude
     // the reflected ray is at z=-848 and the eye's sun ray at -624.
-    let clear = Column::new(0., 12., 4., [0.; 2]);
     let mut samples = Vec::new();
     for step in -12..=12 {
         let x = f64::from(step) * 8.;
-        let mut columns = vec![clear; 11 * 34];
-        for row in 4..7 {
-            for col in 4..7 {
-                columns[row * 11 + col].layers[3].liquid_g_kg = 0.5;
-            }
-        }
-        let bank = WeatherGrid::new([x - 176., -1024.], [11, 34], 32., columns)?;
+        let bank = coastal_bank(x)?;
         let toward = [
             0.,
             std::f64::consts::FRAC_1_SQRT_2,
@@ -235,6 +238,159 @@ fn moving_bank_shades_the_reflected_disk_under_a_clear_sun() -> Result<(), Strin
             assert!(green.abs_diff(clear) <= 3, "glint missing at {i}");
         } else if t < 0.01 {
             assert!(green.abs_diff(shaded) <= 10, "glint leaked at {i}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn coastal_descent_tracks_one_cloud_on_glass_water_and_land() -> Result<(), String> {
+    use genos_render::{
+        identity_pose, Bounds, DrawKind, Glass, Object, Surface, TerrainPatch, TerrainSample,
+        TerrainVertex,
+    };
+    let mut owner = open(129, 129)?;
+    let mut camera = composed_frame_camera();
+    camera.view_tan = 0.04;
+    let mut world = still_ocean(0., 45.)?;
+    camera.far = 3000.;
+    world.terrain_horizon_m = 12000.;
+    // The left bank rises inland. Its edge divides the reflected solar
+    // disk between a horizontal pane on the bank and the sea to the right.
+    let corners = [[-16., -150.], [-16., -50.], [0., -150.], [0., -50.]];
+    let vertices = [0, 1, 2, 2, 1, 3].map(|i| {
+        let tile = TerrainSample {
+            height: 8. - 0.5 * corners[i][0],
+            normal: [1. / 5_f32.sqrt(), 2. / 5_f32.sqrt(), 0.],
+            color: [0.6; 3],
+        };
+        TerrainVertex::new(corners[i], tile, tile)
+    });
+    let land = world.surfaces.len();
+    world.surfaces.push(Surface {
+        material_flags: genos_render::MAT_TERRAIN,
+        ..Surface::default()
+    });
+    world.objects.push(Object {
+        hidden: false,
+        affects_light: false,
+        bounds: Bounds {
+            center: [-8., 12., -100.],
+            half: [8., 4., 50.],
+        },
+        kind: DrawKind::Terrain {
+            patch: TerrainPatch::new(vertices.to_vec()),
+            surface: land,
+            blend: 0.,
+        },
+    });
+    world.surfaces.push(Surface {
+        glass: Some(Glass::pane(0.1)),
+        ..Surface::default()
+    });
+    let pane = world.objects.len();
+    let quad = [
+        [-2., 24., -96.],
+        [-2., 24., -80.],
+        [0., 24., -96.],
+        [0., 24., -80.],
+    ];
+    world.objects.push(Object {
+        hidden: false,
+        affects_light: false,
+        bounds: Bounds {
+            center: [-1., 24., -88.],
+            half: [1., 0.01, 8.],
+        },
+        kind: DrawKind::Mesh {
+            vertices: [0, 1, 2, 2, 1, 3].map(|i| quad[i]).to_vec().into(),
+            normals: Default::default(),
+            texcoords: Default::default(),
+            color: [1.; 3],
+            colors: Default::default(),
+            pose: identity_pose(),
+            emission: [0.; 3],
+            surface: Some(land + 1),
+        },
+    });
+    let mut reference = None;
+    for preset in [
+        genos_scene::LightingPreset::Low,
+        genos_scene::LightingPreset::High,
+    ] {
+        world.scene.lighting = genos_scene::LightingSettings::preset(preset);
+        world.scene.lighting.atmosphere_per_km = 0.14;
+        world.scene.hdr = genos_scene::HdrSettings::for_preset(preset);
+        world.scene.hdr.exposure_mode = genos_scene::ExposureMode::Fixed;
+        // Fly the same 12 m descent twice so hiding the pane never
+        // interrupts the moving view. The central water hit stays at z=-112.
+        let mut pass = |hidden| -> Result<Vec<[u8; 3]>, String> {
+            world.objects[pane].hidden = hidden;
+            let mut samples = Vec::new();
+            for step in -24_i32..=24 {
+                let h = 112. - step as f32 * 0.25;
+                camera.set_pose(Vec3::new(0., h, h - 112.), 0., -45_f32.to_radians());
+                let grid = coastal_bank(f64::from(step) * 4.)?;
+                let sun = |point| {
+                    grid.solar_path(point, [0., 1., -1.], 0, &[])
+                        .map(|r| r.transmission)
+                        .ok_or("missing sun ray")
+                };
+                assert!(sun([0., h.into(), (h - 112.).into()])? > 0.99);
+                for point in [[-4., 10., -102.], [-0.25, 24., -88.], [0.3, 0., -112.]] {
+                    let t = sun(point)?;
+                    if step.abs() <= 8 {
+                        assert!(t < 0.01, "shaded {point:?} t={t}");
+                    } else if step.abs() >= 20 {
+                        assert!(t > 0.99, "clear {point:?} t={t}");
+                    }
+                }
+                world.set_weather(Some(&grid))?;
+                let frame = PresentedFrame::from_draw(
+                    &mut owner.window,
+                    &mut owner.device,
+                    &world,
+                    &camera,
+                );
+                samples.push([20_usize, 61, 67].map(|u| frame.pixels[4 * (64 * 129 + u) + 1]));
+            }
+            Ok(samples)
+        };
+        let visible = pass(false)?;
+        let bare = pass(true)?;
+        if let Some(previous) = reference.replace(visible.clone()) {
+            let peak = visible
+                .iter()
+                .flatten()
+                .zip(previous.iter().flatten())
+                .map(|(a, b)| a.abs_diff(*b))
+                .max()
+                .ok_or("empty pass")?;
+            eprintln!("peak Low/High green difference={peak}");
+            assert!(peak <= 16, "coastal preset divergence {peak}");
+        }
+        let mut clear = [255; 3];
+        let mut dark = [0; 3];
+        for (i, (view, reference)) in visible.iter().zip(bare).enumerate() {
+            let channels = [view[0], view[1].abs_diff(reference[1]), view[2]];
+            let d = i.abs_diff(24);
+            for k in 0..3 {
+                if d >= 20 {
+                    clear[k] = clear[k].min(channels[k]);
+                } else if d <= 8 {
+                    dark[k] = dark[k].max(channels[k]);
+                }
+            }
+            if i % 8 == 0 {
+                eprintln!("{preset:?} frame={i} slope/glass/sea={channels:?}");
+            }
+        }
+        eprintln!("{preset:?} minimum clear={clear:?} maximum shaded={dark:?}");
+        for (k, margin) in [12, 50, 150].into_iter().enumerate() {
+            assert!(
+                clear[k].saturating_sub(dark[k]) > margin,
+                "(guard weather_grid) {preset:?} channel {k}"
+            );
         }
     }
     Ok(())

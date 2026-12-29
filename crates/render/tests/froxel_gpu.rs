@@ -510,14 +510,18 @@ fn f2_gate(reference: f32, got: f32) -> f32 {
 }
 
 fn wall_scene(distance: f32) -> genos_scene::Scene {
+    wall_target(distance, distance * 0.4)
+}
+
+fn wall_target(distance: f32, half: f32) -> genos_scene::Scene {
     use genos_scene::{AmbientMode, HdrSettings, Light, LightingPreset, Vec3, Wall};
     let mut scene = composed_frame_scene(true).replace_parts(
         vec![Wall {
             position: Vec3::new(0.0, 0.0, -distance - 0.1),
-            half_x: distance * 0.4,
+            half_x: half,
             half_z: 0.1,
-            height: distance * 0.8,
-            base: 1.0 - distance * 0.4,
+            height: 2. * half,
+            base: 1.0 - half,
             color: [1.0; 3],
             absorption: 0.0,
             reflectance: -1.0,
@@ -563,7 +567,9 @@ fn fog_transmission_stops_at_the_visible_wall() -> Result<(), String> {
         (150.0, None, 0.60653),
         (300.0, None, 0.36788),
     ] {
-        let mut scene = wall_scene(distance);
+        // Only the centre ray is measured. Keep several pixels of wall
+        // around it without voxelising a 4 km square at the farthest range.
+        let mut scene = wall_target(distance, (distance * 0.4_f32).min(16.).max(distance * 0.06));
         scene.hdr.exposure_mode = genos_scene::ExposureMode::Fixed;
         scene.fog.thickness = 0.0;
         scene.fog.albedo = 0.0;
