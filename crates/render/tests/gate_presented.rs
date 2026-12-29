@@ -813,17 +813,21 @@ fn wall_bounce_from(
                 ..DebugView::default()
             },
         );
-        let mut sum = [0_u32; 3];
-        for y in 45..84 {
-            for x in 80..240 {
-                let i = (320 * y + x) * 4;
-                for (channel, total) in sum.iter_mut().enumerate() {
-                    *total += u32::from(frame.pixels[i + 2 - channel]);
-                }
+        wall_rgb(&frame)
+    }
+}
+
+fn wall_rgb(frame: &PresentedFrame) -> [u32; 3] {
+    let mut sum = [0_u32; 3];
+    for y in 45..84 {
+        for x in 80..240 {
+            let i = (320 * y + x) * 4;
+            for (channel, total) in sum.iter_mut().enumerate() {
+                *total += u32::from(frame.pixels[i + 2 - channel]);
             }
         }
-        sum.map(|s| s / (39 * 160))
     }
+    sum.map(|s| s / (39 * 160))
 }
 
 #[test]
@@ -1014,30 +1018,127 @@ fn terrain_under_a_roof_reflects_its_colour_in_shade() {
 
 #[test]
 fn cloud_over_the_floor_dims_reflected_sun_and_releases_it() -> Result<(), String> {
-    use genos_scene::weather::{Column, WeatherGrid};
-    let (_gpu, mut owner) = open();
-    let mut wall = wall_bounce(&mut owner);
-    let mut world = ground_bounce_scene(0., 3., BounceScene::Open);
-    let mut sample = |world: &mut World, water| -> Result<[u32; 3], String> {
-        let mut sky = Column::new(0., 12., 4., [0.; 2]);
-        sky.layers[4].liquid_g_kg = water;
-        let grid = WeatherGrid::new([-256.; 2], [1, 1], 512., vec![sky])?;
-        world.set_weather(Some(&grid))?;
-        Ok(wall(world))
+    use genos_scene::{
+        weather::{Column, WeatherGrid},
+        Light, Vec3,
     };
-    // Only the weather upload changes. Do not reset the bounce history
-    // or rebuild the floor between the clear, cloudy and recovery samples.
-    let before = sample(&mut world, 0.)?;
-    let shade = sample(&mut world, 0.2)?;
-    let after = sample(&mut world, 0.)?;
+    let (_gpu, mut owner) = open();
+    let mut world = ground_bounce_scene(0., 3., BounceScene::Open);
+    let mut camera = Camera::opening();
+    camera.set_pose(Vec3::new(0., 1., 3.), 0., -0.27);
+    let dry = Column::new(0., 12., 4., [0.; 2]);
+    let mut wet = dry;
+    wet.layers[4].liquid_g_kg = 0.2;
+    let field = |centre: usize| {
+        let mut columns = vec![dry; 5];
+        columns[centre] = wet;
+        WeatherGrid::new([-1280., -256.], [5, 1], 512., columns)
+    };
+    // Warm once per lighting setup. Each sample starts on the first presented
+    // frame after the cloud moves, with no cache reset or readiness wait.
+    let mut sample = |world: &mut World, centre, warm: Option<ViewMode>| -> Result<_, String> {
+        world.set_weather(Some(&field(centre)?))?;
+        if let Some(mode) = warm {
+            settled(
+                &mut owner.window,
+                &mut owner.device,
+                world,
+                &camera,
+                DebugView {
+                    mode,
+                    ..DebugView::default()
+                },
+            );
+        }
+        Ok(std::array::from_fn::<_, SETTLE_FRAMES, _>(|_| {
+            wall_rgb(&PresentedFrame::from_draw(
+                &mut owner.window,
+                &mut owner.device,
+                world,
+                &camera,
+            ))[0]
+        }))
+    };
+    let before = sample(&mut world, 0, Some(ViewMode::Bounce))?;
+    let shade = sample(&mut world, 2, None)?;
+    let after = sample(&mut world, 4, None)?;
     world.scene.light_mut(0).color = [0.; 3];
-    let sky_only = sample(&mut world, 0.)?;
-    let diffuse = sample(&mut world, 0.2)?;
-    eprintln!("cloud bounce {before:?} -> {shade:?} -> {after:?}, sky {sky_only:?} -> {diffuse:?}");
-    assert!(before[0] > shade[0] + 20, "(guard {})", genos_render::WEATHER_SHADOWS);
-    assert!(after[0].abs_diff(before[0]) <= 5);
-    assert!(shade[0].abs_diff(sky_only[0]) <= 5);
-    assert!(sky_only[0] > 10 && sky_only[0].abs_diff(diffuse[0]) <= 5);
+    let sky_only = sample(&mut world, 0, Some(ViewMode::Bounce))?;
+    let diffuse = sample(&mut world, 2, None)?;
+    eprintln!("wall trace {before:?} -> {shade:?} -> {after:?}, sky {sky_only:?} -> {diffuse:?}");
+    world.scene.push_light(Light {
+        position: Vec3::new(0., 2., 2.),
+        direction: Vec3::ZERO,
+        color: [3.; 3],
+    });
+    let lit = sample(&mut world, 0, Some(ViewMode::Direct))?;
+    let covered = sample(&mut world, 2, None)?;
+    let released = sample(&mut world, 4, None)?;
+    eprintln!("lamp trace {lit:?} -> {covered:?} -> {released:?}");
+    world.scene.light_mut(1).color = [0.; 3];
+    let dark = sample(&mut world, 4, Some(ViewMode::Direct))?;
+    let last = SETTLE_FRAMES - 1;
+    assert!(
+        before[last] > shade[last] + 20,
+        "(guard {})",
+        genos_render::WEATHER_SHADOWS
+    );
+    assert!(sky_only[last] > 10 && lit[last] > dark[last] + 20 && lit[last] < 250);
+    for i in 0..SETTLE_FRAMES {
+        assert!(shade[i].abs_diff(sky_only[last]) <= 5, "shade frame {i}");
+        assert!(after[i].abs_diff(before[last]) <= 5, "recovery frame {i}");
+        assert!(diffuse[i].abs_diff(sky_only[last]) <= 5, "sky frame {i}");
+        assert!(
+            covered[i].abs_diff(lit[last]) <= 5 && released[i].abs_diff(lit[last]) <= 5,
+            "local lamp frame {i}"
+        );
+    }
+
+    // Translate one thinner cloud 32 m per draw. The camera, floor and
+    // lamp stay fixed. Observe every frame without waiting between positions.
+    world.scene.light_mut(0).color = [3.; 3];
+    let mut cloud = dry;
+    cloud.layers[4].liquid_g_kg = 0.004;
+    let mut sweep = Vec::new();
+    for step in -24..=24 {
+        let origin = [f64::from(step) * 32. - 1280., -256.];
+        let grid = WeatherGrid::new(origin, [5, 1], 512., vec![dry, dry, cloud, dry, dry])?;
+        world.set_weather(Some(&grid))?;
+        if step == -24 {
+            settled(
+                &mut owner.window,
+                &mut owner.device,
+                &world,
+                &camera,
+                DebugView {
+                    mode: ViewMode::Bounce,
+                    ..DebugView::default()
+                },
+            );
+        }
+        let frame = PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+        sweep.push(wall_rgb(&frame)[0]);
+    }
+    eprintln!("cloud sweep {sweep:?}");
+    let centre = sweep.len() / 2;
+    assert!(sweep[0] > sweep[centre] + 20);
+    for i in 0..centre {
+        assert!(
+            sweep[i].abs_diff(sweep[2 * centre - i]) <= 5,
+            "asymmetric pass at {i}"
+        );
+    }
+    for (i, pair) in sweep.windows(2).enumerate() {
+        let (brighter, darker) = if i < centre {
+            (pair[0], pair[1])
+        } else {
+            (pair[1], pair[0])
+        };
+        assert!(
+            darker <= brighter + 2 && brighter <= darker + 8,
+            "bounce jump at {i}"
+        );
+    }
     Ok(())
 }
 

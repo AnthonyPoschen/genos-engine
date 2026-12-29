@@ -342,10 +342,18 @@ The knockout script registers weather_grid, weather_surface, weather_shadows and
 guards. For visual comparisons use the game launcher's Hill Drive controls.
 
 Run `cargo test --locked -p genos-render --test gate_presented cloud_over_the_floor -- --nocapture`
-to check reflected sunlight. Keep the floor and light fixed. After 16 frames
-per state the red channel on the wall measured 121 in clear air, 55 under
-the cloud and 121 after clearing. With sunlight off the wall measured 55
-in both states. Disabling weather shadows left all three sunlit readings at 121.
+to check reflected sunlight. Warm each lighting setup once. Sample every
+presented frame for 16 frames after moving the cloud. The red channel
+on the wall changed from 121 to 55 on the first shaded frame and returned
+to 121 on the first clear frame. Diffuse skylight alone stayed at 55.
+A local lamp measured 191 in the direct view throughout the pass.
+Disabling weather shadows left all three sunlit readings at 121.
+
+Translate a thinner cloud in 32 m steps across the floor over 49 draws.
+The RTX 4070 and llvmpipe both gave 121 → 79 → 121 with no step larger
+than four levels. The gate allows eight levels per step and five between
+symmetric positions. This isolates light transport from weather evolution.
+
 The renderer hashes the packed field at upload time. Changing it refreshes
 the bounce field while preserving the geometry used for shadow rays.
 
