@@ -650,3 +650,27 @@ Removing ribbons alone leaves the painted roots behind.
 Use the [matched cameras and groom checks](../../docs/systems/mesh-kernel.md#review-a-second-attempt-on-the-same-portrait)
 for both attempts. Record which maps were inherited and which came from
 the new photos. Save the first failure before painting over it.
+
+### Build a new clean-shaven portrait from a front view
+
+Use [build-portrait.py](../../tools/mesh/build-portrait.py) in the engine
+checkout with the B19 family when template reuse is appropriate. See
+[recipe controls](../../docs/systems/mesh-kernel.md#build-a-frontal-portrait).
+Mark both pupils in pixel coordinates first. Use 63 mm divided by their
+pixel separation to estimate landmark distances. Choose the base of the
+nose, mouth seam and chin relative to the eye line. Compare widths against
+B19 before setting scale factors. A frontal photo cannot establish the
+profile. Keep estimates separate from measurements.
+
+Choose skin, hair and iris colours and groom settings explicitly. Use
+a null part and short length for a close crop. Review with the matched
+studio and viewer commands above. Look at the cheek, mouth corners,
+temples and crown at full resolution. Keep the recipe with the source.
+
+Before refining a new face, compare a frontal render and the source at
+the same pupil spacing. Measure the outside ear span separately from
+cheek width. A wider jaw can push both ears out. Check the lip seam,
+bridge and lower lids in clay and at 30 cm in the target viewer. See the
+[Pinkett retry](../../docs/plans/pinkett.md). Freeze the front-only result
+before revealing a reserved angle. A good frontal outline can still
+underestimate nasal projection.

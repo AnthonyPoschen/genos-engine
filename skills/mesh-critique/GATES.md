@@ -94,6 +94,8 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
 
 ### Body and head
 
+- In the [front-only retry](../../docs/plans/pinkett.md), the mesh passed intersection checks with a visible horizontal ridge across the nose. Inspect the bridge under side lighting and compare profile depth separately for the nose and mouth. Check short-strip UVs from stored world coordinates. Millimetre-scale strands amplify rounding.
+
 - A transferred groom can pass every contour check while it sweeps across the photographed part. Inspect both sides and the sideburn tips. After removing a beard, check the [lower chin and cheek stripe](../../assets/source/fresh-portrait/repair.jpg) in bare colour and from below. Use the [paired portrait checks](../../docs/systems/mesh-kernel.md#review-a-second-attempt-on-the-same-portrait).
 
 - A clean shave exposed black corners on the [B20 mouth](../../assets/source/dunlin-b20/studio.jpg). Compare colour alone, clay and the lit mouth with hair hidden. A passing profile score cannot detect paint spilling out of the oral cavity. Check the lip seam again in the target viewer.

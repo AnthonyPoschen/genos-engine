@@ -1010,3 +1010,67 @@ python tools/mesh/portrait-viewer.py assets/built/fresh-portrait/Portrait.gmesh 
   renderer, waits for requested texture levels, then saves six views
   including a low angle and a 30 cm close-up. Check the printed texture
   kinds before comparing material response.
+
+### Build a frontal portrait
+
+From the checkout root run
+`python tools/mesh/build-portrait.py front.png recipe.json --out genos-debug/attempt`.
+The two positional arguments are an upright frontal photograph and a JSON
+recipe. The output directory defaults to `genos-debug/portrait-build`.
+Use a dedicated directory per attempt. The builder writes a packed Blender
+studio, three 3072² maps, a native mesh pointing at the generated colour
+map, and resolved settings. It needs Blender, NumPy, SciPy, Pillow, B19
+Evan.blend, the B16 native JSON and the release mesh_do example.
+
+Start with `{"name":"Study","pupils":[[120,160],[300,160]]}`. Replace
+the example with actual image-left and image-right pixel coordinates.
+Run with `--help` for defaults. The pupil line controls rotation, centre
+and scale for masked luminance transfer. Set `detail` from 0 to 1.
+Use three 8-bit values for each of `skin_rgb`, `hair_rgb` and `iris_rgb`.
+
+- `nose_drop_mm`, `mouth_drop_mm`, `chin_drop_mm` are approximate vertical
+  distances below the eyes to the nasal base, lip seam and chin. Respective
+  B19 defaults are 44, 70 and 121 mm. The corresponding `*_depth_mm`
+  fields add forward displacement. Width multipliers are `cheek_scale`,
+  `jaw_scale`, `nose_scale`, `mouth_scale`. Use `lip_scale` for lip height.
+  Try small changes around 1. Overlapping fields make these approximate.
+- `part_x_mm` is positive toward image right. Use null for no part.
+  `hairline_mm` and `sideburn_mm` are signed heights above the eyes.
+  `hair_length` (0.1–2) scales scalp strips, `brow_density` (0–3) scales
+  eyebrows, and `scalp_count` (0–30000) sets primary scalp strips.
+  Zero strips removes the corresponding roots. The additional fine
+  strips and lashes stay in Blender. Use a length around 0.2 for short hair.
+
+This workflow uses a fixed 63 mm eye spacing and a continuous B19 cage.
+It checks self-intersections before baking. Fit and review each sitter
+separately. The Tilghman-specific corrections are never applied here.
+
+The [Pinkett recipe](../../assets/source/pinkett/recipe.json) exercises
+the controls added during the [front-only retry](../plans/pinkett.md).
+
+- `temple_inset_mm` moves the outer face inward. `ear_inset_mm` adds
+  inward travel toward the back. `ear_tuck` compresses the distance
+  beyond 75 mm from centre by this fraction. `ear_drop_mm` and
+  `crown_drop_mm` lower those regions. `forehead_scale` multiplies width.
+- `bridge_depth_mm` and `tip_depth_mm` move the nose forward.
+  `tip_drop_mm` lowers its base. `bridge_relax` applies 0–100 local
+  depth smoothing iterations. Inspect the resulting planes in clay.
+- `lip_roll` increases height around the seam. `lip_close_mm` brings
+  the two lips together. `upper_lip_mm` and `lower_lip_mm` move each
+  roll forward. `seam_inset_mm` and `chin_inset_mm` recess the seam
+  and chin. `lip_radius_mm` sets the vertical paint radius in rest space.
+  `lip_tint` multiplies skin RGB. `lower_lip_tint` adds an RGB highlight.
+- `hairline_curve` gives seven heights in mm at cylindrical distances
+  0, 14, 28, 40, 50, 60 and 71 from centre (100 times the absolute
+  azimuth in radians). `hairline_mm` shifts the front from its 83 mm
+  baseline. `hair_scatter` controls directional noise. `brow_height_mm`
+  and `brow_arch_mm` set the brow base and rise.
+
+Use `tools/mesh/test-portrait.sh --generated FILE.gmesh` to check the
+saved native file against the same-named packed studio next to its atlas.
+The triangle allowance is 64,640 for the head and eyes plus six per
+primary ribbon. Add `--profile CSV` to report mean absolute depth error
+in mm against an independent profile. Supply a header, then two columns
+for Y above the pupil line and forward displacement from the contour
+at Y zero. The check ignores hair. Never use the held-out trace as a
+builder input. Keep the measured error separate from asset validity.

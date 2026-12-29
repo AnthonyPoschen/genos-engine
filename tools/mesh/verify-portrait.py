@@ -14,16 +14,27 @@ from groom_uv import ribbon_uv
 args = sys.argv[sys.argv.index("--") + 1 :]
 file = Path(args[0])
 character = file.stem
-version = {"Evan": "dunlin-b19", "William": "dunlin-b20", "Portrait": "fresh-portrait"}[
-    character
-]
+generated = args[1] == "--generated"
+version = (
+    None
+    if generated
+    else {"Evan": "dunlin-b19", "William": "dunlin-b20", "Portrait": "fresh-portrait"}[
+        character
+    ]
+)
 m = json.loads(file.read_text())["mesh"]
-assert m["texture"] == f"assets/source/{version}/colour.png"
+if generated:
+    assert (
+        Path(m["texture"]).resolve()
+        == Path(bpy.data.filepath).with_name("colour.png").resolve()
+    )
+else:
+    assert m["texture"] == f"assets/source/{version}/colour.png"
 for tex in ("colour.png", "normal.png", "roughness.png"):
     image = bpy.data.images[tex]
     assert image.packed_file and list(image.size) == [3072, 3072]
     source = Path(m["texture"]).with_name(tex)
-    if character == "Portrait" and tex != "colour.png":
+    if not generated and character == "Portrait" and tex != "colour.png":
         source = Path("assets/source/dunlin-b19") / tex
     assert bytes(image.packed_file.data) == source.read_bytes()
 p = np.array(m["vertices"])[:, 1:]
@@ -38,7 +49,11 @@ labels = np.full(len(p), "", dtype="<U10")
 for part in m["parts"]:
     labels[[index[v] for v in part["vertices"]]] = part["name"]
 expected_parts = {"Head", "Brows", "Scalp"}
-if character == "Evan":
+if generated:
+    expected_parts = {"Head"} | {
+        name for name in ("Scalp", "Brows") if name in bpy.data.objects
+    }
+elif character == "Evan":
     expected_parts.add("Beard")
 assert set(labels) == expected_parts
 assert (labels[faces] == labels[faces[:, 0:1]]).all()
@@ -60,7 +75,19 @@ for label in sorted(set(labels)):
             i < j and not set(q[i]) & set(q[j]) for i, j in tree.overlap(tree)
         )
         print("Closed head and eyes", len(q), "quads")
-        if character != "Evan":
+        if generated and len(args) == 3:
+            from photo_fit import cuts
+
+            heights, expected_depth = np.loadtxt(args[2], delimiter=",", skiprows=1).T
+            coords = src * 1000 - [0, 1684, 0]
+            depth = cuts(coords, q, heights, 2) - cuts(coords, q, [0], 2)[0]
+            print(
+                "Profile samples",
+                len(depth),
+                "mean absolute error in mm",
+                float(np.abs(depth - expected_depth).mean()),
+            )
+        if not generated and character != "Evan":
             from photo_fit import fit, metrics
 
             def score(vertices, faces=q):
@@ -96,7 +123,7 @@ for label in sorted(set(labels)):
         expected = template + 8 * np.arange(len(sections))[:, None, None]
         assert np.array_equal(q, expected.reshape(-1, 4))
         centres = uv[rows][::3, :, 0].mean(1)
-        if character == "Portrait":
+        if not generated and character == "Portrait":
             # The groom was warped with B19 UVs intact. Check the source ramp.
             donor = bpy.data.libraries
             with donor.load(
