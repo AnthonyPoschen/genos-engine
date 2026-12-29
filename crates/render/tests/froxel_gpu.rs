@@ -648,6 +648,49 @@ fn fog_transmission_stops_at_the_visible_wall() -> Result<(), String> {
 }
 
 #[test]
+fn street_transmission_matches_across_nested_cell_boundaries() -> Result<(), String> {
+    use genos_scene::{
+        Vec3,
+        weather::{Column, WeatherGrid},
+    };
+    let mut owner = open(65, 65)?;
+    let mut camera = composed_frame_camera();
+    camera.set_pose(Vec3::new(0., 6., 0.), 0., 0.);
+    let mut scene = wall_scene(40.);
+    scene.light_mut(0).direction = Vec3::new(-1., -0.1, -1.).normalize();
+    scene.fog.enabled = false;
+    let mut world = World::from_scene(scene);
+    let mut opaque = Column::new(0., 10., 5., [0.; 2]);
+    opaque.layers[0].aerosol_per_m = 1.;
+    let mut sample = |n: usize, extinction: f64| -> Result<f64, String> {
+        let mut local = opaque;
+        local.layers[0].aerosol_per_m = extinction;
+        // At 64 m spacing both ends lie within one cell. At 16 m
+        // spacing the same line crosses three cells of identical air.
+        let origin = [-92., -108.];
+        let parent = WeatherGrid::new(origin, [1, 1], 128., vec![opaque])?;
+        let child = WeatherGrid::new(origin, [n, n], 128. / n as f64, vec![local; n * n])?;
+        world.set_nested_weather(&parent, [&child])?;
+        PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+        let image = owner.device.read_scene()?;
+        let i = image.distance_m.len() / 2;
+        assert!((image.distance_m[i] - 40.).abs() < 0.1);
+        Ok(image.rgb[3 * i])
+    };
+    let clear = sample(8, 0.)?;
+    let obscured = sample(8, 1.)?;
+    assert!((clear - obscured).abs() > 0.1);
+    for n in [2, 8] {
+        let transmission = (sample(n, 0.02)? - obscured) / (clear - obscured);
+        assert!(
+            (transmission - (-0.8_f64).exp()).abs() < 0.01,
+            "{n} cells per side, T={transmission}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn visible_weather_matches_the_cpu_through_a_distant_bank() -> Result<(), String> {
     use genos_scene::{
         weather::{Band, Column, WeatherGrid},
