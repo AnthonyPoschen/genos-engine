@@ -192,7 +192,8 @@ fn encode(grid: &WeatherGrid) -> Result<(Vec<u8>, f32), String> {
         // even with weather_surface disabled. One unit is a quarter metre.
         let spread = u8::try_from(genos_math::floor_i32((width - 10.) * 4.))
             .map_err(|e| e.to_string())?;
-        let cloud_top = column.cloud_top_m();
+        let scale = grid.upper_cloud_scale(index);
+        let cloud_top = top + (scale - 1.).max(0.) * 2280.;
         let profiles = [
             (bottom, a + 2.),
             (a - 2., b + width),
@@ -259,7 +260,7 @@ fn encode(grid: &WeatherGrid) -> Result<(Vec<u8>, f32), String> {
         let shape = if cloud_top > top {
             191. + (cloud_top - top) / 160.
         } else {
-            255. * grid.upper_cloud_scale(index) - 64.
+            255. * scale - 64.
         };
         bytes.push(0);
         store_shape(&mut bytes[48 + index * COLUMN_BYTES..], f32_from_f64(shape));

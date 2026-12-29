@@ -1797,8 +1797,8 @@ fn storm_fringe_matches_aircraft_visibility() -> Result<(), String> {
             (2220., 0.45),
             (1700., 0.02),
             (2100., 0.02),
-            // Saturated rising air extends the upper deck to about 4485 m.
-            (4435., 0.35),
+            // Saturated rising air extends the upper deck to about 4488 m.
+            (4466., 0.93),
         ] {
             let (wall, expected) = draw(height, liquid, slope)?;
             let measured = wall / clear;

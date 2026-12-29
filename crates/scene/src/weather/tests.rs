@@ -879,3 +879,30 @@ fn tropical_storm_redistributes_the_same_optical_depth_above_the_airfield(
     assert_eq!(c.cloud_top_m(), 3000.);
     Ok(())
 }
+
+#[test]
+fn rain_onset_preserves_the_sparse_margin_before_a_tower_forms() -> Result<(), &'static str> {
+    let c = Column::new(0., 30., 20., [0.; 2]);
+    let mut previous = 0.;
+    for step in 0..=40 {
+        let mut cells = vec![c; 25];
+        let air = &mut cells[12].layers[4];
+        air.humidity_g_kg = saturation_g_kg(air.temperature_c, air.pressure_pa);
+        air.liquid_g_kg = Air::SUSPENDED_G_KG + 0.39 + f64::from(step) * 0.01;
+        let sigma = air.visible_extinction_per_m();
+        let grid = WeatherGrid::new([0.; 2], [5, 5], 256., cells)?;
+        let scale = grid.upper_cloud_scale(12);
+        if step == 0 {
+            assert!(scale < 0.4);
+        } else {
+            assert!((0.0..0.03).contains(&(scale - previous)));
+        }
+        previous = scale;
+        let depth = grid
+            .solar_path([640., 0., 640.], [0., 1., 0.], 0, &[])
+            .ok_or("sun")?.depth;
+        assert!((depth - sigma * 2200.).abs() < 1e-7, "{step} {depth}");
+    }
+    assert!(previous > 1.);
+    Ok(())
+}

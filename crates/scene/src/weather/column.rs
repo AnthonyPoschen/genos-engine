@@ -172,21 +172,23 @@ impl Air {
 }
 
 impl Column {
-    /// Optical top above terrain. Extrapolate unresolved convection from
+    /// Maximum optical top above terrain before edge taper. Extrapolate unresolved convection from
     /// warm, saturated, precipitating air with a cooling profile. This is
     /// a rendering and sightline approximation, not another water store.
     /// Quantise growth in 0.625 m steps to match the packed GPU profile.
     #[must_use]
     pub fn cloud_top_m(&self) -> f64 {
         let air = self.layers[4];
-        let rain = air.rain_water_g_kg();
+        // Reserve deep profiles for substantial rain. Light showers
+        // still feed the shallow cloud and its precipitation.
+        let rain = (air.rain_water_g_kg() - 0.4).max(0.);
         if rain == 0. || air.temperature_c <= 0. {
             return LAYER_EDGES_M[5];
         }
         let warmth = (air.temperature_c / 15.).min(1.);
         let cooling = ((self.layers[0].temperature_c - air.temperature_c - 6.) / 6.).clamp(0., 1.);
         let moisture = ((air.relative_humidity() - 0.8) * 5.).clamp(0., 1.);
-        let growth = (rain / 2.).min(1.) * moisture * warmth * cooling;
+        let growth = (rain / 1.6).min(1.) * moisture * warmth * cooling;
         let room = (13240. - self.ground_m - LAYER_EDGES_M[5]).clamp(0., 10240.);
         LAYER_EDGES_M[5] + 0.625 * (growth * room / 0.625).round()
     }

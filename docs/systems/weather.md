@@ -233,14 +233,15 @@ of each source layer. Leave the water stores, pressure and temperature
 unchanged. Convert mixing ratios to concentrations before interpolation.
 
 For deep convection, `Column::cloud_top_m` estimates an optical extension
-from the air at 1900 m. Growth increases with rain water up to 2 g/kg,
+from the air at 1900 m. Growth increases with rain water from 0.4 to 2 g/kg,
 relative humidity from 80 to 100%, temperature from 0 to 15 °C and a
 temperature drop of 6 to 12 °C from the lowest centre. Multiply these
 four ramps by the available height above the solver, up to 10.24 km
 and limited by a nominal 13.24 km above sea level. These thresholds
 are game calibration. There is no sounding above the solver.
 
-Stretch the upper cloud profile about its 720 m lower edge. Divide the
+First fill the missing thickness at a sparse margin. Once the deck is
+full, stretch the upper profile about its 720 m lower edge. Divide the
 concentration by the stretch to preserve the 2200 m integral. Split CPU
 ray segments at the transformed knots. The GPU uses the same profile
 and includes the previous and current heights during interpolation.

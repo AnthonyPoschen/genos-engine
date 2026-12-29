@@ -109,7 +109,8 @@ impl WeatherGrid {
     /// Reconstruct a narrower vertical extent where the surrounding air
     /// contains little cloud water. A separable tent over five cell centres
     /// limits the effect of a single saturated edge column. Clamp at the
-    /// grid boundary, as in horizontal interpolation.
+    /// grid boundary, as in horizontal interpolation. Values above one
+    /// stretch a convective cloud about its base after filling the taper.
     #[must_use]
     pub fn upper_cloud_scale(&self, index: usize) -> f64 {
         let Some(column) = self.columns.get(index) else {
@@ -131,7 +132,16 @@ impl WeatherGrid {
                 fill += wx * wz * ((a.liquid_g_kg + a.ice_g_kg) / 0.02).min(1.);
             }
         }
-        0.25 + 0.75 * (fill / 81.)
+        let shallow = 0.25 + 0.75 * (fill / 81.);
+        // First fill the missing thickness at the edge. Otherwise a
+        // trace of convection would instantly replace a compact spline
+        // with a full deck. Quantise only the extension past a full deck.
+        let scale = shallow + (column.cloud_top_m() - 3000.) / 2280.;
+        if scale > 1. {
+            1. + ((scale - 1.) * 3648.).round() / 3648.
+        } else {
+            scale
+        }
     }
 
     fn storm_fraction(&self, index: usize, scale: f64) -> f64 {
@@ -146,12 +156,8 @@ impl WeatherGrid {
     }
 
     fn upper_edges(&self, index: usize) -> (bool, impl Iterator<Item = f64>) {
-        let stretch = (self.columns[index].cloud_top_m() - 720.) / 2280.;
-        let scale = if stretch > 1. {
-            1.
-        } else {
-            self.upper_cloud_scale(index)
-        };
+        let stretch = self.upper_cloud_scale(index);
+        let scale = stretch.min(1.);
         let storm = scale < 1. && self.storm_fraction(index, scale) > 0.;
         let core = [800., 1350., 1900., 2450.]
             .into_iter()
@@ -444,22 +450,16 @@ impl WeatherGrid {
                     fog_per_m += weight * vertical * (a.liquid_extinction() + a.ice_extinction());
                 }
             }
-            let top = if h >= 720. {
-                source.cloud_top_m()
-            } else {
-                3000.
-            };
-            let extent = if h >= CLOUD_KNOTS[3].0 && h < top && top == 3000. {
+            let extent = if h >= CLOUD_KNOTS[3].0 && h < source.cloud_top_m() {
                 self.upper_cloud_scale(source_index)
             } else {
                 1.
             };
             let base = cloud_weights(h);
-            let upper = if top > 3000. {
+            let upper = if extent > 1. {
                 // Keep the base in place. Spread the same optical depth
                 // across the deeper column, leaving dust at its old height.
-                let stretch = (top - 720.) / 2280.;
-                cloud_weights(720. + (h - 720.) / stretch)[1] / stretch
+                cloud_weights(720. + (h - 720.) / extent)[1] / extent
             } else if extent == 1. {
                 base[1]
             } else {
