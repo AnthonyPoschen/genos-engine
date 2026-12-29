@@ -204,6 +204,7 @@ impl WeatherGrid {
             .map(|column| column.ground_m + LAYER_EDGES_M[5])
             .fold(start[1], f64::max);
         let mut limit = (ceiling - start[1]) / toward[1];
+        let mut edges = [0.; 3];
         for (axis, i) in [0, 2].into_iter().enumerate() {
             if toward[i] == 0. {
                 continue;
@@ -212,11 +213,21 @@ impl WeatherGrid {
             if toward[i] > 0. {
                 edge += self.spacing_m * f64::from(u32::try_from(self.size[axis]).ok()?);
             }
+            edges[i] = edge;
             limit = limit.min((edge - start[i]) / toward[i]);
         }
         // The positive edge is exclusive. Clip there but only sample the
         // interior quadrature points, including when the ray exits sideways.
-        let end = std::array::from_fn(|i| start[i] + limit * toward[i]);
+        let mut end = std::array::from_fn(|i| start[i] + limit * toward[i]);
+        // Reconstructing a clipped endpoint can round past the map and
+        // create an extra integration interval entirely outside the grid.
+        for i in [0, 2] {
+            if toward[i] > 0. {
+                end[i] = end[i].min(edges[i]);
+            } else if toward[i] < 0. {
+                end[i] = end[i].max(edges[i]);
+            }
+        }
         if !end.iter().all(|v| v.is_finite()) {
             return None;
         }

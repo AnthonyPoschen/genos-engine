@@ -329,6 +329,12 @@ The 45° ray in this check starts outside a fine site and travels 100 m
 horizontally through it before leaving the map. Clear air alone must
 return unit transmission, even with an aerosol density of 0.01 per metre.
 
+Run `cargo test --locked -p genos-scene normalized_sun_reaches_each_map_edge`
+to check the four exit directions. A normalized 45° ray travelling
+448 m horizontally used to round past the boundary and return no sample.
+Clamp the reconstructed endpoint to the intersected edges before
+splitting the ray into intervals. The full distance is still 448√2 m.
+
 Direct sun rays traverse the same five layers from the receiver toward
 the sun. Each layer stores the fraction of extinction due to droplets,
 ice and dust as a normalized 16-bit value. Clear-air extinction already

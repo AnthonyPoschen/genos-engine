@@ -805,3 +805,18 @@ fn a_dense_storm_has_translucent_shoulders_and_conserves_vertical_depth() -> Res
     assert!((depth(0., 1.)? - split).abs() < 1e-8);
     Ok(())
 }
+
+#[test]
+fn normalized_sun_reaches_each_map_edge() -> Result<(), &'static str> {
+    // At 45 degrees (448 / sin) * sin rounds just beyond the boundary.
+    let grid = WeatherGrid::new([-448.; 2], [28; 2], 32., vec![clear(); 28 * 28])?;
+    for [x, z] in [[0., -1.], [0., 1.], [-1., 0.], [1., 0.]] {
+        let s = std::f64::consts::FRAC_1_SQRT_2;
+        let ray = grid
+            .solar_path([0., 80., 0.], [x * s, s, z * s], 0, &[])
+            .ok_or("missing clipped solar path")?;
+        let distance = ray.segments.last().ok_or("empty ray")?.end_m;
+        assert!((distance - 448. / s).abs() < 1e-9);
+    }
+    Ok(())
+}
