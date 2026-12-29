@@ -65,6 +65,35 @@ vec2 particle_sample(uint grid, ivec2 size, vec2 p, vec2 heights, uint fallback)
     return mix(mix(a,b,f.x),mix(c,d,f.x),f.y);
 }
 
+// Average the bilinear density field over a square centred on the solar
+// ray. Integrating each linear tent gives three weights per axis. Clamp
+// the footprint to one cell so the existing 3x3 support bounds still hold.
+vec3 shadow_weights(float u, float width) {
+    float edge = 0.5 * width - abs(u);
+    float tail = max(edge,0.0);
+    float overlap = tail * tail / (2.0 * width);
+    return vec3(max(-u,0.0)+overlap,1.0-abs(u)-2.0*overlap,max(u,0.0)+overlap);
+}
+
+float solar_sample(uint grid, ivec2 size, vec2 p, vec2 heights, uint fallback) {
+    float spacing = uintBitsToFloat(scene.tail[grid+1u].x);
+    // Limit the filter to 256 m on coarse regional grids.
+    float width = min(1.0,256.0 / spacing);
+    ivec2 centre = ivec2(floor(p));
+    vec2 u = fract(p) - 0.5;
+    vec3 x = shadow_weights(u.x,width);
+    vec3 z = shadow_weights(u.y,width);
+    float density = 0.0;
+    for (int j=0;j<3;++j) {
+        for (int i=0;i<3;++i) {
+            float w = x[i]*z[j];
+            if (w > 0.0)
+                density += w*particle_at(grid,size,centre+ivec2(i-1,j-1),heights,fallback).x;
+        }
+    }
+    return density;
+}
+
 // Integrate the five ground-relative layers over this column's ray interval.
 // Return total optical depth and the contribution of the two elevated
 // layers' condensate and dust. The latter changes the source of scattered
@@ -91,7 +120,8 @@ vec2 weather_column(uint at, vec4 edges, float ceiling, vec2 heights, float metr
             vec2 y = mix(heights.xx,heights.yy,ends);
             vec2 interval = vec2(min(y.x,y.y),max(y.x,y.y));
             vec2 p = start + (ends.x+ends.y)*0.5*delta;
-            particles += particle_sample(grid,size,p,interval,at)/float(steps);
+            if (solar) particles.x += solar_sample(grid,size,p,interval,at)/float(steps);
+            else particles += particle_sample(grid,size,p,interval,at)/float(steps);
         }
     }
     if (solar) return metres * particles;

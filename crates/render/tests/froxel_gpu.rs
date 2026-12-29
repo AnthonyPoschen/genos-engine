@@ -1041,6 +1041,29 @@ fn cloud_shadow_tracks_receiver_height_and_matches_the_air_column() -> Result<()
             "(guard {WEATHER_SHADOWS})"
         );
     }
+    // A single wet column gives a triangular transverse density profile.
+    // Its average over each 100 m footprint is 1/8, 3/4, 1/8. The sun
+    // travels along z and stays on the constant part of the lower deck.
+    let dry = Column::new(500., 12., 4., [0.; 2]);
+    let mut wet = dry;
+    wet.layers[3].liquid_g_kg = 0.04;
+    let reference = WeatherGrid::new([-50., -900.], [1, 1], 100., vec![wet])?
+        .optics_between(
+            [0., 906., -900.],
+            [0., 1005.999, -800.001],
+            0,
+            Band::Visible,
+        )
+        .ok_or("filtered sun ray")?;
+    for (x, weight) in [(-100., 0.125), (0., 0.75), (100., 0.125)] {
+        let make =
+            |centre| WeatherGrid::new([-150. - x, -900.], [3, 1], 100., vec![dry, centre, dry]);
+        let clear = draw(6., &make(dry)?)?;
+        let ratio = draw(6., &make(wet)?)? / clear;
+        let expected = (-reference.depth * weight).exp();
+        eprintln!("solar filter x={x} measured={ratio} expected={expected}");
+        assert!((ratio - expected).abs() < 0.01, "(guard {WEATHER_SHADOWS})");
+    }
     Ok(())
 }
 

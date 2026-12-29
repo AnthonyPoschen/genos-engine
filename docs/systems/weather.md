@@ -316,6 +316,19 @@ At a grid origin of −900 m the sun ray clips the transition. The old hard
 edge gave unit transmission. The new GPU ratio was 0.8210 against 0.8208
 from the CPU. The test fails with `GENOS_KNOCKOUT=weather_shadows` and
 the `knockout` feature.
+For sunlight, average bilinear particle density over a square one cell
+wide, capped at 256 m. At each ray sample integrate the triangular
+weights in both horizontal directions. Their product needs at most
+nine column profiles. This smooths the slope where the sample passes
+a column centre. The view still uses the unfiltered field. This
+approximates the shadow by averaging density before exponentiation.
+
+The transverse test in `cloud_shadow_tracks_receiver_height_and_matches_the_air_column`
+uses three 100 m columns with a wet centre and dry neighbours. At their
+centres a box average gives 1/8, 3/4 and 1/8 of the central optical
+depth. The measured transmissions were 0.88930, 0.49262 and 0.88930
+against 0.88898, 0.49357 and 0.88898.
+
 Run `cargo test --locked -p genos-render --test froxel_gpu projected_cloud_centroid -- --nocapture`
 for the projected position. The sheet begins 1 km above the receiver.
 At 45° its base projects 1 km away. The thickness of the sheet moves
