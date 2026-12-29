@@ -277,7 +277,16 @@ pub fn launch(open: Option<preview::OpenPreview>) -> ! {
 
 /// Offer Play in each supported scene. Each press starts a new project preview.
 pub fn launch_play(available: fn(&preview::LiveScene) -> bool, open: preview::OpenPreview) -> ! {
-    launch_editor(Some(preview::Launch::OnPlay(preview::Play { available, open })))
+    launch_play_with_settings(available, open, None)
+}
+
+/// Register a project Settings page for each editable scene that supports it.
+pub fn launch_play_with_settings(
+    available: fn(&preview::LiveScene) -> bool,
+    open: preview::OpenPreview,
+    settings: Option<preview::OpenSettings>,
+) -> ! {
+    launch_editor(Some(preview::Launch::OnPlay(preview::Play { available, open, settings })))
 }
 
 fn launch_editor(project: Option<preview::Launch>) -> ! {
@@ -362,6 +371,8 @@ struct Rig {
     play: Option<preview::Play>,
     preview: Option<Box<dyn preview::Preview>>,
     preview_ms: u64,
+    settings: Option<Box<dyn preview::EditorSettings>>,
+    settings_ready: bool,
     launch_filter: genos_load::Anisotropy,
     aa: Option<Antialias>,
     live: LiveScene,
@@ -385,6 +396,8 @@ impl Rig {
         if self.live.epoch() != self.epoch {
             self.epoch = self.live.epoch();
             self.preview = None;
+            self.settings = None;
+            self.settings_ready = false;
             self.editor.show_preview(None);
             self.brush.close();
             self.grades.close();
@@ -586,6 +599,8 @@ fn start(opts: &Options, play: Option<preview::Play>, saved: Option<&resume::Vie
         play,
         preview: None,
         preview_ms: 0,
+        settings: None,
+        settings_ready: false,
         launch_filter: materials.anisotropy,
         aa: opts.aa,
         live,
@@ -1096,13 +1111,45 @@ fn step(
         eprintln!("genos-editor: no {} view opens from the editor ({})", open.kind.name(), open.asset);
     }
     place(&mut rig.camera, &rig.editor);
+    let editing = rig.preview.is_none() && !rig.editor.playing()
+        && !rig.live.loading() && rig.editor.viewer_document().is_none();
+    if editing && !rig.settings_ready {
+        if let Some(open) = rig.play.and_then(|play| play.settings) {
+            rig.settings = open(&rig.live)?;
+        }
+        rig.settings_ready = true;
+    }
     apply_debug(rig, renderer)?;
+    if editing {
+        if let Some(settings) = &mut rig.settings {
+            let seconds = now_ms.saturating_sub(rig.preview_ms).min(100) as f32 / 1000.;
+            settings.update(&mut rig.live, preview::View {
+                eye: rig.camera.position,
+                yaw: rig.camera.yaw,
+                pitch: rig.camera.pitch,
+                hint: String::new(),
+            }, seconds)?;
+        }
+        rig.preview_ms = now_ms;
+    }
     refresh_components(rig);
     let mut model = rig.live.panel(&rig.tools);
     let mut open = None;
     if let Some(project) = rig.preview.as_mut() {
         if let Some(page) = project.settings_page() {
             if project.take_settings_request() {
+                open = Some(page.id);
+            }
+            model.blocks.push(genos_ui::PanelBlock::Tabs(genos_ui::PanelTabs {
+                id: page.id,
+                tabs: vec![page],
+            }));
+        }
+    }
+    if editing {
+        if let Some(settings) = &mut rig.settings {
+            let page = settings.page();
+            if settings.take_request() {
                 open = Some(page.id);
             }
             model.blocks.push(genos_ui::PanelBlock::Tabs(genos_ui::PanelTabs {
@@ -1142,7 +1189,11 @@ fn apply_debug(rig: &mut Rig, renderer: &mut Renderer) -> Result<(), String> {
     for event in rig.editor.take_debug_events() {
         match event {
             DebugEvent::Act(action) => {
-                if !rig.preview.as_mut().is_some_and(|p| p.apply_setting(&action)) {
+                let handled = match &mut rig.preview {
+                    Some(project) => project.apply_setting(&action),
+                    None => rig.settings.as_mut().is_some_and(|s| s.apply(&action)),
+                };
+                if !handled {
                     actions.push(action);
                 }
             }

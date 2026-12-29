@@ -22,6 +22,20 @@ pub(super) enum Launch {
 pub(super) struct Play {
     pub available: fn(&LiveScene) -> bool,
     pub open: OpenPreview,
+    pub settings: Option<OpenSettings>,
+}
+
+pub type OpenSettings = fn(&LiveScene) -> Result<Option<Box<dyn EditorSettings>>, String>;
+
+/// Per-document project controls for the free editor camera. The project
+/// can pass a snapshot to local Play without owning editor navigation.
+pub trait EditorSettings {
+    fn page(&self) -> PanelTab;
+    fn apply(&mut self, action: &Action) -> bool;
+    fn take_request(&mut self) -> bool { false }
+    fn update(&mut self, live: &mut LiveScene, view: View, seconds: f32) -> Result<(), String>;
+    fn play(&mut self, live: &mut LiveScene) -> Result<Box<dyn Preview>, String>;
+
 }
 
 /// Pointer in window pixels, relative to the top left.
@@ -458,7 +472,10 @@ impl super::Rig {
                 return Ok(());
             }
             if self.preview.is_none() {
-                self.preview = Some((play.open)(&mut self.live)?);
+                self.preview = Some(match self.settings.as_mut() {
+                    Some(settings) => settings.play(&mut self.live)?,
+                    None => (play.open)(&mut self.live)?,
+                });
                 self.preview_ms = now_ms;
             }
         }
