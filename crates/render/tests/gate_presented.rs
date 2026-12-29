@@ -1014,6 +1014,28 @@ fn terrain_under_a_roof_reflects_its_colour_in_shade() {
     );
     assert!(red[0].abs_diff(no_sun[0]) < 6, "sunlight leaked through the roof");
     assert!(low_sun[0] > red[0] + 20, "the sun cannot reach the floor through the opening");
+
+    // The same lamp is visible to the floor only while the roof is off.
+    // Relight twice to exercise the resident field before each replacement.
+    let mut lamp = |shape| {
+        let mut world = ground_bounce_scene(0., 0., shape);
+        world.scene.sky = None;
+        world.scene.push_light(genos_scene::Light {
+            position: genos_scene::Vec3::new(0., 7., 1.5),
+            direction: genos_scene::Vec3::ZERO,
+            color: [3.; 3],
+        });
+        wall(&world);
+        world.scene.light_mut(0).color = [1.; 3];
+        wall(&world);
+        world.scene.light_mut(0).color = [0.; 3];
+        wall(&world)[0]
+    };
+    let open = lamp(BounceScene::Open);
+    let shaded = lamp(BounceScene::Roof);
+    let reopened = lamp(BounceScene::Open);
+    eprintln!("lamp above removable roof {open} -> {shaded} -> {reopened}");
+    assert!(open > shaded + 20 && open.abs_diff(reopened) <= 2);
 }
 
 #[test]
@@ -1071,6 +1093,26 @@ fn cloud_over_the_floor_dims_reflected_sun_and_releases_it() -> Result<(), Strin
         direction: Vec3::ZERO,
         color: [3.; 3],
     });
+    // With a point lamp on, two changes of sunlight must leave the same
+    // reflected lamp contribution. Move the lamp behind the wall and
+    // restore it without waiting for a new field.
+    world.scene.light_mut(1).color = [0.18; 3];
+    let lamp_only = sample(&mut world, 0, Some(ViewMode::Bounce))?;
+    world.scene.light_mut(0).color = [3.; 3];
+    let both = sample(&mut world, 0, None)?;
+    world.scene.light_mut(0).color = [0.; 3];
+    let returned = sample(&mut world, 0, None)?;
+    world.scene.light_mut(1).position.z = -12.;
+    let moved = sample(&mut world, 0, None)?;
+    world.scene.light_mut(1).position.z = 2.;
+    let restored = sample(&mut world, 0, None)?;
+    let reference = lamp_only[SETTLE_FRAMES - 1];
+    eprintln!("indirect lamp {reference}, sun {both:?}, return {returned:?}, moved {moved:?}, restored {restored:?}");
+    for i in 0..SETTLE_FRAMES {
+        assert!(both[i] > reference + 5 && moved[i] + 10 < reference);
+        assert!(returned[i].abs_diff(reference) <= 2 && restored[i].abs_diff(reference) <= 2);
+    }
+    world.scene.light_mut(1).color = [3.; 3];
     let lit = sample(&mut world, 0, Some(ViewMode::Direct))?;
     let covered = sample(&mut world, 2, None)?;
     let released = sample(&mut world, 4, None)?;

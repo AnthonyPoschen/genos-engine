@@ -111,12 +111,16 @@ vec3 received(uint link, uint src, vec3 sky, vec3 ground) {
 
 // In dense scenes several lanes share a surface. Keep the full lamp
 // list and combine in a fixed order, independent of dispatch timing.
+const uint LANDSCAPE_SUN_ONLY = 12u;
 shared vec3 contributions[64];
+shared vec3 sunlight[64];
 void direct_surface(uint index) {
     uint lanes = pc.lamp.w;
     uint lane = gl_LocalInvocationIndex % lanes;
     uint id = 1u + pc.dims.w + index / lanes;
+    bool reuse = pc.params.x == LANDSCAPE_SUN_ONLY;
     vec3 direct = vec3(0.0);
+    vec3 directional = vec3(0.0);
     if (id <= land_count()) {
         uint point = land_point(id);
         vec3 pos = land_vec(point);
@@ -125,7 +129,7 @@ void direct_surface(uint index) {
         // Use the same lamp falloff as direct shading. Point lamp
         // shadows end at the light. The sun is directional.
         LampList list = lamps_at(pos);
-        [[dont_unroll]] for (uint i = lane; i < list.suns.y + list.near.y; i += lanes) {
+        [[dont_unroll]] for (uint i = lane; i < list.suns.y + (reuse ? 0u : list.near.y); i += lanes) {
             Lamp lamp = lamp_list_get(list,i);
             if (lamp.pos.w < 0.0) continue;
             bool sun = lamp.pos.w > CONE_HALF;
@@ -137,23 +141,37 @@ void direct_surface(uint index) {
             float limit = sun ? 1e30 : length(target-pos);
             vec3 unused;
             if (!landscape_query(pos,n*LANDSCAPE_LIFT,dir,false,limit,unused) &&
-                !solid_hit(pos+n*LANDSCAPE_LIFT,dir,limit)) direct += albedo*l/CONE_PI;
+                !solid_hit(pos+n*LANDSCAPE_LIFT,dir,limit)) {
+                if (sun) directional += albedo*l/CONE_PI;
+                else direct += albedo*l/CONE_PI;
+            }
         }
     }
     if (lanes > 1u) {
         contributions[gl_LocalInvocationIndex] = direct;
+        sunlight[gl_LocalInvocationIndex] = directional;
         barrier();
         if (lane != 0u) return;
-        for (uint i = 1u; i < lanes; ++i) direct += contributions[gl_LocalInvocationIndex+i];
+        for (uint i = 1u; i < lanes; ++i) {
+            direct += contributions[gl_LocalInvocationIndex+i];
+            directional += sunlight[gl_LocalInvocationIndex+i];
+        }
     }
-    if (id <= land_count()) land_store(land_values(id), lighting_pack_rgb9e5(direct));
+    if (id <= land_count()) {
+        uint values = land_values(id);
+        // The final irradiance slot is free during the seven exchanges.
+        // Quantize identically on the first solve and on later sun changes.
+        uint local = reuse ? land_word(values+1u) : lighting_pack_rgb9e5(direct);
+        land_store(values+3u, local);
+        land_store(values, lighting_pack_rgb9e5(lighting_unpack_rgb9e5(local)+directional));
+    }
 }
 
 void main() {
     land_level = pc.params.y;
     uint stage = pc.params.x;
     uint index = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y*gl_NumWorkGroups.x*64u;
-    if (stage == 1u) {
+    if (stage == 1u || stage == LANDSCAPE_SUN_ONLY) {
         direct_surface(index);
         return;
     }
@@ -254,6 +272,11 @@ void main() {
     }
     vec3 mean = sum / float(2u*pairs);
     vec3 direct = lighting_unpack_rgb9e5(land_word(values));
-    land_store(values+1u+(stage&1u), lighting_pack_rgb9e5(direct+albedo*mean));
-    if (stage == 8u) land_store(values+3u, lighting_pack_rgb9e5(CONE_PI*mean));
+    if (stage == 8u) {
+        // Stage eight reads slot two. Slot one stays idle until the next solve.
+        land_store(values+1u, land_word(values+3u));
+        land_store(values+3u, lighting_pack_rgb9e5(CONE_PI*mean));
+    } else {
+        land_store(values+1u+(stage&1u), lighting_pack_rgb9e5(direct+albedo*mean));
+    }
 }

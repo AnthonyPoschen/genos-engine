@@ -454,6 +454,22 @@ symmetric positions. This isolates light transport from weather evolution.
 The renderer hashes the packed field at upload time. Changing it refreshes
 the bounce field while preserving the geometry used for shadow rays.
 
+After a complete landscape relight, a change to sunlight or weather can
+reuse the point lamps’ reflected contribution at each resident surface.
+Stage 12 retraces the suns and uses the same seven exchanges and two
+filters as a full solve. The packed lamp sum occupies the final irradiance
+slot during the exchanges. Stage eight moves it into the unused first
+exchange slot before publishing irradiance. This costs no extra field
+storage. A new field, incomplete visibility, a change to blockers or a
+different point lamp key requires a full solve before reuse.
+
+In the same wall check, turn sunlight on and off with a dim point lamp,
+then move the lamp behind the wall and return it. The RTX 4070 gave
+82 → 148 → 82 → 55 → 82 both before and after reuse. The
+`terrain_under_a_roof` check also places a roof between the floor and
+a stationary lamp, then removes it. The reflected red level went from
+65 to 0 and back to 65. Both sequences also matched on llvmpipe.
+
 The opaque cloud test places a haze bank behind the cloud and repeats
 the view with the foreground in a nested grid. Both should match the
 unobstructed view of the same cloud within 0.003 scene-linear units.

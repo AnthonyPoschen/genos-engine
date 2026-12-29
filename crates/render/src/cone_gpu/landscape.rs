@@ -295,6 +295,10 @@ impl Gpu {
     }
 }
 
+// Reuse the point lamp sum for an otherwise unchanged resident field.
+// Matches LANDSCAPE_SUN_ONLY in cone_landscape.comp.
+const LANDSCAPE_SUN_ONLY: u32 = 12;
+
 // Direct light, seven exchanges, then the two filter directions.
 const LANDSCAPE_STAGES: [u32; 10] = [1, 2, 3, 4, 5, 6, 7, 8, 10, 11];
 
@@ -405,6 +409,9 @@ impl Gpu {
             self.direct_landscape(pass, samples);
         } else {
             pass[4] = stage;
+            if stage == LANDSCAPE_SUN_ONLY {
+                pass[11] = 1; // One lane per surface for the short sun list.
+            }
             self.cone_dispatch(21, pass, cone_line(u64::from(samples)));
         }
         self.memory_barrier(0x800, 0x800, 0x40, 0x20 | 0x40);

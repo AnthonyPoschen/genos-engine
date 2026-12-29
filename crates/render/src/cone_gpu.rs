@@ -482,6 +482,7 @@ struct ConeGpu {
     light_key_set: bool,
     point_key: u64,
     traced_point_key: Option<u64>,
+    landscape_points: Option<u64>,
     light_flush: u32,
     prev_world_full: bool,
     /// The passes' timestamp pool ([`CONE_STAMPS`] a flight), and the flight
@@ -580,6 +581,7 @@ impl ConeGpu {
             light_key_set: false,
             point_key: 0,
             traced_point_key: None,
+            landscape_points: None,
             light_flush: 0,
             prev_world_full: false,
             time_pool: std::ptr::null_mut(),
@@ -1625,6 +1627,14 @@ impl Gpu {
             self.cone.visibility_pairs = 0;
         }
         let start = self.cone.visibility_pairs;
+        // Never reuse a replacement's scratch slots or a partial first solve.
+        if fresh || geometry_changed || !cone.bounce || start < LANDSCAPE_PAIRS {
+            self.cone.landscape_points = None;
+        }
+        let reuse_points = self.cone.landscape_points == Some(self.cone.point_key);
+        if cone.bounce && start == LANDSCAPE_PAIRS && relight {
+            self.cone.landscape_points = Some(self.cone.point_key);
+        }
         let distant = &self.cone.dispatch.distant;
         for (level, samples) in (0..).zip(std::iter::once(surfaces).chain(distant.regions.iter().map(|r| r.samples))) {
             if samples == 0 || !cone.bounce || (prepared && !relight) || !(fresh || start < LANDSCAPE_PAIRS || relight) {
@@ -1647,6 +1657,7 @@ impl Gpu {
             pass[10] = ground;
             pass[11] = self.cone.visibility_pairs;
             for stage in LANDSCAPE_STAGES {
+                let stage = if stage == 1 && reuse_points { LANDSCAPE_SUN_ONLY } else { stage };
                 self.solve_landscape(pass, samples, stage);
             }
         }
