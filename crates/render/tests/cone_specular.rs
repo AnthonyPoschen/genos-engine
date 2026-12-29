@@ -155,3 +155,44 @@ fn a_metal_shows_what_it_reflects() {
     assert_eq!(unmarched, 0, "{unmarched} specular cones were marched with cone_cascades.specular off (guard {CONE_SPECULAR})");
     assert_eq!(dimmed, 0, "the specular light dimmed {dimmed} pixels (guard {CONE_SPECULAR})");
 }
+
+#[test]
+fn only_wet_ground_reflects_the_sky_on_a_nonmetal() -> Result<(), String> {
+    use genos_scene::weather::{Column, WeatherGrid};
+    let (_gpu, mut owner) = open();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    let mut world = world();
+    world.surfaces[0].metallic = 0.;
+    let panel = &mut world.objects[0];
+    panel.bounds = Bounds { center: [0., 0.1, 0.], half: [3., 0.1, 3.] };
+    if let DrawKind::Mesh { vertices, .. } = &mut panel.kind {
+        let a = [-3., 0.1, -3.];
+        let b = [-3., 0.1, 3.];
+        let c = [3., 0.1, 3.];
+        let d = [3., 0.1, -3.];
+        *vertices = vec![a, b, c, a, c, d].into();
+    }
+    world.scene.sky = Some(genos_scene::Sky { color: [0.7, 0.8, 1.] });
+    world.scene.lighting.cone.specular = true;
+    world.scene.lighting.sky = true;
+    let camera = camera();
+    let dry = Column::new(0., 20., 5., [0.; 2]);
+    let mut wet = dry;
+    wet.material.soil_capacity_mm = 0.;
+    wet.surface.pond_mm = 10.;
+    let grid = |column| WeatherGrid::new([-10.; 2], [1, 1], 20., vec![column]);
+    world.set_weather(Some(&grid(dry)?))?;
+    resident(window, renderer, &world, &camera);
+    let _ = draw(window, renderer, &world, &camera);
+    assert_eq!(renderer.cone_specular_pixels()?, 0);
+    world.set_weather(Some(&grid(wet)?))?;
+    let on = draw(window, renderer, &world, &camera);
+    let rays = renderer.cone_specular_pixels().expect("wet specular rays");
+    world.scene.lighting.cone.specular = false;
+    let off = draw(window, renderer, &world, &camera);
+    let lit = brighter(&on, &off);
+    eprintln!("wet ground {rays} rays, {lit} brighter pixels");
+    assert!(rays > 100 && lit > 100, "missing water reflections (guard {CONE_SPECULAR})");
+    Ok(())
+}

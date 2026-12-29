@@ -50,10 +50,10 @@ bool mesh_sheltered(vec3 world) {
     return plane.w > 0.0 && clearance > 0.04 && clearance <= 32.0;
 }
 
-void weather_surface(vec3 world, vec3 geometric, bool foliage, inout vec3 color,
+float weather_surface(vec3 world, vec3 geometric, bool foliage, inout vec3 color,
                      inout vec3 normal, inout float roughness, inout float metallic) {
     uint at = scene.weather_at;
-    if (at == 0u || geometric.y <= 0.05) return;
+    if (at == 0u || geometric.y <= 0.05) return 0.0;
     uint count = scene.tail[at + 1u].w;
     uint child = at + 3u + 3u * scene.tail[at].x * scene.tail[at].y;
     vec2 position;
@@ -64,14 +64,14 @@ void weather_surface(vec3 world, vec3 geometric, bool foliage, inout vec3 color,
         }
         child += 3u + 3u * scene.tail[child].x * scene.tail[child].y;
     }
-    if (!surface_cell(at, world.xz, position)) return;
+    if (!surface_cell(at, world.xz, position)) return 0.0;
     vec4 water, material;
     surface_sample(at, position, water, material);
-    if (all(equal(water,vec4(0.0))) && material.x == 0.0) return;
-    if (mesh_sheltered(world)) return;
-    if (has_roof() && world.y <= scene.ceiling.x && floor_span(world.xz)) return;
+    if (all(equal(water,vec4(0.0))) && material.x == 0.0) return 0.0;
+    if (mesh_sheltered(world)) return 0.0;
+    if (has_roof() && world.y <= scene.ceiling.x && floor_span(world.xz)) return 0.0;
     if (!occ_grid_empty() && scene_segment_blocked(world + vec3(0,0.04,0),
-                                                  world + vec3(0,32,0))) return;
+                                                  world + vec3(0,32,0))) return 0.0;
     float loose = material.y;
     float sealed = material.z;
     float wet = foliage ? material.x : water.x;
@@ -95,4 +95,16 @@ void weather_surface(vec3 world, vec3 geometric, bool foliage, inout vec3 color,
     roughness = mix(roughness,0.82,snow);
     metallic *= (1.0 - snow) * (1.0 - slick);
     normal = normalize(mix(normal, geometric,0.88 * max(snow,slick)));
+    // Continuous coverage of the air/water interface. Porous materials
+    // absorb most of the water until a puddle covers them.
+    float film = wet * wet * mix(0.22, 0.85, sealed);
+    return max(film, pool) * (1.0 - snow) * (1.0 - ice);
+}
+
+// Weather uses two low bits per oct coordinate for four bits of coverage.
+// Leave the full precision layout untouched for scenes without weather.
+uint weather_normal(uint bits, float film) {
+    if (scene.weather_at == 0u) return bits;
+    uint level = uint(round(clamp(film, 0.0, 1.0) * 15.0));
+    return (bits & 0xfffcfffcu) | (level & 3u) | ((level >> 2u) << 16u);
 }

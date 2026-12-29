@@ -282,6 +282,22 @@ renormalizes the weights after excluding covered parent cells. Sampling
 clamps at the edge of each grid. The GPU test slides a wet boundary
 40 cm across a fixed floor patch and checks both the transition and the
 contrast at the dry and saturated endpoints.
+The cone reflection pass also shades exposed wet meshes. It uses the
+surface water and porosity to estimate film coverage, reaching full
+coverage on pooled water. Four bits in the shading normal (two low bits
+per octahedral coordinate) carry that fraction when weather is present.
+The normal therefore has 14 bits per coordinate. Dry scenes with no
+weather keep all 16 bits. The material keeps its authored metallic value
+apart from the existing snow and ice or pool adjustments.
+
+The water share uses a neutral normal-incidence reflectance of 0.02037
+and the existing GGX highlight and environment cone. It needs cone
+specular enabled. It adds no new render pass, but each sufficiently
+smooth wet pixel can require another cone trace. Check the cost in a
+street with pooled water. The `cone_specular` test compares a nonmetal
+mesh under dry and flooded conditions and toggles the reflection pass.
+The simple floor without the mesh produced no specular rays in this test.
+
 Roof checks use the scene ceiling and an upward occlusion trace. With lighting
 active, the renderer also traces the landscape triangle tree from above on
 a 64 m square around the camera. Each 25 cm sample stores the top plane so

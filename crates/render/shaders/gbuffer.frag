@@ -473,8 +473,9 @@ void main() {
     turf.xz /= max(.0001, 1. - paint.a);
     turf_material(from_eye.xz + mod(scene.eye.xz, 8.), turf.y, turf.x, turf.z, patches, albedo, n);
     albedo = albedo * (1. - paint.a) + paint.rgb;
+    float film = 0.0;
     if (!inside_out && (v_mat & MAT_VIEWMODEL) == 0u) {
-        weather_surface(world, normalize(v_normal), v_cutoff > 0.0, albedo, n, rough, metal);
+        film = weather_surface(world, normalize(v_normal), v_cutoff > 0.0, albedo, n, rough, metal);
     }
     if (scene.relative_z != 0.) from_eye = curve_relative(from_eye);
     float dist = scene.view_up.w > 0.0
@@ -485,7 +486,7 @@ void main() {
     // shading fields take atomicMin; object id must follow the same winner so a
     // farther mover fragment cannot leave its oid on a nearer static surface.
     uint prev_dist = atomicMin(gbuf.words[i * GBUF_STRIDE], dist_bits);
-    atomicMin(gbuf.words[i * GBUF_STRIDE + 1u], lighting_pack_normal(n));
+    atomicMin(gbuf.words[i * GBUF_STRIDE + 1u], weather_normal(lighting_pack_normal(n), film));
     // The base colour is kept in 8 linear bits, so a dark gradient had a few
     // visible steps (a base colour of 0.03 is byte 8). An ordered dither of
     // under half a step, fixed to the pixel, turns the steps into a fine
