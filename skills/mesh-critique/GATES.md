@@ -93,6 +93,7 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
   the shoulder with lane paint hidden as well.
 
 ### Body and head
+- Reopen the saved head with every expression at rest. In B18 both keys opened at full weight and the second included the first. Check each corner relative to the seam centre across different faces. Run [the saved-key test](../../docs/plans/dunlin-b18.md#repeat-the-test) on the cage and check intersections again after subdivision.
 
 - Mark diagonal shadows on the flat cage and check both possible quad splits. For a stripe that crosses several faces, compare the steepest adjacent turns in the same sampled patch on both sides. In [B17](../../docs/plans/dunlin-b17.md), two cheeks with zero slivers and identical whole-head fold totals turned 79.5° and 20.9°. Recheck lid visibility after smoothing.
 - Check position and direction separately. B15 passed its pose checks with four six-edge facial junctions. The [B16 audit](../../docs/plans/dunlin-b16.md) exposes those junctions, abrupt edge bends and spacing changes. Check the raised and lowered brow against the neutral cage. Inspect new poles on the moving cheek.

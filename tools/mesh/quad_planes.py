@@ -17,7 +17,7 @@ def twist(p, f):
     return np.degrees(np.arccos((n[:, :2] * n[:, 2:]).sum(2).clip(-1, 1))).max(1)
 
 
-def flatten(p, f, strength=4):
+def flatten(p, f, strength=4, *, maxiter=500):
     # Squared differences of opposing corner normals penalize warped
     # quads without penalizing an intentional turn between two faces.
     # Keep acute triangles out of both possible triangulations.
@@ -63,7 +63,7 @@ def flatten(p, f, strength=4):
         np.zeros(p.size),
         jac=True,
         method="L-BFGS-B",
-        options={"maxiter": 500, "ftol": 1e-6},
+        options={"maxiter": maxiter, "ftol": 1e-6},
     )
     if not result.success:
         raise ValueError(result.message)

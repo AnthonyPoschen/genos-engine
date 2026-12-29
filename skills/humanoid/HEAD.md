@@ -585,3 +585,20 @@ over neighbouring rows and inspect both sides in fixed spatial boxes.
 Keep the lip seam and lid margin out of cheek relaxation. Repeat on a
 wide and a narrow head with identical connectivity. Keep any sealed
 eye or lip studies separate from the moving template.
+
+## Transfer a closed-mouth pose between heads
+
+Measure each lip corner against the midpoint of the upper and lower
+seam at rest. Set a signed target for the intended expression. Scale the
+displacement by the remaining distance and the local mouth width.
+Inspect both corners, the central lip roll and cheek response in the
+same light. A head that already smiles may need very little movement.
+In [B18](../../docs/plans/dunlin-b18.md) one shared displacement left
+the broad and long smiles 9 mm apart. The fitted corners agreed, but
+the long frown still compressed one edge to 61% of its rest length.
+Check strain separately. A shared face list alone proves neither result.
+
+Save each shape key from the basis with the others at zero. Reopen the
+file, check the starting values, and compare intermediate vertex positions
+to the intended targets. Inspect intersections on both the cage and its
+subdivision. Keep the view that shows the defect even if the other passes.

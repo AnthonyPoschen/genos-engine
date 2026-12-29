@@ -940,3 +940,13 @@ SciPy, the B10 second fit and B16 native document from LFS.
 `tools/mesh/test-facial-planes.sh` takes no arguments. It uses the
 release mesh_do example, jq and Blender to check the [B17 cases](../plans/dunlin-b17.md).
 The two Python entry points and shell test accept --help.
+
+Add `--character` to facial-planes.py to build the [B18 variants](../plans/dunlin-b18.md)
+with separate eyes and larger mouth and ear patches. Use a distinct
+`--out DIR` for each study because both versions write the same names.
+The native documents contain rest geometry. The Blender study adds
+individual smile and frown keys. Run `tools/mesh/test-character.sh`
+without arguments to regenerate the heads, compare the base ear to
+B17, and verify the saved keys with Blender. Use `--help` for usage.
+The test uses the same prerequisites as B17 plus the B10 validation
+rays and B18 Blender file from LFS.

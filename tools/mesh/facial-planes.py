@@ -4,6 +4,7 @@ import argparse
 import json
 from pathlib import Path
 
+import character_planes
 import numpy as np
 from portrait_surface import relax_angles
 from quad_planes import flatten
@@ -39,7 +40,7 @@ ROWS = [
 ]
 
 
-def loft():
+def loft(character=False):
     half = []
     for i, (y, width, rise, back, z) in enumerate(ROWS):
         x = np.array([0, 9, 18, 28, 38, 48, 58, 67, 73]) * width / 73
@@ -67,6 +68,8 @@ def loft():
         [1, 2, 3, 4, 4, 3, 2, 1, 0], [0, 0.5, 1, 1, 1, 0.7, 0.3]
     )
     half[11:19, 8:11, 0] -= [2, 1, 0]
+    if character:
+        character_planes.planes(half)
     return np.concatenate([half, half[:, -2:0:-1] * [-1, 1, 1]], 1)
 
 
@@ -78,8 +81,8 @@ def border(g):
     return np.r_[g[0, :-1], g[:-1, -1], g[-1, :0:-1], g[:0:-1, 0]]
 
 
-def build(profile, donor):
-    points = loft().reshape(-1, 3).tolist()
+def build(profile, donor, character=False):
+    points = loft(character).reshape(-1, 3).tolist()
     labels = ["face"] * len(points)
     grid = np.arange(len(points)).reshape(-1, 32)
     tiles = grid_faces(np.c_[grid, grid[:, 0]]).reshape(-1, 32, 4)
@@ -128,22 +131,25 @@ def build(profile, donor):
     cap(np.roll(grid[0], 4), 8, 8, -1)
     for side in [1, -1]:
         flip = np.array([side, 1, 1])
-        r = patch(16, 19, 1, 6, side)
-        angle = (np.arange(16) - 6.5) * np.pi / 8
-        u, v = np.cos(angle), np.sin(angle)
-        for w, h, z, curve in [
-            (21, 11, 121, 6),
-            (17, 8.5, 120, 7),
-            (14, 5.8, 120, 8),
-            (12, 4.8, 117, 8),
-        ]:
-            y = -1 + 0.8 * u + h * v * (1 - 0.25 * u * u)
-            layer = np.c_[31.5 + w * u, y, z - curve * u * u - 2 * u + 1.7 * v]
-            r = band(r, layer * flip, side)
-        cap(r, 6, 2, side, "lens")
-        # Bow the five interior vertices of the fixed eye patch.
-        for j in range(5):
-            points[-5 + j][2] += 2 - 0.25 * (j - 2) ** 2
+        if character:
+            character_planes.orbit(side, patch, band, cap, add, emit)
+        else:
+            r = patch(16, 19, 1, 6, side)
+            angle = (np.arange(16) - 6.5) * np.pi / 8
+            u, v = np.cos(angle), np.sin(angle)
+            for w, h, z, curve in [
+                (21, 11, 121, 6),
+                (17, 8.5, 120, 7),
+                (14, 5.8, 120, 8),
+                (12, 4.8, 117, 8),
+            ]:
+                y = -1 + 0.8 * u + h * v * (1 - 0.25 * u * u)
+                layer = np.c_[31.5 + w * u, y, z - curve * u * u - 2 * u + 1.7 * v]
+                r = band(r, layer * flip, side)
+            cap(r, 6, 2, side, "lens")
+            # Bow the five interior vertices of the fixed eye patch.
+            for j in range(5):
+                points[-5 + j][2] += 2 - 0.25 * (j - 2) ** 2
         r = patch(12, 14, 0, 2, side)
         angle = (np.arange(8) - 3) * np.pi / 4
         u, v = np.cos(angle), np.sin(angle)
@@ -151,42 +157,53 @@ def build(profile, donor):
             layer = np.c_[10 + w * u, -41 + h * v, z - 4 * u + 5.6 * v]
             r = band(r, layer * flip, side)
         cap(r, 2, 2, side)
-        r = patch(12, 18, 8, 10, side)
-        # Keep 16 spokes from the B10 fit, including the four bowl corners.
+        r = patch(11, 18, 8, 11, side) if character else patch(12, 18, 8, 10, side)
+        # Keep evenly spaced spokes from the B10 fit, including the four bowl corners.
         shell, interior = donor
         root = np.array(points)[r] * flip
         phase = min(
-            range(16), key=lambda k: np.sum((np.roll(root, k, 0) - shell[0]) ** 2)
+            range(len(r)), key=lambda k: np.sum((np.roll(root, k, 0) - shell[0]) ** 2)
         )
         r = np.roll(r, phase)
-        for layer in shell[[5, 12, 17, 20, 22, 25, 30, 39]]:
+        layers = (
+            [4, 9, 13, 16, 19, 21, 24, 27, 31, 35, 39]
+            if character
+            else [5, 12, 17, 20, 22, 25, 30, 39]
+        )
+        for layer in shell[layers]:
             r = band(r, layer * flip, side, "ear")
-        g = np.empty((5, 5), int)
+        size = len(r) // 4
+        g = np.empty((size + 1, size + 1), int)
         g[0, :-1], g[:-1, -1], g[-1, :0:-1], g[:0:-1, 0] = np.split(r, 4)
-        g[1:-1, 1:-1] = add(interior.reshape(-1, 3) * flip, "ear").reshape(3, 3)
+        g[1:-1, 1:-1] = add(interior.reshape(-1, 3) * flip, "ear").reshape(
+            size - 1, size - 1
+        )
         emit(grid_faces(g), side)
-    r = patch(6, 12, -4, 4)
-    a = (np.arange(28) - 11) * np.pi / 14
-    u, v = np.cos(a), np.sin(a)
-    for w, h, z, curve in [
-        (30, 19, 136, 14),
-        (26, 10, 140, 14),
-        (24, 4, 142, 16),
-        (22, 1.1, 140, 14),
-    ]:
-        pts = np.c_[
-            w * u,
-            -70
-            + h * v
-            - 0.8 * u * u
-            + 0.85 * np.maximum(v, 0) * np.exp(-(((abs(u) - 0.27) / 0.21) ** 2)),
-            z - curve * u * u,
-        ]
-        if h == 4:
-            pts[:, 2] += np.where(v < 0, 0.2, 1) * v**2
-            pts[:, 1] += np.maximum(v, 0) * 1.2
-        r = band(r, pts)
-    cap(np.roll(r, 2), 12, 2)
+    if character:
+        character_planes.muzzle(patch, band, cap)
+    else:
+        r = patch(6, 12, -4, 4)
+        a = (np.arange(28) - 11) * np.pi / 14
+        u, v = np.cos(a), np.sin(a)
+        for w, h, z, curve in [
+            (30, 19, 136, 14),
+            (26, 10, 140, 14),
+            (24, 4, 142, 16),
+            (22, 1.1, 140, 14),
+        ]:
+            pts = np.c_[
+                w * u,
+                -70
+                + h * v
+                - 0.8 * u * u
+                + 0.85 * np.maximum(v, 0) * np.exp(-(((abs(u) - 0.27) / 0.21) ** 2)),
+                z - curve * u * u,
+            ]
+            if h == 4:
+                pts[:, 2] += np.where(v < 0, 0.2, 1) * v**2
+                pts[:, 1] += np.maximum(v, 0) * 1.2
+            r = band(r, pts)
+        cap(np.roll(r, 2), 12, 2)
     q = np.vstack([tiles[kept], faces])
     # The two nasal patches meet on three midline vertices.
     # Replace the shared line with a narrow two-column bridge.
@@ -237,7 +254,7 @@ def build(profile, donor):
     # Blend root and corner transitions without moving the vermilion.
     w = np.zeros(len(p))
     w[a[(names[a] == "face") & (names[b] == "ear")]] = 0.43
-    w[(names == "ear")] = 0.12
+    w[(names == "ear")] = 0.025 if character else 0.12
     for _ in range(4):
         for v in p.T:
             v += w * (np.bincount(a, v[b]) / np.bincount(a) - v)
@@ -263,16 +280,30 @@ def build(profile, donor):
         for v in p.T:
             v += w * (np.bincount(a, v[b]) / np.bincount(a) - v)
     x, y, z = p.copy().T
-    if profile == "broad":
-        t = np.exp(-(((y + 91) / 42) ** 2))
-        p[:, 0] += x * t * 0.15
-        p[:, 2] += np.exp(-(((y + 100) / 29) ** 2)) * np.clip(z / 120, 0, 1) * 7
-    if profile == "long":
-        p[:, 1] *= 1.09
-        p[:, 0] *= 0.94 - 0.11 * np.exp(-(((y + 100) / 37) ** 2))
-        p[:, 2] -= 4 * np.exp(-(((y - 16) / 14) ** 2)) * np.clip(z / 120, 0, 1)
+    if character:
+        # Blend the orbit into the brow and soften the outer muzzle.
+        w = np.zeros(len(p))
+        # Relax the outer two rings only. Each eye has five lid rings.
+        mouth = np.flatnonzero(names == "mouth")
+        lids = np.flatnonzero(names == "lid").reshape(2, 5, 20)
+        w[mouth[: 2 * 36]] = 0.4
+        w[lids[:, :2]] = 0.4
+        w[(names == "face") & (abs(x) > 19) & (z > 38) & (y < 32) & (y > -110)] = 0.55
+        for _ in range(4):
+            for v in p.T:
+                v += w * (np.bincount(a, v[b]) / np.bincount(a) - v)
+        character_planes.shape(p, profile)
+    else:
+        if profile == "broad":
+            t = np.exp(-(((y + 91) / 42) ** 2))
+            p[:, 0] += x * t * 0.15
+            p[:, 2] += np.exp(-(((y + 100) / 29) ** 2)) * np.clip(z / 120, 0, 1) * 7
+        if profile == "long":
+            p[:, 1] *= 1.09
+            p[:, 0] *= 0.94 - 0.11 * np.exp(-(((y + 100) / 37) ** 2))
+            p[:, 2] -= 4 * np.exp(-(((y - 16) / 14) ** 2)) * np.clip(z / 120, 0, 1)
     relax_angles(p, f, np.ones(len(p), bool))
-    p = flatten(p, f, 9)
+    p = flatten(p, f, 9, maxiter=1600 if character else 500)
     return p, f, names
 
 
@@ -280,6 +311,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--out", type=Path, default=Path("genos-debug/planes"), help="output directory"
+    )
+    parser.add_argument(
+        "--character", action="store_true", help="build the B18 character variants"
     )
     args = parser.parse_args()
     args.out.mkdir(exist_ok=True, parents=True)
@@ -292,8 +326,15 @@ def main():
         pts[:4480].reshape(40, 112, 3)[:, ::7],
         pts[4480:].reshape(27, 27, 3)[6::7, 6::7],
     )
+    if args.character:
+        spokes = np.rint(np.arange(20) * 112 / 20).astype(int)
+        interior = np.rint(np.arange(1, 5) * 28 / 5).astype(int) - 1
+        donor = (
+            pts[:4480].reshape(40, 112, 3)[:, spokes],
+            pts[4480:].reshape(27, 27, 3)[np.ix_(interior, interior)],
+        )
     for j, name in enumerate(["head", "broad", "long"]):
-        p, f, names = build(name, donor)
+        p, f, names = build(name, donor, args.character)
         doc = json.loads(base.read_text())
         m = doc["mesh"]
         m["vertices"] = [
@@ -311,7 +352,7 @@ def main():
         ]
         m["next_face"] = len(f) + 1
         m["next_vertex"] = len(p) + 1
-        doc["key"] = f"bb17ac01ab22100{j}"
+        doc["key"] = f"bb18ac01ab22100{j}" if args.character else f"bb17ac01ab22100{j}"
         target = args.out / (name + ".json")
         if (
             target.is_symlink()
