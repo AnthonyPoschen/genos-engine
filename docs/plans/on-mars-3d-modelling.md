@@ -2,9 +2,26 @@
 
 **First experiment.** Model a front fender for an original 4×4. Cut a recessed vent into the curved panel. Can another agent widen the vent without breaking the wheel arch or leaving a dent in the reflection?
 
-Aunmar Mohammed [reports 8 rounds of review](https://x.com/OnMars3D/status/2137024936795627666) with Claude on a 4×4. His [workflow overview](https://www.youtube.com/watch?v=p5N5oikFWE8) gives us the study order. The public descriptions and chapter lists establish the topics. The exercises and acceptance tests below are Genos proposals. The post does not specify what he reviewed in each round.
+Aunmar Mohammed [reports 8 rounds of review](https://x.com/OnMars3D/status/2137024936795627666) with Claude on a 4×4. His [workflow overview](https://www.youtube.com/watch?v=p5N5oikFWE8) gives us the study order. The public descriptions and chapter lists establish the topics. The exercises and acceptance tests below are Genos proposals. The [ATV breakdown](https://onmars3d.ai/ai-assisted-3d-workflows-breakdown/) and [course preview](https://onmars3d.ai/ai-assisted-3d-workflows/#preview) now show some of the actual corrections.
 
 The [first trial](on-mars-3d-revolver.md) used a revolver grip in place of the fender. It includes a replayable bevel failure and a comparison of 5 grip meshes.
+
+## What the public ATV review adds
+
+The [chapter sample](https://onmars3d.ai/img/pack-chapter.jpg) reports 39 marked areas over eight rounds. The artist spent nearly 11 hours on corrections after about six hours of detailed modelling. A closed quad mesh still had uneven edges, unsupported hardware and broken reflections. The [lab sample](https://onmars3d.ai/img/pack-lab.jpg) shows how the artist scoped individual edits. The full course rules and scripts were outside this review.
+
+### Front quarter experiment
+
+Use the following as a Genos trial. Keep the existing adoption criteria below.
+
+1. Set the scale from a known dimension. Keep the selected concept and camera fixed. Tag any estimated depth from a guide mesh. Use the [joint blockout](https://onmars3d.ai/img/atv-joints.jpg) as a reference for separate moving parts. Sweep steering and suspension together before detailing the wheel arch. Record the closest clearance, part pair and pose.
+2. Build the door edge, fender and trim together. Follow the [body wireframe](https://onmars3d.ai/img/atv-pair-quads.jpg) across the gap. Keep the parts separate. Compare where rows meet each side and the directions they take. Confirm the designed gap survives hinge travel. Check the fasteners against their intended seats.
+3. Use the [marked fender example](https://onmars3d.ai/img/pack-callout.jpg) to prepare a matched camera review. Mark a specific bad row, the path it should take and a nearby edge to preserve. Capture the cage and sweep a broad reflection across the smoothed corner before and after. Check the opposite side independently.
+4. Make a negative control by shifting a single trim row while keeping the mesh closed and all quads. Test whether the review catches the visual break. Compare row offsets and highlight continuity against the untouched side. An intentional crease or offset is a separate control. Keep a new automatic check only if it distinguishes these cases.
+
+### Transfer to facial work
+
+In [B16](dunlin-b16.md) the brow spacing improved while the scan fit worsened. For a brow correction, mark the desired overhang in profile and protect the eyelid margin. Compare the same light and camera at rest, during a brow raise and in a blink. Report the local profile change and eye closure alongside the row measurements. A sharp intentional plane in a stylised head can be worth preserving even when smoothing it lowers the measured bend.
 
 ## 1. Study the decisions
 
