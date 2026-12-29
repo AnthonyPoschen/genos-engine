@@ -505,6 +505,14 @@ It retains the wet film even on a steep grade. The outer eight cells
 isolate the visible interior from the patch boundary. A height comparison
 keeps water below a bridge from appearing on the bridge.
 
+Outside the survey, glTF nodes labelled `.asphalt` or `.pavement`
+(including a trailing `.ground` or `.deck`) sample the plain paving
+reservoir. The first word of the material name supplies a fallback.
+The high nibbles of the erodibility and shelter bytes store the low and
+high halves of an eight-bit square-root depth over 0–10 mm. The low
+nibbles retain erodibility and shelter. The survey still supplies the
+local drain response and the results of downhill transfers.
+
 The low eight bits of the regional site count hold the grid count. The
 upper 24 bits locate the optional patch in 16-byte words relative to
 `weather_at`. A zero offset retains the original layout. Run

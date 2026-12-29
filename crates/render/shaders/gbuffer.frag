@@ -475,7 +475,7 @@ void main() {
     albedo = albedo * (1. - paint.a) + paint.rgb;
     float film = 0.0;
     if (!inside_out && (v_mat & MAT_VIEWMODEL) == 0u) {
-        film = weather_surface(world, normalize(v_normal), v_cutoff > 0.0, albedo, n, rough, metal);
+        film = weather_surface(world, normalize(v_normal), v_cutoff > 0.0, v_mat, albedo, n, rough, metal);
     }
     if (scene.relative_z != 0.) from_eye = curve_relative(from_eye);
     float dist = scene.view_up.w > 0.0

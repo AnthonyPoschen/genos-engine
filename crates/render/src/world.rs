@@ -162,6 +162,8 @@ pub const MAT_PBR: u32 = 16;
 pub const MAT_VIEWMODEL: u32 = 32;
 /// Upward-wound heightfield with an optional repeating detail map over its vertex albedo.
 pub const MAT_TERRAIN: u32 = 1 << 24;
+/// Use the column's pavement reservoir outside the metre-scale runoff survey.
+pub const MAT_PAVEMENT: u32 = 1 << 31;
 /// Opaque material with linear height in the colour texture's alpha.
 pub const MAT_DETAIL_HEIGHT: u32 = 1 << 27;
 

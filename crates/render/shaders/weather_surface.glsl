@@ -11,7 +11,7 @@ bool surface_cell(uint at, vec2 world, out vec2 position) {
 // Reconstruct the visible response from cell centres. Apply each
 // material's saturation curve before mixing so a sealed neighbour cannot
 // turn soil moisture into standing water. Masked parents carry no weight.
-void surface_sample(uint at, vec2 position, out vec4 water, out vec4 material) {
+void surface_sample(uint at, vec2 position, bool pavement, out vec4 water, out vec4 material) {
     ivec2 size = ivec2(scene.tail[at].xy);
     vec2 q = position - 0.5;
     ivec2 lo = ivec2(floor(q));
@@ -30,6 +30,12 @@ void surface_sample(uint at, vec2 position, out vec4 water, out vec4 material) {
         vec4 response = unpackUnorm4x8(state.w);
         // Decode the sealed flag before interpolation. Low bits hold fog width.
         response.z = float((state.w >> 23u) & 1u);
+        response.yw = vec2((state.w >> 8u) & 15u, (state.w >> 24u) & 15u) / 15.0;
+        if (pavement) {
+            float depth = float(((state.w >> 12u) & 15u) | ((state.w >> 24u) & 240u)) / 255.0;
+            value.y = depth * depth;
+            response.z = 1.0;
+        }
         value.x = max(smoothstep(0.35,1.0,value.x) * (1.0 - response.z),
                       smoothstep(0.0,0.02,value.y));
         water += w * value;
@@ -81,7 +87,7 @@ bool mesh_sheltered(vec3 world) {
     return plane.w > 0.0 && clearance > 0.04 && clearance <= 32.0;
 }
 
-float weather_surface(vec3 world, vec3 geometric, bool foliage, inout vec3 color,
+float weather_surface(vec3 world, vec3 geometric, bool foliage, uint flags, inout vec3 color,
                      inout vec3 normal, inout float roughness, inout float metallic) {
     uint at = scene.weather_at;
     if (at == 0u || geometric.y <= 0.05) return 0.0;
@@ -97,7 +103,7 @@ float weather_surface(vec3 world, vec3 geometric, bool foliage, inout vec3 color
     }
     if (!surface_cell(at, world.xz, position)) return 0.0;
     vec4 water, material;
-    surface_sample(at, position, water, material);
+    surface_sample(at, position, (flags & (1u << 31u)) != 0u, water, material);
     if (!foliage) surface_runoff(world,water,material);
     if (all(equal(water,vec4(0.0))) && material.x == 0.0) return 0.0;
     if (mesh_sheltered(world)) return 0.0;

@@ -337,15 +337,19 @@ fn encode(grid: &WeatherGrid) -> Result<(Vec<u8>, f32), String> {
         let canopy = s.intercepted_mm / m.interception_mm.max(0.01);
         // Two unorm8 words. Water and ice cover at 10 mm, snow at 12 mm
         // water equivalent. Keep the physical stores unchanged.
+        // Share the erodibility and shelter bytes with a square-root
+        // encoded pavement depth. Preserve precision around the 0.2 mm film.
+        let nibble = |v: f64| genos_math::floor_i32(v.clamp(0., 1.) * 15. + 0.5);
+        let paving = genos_math::floor_i32((s.paving_mm[0] / 10.).clamp(0., 1.).sqrt() * 255. + 0.5);
         for channel in [
             soil,
             s.pond_mm / 10.,
             s.snow_mm / 12.,
             s.ice_mm / 10.,
             canopy,
-            m.erodible,
+            f64::from(nibble(m.erodible) | ((paving & 15) << 4)) / 255.,
             f64::from(spread | (u8::from(m.soil_capacity_mm == 0.) << 7)) / 255.,
-            m.shelter,
+            f64::from(nibble(m.shelter) | (paving & 240)) / 255.,
         ] {
             bytes.push(
                 u8::try_from(genos_math::floor_i32(channel.clamp(0., 1.) * 255. + 0.5))
