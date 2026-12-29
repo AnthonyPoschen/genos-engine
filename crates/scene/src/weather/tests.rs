@@ -682,6 +682,7 @@ fn cloud_exchange_balances_inflow_export_fallout_and_clearing() {
                 Forcing {
                     cloud: CloudExchange {
                         turnover_per_h: 90.,
+                        temperature_c: temperature - 12.,
                         saturation_fraction: if i < 60 { 1. } else { 0.65 },
                         condensate_mm: if i < 60 { 15. } else { 0. },
                     },
@@ -701,6 +702,7 @@ fn cloud_exchange_balances_inflow_export_fallout_and_clearing() {
                 );
             }
             if i == 119 {
+                assert!((c.layers[4].temperature_c - (temperature - 12.)).abs() < 0.001);
                 assert!(flux.rain_mm + flux.snowfall_mm < 1e-7);
             }
         }

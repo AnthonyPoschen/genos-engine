@@ -39,7 +39,9 @@ pub struct Column {
 pub struct CloudExchange {
     /// Air changes per hour across the top of the resolved atmosphere.
     pub turnover_per_h: f64,
-    /// Incoming specific humidity relative to saturation at the receiving temperature.
+    /// Temperature of the incoming air at the top layer centre.
+    pub temperature_c: f64,
+    /// Incoming specific humidity relative to saturation at the incoming temperature.
     pub saturation_fraction: f64,
     /// Water equivalent of incoming condensate if the entire top layer were replaced.
     pub condensate_mm: f64,
@@ -236,8 +238,9 @@ impl Column {
         if cloud.turnover_per_h > 0. && hours > 0. {
             let air = self.layers.last_mut().unwrap();
             let share = -(-cloud.turnover_per_h * hours).exp_m1();
+            air.temperature_c += share * (cloud.temperature_c - air.temperature_c);
             let vapor = cloud.saturation_fraction.clamp(0., 1.)
-                * saturation_g_kg(air.temperature_c, air.pressure_pa);
+                * saturation_g_kg(cloud.temperature_c, air.pressure_pa);
             let condensate = cloud.condensate_mm.max(0.);
             flux.cloud_out_mm = share * air.water_mm();
             flux.cloud_in_mm = share * (vapor * air.mass_kg_m2 / 1000. + condensate);

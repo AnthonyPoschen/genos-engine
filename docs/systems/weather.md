@@ -39,9 +39,9 @@ from 1.118 to 0.976 kg/m³ at the 800 m boundary.
 The grid uses 1 s steps at spacing up to 256 m and 10 s otherwise. A caller can supply a boundary column.
 Monitor external precipitation, transport fluxes, runoff and total water in mm. Separate grids do not exchange fluxes automatically.
 
-A nonzero `Forcing::cloud.turnover_per_h` exchanges moisture in the 800–3,000 m
+A nonzero `Forcing::cloud.turnover_per_h` exchanges heat and moisture in the 800–3,000 m
 layer with an unresolved cloud above it. The replaced fraction is
-`1 − exp(−turnover_per_h × hours)`. The incoming air has the local temperature,
+`1 − exp(−turnover_per_h × hours)`. The incoming air carries its own temperature,
 a specified fraction of saturation and a condensate depth in mm. Its water
 passes through phase changes and fallout before reaching the surface. Include
 `cloud_in_mm − cloud_out_mm` in the water budget. The default exchange is zero.
