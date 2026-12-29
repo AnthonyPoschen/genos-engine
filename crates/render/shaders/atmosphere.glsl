@@ -1,3 +1,4 @@
+#include "night_sky.glsl"
 // Directional sky in scene-linear units. The ambient input is diffuse sky
 // radiance. Only camera and reflection rays see the solar disk.
 vec3 sky_radiance(vec3 ray, vec3 sun, vec3 direct, vec3 ambient, float extinction, bool disk) {
@@ -13,7 +14,10 @@ vec3 sky_radiance(vec3 ray, vec3 sun, vec3 direct, vec3 ambient, float extinctio
     float forward = pow(facing, 9.0) * (0.05 + haze * 0.28) + pow(facing, 160.0) * 0.24;
     // 0.53 degree diameter, with a narrow soft edge for subpixel coverage.
     float solar = disk ? 120.0 * smoothstep(0.999983, 0.999994, mu) : 0.0;
-    return scattered + direct * (forward + solar);
+    vec3 sky = scattered + direct * (forward + solar);
+    if (disk && scene.night_at != 0u && sun.y < -0.06 && ray.y > 0.0)
+        sky += night_radiance(ray, sun, extinction);
+    return sky;
 }
 
 #include "clouds.glsl"

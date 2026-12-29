@@ -80,6 +80,7 @@ impl Scene {
             poses: crate::types::PoseCache::new(),
             ceiling: None,
             sky: None,
+            night_sky: None,
             lighting: LightingSettings::default(),
             sun_clock: crate::SunClock::default(),
             debug: DebugSettings::default(),

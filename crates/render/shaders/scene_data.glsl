@@ -62,7 +62,8 @@ buffer SceneData {
     // A lamp cell holds (first word, count). The directory layout is in scene_rays.glsl.
     uvec4 grid_at;
     vec4 scope_mask; // NDC centre, radius in half heights, magnification
-    vec3 scope_offset; // xy clip translation per unit w
+    vec2 scope_offset; // xy clip translation per unit w
+    uint night_at; // moon and stellar rotation, zero when disabled
     uint weather_at; // regional weather tail word, zero when absent
     vec4 monitor_eye; // w is one for a live feed
     vec4 monitor_forward;

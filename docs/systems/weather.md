@@ -446,6 +446,23 @@ swapchain output. A PNG taken from an HDR10 surface records the SDR
 companion image. It cannot establish what the desktop compositor showed.
 Compare the presentation modes as well as the pixel values.
 
+Set `Scene::night_sky` from `NightSky::at(latitude, day, hour, phase)`
+when driving the sun from a calendar. Pass degrees north, fractional
+day of year, local solar hours and orbital phase in turns. Zero is new,
+0.25 is first quarter and 0.5 is full. A scene without a night clock
+keeps the existing sky. Atmospheric extinction must be positive.
+
+The `night` field in `atmosphere_upload` reports the direction towards
+the moon, the illuminated fraction and the rotation of the star field.
+At night the diffuse scale reaches 0.35 with no moon and 3 with a full
+moon overhead. These are relative to the clear-air table's night values.
+The scale fades to the original table as the sun rises. Clouds obscure
+the celestial image along view and reflection rays. The diffuse scale
+is global and does not trace a second shadow map for the moon.
+
+Run `cargo test --locked -p genos-render --test froxel_gpu moon -- --test-threads=1 --nocapture`
+to check sky visibility through weather, lunar phase and floor lighting.
+
 Glass and water sample the same sky and cloud field along the reflected
 ray. Treat the path from the eye to the pane separately. The background
 already contains scattered light, so the glass pass scales both its

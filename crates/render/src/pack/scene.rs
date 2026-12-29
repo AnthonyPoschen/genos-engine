@@ -22,7 +22,7 @@ pub(crate) fn encode_scene(pack: &Pack, mut bytes: Vec<u8>) -> Vec<u8> {
     let weather = pack.weather.as_deref().unwrap_or_default();
     let shadow_header = if weather.is_empty() { 0 } else { 32 };
     let room = (SCENE_CAPACITY - SCENE_TAIL - weather.len() - shadow_header) / 16
-        - projectors * 3 - pack.spotlights.len() * 2;
+        - projectors * 3 - pack.spotlights.len() * 2 - usize::from(pack.night_sky.is_some()) * 2;
     let mut lamp_count = pack.lamps.len().min(MAX_LAMPS);
     let mut occ_count = pack.occs.len().min(MAX_OCCLUDERS);
     let fallback;
@@ -104,9 +104,11 @@ pub(crate) fn encode_scene(pack: &Pack, mut bytes: Vec<u8>) -> Vec<u8> {
     }
     let scope = pack.scope_mask.map_or([0.; 8], crate::scope::ScopeMask::lighting_words);
     debug_assert_eq!(scope[7].to_bits(), 0, "scope word 7 is reserved for weather");
-    for &value in &scope[..7] {
+    for &value in &scope[..6] {
         push_f32(&mut bytes, value);
     }
+    let night_offset = bytes.len();
+    push_u32(&mut bytes, 0);
     let weather_offset = bytes.len();
     push_u32(&mut bytes, 0);
     for value in pack.monitor.unwrap_or_default().into_iter().flatten() {
@@ -180,6 +182,14 @@ pub(crate) fn encode_scene(pack: &Pack, mut bytes: Vec<u8>) -> Vec<u8> {
             push_f32(&mut bytes, value);
         }
     }
+    if let Some(sky) = pack.night_sky {
+        let word = u32::try_from((bytes.len() - SCENE_TAIL) / 16).unwrap_or(0);
+        bytes[night_offset..night_offset + 4].copy_from_slice(&word.to_ne_bytes());
+        let m = sky.moon;
+        for value in [m.x, m.y, m.z, sky.illuminated].into_iter().chain(sky.rotation) {
+            push_f32(&mut bytes, value);
+        }
+    }
     if !weather.is_empty() {
         // Only the resident graphics scene can point at the projected map.
         // Offline draws and async copies keep these two words zero.
@@ -194,4 +204,41 @@ pub(crate) fn encode_scene(pack: &Pack, mut bytes: Vec<u8>) -> Vec<u8> {
         bytes.len()
     );
     bytes
+}
+
+/// Shared diffuse scale for the sky and water.
+pub(crate) fn sky_scale(scene: &genos_scene::Scene) -> [f32; 3] {
+    if scene.lighting.atmosphere_per_km > 0.0 {
+        if let Some(sun) = scene.lights().find(|l| genos_scene::is_sun(l)) {
+            let height = -sun.direction.normalize().y;
+            let scale = scene.night_sky.map_or(1., |sky| sky.ambient_scale(height));
+            return scene.lighting.diffuse_sky_scale(height).map(|v| v * scale);
+        }
+    }
+    scene.lighting.sky_ambient_scale()
+}
+
+pub(super) fn sky_of(scene: &genos_scene::Scene) -> [f32; 3] {
+    let scale = sky_scale(scene);
+    scene.sky.as_ref().map_or([0.0; 3], |sky| {
+        [
+            sky.color[0].max(0.0) * scale[0],
+            sky.color[1].max(0.0) * scale[1],
+            sky.color[2].max(0.0) * scale[2],
+        ]
+    })
+}
+
+/// The roof is a plane like the floor, so the light shaders test it directly and it
+/// takes no occluder slot.
+pub(super) fn ceiling_of(scene: &genos_scene::Scene) -> [f32; 4] {
+    match &scene.ceiling {
+        Some(ceiling) => [
+            ceiling.height,
+            ceiling.color[0],
+            ceiling.color[1],
+            ceiling.color[2],
+        ],
+        None => [0.0; 4],
+    }
 }

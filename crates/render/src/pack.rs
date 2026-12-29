@@ -74,7 +74,8 @@
 
 mod scene;
 pub use scene::scene_bytes;
-pub(crate) use scene::encode_scene;
+pub(crate) use scene::{encode_scene, sky_scale};
+use scene::{sky_of, ceiling_of};
 mod lamps;
 pub(crate) mod relief;
 use lamps::lamps_of;
@@ -224,6 +225,7 @@ pub struct Pack {
     pub(crate) weather: Option<std::sync::Arc<[u8]>>,
     pub atmosphere_per_km: f32,
     pub clouds: [f32; 4],
+    pub night_sky: Option<genos_scene::NightSky>,
     pub fire: FireLight,
     pub puffs: Vec<Puff>,
     pub(crate) view_right: [f32; 3],
@@ -907,6 +909,7 @@ pub(crate) fn pack_frame_with_lens(
         weather: world.weather.clone(),
         atmosphere_per_km: world.scene.lighting.atmosphere_per_km,
         clouds: world.scene.lighting.clouds,
+        night_sky: world.scene.night_sky.filter(|_| world.scene.lighting.atmosphere_per_km > 0.),
         fire,
         puffs,
         view_right: [0.0; 3],
@@ -1352,40 +1355,6 @@ fn shape_key_verts(tag: u64, verts: &[GpuVertex]) -> u64 {
         }
     }
     hasher.finish()
-}
-
-/// The roof is a plane like the floor, so the light shaders test it directly and it
-/// takes no occluder slot.
-pub(crate) fn sky_scale(scene: &genos_scene::Scene) -> [f32; 3] {
-    if scene.lighting.atmosphere_per_km > 0.0 {
-        if let Some(sun) = scene.lights().find(|l| genos_scene::is_sun(l)) {
-            return scene.lighting.diffuse_sky_scale(-sun.direction.normalize().y);
-        }
-    }
-    scene.lighting.sky_ambient_scale()
-}
-
-fn sky_of(scene: &genos_scene::Scene) -> [f32; 3] {
-    let scale = sky_scale(scene);
-    scene.sky.as_ref().map_or([0.0; 3], |sky| {
-        [
-            sky.color[0].max(0.0) * scale[0],
-            sky.color[1].max(0.0) * scale[1],
-            sky.color[2].max(0.0) * scale[2],
-        ]
-    })
-}
-
-fn ceiling_of(scene: &genos_scene::Scene) -> [f32; 4] {
-    match &scene.ceiling {
-        Some(ceiling) => [
-            ceiling.height,
-            ceiling.color[0],
-            ceiling.color[1],
-            ceiling.color[2],
-        ],
-        None => [0.0; 4],
-    }
 }
 
 fn push_ceiling_local(out: &mut Vec<GpuVertex>, half_x: f32, half_z: f32, color: [f32; 3]) {

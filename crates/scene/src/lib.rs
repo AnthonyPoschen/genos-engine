@@ -38,6 +38,8 @@ mod script;
 mod settings;
 mod mesh_snapshot;
 mod sun;
+mod night;
+pub use night::NightSky;
 mod transform;
 mod types;
 pub mod weather;

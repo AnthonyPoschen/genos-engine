@@ -1398,3 +1398,111 @@ fn descending_across_a_thin_fog_bank_samples_the_occupied_segment() -> Result<()
     }
     Ok(())
 }
+
+#[test]
+fn moon_phase_stars_and_cloud_occlusion() -> Result<(), String> {
+    use genos_scene::weather::{Column, WeatherGrid};
+    use genos_scene::{solar_angles, sun_angles, sun_direction, NightSky, Sky, Vec3};
+    let mut owner = open(256, 256)?;
+    let mut camera = composed_frame_camera();
+    let mut scene = wall_scene(5.);
+    scene.fog.enabled = false;
+    scene.sky = Some(Sky { color: [0.4; 3] });
+    scene.lighting.atmosphere_per_km = 0.12;
+    scene.lighting.clouds[3] = 0.;
+    let (az, el) = solar_angles(15., 1., 20.);
+    scene.light_mut(0).direction = sun_direction(az, el, 1.);
+    let sky = |phase| NightSky::at(15., 1., 20., phase);
+    let mut world = World::from_scene(scene);
+    let mut draw = |sky: Option<NightSky>,
+                    target: Vec3,
+                    zoom: f32,
+                    cloud: bool|
+     -> Result<Vec<f64>, String> {
+        let (yaw, pitch) = sun_angles(-target);
+        camera.view_tan = zoom;
+        camera.set_pose(Vec3::new(0., 20., 0.), yaw.to_radians(), pitch.to_radians());
+        world.scene.night_sky = sky;
+        let mut column = Column::new(0., 24., 4., [0.; 2]);
+        if cloud {
+            column.layers[4].liquid_g_kg = 0.3;
+        }
+        let grid = WeatherGrid::new([-10000., -10000.], [1, 1], 20000., vec![column])?;
+        world.set_weather(Some(&grid))?;
+        for _ in 0..3 {
+            let _ =
+                PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+        }
+        let image = owner.device.read_scene()?;
+        Ok(image.rgb.chunks_exact(3).map(|rgb| rgb[1]).collect())
+    };
+    let full = sky(0.5);
+    let quarter = sky(0.25);
+    let disc = |pixels: &[f64]| pixels.iter().filter(|&&v| v > 1.5).count();
+    let whole = disc(&draw(Some(full), full.moon, 0.015, false)?);
+    let half = disc(&draw(Some(quarter), quarter.moon, 0.015, false)?);
+    let hidden = disc(&draw(Some(full), full.moon, 0.015, true)?);
+    eprintln!("lunar disc pixels full={whole}, quarter={half}, overcast={hidden}");
+    // Recover the angular diameter from the lit area of the centred
+    // disc using this camera's focal length. The high threshold omits
+    // part of the feathered limb.
+    let area = f64::from(u32::try_from(whole).map_err(|e| e.to_string())?);
+    let radius = (area / std::f64::consts::PI).sqrt();
+    let diameter = 2. * (radius * 0.015 / 128.).atan().to_degrees();
+    eprintln!("bright lunar diameter {diameter:.3} degrees");
+    assert!((0.49..0.55).contains(&diameter));
+    assert!((whole * 4 / 10..whole * 6 / 10).contains(&half));
+    assert_eq!(hidden, 0);
+    let stars = |image: &[f64]| image.iter().filter(|&&v| v > 0.1).count();
+    let empty = stars(&draw(None, full.moon, 0.4, false)?);
+    let new = stars(&draw(Some(sky(0.)), full.moon, 0.4, false)?);
+    eprintln!("stellar pixels legacy={empty} new moon={new}");
+    assert_eq!(empty, 0);
+    assert!(new > 10);
+    Ok(())
+}
+
+#[test]
+fn moonlight_reaches_an_open_floor() -> Result<(), String> {
+    use genos_scene::{solar_angles, sun_direction, Light, LightingSettings, NightSky, Sky, Vec3};
+    let mut owner = open(96, 96)?;
+    let mut camera = composed_frame_camera();
+    camera.set_pose(Vec3::new(0., 3., 2.), 0., -1.);
+    let (az, el) = solar_angles(15., 1., 20.);
+    let mut scene = composed_frame_scene(false).replace_parts(
+        vec![],
+        vec![],
+        vec![Light {
+            position: Vec3::ZERO,
+            color: [5.; 3],
+            direction: sun_direction(az, el, 1.),
+        }],
+    );
+    scene.sky = Some(Sky { color: [0.4; 3] });
+    scene.lighting = LightingSettings::default();
+    scene.hdr = genos_scene::HdrSettings::for_preset(genos_scene::LightingPreset::High);
+    scene.lighting.atmosphere_per_km = 0.12;
+    let mut world = World::from_scene(scene);
+    let mut floor = |phase| -> Result<f64, String> {
+        world.scene.night_sky = Some(NightSky::at(15., 1., 20., phase));
+        owner.device.reset_lighting_cache();
+        for _ in 0..6 {
+            let _ =
+                PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+        }
+        let image = owner.device.read_scene()?;
+        let centre = usize::try_from(image.height / 2 * image.width + image.width / 2)
+            .map_err(|e| e.to_string())?;
+        assert!(
+            (3.0..4.0).contains(&image.distance_m[centre]),
+            "distance {}",
+            image.distance_m[centre]
+        );
+        Ok(image.rgb[3 * centre + 1])
+    };
+    let (new, quarter, full, set) = (floor(0.)?, floor(0.25)?, floor(0.5)?, floor(0.75)?);
+    eprintln!("night floor new={new} quarter={quarter} full={full} below={set}");
+    assert!(new > 0. && quarter > 1.2 * new && full > quarter);
+    assert!((set - new).abs() < 0.1 * new);
+    Ok(())
+}

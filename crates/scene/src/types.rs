@@ -263,6 +263,8 @@ pub struct Scene {
     pub ceiling: Option<Ceiling>,
     /// None: a ray that leaves the scene brings nothing back, and the background is black.
     pub sky: Option<Sky>,
+    /// Supplied by a running clock, independent of authored sky colour.
+    pub night_sky: Option<crate::NightSky>,
     /// Lighting features, quality knobs, and the active preset. A scene file sets
     /// this; the renderer applies it each frame. The default is preset `high`.
     pub lighting: LightingSettings,
