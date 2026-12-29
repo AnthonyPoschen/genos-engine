@@ -48,6 +48,12 @@ passes through phase changes and fallout before reaching the surface. Include
 The caller supplies the same forcing on replicas and during replay. No
 additional state is stored in snapshots.
 
+The bulk rain model leaves up to 0.06 g/kg of suspended liquid in each
+layer. This tuning value allows a dilute cloud to dim the sky without
+producing rain. Use `Air::rain_water_g_kg` for the excess subject to
+fallout. All suspended water still contributes to extinction, phase
+changes and the water budget. Ice uses the original snowfall rate.
+
 After transport, each layer steers wind away from excess air mass and
 towards depleted neighbours. Divide mass per unit area by hydrostatic
 pressure first so a resting slope creates no wind. The response ignores

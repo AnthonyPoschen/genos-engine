@@ -91,6 +91,16 @@ pub fn saturation_g_kg(temperature_c: f64, pressure_pa: f64) -> f64 {
 }
 
 impl Air {
+    /// Suspended liquid retained before rain starts, in grams per kilogram.
+    pub const SUSPENDED_G_KG: f64 = 0.06;
+
+    /// Bulk approximation for coalescence. Dilute droplets remain optically
+    /// active and available for evaporation. Only excess water falls as rain.
+    #[must_use]
+    pub fn rain_water_g_kg(self) -> f64 {
+        (self.liquid_g_kg - Self::SUSPENDED_G_KG).max(0.)
+    }
+
     #[must_use]
     pub fn dew_point_c(self) -> Option<f64> {
         if self.humidity_g_kg <= 0. {
@@ -256,9 +266,10 @@ impl Column {
                 air.temperature_c += (target - air.temperature_c) * (1. - (-hours / 24.).exp());
             }
             air.equilibrate();
-            flux.rain_mm += air.liquid_g_kg * fallout * air.mass_kg_m2 / 1000.;
+            let rain = air.rain_water_g_kg() * fallout;
+            flux.rain_mm += rain * air.mass_kg_m2 / 1000.;
             flux.snowfall_mm += air.ice_g_kg * fallout * air.mass_kg_m2 / 1000.;
-            air.liquid_g_kg *= 1. - fallout;
+            air.liquid_g_kg -= rain;
             air.ice_g_kg *= 1. - fallout;
         }
         surface.receive(flux.rain_mm, flux.snowfall_mm, self.material, &mut flux);

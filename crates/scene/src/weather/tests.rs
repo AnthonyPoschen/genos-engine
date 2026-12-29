@@ -708,3 +708,18 @@ fn cloud_exchange_balances_inflow_export_fallout_and_clearing() {
         }
     }
 }
+
+#[test]
+fn dilute_cloud_extinguishes_light_without_wetting_the_ground() {
+    let mut c = Column::new(0., 30., 6., [0.; 2]);
+    let a = &mut c.layers[4];
+    a.humidity_g_kg = saturation_g_kg(a.temperature_c, a.pressure_pa);
+    a.liquid_g_kg = 0.05;
+    let forcing = Forcing { fallout_per_h: 1., ..Forcing::default() };
+    let water = c.water_mm();
+    assert_eq!(c.advance(10., forcing).rain_mm, 0.);
+    assert!(c.layers[4].visible_extinction_per_m() > 0.001);
+    assert!((c.water_mm() - water).abs() < 1e-9);
+    c.layers[4].liquid_g_kg += 0.5;
+    assert!(c.advance(10., forcing).rain_mm > 0.);
+}
