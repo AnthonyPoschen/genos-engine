@@ -218,6 +218,8 @@ pub struct Surface {
     pub normal: [u32; 4],
     /// Discard below this alpha. 0 keeps the whole surface.
     pub cutoff: f32,
+    /// Percentage of available drainage for opaque pavement.
+    pub drain_percent: u8,
     pub two_sided: bool,
     /// Roughness factor used when the normal atlas does not carry roughness.
     pub roughness: f32,

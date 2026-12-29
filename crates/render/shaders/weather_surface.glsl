@@ -11,18 +11,24 @@ bool surface_cell(uint at, vec2 world, out vec2 position) {
 // Reconstruct the visible response from cell centres. Apply each
 // material's saturation curve before mixing so a sealed neighbour cannot
 // turn soil moisture into standing water. Masked parents carry no weight.
-void surface_sample(uint at, vec2 position, bool pavement, out vec4 water, out vec4 material) {
+void surface_sample(uint at, vec2 position, bool pavement, float drain, out vec4 water, out vec4 material) {
     ivec2 size = ivec2(scene.tail[at].xy);
     vec2 q = position - 0.5;
     ivec2 lo = ivec2(floor(q));
     vec2 f = fract(q);
     water = vec4(0.0);
     material = vec4(0.0);
+    uint reservoirs = 0u;
+    if (pavement) {
+        uint trailer = scene.tail[scene.weather_at + 1u].w >> 8u;
+        if (trailer != 0u) reservoirs = scene.tail[scene.weather_at + trailer].w;
+    }
     float total = 0.0;
     for (int i = 0; i < 4; ++i) {
         ivec2 offset = ivec2(i & 1, i >> 1);
         ivec2 cell = clamp(lo + offset, ivec2(0), size - 1);
-        uvec4 state = scene.tail[at + 5u + 4u * uint(cell.y * size.x + cell.x)];
+        uint column = at + 3u + 4u * uint(cell.y * size.x + cell.x);
+        uvec4 state = scene.tail[column + 2u];
         if (state.y == 0u) continue;
         vec2 weights = mix(1.0 - f, f, vec2(offset));
         float w = weights.x * weights.y;
@@ -30,10 +36,15 @@ void surface_sample(uint at, vec2 position, bool pavement, out vec4 water, out v
         vec4 response = unpackUnorm4x8(state.w);
         // Decode the sealed flag before interpolation. Low bits hold fog width.
         response.z = float((state.w >> 23u) & 1u);
-        response.yw = vec2((state.w >> 8u) & 15u, (state.w >> 24u) & 15u) / 15.0;
         if (pavement) {
-            float depth = float(((state.w >> 12u) & 15u) | ((state.w >> 24u) & 240u)) / 255.0;
-            value.y = depth * depth;
+            value.y = 0.0;
+            if (reservoirs != 0u) {
+                uint i = (column - scene.weather_at) >> 2u;
+                uvec4 depths = scene.tail[scene.weather_at + reservoirs + (i >> 3u)];
+                uint pair = depths[(i >> 1u) & 3u] >> ((i & 1u) * 16u);
+                vec2 depth = unpackUnorm4x8(pair).xy;
+                value.y = mix(depth.x * depth.x, depth.y * depth.y, drain);
+            }
             response.z = 1.0;
         }
         value.x = max(smoothstep(0.35,1.0,value.x) * (1.0 - response.z),
@@ -53,6 +64,7 @@ void surface_runoff(vec3 world, inout vec4 water, inout vec4 material) {
     if (offset == 0u) return;
     uint at = scene.weather_at + offset;
     vec3 grid = uintBitsToFloat(scene.tail[at].xyz);
+    if (grid.z == 0.0) return;
     vec2 q = world.xz - grid.xy - 0.5;
     vec2 bound = min(q, grid.z - 1.0 - q);
     float fade = smoothstep(8.0, 16.0, min(bound.x, bound.y));
@@ -87,7 +99,7 @@ bool mesh_sheltered(vec3 world) {
     return plane.w > 0.0 && clearance > 0.04 && clearance <= 32.0;
 }
 
-float weather_surface(vec3 world, vec3 geometric, bool foliage, uint flags, inout vec3 color,
+float weather_surface(vec3 world, vec3 geometric, bool foliage, uint flags, float drain, inout vec3 color,
                      inout vec3 normal, inout float roughness, inout float metallic) {
     uint at = scene.weather_at;
     if (at == 0u || geometric.y <= 0.05) return 0.0;
@@ -103,7 +115,7 @@ float weather_surface(vec3 world, vec3 geometric, bool foliage, uint flags, inou
     }
     if (!surface_cell(at, world.xz, position)) return 0.0;
     vec4 water, material;
-    surface_sample(at, position, (flags & (1u << 31u)) != 0u, water, material);
+    surface_sample(at, position, (flags & (1u << 31u)) != 0u, drain, water, material);
     if (!foliage) surface_runoff(world,water,material);
     if (all(equal(water,vec4(0.0))) && material.x == 0.0) return 0.0;
     if (mesh_sheltered(world)) return 0.0;

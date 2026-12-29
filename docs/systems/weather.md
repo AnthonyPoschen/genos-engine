@@ -505,19 +505,27 @@ It retains the wet film even on a steep grade. The outer eight cells
 isolate the visible interior from the patch boundary. A height comparison
 keeps water below a bridge from appearing on the bridge.
 
-Outside the survey, glTF nodes labelled `.asphalt` or `.pavement`
-(including a trailing `.ground` or `.deck`) sample the plain paving
-reservoir. The first word of the material name supplies a fallback.
-The high nibbles of the erodibility and shelter bytes store the low and
-high halves of an eight-bit square-root depth over 0–10 mm. The low
-nibbles retain erodibility and shelter. The survey still supplies the
-local drain response and the results of downhill transfers.
+Outside the survey, opaque glTF nodes labelled `.asphalt` or `.pavement`
+(including a trailing `.ground` or `.deck`) sample the weather column under
+the road. The first word of the material name supplies a fallback. Both
+collision and drawing use `PbrMaterial::drain_percent`. A node overrides
+the material. The draw stores a drain fraction in the negative range of
+the alpha cutoff word, which opaque pavement leaves unused. Positive
+cutoffs still select alpha masks.
 
 The low eight bits of the regional site count hold the grid count. The
-upper 24 bits locate the optional patch in 16-byte words relative to
-`weather_at`. A zero offset retains the original layout. Run
-`cargo test --locked -p genos-render --test froxel_gpu weather_surface -- --test-threads=1`
-to compare a film, standing water, a lower support and sheltered geometry.
+upper 24 bits locate an optional surface header in 16-byte words relative
+to `weather_at`. The first three words hold the runoff origin and side
+length. A zero side means there is no local survey. The last word locates
+a table of plain and drained paving depths relative to `weather_at`.
+A zero offset means all paving is dry. The table uses two square-root
+encoded bytes per 64-byte column over 0–10 mm with gaps for nested grid
+headers. Decode the depths before mixing them by drain capacity, then
+evaluate the film response. The local survey still resolves downhill flow.
+
+Run `cargo test --locked -p genos-render --test froxel_gpu weather_surface -- --test-threads=1`
+to compare films, standing water, a lower support, sheltered geometry,
+and plain, partially drained and fully drained pavement outside the survey.
 
 Wetness, interception, ice and snow use normalized eight-bit surface channels.
 The shader evaluates wetness at each neighbouring cell centre using that

@@ -249,6 +249,26 @@ impl Default for PbrMaterial {
 impl PbrMaterial {
     pub const DEFAULT_HEIGHT_SPAN_MM: u16 = 16;
 
+    /// Authored road drainage shared by collision and rendering. A node
+    /// tag overrides the material, including an explicit zero.
+    #[must_use]
+    pub fn drain_percent(node: &str, material: Option<&Self>) -> u8 {
+        let name = material.and_then(|m| m.name.as_deref()).unwrap_or_default();
+        node.split('.')
+            .chain(name.split_whitespace())
+            .find_map(|token| {
+                if token == "drained" {
+                    return Some(100);
+                }
+                token
+                    .strip_prefix("drain=")?
+                    .parse::<u8>()
+                    .ok()
+                    .filter(|v| *v <= 100)
+            })
+            .unwrap_or(0)
+    }
+
     /// Diffuse albedo with no textures: base colour times (1 - metallic).
     ///
     /// Textured hits use [`crate::shade_uv`], which is this product per texel.

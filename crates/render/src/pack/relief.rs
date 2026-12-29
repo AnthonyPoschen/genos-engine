@@ -48,7 +48,7 @@ pub(super) fn refine(
         return;
     };
     if *material_flags & MAT_DETAIL_HEIGHT == 0
-        || *cutoff != 0.0
+        || *cutoff > 0.0
         || !matches!(
             object.kind,
             DrawKind::Mesh { .. } | DrawKind::Terrain { .. }

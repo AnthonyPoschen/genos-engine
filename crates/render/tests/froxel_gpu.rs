@@ -8,6 +8,8 @@
 //! Times are lavapipe timestamps, not RTX 4070 measurements.
 
 mod common;
+#[allow(dead_code, reason = "only the four-power scope is needed here")]
+mod scope_fixture;
 #[path = "froxel_gpu/cloud_motion.rs"]
 mod cloud_motion;
 #[path = "froxel_gpu/daylight.rs"]
@@ -669,7 +671,8 @@ fn street_transmission_matches_across_nested_cell_boundaries() -> Result<(), Str
         // spacing the same line crosses three cells of identical air.
         let origin = [-92., -108.];
         let parent = WeatherGrid::new(origin, [1, 1], 128., vec![opaque])?;
-        let child = WeatherGrid::new(origin, [n, n], 128. / n as f64, vec![local; n * n])?;
+        let count = u32::try_from(n).map_err(|e| e.to_string())?;
+        let child = WeatherGrid::new(origin, [n, n], 128. / f64::from(count), vec![local; n * n])?;
         world.set_nested_weather(&parent, [&child])?;
         PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
         let image = owner.device.read_scene()?;
@@ -1678,6 +1681,104 @@ fn moonlight_reaches_an_open_floor() -> Result<(), String> {
     eprintln!("night floor new={new} quarter={quarter} full={full} below={set}");
     assert!(new > 0. && quarter > 1.2 * new && full > quarter);
     assert!((set - new).abs() < 0.1 * new);
+    Ok(())
+}
+
+#[test]
+fn weather_surface_uses_authored_drains_outside_the_survey() -> Result<(), String> {
+    use genos_load::{GltfMesh, GltfScene, MeshInstance, PbrMaterial, Primitive};
+    use genos_scene::{
+        Light, Vec3,
+        weather::{Column, RunoffPatch, WeatherGrid},
+    };
+    let mut owner = open(320, 240)?;
+    let mut camera = composed_frame_camera();
+    camera.far = 200.;
+    camera.view_tan = scope_fixture::BASE_TAN;
+    camera.set_pose(Vec3::new(0., 3.7, 1.), 0., -1.23);
+    let mut scene = wall_scene(10.).replace_parts(
+        vec![],
+        vec![],
+        vec![Light {
+            position: Vec3::new(0., 4., 0.),
+            direction: Vec3::ZERO,
+            color: [0.5; 3],
+        }],
+    );
+    scene.fog.enabled = false;
+    let bare = Column::new(0., 10., 5., [0.; 2]);
+    let region = WeatherGrid::new([-30., -10.], [2, 6], 20., vec![bare; 12])?;
+    let west = WeatherGrid::new([-30., -10.], [2, 2], 10., vec![bare; 4])?;
+    let remote = RunoffPatch::resolve([-40., 60.], |_, _| None);
+    let mut sample = |node: &str, depths, survey: bool, scoped: bool| -> Result<f64, String> {
+        let mut world = World::from_scene(scene.clone());
+        world.add_landscape(&GltfScene {
+            meshes: vec![GltfMesh {
+                primitives: vec![Primitive {
+                    positions: vec![[-6., 1., -6.], [-6., 1., 6.], [6., 1., 6.], [6., 1., -6.]],
+                    indices: vec![0, 1, 2, 0, 2, 3],
+                    normals: vec![[0., 1., 0.]; 4],
+                    material: Some(0),
+                    ..Primitive::default()
+                }],
+                ..GltfMesh::default()
+            }],
+            instances: vec![MeshInstance {
+                mesh: 0,
+                transform: genos_render::identity_pose(),
+                node_name: Some(node.into()),
+                skin: None,
+            }],
+            materials: vec![PbrMaterial {
+                base_color: [0.38, 0.31, 0.22, 1.],
+                metallic: 0.,
+                ..PbrMaterial::default()
+            }],
+            ..GltfScene::default()
+        });
+        let mut wet = bare;
+        wet.surface.paving_mm = depths;
+        let local = WeatherGrid::new([-10.; 2], [2, 2], 10., vec![wet; 4])?;
+        world.set_weather_with_runoff(&region, [&west, &local], survey.then_some(&remote))?;
+        if scoped {
+            // The eye is above a dry cell, 100 m from the paved surface.
+            camera.set_pose(Vec3::new(0., 16., 100.), 0., -0.15_f32.atan());
+            owner.device.set_native_scope(true);
+            owner.device.set_scope(Some(scope_fixture::acog_view(
+                [0.; 3],
+                scope_fixture::measure_settings(),
+            )));
+        }
+        PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+        let image = owner.device.read_scene()?;
+        if scoped {
+            assert!(owner.device.native_scope_active());
+            let i = 120 * 320 + 160;
+            assert!(
+                (image.distance_m[i] - 101.).abs() < 3.,
+                "scope hit {} m",
+                image.distance_m[i]
+            );
+            return Ok(image.rgb[3 * i]);
+        }
+        Ok(image.rgb.iter().sum::<f64>() / f64::from(3 * image.width * image.height))
+    };
+    let lane = "lane.asphalt.ground";
+    let water = [0.2, 0.];
+    let dry = sample(lane, [0.; 2], false, false)?;
+    let wet = sample(lane, water, false, false)?;
+    let drained = sample("lane.drained.pavement.ground", water, true, false)?;
+    let half = sample("lane.drain=50.asphalt.deck", water, false, false)?;
+    let reference = sample(lane, [0.1, 0.], true, false)?;
+    eprintln!("dry {dry} wet {wet} drained {drained} half {half} reference {reference}");
+    assert!(wet < dry * 0.9 && (drained - dry).abs() < dry * 0.01);
+    assert!(wet < half && half < dry && (half - reference).abs() < dry * 0.025);
+    let scoped_dry = sample(lane, [0.; 2], true, true)?;
+    let scoped_wet = sample(lane, water, true, true)?;
+    let scoped_drained = sample("lane.drained.pavement.ground", water, true, true)?;
+    eprintln!("4x dry {scoped_dry} wet {scoped_wet} drained {scoped_drained}");
+    assert!(scoped_wet < scoped_dry * 0.9);
+    assert!((scoped_drained - scoped_dry).abs() < scoped_dry * 0.01);
     Ok(())
 }
 

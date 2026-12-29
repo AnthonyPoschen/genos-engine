@@ -45,7 +45,11 @@ impl World {
     /// renderer's finite range. A rejected update leaves the prior field intact.
     pub fn set_weather(&mut self, grid: Option<&WeatherGrid>) -> Result<(), String> {
         let grid = grid.filter(|_| crate::gate::guard(crate::gate::WEATHER_GRID));
-        self.replace_weather(grid.map(encode).transpose()?.map(|(bytes, _)| bytes.into()));
+        if let Some(grid) = grid {
+            self.set_weather_with_runoff(grid, [], None)?;
+        } else {
+            self.replace_weather(None);
+        }
         self.cloud_drift = None;
         Ok(())
     }
@@ -71,7 +75,8 @@ impl World {
         sites: impl IntoIterator<Item = &'a WeatherGrid>,
         patch: Option<&RunoffPatch>,
     ) -> Result<(), String> {
-        let (mut bytes, mut view_top) = encode(regional)?;
+        let mut paving = Vec::new();
+        let (mut bytes, mut view_top) = encode(regional, &mut paving, 0)?;
         let (base, shape, step) = regional.layout();
         let cloudy = |grid: &WeatherGrid| grid.columns().iter().any(|c|
             c.anvil_mm > 0. || c.layers[3..].iter().any(|air| air.liquid_g_kg + air.ice_g_kg > 0.));
@@ -111,7 +116,7 @@ impl World {
             // A view ray must see the fine site before any haze behind it.
             // Store the child header offset in the masked parent column.
             let child = u32::try_from(bytes.len() / 16).map_err(|e| e.to_string())?;
-            let (mut site_bytes, site_top) = encode(site)?;
+            let (mut site_bytes, site_top) = encode(site, &mut paving, bytes.len())?;
             extend_cloud_support(&bytes, &mut site_bytes, shape, size, &bounds);
             for z in bounds[1].clone() {
                 for x in bounds[0].clone() {
@@ -129,13 +134,15 @@ impl World {
             count += 1;
         }
         bytes[24..28].copy_from_slice(&view_top.to_ne_bytes());
-        if let Some(patch) = patch.filter(|_| crate::gate::guard(crate::gate::WEATHER_SURFACE)) {
+        let patch = patch.filter(|_| crate::gate::guard(crate::gate::WEATHER_SURFACE));
+        let trailer = bytes.len();
+        if patch.is_some() || !paving.is_empty() {
+            count |= u32::try_from(trailer / 16).map_err(|e| e.to_string())? << 8;
+        }
+        if let Some(patch) = patch {
             if patch.cells.len() != RunoffPatch::SIDE.pow(2) || !patch.origin.into_iter().all(f32::is_finite) {
                 return Err("Invalid runoff patch".into());
             }
-            // Low byte remains the nested-grid count. Upper bits locate
-            // the patch relative to weather_at in 16-byte words.
-            count |= u32::try_from(bytes.len() / 16).map_err(|e| e.to_string())? << 8;
             for value in [patch.origin[0], patch.origin[1], RunoffPatch::SIDE as f32, 0.] {
                 bytes.extend(value.to_ne_bytes());
             }
@@ -148,6 +155,17 @@ impl World {
                     bytes.extend(value.to_ne_bytes());
                 }
             }
+        }
+        if !paving.is_empty() {
+            if patch.is_none() {
+                bytes.extend([0; 16]);
+            }
+            // The fourth word of the runoff header locates the two paving
+            // reservoirs even when the camera has no local runoff survey.
+            let offset = u32::try_from(bytes.len() / 16).map_err(|e| e.to_string())?;
+            bytes[trailer + 12..trailer + 16].copy_from_slice(&offset.to_ne_bytes());
+            paving.resize((trailer.div_ceil(COLUMN_BYTES) * 2).next_multiple_of(16), 0);
+            bytes.extend(paving);
         }
         bytes[28..32].copy_from_slice(&count.to_ne_bytes());
         self.replace_weather(crate::gate::guard(crate::gate::WEATHER_GRID).then(|| bytes.into()));
@@ -201,7 +219,7 @@ fn extend_cloud_support(
     site[20..24].copy_from_slice(&top.to_ne_bytes());
 }
 
-fn encode(grid: &WeatherGrid) -> Result<(Vec<u8>, f32), String> {
+fn encode(grid: &WeatherGrid, paving: &mut Vec<u8>, base: usize) -> Result<(Vec<u8>, f32), String> {
     let (origin, size, spacing) = grid.layout();
     if size.iter().any(|&n| n > 128) {
         return Err(format!(
@@ -335,21 +353,29 @@ fn encode(grid: &WeatherGrid) -> Result<(Vec<u8>, f32), String> {
         let s = column.surface;
         let soil = s.soil_mm / m.soil_capacity_mm.max(0.01);
         let canopy = s.intercepted_mm / m.interception_mm.max(0.01);
+        // Two bytes per 64-byte column, including gaps for nested grid
+        // headers. Quantize depth after taking its square root to preserve
+        // the first 0.2 mm of film. Dry fields need no additional upload.
+        if s.paving_mm != [0.; 2] {
+            let at = 2 * ((base + 48) / COLUMN_BYTES + index);
+            paving.resize(at + 2, 0);
+            for (slot, depth) in paving[at..].iter_mut().zip(s.paving_mm) {
+                let encoded = (depth / 10.).clamp(0., 1.).sqrt() * 255.;
+                *slot = u8::try_from(genos_math::floor_i32(encoded + 0.5))
+                    .map_err(|e| e.to_string())?;
+            }
+        }
         // Two unorm8 words. Water and ice cover at 10 mm, snow at 12 mm
         // water equivalent. Keep the physical stores unchanged.
-        // Share the erodibility and shelter bytes with a square-root
-        // encoded pavement depth. Preserve precision around the 0.2 mm film.
-        let nibble = |v: f64| genos_math::floor_i32(v.clamp(0., 1.) * 15. + 0.5);
-        let paving = genos_math::floor_i32((s.paving_mm[0] / 10.).clamp(0., 1.).sqrt() * 255. + 0.5);
         for channel in [
             soil,
             s.pond_mm / 10.,
             s.snow_mm / 12.,
             s.ice_mm / 10.,
             canopy,
-            f64::from(nibble(m.erodible) | ((paving & 15) << 4)) / 255.,
+            m.erodible,
             f64::from(spread | (u8::from(m.soil_capacity_mm == 0.) << 7)) / 255.,
-            f64::from(nibble(m.shelter) | (paving & 240)) / 255.,
+            m.shelter,
         ] {
             bytes.push(
                 u8::try_from(genos_math::floor_i32(channel.clamp(0., 1.) * 255. + 0.5))

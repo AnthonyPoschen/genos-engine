@@ -374,7 +374,8 @@ pub enum PackedDraw {
         color_rect: [f32; 4],
         /// Normal-atlas rect. `w == 0` keeps the vertex normal.
         normal_rect: [f32; 4],
-        /// Alpha cutoff. 0 does not discard.
+        /// Positive values mask alpha. Opaque pavement uses the negative
+        /// range for its drain fraction. Both raster paths share this word.
         cutoff: f32,
         roughness: f32,
         metallic: f32,
@@ -1218,7 +1219,14 @@ fn draw_with_keys(
                     (
                         s.color.map(|v| v as f32),
                         s.normal.map(|v| v as f32),
-                        s.cutoff,
+                        if s.drain_percent > 0
+                            && s.cutoff == 0.
+                            && s.material_flags & crate::world::MAT_PAVEMENT != 0
+                        {
+                            -f32::from(s.drain_percent) / 100.
+                        } else {
+                            s.cutoff
+                        },
                         s.roughness,
                         s.metallic,
                         s.material_flags,

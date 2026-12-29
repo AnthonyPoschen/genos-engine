@@ -499,7 +499,7 @@ impl World {
         let mut surfaces = HashMap::new();
         let mut occlusion_rects = HashMap::new();
         let mut added = Vec::<GltfPart>::new();
-        let mut prototypes = HashMap::<(usize, usize, bool), usize>::new();
+        let mut prototypes = HashMap::<(usize, usize, Option<u8>), usize>::new();
         let (mut scene_lo, mut scene_hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
         for (instance_index, instance) in scene.instances.iter().enumerate() {
             let pose = mul(place, &instance.transform);
@@ -509,7 +509,9 @@ impl World {
             for (part, primitive) in mesh.primitives.iter().enumerate() {
                 if primitive.indices.is_empty() { continue; }
                 let material = primitive.material.and_then(|m| scene.materials.get(m));
-                let pavement = is_pavement(instance.node_name.as_deref(), material);
+                let node = instance.node_name.as_deref();
+                let pavement = is_pavement(node, material)
+                    .then(|| PbrMaterial::drain_percent(node.unwrap_or_default(), material));
                 let reusable = max_extent.is_none() && instance.skin.is_none();
                 if reusable {
                     if let Some(&source) = prototypes.get(&(instance.mesh, part, pavement)) {
@@ -558,7 +560,8 @@ impl World {
                     let slot = m.occlusion_texture.filter(|s| cooked.is_none() && s.scale > 0.0);
                     let chart = slot.map(|_| (instance.mesh, part));
                     *surfaces.entry((index, chart, pavement)).or_insert_with(|| {
-                        if pavement {
+                        if let Some(drain) = pavement {
+                            built.drain_percent = drain;
                             built.material_flags |= crate::world::MAT_PAVEMENT;
                         }
                         let at = self.surfaces.len();
@@ -567,7 +570,7 @@ impl World {
                                 primitive, slot, &scene.images, &mut normal_shelf, &mut occlusion_rects,
                             )
                         });
-                        if pavement || built.mirror || built.glass.is_some() || built.color[2] > 0
+                        if pavement.is_some() || built.mirror || built.glass.is_some() || built.color[2] > 0
                             || built.normal[2] > 0
                             || built.cutoff > 0.0
                             || built.two_sided
@@ -2159,8 +2162,8 @@ mod tests {
     fn pavement_follows_the_instance_when_meshes_share_one_material() {
         let mut scene = textured_quad(0., AlphaMode::Opaque);
         scene.instances.resize(3, scene.instances[0].clone());
-        scene.materials[0].name = Some("Pavement grey".into());
-        for (instance, name) in scene.instances.iter_mut().zip(["trail.dirt.ground", "road.asphalt.ground", "path"]) {
+        scene.materials[0].name = Some("Pavement grey drained".into());
+        for (instance, name) in scene.instances.iter_mut().zip(["trail.dirt.ground", "road.drain=70.asphalt.ground", "path"]) {
             instance.node_name = Some(name.into());
         }
         for stream in [false, true] {
@@ -2173,6 +2176,7 @@ mod tests {
                 };
                 let flags = world.surfaces[slot].material_flags;
                 assert_eq!(flags & crate::world::MAT_PAVEMENT != 0, instance != 0);
+                assert_eq!(world.surfaces[slot].drain_percent, [0, 70, 100][instance]);
             }
         }
     }

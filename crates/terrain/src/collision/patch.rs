@@ -107,13 +107,8 @@ impl Patches {
                 }
                 (label != Surface::Mud || name.trim().eq_ignore_ascii_case("mud")).then_some(label)
             });
-            let drain_percent = name.split('.').chain(
-                part.material.and_then(|m| materials.get(m))
-                    .and_then(|m| m.name.as_deref()).unwrap_or_default().split_whitespace()
-            ).find_map(|token| {
-                if token == "drained" { return Some(100); }
-                token.strip_prefix("drain=")?.parse::<u8>().ok().filter(|v| *v <= 100)
-            }).unwrap_or(0);
+            let drain_percent =
+                PbrMaterial::drain_percent(name, part.material.and_then(|m| materials.get(m)));
             if surface.is_none() && layer == Layer::Overlay {
                 continue;
             }

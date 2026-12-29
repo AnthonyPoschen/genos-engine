@@ -414,7 +414,7 @@ void main() {
         terrain_material(world - v_displacement, from_eye, pos_dx, pos_dy, albedo, n);
     } else if (textured) {
         vec2 uv = v_uv;
-        if ((v_mat & MAT_DETAIL_HEIGHT) != 0u && v_cutoff == 0.0) {
+        if ((v_mat & MAT_DETAIL_HEIGHT) != 0u && v_cutoff <= 0.0) {
             uv = detail_mesh_uv(detail_ray(from_eye, n), n, pos_dx, pos_dy, uv_dx, uv_dy);
         }
         // Alpha-tested coverage must match the depth prepass.
@@ -475,7 +475,7 @@ void main() {
     albedo = albedo * (1. - paint.a) + paint.rgb;
     float film = 0.0;
     if (!inside_out && (v_mat & MAT_VIEWMODEL) == 0u) {
-        film = weather_surface(world, normalize(v_normal), v_cutoff > 0.0, v_mat, albedo, n, rough, metal);
+        film = weather_surface(world, normalize(v_normal), v_cutoff > 0.0, v_mat, max(-v_cutoff, 0.0), albedo, n, rough, metal);
     }
     if (scene.relative_z != 0.) from_eye = curve_relative(from_eye);
     float dist = scene.view_up.w > 0.0

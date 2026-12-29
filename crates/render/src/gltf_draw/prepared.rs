@@ -127,6 +127,7 @@ impl PreparedSurfaces {
                 let (ac, an) = a.packed_tiles();
                 let (bc, bn) = b.packed_tiles();
                 a.material_flags == b.material_flags
+                    && a.drain_percent == b.drain_percent
                     && a.cutoff.to_bits() == b.cutoff.to_bits()
                     && a.mirror == b.mirror
                     && a.two_sided == b.two_sided
