@@ -143,7 +143,18 @@ extinction still contributes to visibility.
 
 For the lowest three layers, blend droplet, ice and dust concentrations
 between neighbouring centres at the same absolute height. Transition
-linearly over 8–12, 40–60 and 180–220 m above each source column.
+linearly at 10, 50 and 200 m above each source column. The outer ramps
+span 8–12 and 180–220 m. The middle ramp extends 10 to 38 m on each
+side of 50 m. This is a visual and sightline heuristic. Wind shear and
+exposure broaden the transition. An inversion and low humidity above
+the bank limit it. The simulation still transports the original layers.
+
+The CPU splits rays at each source's own knots. The GPU receives the
+extra half-width in quarter metres in bits 16–22 of the final column word.
+Bit 23 marks sealed ground. Decode it before surface interpolation. The
+weather_surface knockout retains the fog width. Check horizontal and
+descending rays with `cargo test -p genos-render --test froxel_gpu fog -- --test-threads=1`.
+
 The symmetric ramps preserve the optical depth of 10, 40 and 150 m
 of uniform air respectively. The bottom layer continues into cuttings.
 The fog diagnostic counts liquid and ice from these three sources,
@@ -190,7 +201,10 @@ Clip the particle interval to the neighbourhood altitude bounds before
 choosing horizontal samples. Multiply each result by its fraction of
 the original interval. Aerosols still use the entire interval. Horizontal
 spans longer than half a cell use two samples over the clipped interval.
-Shorter spans use one. A steep gradient can still produce differences
+Shorter spans use one. For a view ray reaching the low layers, use four
+samples when the clipped segment covers more than 32 m vertically and
+one tenth of a cell horizontally. Solar rays retain their original count.
+A steep gradient can still produce differences
 when several low and high layers share one bound.
 
 Run `cargo test --locked -p genos-render --test froxel_gpu descending_across -- --nocapture`.
@@ -199,6 +213,11 @@ weather grid along the ray to put the lower fog layer at five offsets.
 At −40 m the old midpoint estimate transmitted 65.93% against the CPU
 reference of 63.29%. After clipping, the RTX 4070 gave 63.84%.
 The maximum absolute difference over all five offsets was 0.00553.
+With a broader fog top the two-sample estimate missed by 0.01494 at
+−40 m. Refining the steep rays reduced the largest difference across
+the stable and mixed banks to 0.00060. At 65 m above ground, horizontal
+rays through stable, adjoining and mixed columns transmitted 1.000,
+0.845 and 0.711 on the GPU against 1.000, 0.845 and 0.714 on the CPU.
 An experiment with up to eight vertical samples reduced the error to
 0.00029 but still showed a stepped outline at the edge of a bank viewed
 from 813 m above ground.

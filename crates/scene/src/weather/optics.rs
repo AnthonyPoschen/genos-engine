@@ -266,7 +266,7 @@ impl WeatherGrid {
                     if w == 0. {
                         continue;
                     }
-                    for (lo, hi) in super::FOG_RAMPS {
+                    for (lo, hi) in active.columns[index].fog_ramps() {
                         cut(active.columns[index].ground_m + lo);
                         cut(active.columns[index].ground_m + hi);
                     }

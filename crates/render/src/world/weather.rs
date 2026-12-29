@@ -120,15 +120,20 @@ fn encode(grid: &WeatherGrid) -> Result<(Vec<u8>, f32), String> {
     let mut shadow_top = f32::MIN;
     let shadows = crate::gate::guard(crate::gate::WEATHER_SHADOWS);
     let surfaces = crate::gate::guard(crate::gate::WEATHER_SURFACE);
-    let profiles = [
-        (bottom, a + 2.),
-        (a - 2., b + 10.),
-        (b - 10., c + 20.),
-        (c, d + 80.),
-        (d - 80., top),
-    ];
     let mut support = vec![(f64::INFINITY, f64::NEG_INFINITY); grid.columns().len()];
     for (index, column) in grid.columns().iter().enumerate() {
+        let width = column.fog_half_width_m();
+        // The low seven bits of the sealed flag carry the fog profile
+        // even with weather_surface disabled. One unit is a quarter metre.
+        let spread = u8::try_from(genos_math::floor_i32((width - 10.) * 4.))
+            .map_err(|e| e.to_string())?;
+        let profiles = [
+            (bottom, a + 2.),
+            (a - 2., b + width),
+            (b - width, c + 20.),
+            (c, d + 80.),
+            (d - 80., top),
+        ];
         push(&mut bytes, column.ground_m)?;
         highest_ground = highest_ground.max(f32_from_f64(column.ground_m));
         for layer in column.layers {
@@ -193,7 +198,7 @@ fn encode(grid: &WeatherGrid) -> Result<(Vec<u8>, f32), String> {
         // its neighbours back into a fine grid's ray integral.
         bytes.extend_from_slice(&1_u32.to_ne_bytes());
         if !surfaces {
-            bytes.extend_from_slice(&[0; 8]);
+            bytes.extend_from_slice(&[0, 0, 0, 0, 0, 0, spread, 0]);
             continue;
         }
         let m = column.material;
@@ -209,7 +214,7 @@ fn encode(grid: &WeatherGrid) -> Result<(Vec<u8>, f32), String> {
             s.ice_mm / 10.,
             canopy,
             m.erodible,
-            f64::from(m.soil_capacity_mm == 0.),
+            f64::from(spread | (u8::from(m.soil_capacity_mm == 0.) << 7)) / 255.,
             m.shelter,
         ] {
             bytes.push(

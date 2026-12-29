@@ -622,3 +622,42 @@ fn sunlight_crosses_a_site_and_stops_at_the_map_edge() -> Result<(), &'static st
     );
     Ok(())
 }
+
+#[test]
+fn fog_top_responds_to_local_mixing_without_changing_water_or_optical_mass(
+) -> Result<(), &'static str> {
+    let mut bank = clear();
+    bank.layers[1].liquid_g_kg = 0.1;
+    bank.material.shelter = 0.;
+    let mut sheltered = bank;
+    sheltered.material.shelter = 1.;
+    let mut inversion = bank;
+    inversion.layers[2].temperature_c += 5.;
+    let mut shear = bank;
+    shear.layers[2].wind_m_s = [5., 0.];
+    let mut humid = bank;
+    humid.layers[2].humidity_g_kg = 13.;
+    let mut moving = bank;
+    for air in &mut moving.layers {
+        air.wind_m_s = [15., -3.];
+    }
+    let probe = |column: Column| -> Result<f64, &'static str> {
+        let grid = WeatherGrid::new([0.; 2], [1, 1], 128., vec![column])?;
+        let vertical = grid
+            .optics_between([1., 0., 1.], [1., 250., 1.], 0, Band::Visible)
+            .ok_or("vertical")?;
+        let depth = column.layers[1].liquid_extinction() * 40.;
+        assert!((vertical.depth - depth).abs() < 1e-10);
+        let across = grid
+            .optics_between([1., 63., 1.], [101., 63., 1.], 0, Band::Visible)
+            .ok_or("horizontal")?;
+        assert_eq!(grid.columns()[0].water_mm(), column.water_mm());
+        Ok(across.transmission)
+    };
+    assert_eq!(probe(inversion)?, 1.);
+    assert!(probe(sheltered)? > probe(bank)?);
+    assert!(probe(bank)? > probe(humid)?);
+    assert!(probe(humid)? > probe(shear)?);
+    assert_eq!(probe(bank)?, probe(moving)?);
+    Ok(())
+}

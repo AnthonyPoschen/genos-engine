@@ -1178,6 +1178,24 @@ fn low_fog_face_matches_the_cpu_through_a_cutting() -> Result<(), String> {
         assert!((0.6..0.8).contains(&measured));
         assert!((measured - ray.transmission).abs() < 0.01);
     }
+    // At 65 m only the mixed bank reaches the ray. The sealed bit must
+    // not enter the width calculation, even at a shared column boundary.
+    let mut mixed = clear;
+    mixed.ground_m = -59.;
+    mixed.layers[1].liquid_g_kg = 0.06;
+    mixed.layers[2].wind_m_s = [6., 0.];
+    let mut stable = mixed;
+    stable.layers[2].temperature_c += 5.;
+    stable.material.soil_capacity_mm = 0.;
+    for (left, right) in [(stable, stable), (mixed, stable), (mixed, mixed)] {
+        let grid = make(0., left, right)?;
+        let ray = grid
+            .optics_with_sites([0., 6., 0.], [0., 6., -250.], 0, Band::Visible, &[])
+            .ok_or("missing optical query")?;
+        let measured = (draw(&grid)? - haze) / (empty - haze);
+        eprintln!("fog top GPU {measured} CPU {}", ray.transmission);
+        assert!((measured - ray.transmission).abs() < 0.01);
+    }
     Ok(())
 }
 
@@ -1365,14 +1383,18 @@ fn descending_across_a_thin_fog_bank_samples_the_occupied_segment() -> Result<()
     assert!((empty - haze).abs() > 0.1);
     let mut fog = clear;
     fog.layers[1].liquid_g_kg = 0.06;
-    for offset in [-40., -8., 0., 8., 40.] {
-        let grid = make(offset, fog)?;
-        let ray = grid
-            .optics_with_sites([0., 256., 0.], [0., 6., -250.], 0, Band::Visible, &[])
-            .ok_or("missing optical query")?;
-        let measured = (draw(&grid)? - haze) / (empty - haze);
-        eprintln!("descent offset={offset} GPU {measured} CPU {}", ray.transmission);
-        assert!((measured - ray.transmission).abs() < 0.01);
+    let mut stable = fog;
+    stable.layers[2].temperature_c += 5.;
+    for fog in [stable, fog] {
+        for offset in [-40., -8., 0., 8., 40.] {
+            let grid = make(offset, fog)?;
+            let ray = grid
+                .optics_with_sites([0., 256., 0.], [0., 6., -250.], 0, Band::Visible, &[])
+                .ok_or("missing optical query")?;
+            let measured = (draw(&grid)? - haze) / (empty - haze);
+            eprintln!("descent offset={offset} GPU {measured} CPU {}", ray.transmission);
+            assert!((measured - ray.transmission).abs() < 0.01);
+        }
     }
     Ok(())
 }

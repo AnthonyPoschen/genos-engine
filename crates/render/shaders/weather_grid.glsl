@@ -32,11 +32,12 @@ vec2 particle_at(uint grid, ivec2 size, ivec2 cell, vec2 heights, uint fallback)
     vec2 profile = uintBitsToFloat(upper.xy) * fraction;
     vec2 h = heights - uintBitsToFloat(scene.tail[at].x);
     // Average the three low particle profiles over the vertical span.
-    // The symmetric ramps match FOG_RAMPS in the CPU optical query.
+    // The symmetric ramps match Column::fog_ramps in the CPU optical query.
     float fog = 0.0;
     if (h.x < 220.0 && (upper.z != 0u || (upper.w & 65535u) != 0u)) {
+        float width = 10.0 + 0.25 * float((scene.tail[at+2u].w >> 16u) & 127u);
         vec3 ramps = vec3(mean_ramp(h.x,h.y,8.0,12.0),
-                          mean_ramp(h.x,h.y,40.0,60.0),
+                          mean_ramp(h.x,h.y,50.0-width,50.0+width),
                           mean_ramp(h.x,h.y,180.0,220.0));
         vec3 fog_fraction = vec3(unpackUnorm2x16(upper.z),unpackUnorm2x16(upper.w).x);
         vec3 fog_profile = uintBitsToFloat(scene.tail[at].yzw) * fog_fraction;
@@ -127,6 +128,11 @@ vec2 weather_column(uint at, vec4 edges, float ceiling, vec2 heights, float metr
         // Keep two samples across a sloping cell even if the remaining
         // occupied span is short. The vertical ramps integrate analytically.
         int steps = dot(delta,delta) > 0.25 ? 2 : 1;
+        // On a steep view through low layers the horizontal weight can
+        // change appreciably across a single fog shoulder. Refine these
+        // intervals without increasing the cost of horizontal or solar rays.
+        if (!solar && span.x < low.x + 220.0 && abs(rise)*width > 32.0
+                && dot(delta,delta)*width*width > 0.01) steps = 4;
         float weight = width/float(steps);
         for (int i=0;i<steps;++i) {
             vec2 ends = occupied.x + vec2(i,i+1)*weight;

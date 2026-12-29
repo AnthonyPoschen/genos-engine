@@ -39,10 +39,38 @@ pub struct ClimateSample {
 
 // Symmetric transitions conserve each low layer's vertical particle
 // integral. Continue the first layer into cuttings below surveyed ground.
-const FOG_RAMPS: [(f64, f64); 3] = [(8., 12.), (40., 60.), (180., 220.)];
+impl Column {
+    /// Optical half-width about the 50 m layer boundary in metres.
+    /// This is a reconstruction heuristic, independent of water transport.
+    /// Stable inversions inhibit exchange. Shear and exposed ground widen
+    /// the mixing zone. Dry air above the bank limits its reach.
+    #[must_use]
+    pub fn fog_half_width_m(&self) -> f64 {
+        let [surface, fog, above, ..] = self.layers;
+        let shear =
+            |a: Air, b: Air| (a.wind_m_s[0] - b.wind_m_s[0]).hypot(a.wind_m_s[1] - b.wind_m_s[1]);
+        let mixing = (shear(surface, fog) + shear(fog, above)) / 3.;
+        let exposure = 1. - self.material.shelter;
+        let stability = ((above.temperature_c - fog.temperature_c + 0.9) / 3.).clamp(0., 1.);
+        let moisture = above.relative_humidity().clamp(0., 1.);
+        let spread =
+            ((0.25 + 0.55 * exposure + mixing) * (1. - stability) * (0.5 + 0.5 * moisture))
+                .clamp(0., 1.);
+        // Share quarter-metre knots with the GPU. Even at full spread
+        // the lower knot cannot cross the 12 m shoulder of layer zero.
+        10. + (112. * spread).round() * 0.25
+    }
 
-fn fog_weights(height: f64) -> [f64; 3] {
-    let [a, b, c] = FOG_RAMPS.map(|(lo, hi)| ((height - lo) / (hi - lo)).clamp(0., 1.));
+    fn fog_ramps(&self) -> [(f64, f64); 3] {
+        let width = self.fog_half_width_m();
+        [(8., 12.), (50. - width, 50. + width), (180., 220.)]
+    }
+}
+
+fn fog_weights(column: &Column, height: f64) -> [f64; 3] {
+    let [a, b, c] = column
+        .fog_ramps()
+        .map(|(lo, hi)| ((height - lo) / (hi - lo)).clamp(0., 1.));
     [1. - a, a - b, b - c]
 }
 
@@ -344,8 +372,8 @@ impl WeatherGrid {
             };
             let source = &self.columns[source_index];
             let h = y - source.ground_m;
-            if optical && h < FOG_RAMPS[2].1 {
-                for (a, vertical) in source.layers.iter().zip(fog_weights(h)) {
+            if optical && h < 220. {
+                for (a, vertical) in source.layers.iter().zip(fog_weights(source, h)) {
                     if vertical == 0. {
                         continue;
                     }

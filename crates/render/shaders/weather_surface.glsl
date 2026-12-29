@@ -28,6 +28,8 @@ void surface_sample(uint at, vec2 position, out vec4 water, out vec4 material) {
         float w = weights.x * weights.y;
         vec4 value = unpackUnorm4x8(state.z);
         vec4 response = unpackUnorm4x8(state.w);
+        // Decode the sealed flag before interpolation. Low bits hold fog width.
+        response.z = float((state.w >> 23u) & 1u);
         value.x = max(smoothstep(0.35,1.0,value.x) * (1.0 - response.z),
                       smoothstep(0.0,0.07,value.y));
         water += w * value;
