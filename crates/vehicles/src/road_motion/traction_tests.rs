@@ -521,3 +521,19 @@ fn rear_steering_keeps_front_wheels_straight_and_front_drive_leaves_rear_unpower
     assert!(rr > rl && rl > 0.2);
     Ok(())
 }
+
+#[test]
+fn recurring_rain_restores_authored_grip_and_film_after_drying() -> Result<(), String> {
+    let mut car = runway("pavement", "pavement")?;
+    car.tyres.film = 0.5;
+    let grip = car.ride.ok_or("springs")?.tune.grip;
+    for _ in 0..120 {
+        car.set_contact_conditions(0.75, 2.);
+        assert_eq!(car.ride.ok_or("springs")?.tune.grip, grip * 0.75);
+        assert_eq!(car.tyres.film, 2.5);
+    }
+    car.set_contact_conditions(1., 0.);
+    assert_eq!(car.ride.ok_or("springs")?.tune.grip, grip);
+    assert_eq!(car.tyres.film, 0.5);
+    Ok(())
+}

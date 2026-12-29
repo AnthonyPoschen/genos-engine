@@ -240,6 +240,14 @@ describes the desired turn. On a rear-steered vehicle the back wheels
 turn away from the bend. Set `drivetrain.rear_share` independently.
 Zero drives only the front wheels, including at low speed.
 
+For vehicles with suspension, call `set_contact_conditions(grip_fraction, water_mm)`
+before driving a `PreviewVehicle` or stepping a `RoadVehicle`. Both apply
+the grip multiplier and extra film depth to the configured tyre settings.
+Repeated updates at the same depth leave the film unchanged. Pass `(1., 0.)`
+when leaving a weather grid to restore the original grip and film.
+Run `cargo test -p genos-vehicles recurring_rain` to check 120 wet updates
+followed by a dry contact with a nonzero initial film.
+
 Supply terrain height at each contact and pass the current obstacle index
 and parked hulls to `contacts`. Pass `loads` the complete list of supported
 masses before the next step. For a rigid attachment use its local mass

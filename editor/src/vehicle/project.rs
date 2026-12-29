@@ -68,6 +68,12 @@ impl PreviewVehicle {
         Mat4::from_cols(self.vehicle.car.body())
     }
 
+    /// Apply the project's current road grip and extra water film before driving.
+    /// Pass one and zero to return to the vehicle's configured tyres.
+    pub fn set_contact_conditions(&mut self, grip_fraction: f32, water_mm: f32) {
+        self.vehicle.car.set_contact_conditions(grip_fraction, water_mm);
+    }
+
     /// Set the fraction of the authored hatch angle for the next placement.
     ///
     /// # Errors

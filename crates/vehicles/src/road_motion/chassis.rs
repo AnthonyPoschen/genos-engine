@@ -6,12 +6,26 @@ use std::sync::Arc;
 /// Four-wheel chassis for projects that attach their own implements and draws.
 /// Local forward is -Z. The origin lies between the axles at road level.
 #[derive(Clone)]
-pub struct RoadVehicle(RoadCar, SurfaceReference);
+pub struct RoadVehicle(RoadCar);
 
 #[derive(Clone, Copy)]
-struct SurfaceReference {
+pub(super) struct SurfaceReference {
     grip: f32,
     film_mm: f32,
+}
+
+impl RoadCar {
+    /// Set the road grip multiplier and additional water film in millimetres.
+    /// Each update is relative to the configured tyres, even across repeated frames.
+    pub fn set_contact_conditions(&mut self, grip_fraction: f32, water_mm: f32) {
+        let Some(ride) = &mut self.ride else { return };
+        let reference = self.dry_contact.get_or_insert(SurfaceReference {
+            grip: ride.tune.grip,
+            film_mm: self.tyres.film,
+        });
+        ride.tune.grip = reference.grip * grip_fraction.clamp(0., 1.);
+        self.tyres.film = (reference.film_mm + water_mm.max(0.)).min(100.);
+    }
 }
 
 impl RoadVehicle {
@@ -35,25 +49,16 @@ impl RoadVehicle {
             return Err("a road vehicle requires suspension and positive chassis extents".into());
         }
         car.set_body(center, half, None);
-        let reference = SurfaceReference {
-            grip: car
-                .ride
-                .as_ref()
-                .ok_or("a road vehicle requires suspension")?
-                .tune
-                .grip,
-            film_mm: car.tyres.film,
-        };
-        Ok(Self(car, reference))
+        if car.ride.is_none() {
+            return Err("a road vehicle requires suspension".into());
+        }
+        Ok(Self(car))
     }
 
     /// Apply contact conditions relative to the configured tyre and road.
     /// A grip fraction of one and zero additional water restore dry settings.
     pub fn set_contact_conditions(&mut self, grip_fraction: f32, water_mm: f32) {
-        if let Some(ride) = &mut self.0.ride {
-            ride.tune.grip = self.1.grip * grip_fraction.clamp(0., 1.);
-        }
-        self.0.tyres.film = (self.1.film_mm + water_mm.max(0.)).min(100.);
+        self.0.set_contact_conditions(grip_fraction, water_mm);
     }
 
     /// Supply the terrain's labelled surfaces and the other vehicles in the scene.
