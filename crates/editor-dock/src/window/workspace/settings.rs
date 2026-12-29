@@ -161,6 +161,19 @@ impl Editor {
         self.workspace_frame().settings
     }
 
+    /// Open a registered Settings page and reset its scroll and list state.
+    ///
+    /// # Errors
+    /// Returns an error for an absent page or a blocked workspace.
+    pub fn open_settings_page(&mut self, id: u32) -> Result<(), String> {
+        if self.panel.tab_title(id).is_none() {
+            return Err("Unknown Settings page".into());
+        }
+        self.show_surface("settings")?;
+        self.panel.activate(Setting::Page(id), 0.);
+        Ok(())
+    }
+
     // Without a skeleton the engine supplies just the scene-wide clamp.
     fn limits_menu(&self) -> Menu {
         let mut limits = Menu {

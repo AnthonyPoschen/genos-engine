@@ -335,3 +335,41 @@ fn rendering_menu_selects_aa_and_discloses_a_locked_launch_override() -> Result<
     press(&mut editor, "TAA 4x")?;
     Ok(())
 }
+
+#[test]
+fn preview_settings_use_the_native_tree_and_return_the_selected_value() -> Result<(), String> {
+    use genos_editor_dock::DebugEvent;
+    use genos_ui::{PanelBlock, PanelTab, PanelTabs};
+    let mut editor = demo();
+    let row = PanelRow {
+        label: "Weather".into(),
+        buttons: vec![],
+        checks: vec![],
+        slider: None,
+        dropdown: Some(PanelDropdown::new(87, 0., vec![
+            SliderStep { name: "Clear".into(), value: 0. },
+            SliderStep { name: "Fog".into(), value: 1. },
+        ])),
+    };
+    editor.show_debug(vec![PanelBlock::Tabs(PanelTabs {
+        id: 85,
+        tabs: vec![PanelTab {
+            id: 86,
+            title: "Environment".into(),
+            blocks: vec![PanelBlock::Rows(vec![row])],
+        }],
+    })], None, None);
+    let press = |editor: &mut Editor, name: &str| {
+        let [x, y] = editor.debug_widgets().into_iter()
+            .find(|w| w.text == name).ok_or_else(|| format!("missing {name}"))?.centre();
+        click(editor, x, y)
+    };
+    assert!(editor.open_settings_page(99).is_err());
+    editor.open_settings_page(86)?;
+    press(&mut editor, "Back")?;
+    press(&mut editor, "Environment")?;
+    press(&mut editor, "Weather")?;
+    press(&mut editor, "Fog")?;
+    assert!(editor.take_debug_events().contains(&DebugEvent::Act(Action::Select { id: 87, value: 1. })));
+    Ok(())
+}

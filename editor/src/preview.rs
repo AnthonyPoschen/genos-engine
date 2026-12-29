@@ -7,6 +7,7 @@ pub use genos_audio::environment::{Drive, Motorboat};
 pub use genos_editor_dock::{ExposedObject, ObjectExposure, PlayMenu};
 pub use genos_render::{OverlayAtlas, ScreenLine, ScreenQuad, ScreenRect};
 pub use genos_scene_program::LiveScene;
+pub use genos_ui::{Action, PanelBlock, PanelButton, PanelDropdown, PanelRow, PanelSlider, PanelTab, SliderStep};
 pub use genos_ui::{desktop_face_at, AtlasGlyph, OutlineFont, Rect, WorkspaceFont};
 
 pub type OpenPreview = fn(&mut LiveScene) -> Result<Box<dyn Preview>, String>;
@@ -433,7 +434,7 @@ fn stop_captured_play(project: &dyn Preview, input: Option<&InputSystem>) -> boo
 
 impl super::Rig {
     pub(super) fn captures_mouse(&self) -> bool {
-        self.preview.as_ref().is_some_and(|p| {
+        self.editor.debug_rect().is_none() && self.preview.as_ref().is_some_and(|p| {
             p.capture_mouse() && p.screen().is_none() && !p.has_overlay() && p.menu().is_none()
         })
     }
@@ -607,6 +608,22 @@ pub trait Preview {
     /// Number of suspended parent views below the currently displayed world.
     fn world_layer_depth(&self) -> usize {
         usize::from(self.world().is_some())
+    }
+
+    /// Optional project page in the editor Settings tree during Play.
+    /// Use project-specific ids for the page and its controls.
+    fn settings_page(&self) -> Option<PanelTab> {
+        None
+    }
+
+    /// Consume a project control. Return false for unrelated editor actions.
+    fn apply_setting(&mut self, _action: &Action) -> bool {
+        false
+    }
+
+    /// Request navigation to the project page, for example from captured Play.
+    fn take_settings_request(&mut self) -> bool {
+        false
     }
 
     fn menu(&self) -> Option<PlayMenu> {

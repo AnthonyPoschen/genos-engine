@@ -992,7 +992,8 @@ fn step(
         rig.brush.studio_input(&mut rig.live, &pointer, frame.focused || scripted.is_some());
         return Ok(());
     }
-    let preview_input = frame.focused && rig.editor.viewport_keys() && !pointer.ctrl;
+    let in_settings = rig.editor.debug_rect().is_some();
+    let preview_input = !in_settings && frame.focused && rig.editor.viewport_keys() && !pointer.ctrl;
     if preview_input && rig.play.is_some() && !rig.editor.playing()
         && !rig.vehicle.as_ref().is_some_and(vehicle::Preview::active)
         && input.gamepads.iter().any(|pad| pad.view.connected && pad.pressed(InputCode::gamepad_start))
@@ -1097,8 +1098,23 @@ fn step(
     place(&mut rig.camera, &rig.editor);
     apply_debug(rig, renderer)?;
     refresh_components(rig);
-    let model = rig.live.panel(&rig.tools);
+    let mut model = rig.live.panel(&rig.tools);
+    let mut open = None;
+    if let Some(project) = rig.preview.as_mut() {
+        if let Some(page) = project.settings_page() {
+            if project.take_settings_request() {
+                open = Some(page.id);
+            }
+            model.blocks.push(genos_ui::PanelBlock::Tabs(genos_ui::PanelTabs {
+                id: page.id,
+                tabs: vec![page],
+            }));
+        }
+    }
     rig.editor.show_debug(model.blocks, model.tab, model.folds);
+    if let Some(id) = open {
+        rig.editor.open_settings_page(id)?;
+    }
     follow(&mut rig.editor, &rig.camera);
     place(&mut rig.camera, &rig.editor);
     rig.follow_epoch();
@@ -1125,7 +1141,11 @@ fn apply_debug(rig: &mut Rig, renderer: &mut Renderer) -> Result<(), String> {
     let mut actions = rig.editor.take_ui_actions();
     for event in rig.editor.take_debug_events() {
         match event {
-            DebugEvent::Act(action) => actions.push(action),
+            DebugEvent::Act(action) => {
+                if !rig.preview.as_mut().is_some_and(|p| p.apply_setting(&action)) {
+                    actions.push(action);
+                }
+            }
             DebugEvent::Tab(id) => rig.live.set_tab(id)?,
             DebugEvent::Fold { id, collapsed } => rig.live.set_fold(id, collapsed)?,
         }
