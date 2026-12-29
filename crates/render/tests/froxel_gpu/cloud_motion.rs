@@ -188,3 +188,52 @@ fn high_cloud_detail_advects_continuously_over_a_fixed_observer() -> Result<(), 
     );
     Ok(())
 }
+
+#[test]
+fn regional_storm_lighting_survives_a_lateral_grid_shift() -> Result<(), String> {
+    let mut owner = open(65, 65)?;
+    let mut scene = wall_scene(5.);
+    scene.fog.enabled = false;
+    scene.lighting.clouds[3] = 0.;
+    scene.sky = Some(Sky { color: [0.4; 3] });
+    scene.lighting.atmosphere_per_km = 0.12;
+    scene.light_mut(0).direction = Vec3::new(-0.1, -1., -0.7).normalize();
+    let mut world = World::from_scene(scene);
+    let mut camera = composed_frame_camera();
+    camera.view_tan = 0.025;
+    camera.set_pose(Vec3::new(0., 650., 0.), 0.19, 0.38);
+    // The first cloudy regional row begins to contribute 5.2 km away.
+    // Its density is constant across x, so sliding the side faces of
+    // the grid must not expose a bright line through the opaque core.
+    let mut cells = vec![Column::new(0., 28., 15., [0.; 2]); 16 * 8];
+    let clear = WeatherGrid::new([-20480., -19280.], [16, 8], 2560., cells.clone())?;
+    world.set_nested_weather(&clear, [])?;
+    PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+    let centre = 3 * (32 * 65 + 32) + 1;
+    let sky = owner.device.read_scene()?.rgb[centre];
+    for cell in &mut cells[..16 * 5] {
+        cell.layers[4].liquid_g_kg = 0.95;
+        let top = &mut cell.layers[4];
+        top.humidity_g_kg = genos_scene::weather::saturation_g_kg(top.temperature_c, top.pressure_pa);
+        assert!(cell.cloud_top_m() > 5000.);
+    }
+    let mut values = Vec::new();
+    for offset in 0..=20 {
+        let field = WeatherGrid::new(
+            [-20480. + f64::from(offset) * 128., -19280.],
+            [16, 8],
+            2560.,
+            cells.clone(),
+        )?;
+        world.set_nested_weather(&field, [])?;
+        PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+        let image = owner.device.read_scene()?;
+        values.push(image.rgb[centre]);
+    }
+    let lo = values.iter().copied().fold(f64::INFINITY, f64::min);
+    let hi = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    eprintln!("regional storm lateral shift {lo}..{hi} clear={sky} samples={values:?}");
+    assert!((sky - lo).abs() > 0.01, "storm absent from the probe");
+    assert!(lo > 0. && hi - lo < 0.01);
+    Ok(())
+}

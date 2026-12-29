@@ -345,7 +345,11 @@ The shader already averages density over altitude. On a diagonal ray the
 horizontal blend changes across that same height interval. For upper clouds,
 use four samples when the occupied part crosses more than 4 m vertically
 and a tenth of a cell horizontally. Long segments still split at cell
-centres. The largest absolute transmission error across the twelve dense storm rays
+centres. For upper cloud spans longer than 350 m, camera rays sample
+each nonempty piece at its own rate, aiming for one midpoint every 224 m
+with two to twelve samples per piece. Above the lower layers, skip
+the rest of an opaque span once less than one ten-millionth of the light
+gets through. The largest absolute transmission error across the twelve dense storm rays
 fell from 0.01280 to 0.00402 on an RTX 4070. Lavapipe also stayed below
 0.00402. The check also samples six rays through a lighter isolated
 cloud at 0.02 g/kg. All eighteen rays must stay within 0.01.
@@ -626,8 +630,25 @@ negative coverage value in the GPU uniform selects this field. An authored
 cloud sheet still uses positive coverage. The single-grid `set_weather`
 path remains the uniform reference.
 
-Camera, glass and water rays shade each contributing interval at its
-local centre of extinction. They accumulate the result front to back.
+Camera, glass and water rays accumulate light front to back. In a dense
+bank the shader places the light probe at the average distance of the
+scattering visible to the eye. Each slice contributes according to the
+light it scatters and the transmission through all nearer slices.
+Otherwise water hidden behind an opaque face can move the probe and
+leave a bright stripe wherever a ray crosses a column boundary.
+
+Fine grids keep the centre of extinction for thin wisps and blend to
+the visible position as transmission falls from 10% to 1%. Regional
+grids use the visible position even for thin cloud. When a column
+boundary divides one surface, the shader combines nearby contributions
+before lighting them. The blend fades between 384 and 960 m of separation.
+Both regional adjustments ramp in over grid spacings of 1024 to 2048 m.
+Run `regional_storm_lighting_survives_a_lateral_grid_shift` to check
+the brightness of a fixed storm as column boundaries move past the eye.
+The test shifts a 2560 m grid in 21 positions. On the RTX 4070 the
+range in scene-linear green fell from 0.0786 to 0.0059. A coarser
+384 m sample interval produced a range of 0.0210, above the 0.01 limit.
+
 A wisp in front of a distant tower must fade across the tower without
 dragging the sampled position across kilometres of clear sky. The
 shader estimates optical depth along the next 1440 m toward the sun.

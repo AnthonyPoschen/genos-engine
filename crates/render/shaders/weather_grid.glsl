@@ -230,22 +230,31 @@ vec2 weather_column(uint at, vec4 edges, float ceiling, vec2 heights, float metr
         // integration never jumps across a change of interpolation stencil.
         bool split = !solar && span.y > low.x + 720.0 && metres * width > 350.0;
         vec2 cuts = occupied.yy;
+        ivec3 counts = ivec3(0);
         if (split) {
             vec2 centre = floor(start + 0.5 * delta) + 0.5;
             vec2 at_centre = (centre - start) / mix(delta,vec2(1.0),lessThan(abs(delta),vec2(1e-6)));
             at_centre = mix(at_centre,occupied.yy,lessThan(abs(delta),vec2(1e-6)));
             cuts = clamp(vec2(min(at_centre.x,at_centre.y),max(at_centre.x,at_centre.y)),
                          occupied.xx,occupied.yy);
-            steps = 6;
+            // Keep the sampling interval close to 224 m on long spans.
+            // Size each piece independently so a glancing face crossing
+            // cannot change the sampling rate over the entire column.
+            vec3 lengths = max(vec3(cuts,occupied.y) - vec3(occupied.x,cuts),vec3(0.0));
+            counts = ivec3(clamp(ceil(lengths*(metres/224.0)),vec3(2.0),vec3(12.0)));
+            counts = mix(ivec3(0),counts,greaterThan(lengths,vec3(0.0)));
+            steps = counts.x + counts.y + counts.z;
         }
+        float mass_centre = 0.0;
+        float remaining = 1.0;
         for (int i=0;i<steps;++i) {
             vec2 ends = occupied.x + vec2(i,i+1)*(width/float(steps));
             if (split) {
-                vec2 piece = i < 2 ? vec2(occupied.x,cuts.x) :
-                             i < 4 ? cuts : vec2(cuts.y,occupied.y);
-                if (piece.y <= piece.x) continue;
-                float mid = 0.5*(piece.x + piece.y);
-                ends = (i & 1) == 0 ? vec2(piece.x,mid) : vec2(mid,piece.y);
+                int part = i < counts.x ? 0 : i < counts.x+counts.y ? 1 : 2;
+                vec2 piece = part == 0 ? vec2(occupied.x,cuts.x) :
+                             part == 1 ? cuts : vec2(cuts.y,occupied.y);
+                int j = i - (part == 0 ? 0 : part == 1 ? counts.x : counts.x+counts.y);
+                ends = piece.x + vec2(j,j+1)*((piece.y-piece.x)/float(counts[part]));
             }
             float weight = ends.y - ends.x;
             vec2 y = mix(heights.xx,heights.yy,ends);
@@ -253,11 +262,28 @@ vec2 weather_column(uint at, vec4 edges, float ceiling, vec2 heights, float metr
             vec2 p = start + (ends.x+ends.y)*0.5*delta;
             vec2 sample_depth = nested_particles(grid,size,p,interval,solar)*weight;
             particles += sample_depth;
-            centre += sample_depth.y * (ends.x+ends.y)*0.5;
+            mass_centre += sample_depth.y * (ends.x+ends.y)*0.5;
+            // Only light that reaches the eye should position the lighting
+            // probe. Integrate t*exp(-d*t) within each constant-density slice.
+            // Use the thin limit near zero to avoid subtracting large terms.
+            if (!solar && sample_depth.y > 0.0 && remaining > 1.0e-7) {
+                float d = metres * sample_depth.y;
+                float through = exp(-d);
+                float fraction = d < 0.05 ? 0.5-d/12.0 : 1.0/d-through/(1.0-through);
+                centre += remaining*(1.0-through)*mix(ends.x,ends.y,fraction);
+                remaining *= through;
+                // Match the outer ray's opacity cut. At high altitude
+                // there is no lower fog layer left to integrate.
+                if (remaining < 1.0e-7 && span.x >= low.x+720.0) break;
+            }
         }
+        // Let light sample the whole depth of translucent wisps. Shift
+        // to the visible surface as transmission falls below ten percent.
+        float surface = max(smoothstep(2.3,4.6,metres*particles.y),
+                            smoothstep(1024.0,2048.0,uintBitsToFloat(scene.tail[grid+1u].x)));
+        centre = mix(mass_centre/max(particles.y,1e-12),centre/max(1.0-remaining,1e-7),surface);
     }
     if (solar) return metres * particles;
-    centre /= max(particles.y, 1e-12);
     low_depth = metres * max(particles.x - particles.y, 0.0);
     low.yzw *= 1.0 - first.xyz;
     // Continue the bottom layer down to detailed terrain below the mean.
@@ -400,6 +426,9 @@ vec4 weather_grid_depth(uint at, vec3 eye, vec3 ray, float limit, bool solar, fl
     vec2 edge = vec2(cell + max(step_cell,ivec2(0)));
     vec2 crossing = mix((edge - p) * stride * vec2(step_cell), vec2(stop), equal(step_cell,ivec2(0)));
     vec4 tau = vec4(0.0);
+    vec4 previous_light = vec4(0.0);
+    float previous_weight = 0.0;
+    float previous_distance = 0.0;
     for (int i = 0; i < size.x + size.y; i++) {
         float end = min(stop, min(crossing.x, crossing.y));
         if (end > start) {
@@ -436,6 +465,15 @@ vec4 weather_grid_depth(uint at, vec3 eye, vec3 ray, float limit, bool solar, fl
                 float weight = incoming * source;
                 if (weight > 0.001 && scene.clouds.w == -1.0 && scene.weather_at >= 16387u) {
                     float distance_m = mix(start,end,centre);
+                    // A glancing ray can split the same visible surface
+                    // over adjacent columns. Recombine nearby contributions
+                    // before lighting them. Keep separated banks independent.
+                    float overlap = smoothstep(1024.0,2048.0,shape.x) *
+                        (1.0-smoothstep(384.0,960.0,distance_m-previous_distance));
+                    float shared_weight = previous_weight * overlap;
+                    weight += shared_weight;
+                    distance_m = mix(distance_m,previous_distance,shared_weight/weight);
+                    lighting -= previous_light * overlap;
                     vec3 point = eye + distance_m * ray;
                     // Midpoint quadrature for [0,120], [120,480] and
                     // [480,1440] metres along the light path.
@@ -449,7 +487,10 @@ vec4 weather_grid_depth(uint at, vec3 eye, vec3 ray, float limit, bool solar, fl
                         if (any(lessThan(uv,vec2(0.0))) || any(greaterThanEqual(uv,vec2(size)))) break;
                         sun_depth += probe_density(at,size,uv,probe.y) * (k==0 ? 120.0 : k==1 ? 360.0 : 960.0);
                     }
-                    lighting += weight * cloud_response(point,ray,sun,distance_m,sun_depth);
+                    previous_distance = distance_m;
+                    previous_weight = weight;
+                    previous_light = weight * cloud_response(point,ray,sun,distance_m,sun_depth);
+                    lighting += previous_light;
                 }
             }
             tau.x += segment.x;
