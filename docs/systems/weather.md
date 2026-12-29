@@ -344,6 +344,16 @@ extinction, including aerosols, at float precision. Water samples the
 resident scene buffer and fades into the already composited background
 as transmission falls. This last mix is in display space.
 
+Run `cargo test --locked -p genos-render --test gate_presented cloud_shadow_follows_a_slope -- --nocapture`.
+The cloud travels in 32 m steps along the solar azimuth. At 45° the
+shadow should shift 128 m between points 32 m and 160 m up the slope.
+The CPU computes the centre of the shadow from transmission. The GPU
+check uses the loss of linear direct light at the same points. Both
+Low and High measured a 127.74 m shift on an RTX 4070. Each centre
+was within 0.76 m of the CPU reference. The largest change between
+presented frames was 12 levels of green out of 255. The test rejects
+a missing shadow even if all frames have identical brightness.
+
 The surface keeps all free water in `pond_mm` for mass conservation.
 `Surface::standing_mm` excludes the initial 0.2 mm film. Infiltration
 ramps up with contact over that first film. Drainage increases with head
