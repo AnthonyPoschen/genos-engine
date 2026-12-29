@@ -748,3 +748,26 @@ fn rain_wets_then_pools_and_drains_at_material_specific_rates() -> Result<(), &'
     assert!(after.paving_mm[0]-after.paving_mm[1] > wet.paving_mm[0]-wet.paving_mm[1]);
     Ok(())
 }
+
+#[test]
+fn a_cloud_along_a_fine_site_keeps_its_gradient_across_parent_faces() -> Result<(), &'static str> {
+    let mut wet = clear();
+    wet.layers[4].liquid_g_kg = 0.02;
+    // The fine site replaces the northern row. Its masked neighbours must
+    // not inherit different concentrations on opposite sides of x=0.
+    let parent = WeatherGrid::new([-256., 0.], [2, 2], 256., vec![clear(), wet, wet, wet])?;
+    let site = WeatherGrid::new([-256., 256.], [4, 2], 128., vec![clear(); 8])?;
+    let density = |x, z| {
+        parent.visible_extinction_with_sites([x, 1900., z], 0., 0, std::iter::once(&site)).unwrap()
+    };
+    let peak = density(128., 128.);
+    assert!(peak > 0.);
+    for z in [128., 200., 255.99] {
+        for x in [-64., -0.001, 0., 0.001, 64.] {
+            let fraction = density(x, z) / peak;
+            assert!((fraction - (x + 128.) / 256.).abs() < 1e-8, "{x} {z} {fraction}");
+        }
+    }
+    assert_eq!(density(64., 256.), 0.);
+    Ok(())
+}

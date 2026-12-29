@@ -232,6 +232,14 @@ sight line jump from full density to clear at a cell face. The 45° slope
 test measured 0.417 transmission just downhill. With the fix it measured
 0.64576 on both sides against CPU results of 0.64564 and 0.64575.
 
+Beside a fine site, discard any regional sample covered by the site
+and divide the remaining weights by their sum. Substituting the current
+cell for the missing weight made fog jump each time the viewer crossed
+a regional cell face parallel to the site. The CPU sight query, GPU view
+ray and solar filter all use the remaining regional samples. This keeps
+the gradient along the edge. It does not guarantee that the two grids
+agree when a ray crosses into the site.
+
 The CPU splits rays at centres, faces and contributing profile knots.
 Two Gauss points integrate the product of the linear vertical profile
 and bilinear horizontal weights on each interval. The GPU integrates

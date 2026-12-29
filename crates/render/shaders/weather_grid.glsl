@@ -23,10 +23,12 @@ float particle_profile(int layer, float a, float b) {
 
 // Evaluate each contributing profile at the same absolute altitude.
 // Blending mixing ratios first would lift the whole bank at a cell face.
-vec2 particle_at(uint grid, ivec2 size, ivec2 cell, vec2 heights, uint fallback) {
+// The third component is live support. Normalize only after filtering
+// so a fine site's masked parent cannot introduce a step at a cell face.
+vec3 particle_at(uint grid, ivec2 size, ivec2 cell, vec2 heights) {
     cell = clamp(cell,ivec2(0),size-1);
     uint at = grid + 3u + 3u*uint(cell.y*size.x+cell.x);
-    if (scene.tail[at+2u].y == 0u) at = fallback;
+    if (scene.tail[at+2u].y == 0u) return vec3(0.0);
     uvec4 upper = scene.tail[at+1u];
     vec2 fraction = vec2(unpackUnorm2x16(upper.w).y,unpackUnorm2x16(scene.tail[at+2u].x).x);
     vec2 profile = uintBitsToFloat(upper.xy) * fraction;
@@ -43,7 +45,7 @@ vec2 particle_at(uint grid, ivec2 size, ivec2 cell, vec2 heights, uint fallback)
         vec3 fog_profile = uintBitsToFloat(scene.tail[at].yzw) * fog_fraction;
         fog = dot(fog_profile,vec3(1.0,ramps.xy)-ramps);
     }
-    if (h.y <= 200.0 || all(equal(profile,vec2(0.0)))) return vec2(fog,0.0);
+    if (h.y <= 200.0 || all(equal(profile,vec2(0.0)))) return vec3(fog,0.0,1.0);
     vec2 shape = unpackUnorm4x8(scene.tail[at+2u].x).zw;
     float upper_weight = particle_profile(1,h.x,h.y);
     if (profile.y > 0.0 && shape.x > 0.0 && shape.x < 1.0) {
@@ -52,18 +54,19 @@ vec2 particle_at(uint grid, ivec2 size, ivec2 cell, vec2 heights, uint fallback)
         upper_weight = mix(cloud,upper_weight,shape.y);
     }
     float elevated = profile.x*particle_profile(0,h.x,h.y)+profile.y*upper_weight;
-    return vec2(fog+elevated,elevated);
+    return vec3(fog+elevated,elevated,1.0);
 }
 
-vec2 particle_sample(uint grid, ivec2 size, vec2 p, vec2 heights, uint fallback) {
+vec2 particle_sample(uint grid, ivec2 size, vec2 p, vec2 heights) {
     vec2 q = p - 0.5;
     ivec2 lo = ivec2(floor(q));
     vec2 f = fract(q);
-    vec2 a = particle_at(grid,size,lo,heights,fallback);
-    vec2 b = particle_at(grid,size,lo+ivec2(1,0),heights,fallback);
-    vec2 c = particle_at(grid,size,lo+ivec2(0,1),heights,fallback);
-    vec2 d = particle_at(grid,size,lo+ivec2(1,1),heights,fallback);
-    return mix(mix(a,b,f.x),mix(c,d,f.x),f.y);
+    vec3 a = particle_at(grid,size,lo,heights);
+    vec3 b = particle_at(grid,size,lo+ivec2(1,0),heights);
+    vec3 c = particle_at(grid,size,lo+ivec2(0,1),heights);
+    vec3 d = particle_at(grid,size,lo+ivec2(1,1),heights);
+    vec3 sum = mix(mix(a,b,f.x),mix(c,d,f.x),f.y);
+    return sum.xy / max(sum.z,1e-6);
 }
 
 // Average the bilinear density field over a square centred on the solar
@@ -76,7 +79,7 @@ vec3 shadow_weights(float u, float width) {
     return vec3(max(-u,0.0)+overlap,1.0-abs(u)-2.0*overlap,max(u,0.0)+overlap);
 }
 
-float solar_sample(uint grid, ivec2 size, vec2 p, vec2 heights, uint fallback) {
+float solar_sample(uint grid, ivec2 size, vec2 p, vec2 heights) {
     float spacing = uintBitsToFloat(scene.tail[grid+1u].x);
     // Limit the filter to 256 m on coarse regional grids.
     float width = min(1.0,256.0 / spacing);
@@ -84,15 +87,15 @@ float solar_sample(uint grid, ivec2 size, vec2 p, vec2 heights, uint fallback) {
     vec2 u = fract(p) - 0.5;
     vec3 x = shadow_weights(u.x,width);
     vec3 z = shadow_weights(u.y,width);
-    float density = 0.0;
+    vec2 density = vec2(0.0);
     for (int j=0;j<3;++j) {
         for (int i=0;i<3;++i) {
             float w = x[i]*z[j];
             if (w > 0.0)
-                density += w*particle_at(grid,size,centre+ivec2(i-1,j-1),heights,fallback).x;
+                density += w*particle_at(grid,size,centre+ivec2(i-1,j-1),heights).xz;
         }
     }
-    return density;
+    return density.x / max(density.y,1e-6);
 }
 
 // Integrate the five ground-relative layers over this column's ray interval.
@@ -139,8 +142,8 @@ vec2 weather_column(uint at, vec4 edges, float ceiling, vec2 heights, float metr
             vec2 y = mix(heights.xx,heights.yy,ends);
             vec2 interval = vec2(min(y.x,y.y),max(y.x,y.y));
             vec2 p = start + (ends.x+ends.y)*0.5*delta;
-            if (solar) particles.x += solar_sample(grid,size,p,interval,at)*weight;
-            else particles += particle_sample(grid,size,p,interval,at)*weight;
+            if (solar) particles.x += solar_sample(grid,size,p,interval)*weight;
+            else particles += particle_sample(grid,size,p,interval)*weight;
         }
     }
     if (solar) return metres * particles;

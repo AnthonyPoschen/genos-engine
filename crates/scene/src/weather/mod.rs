@@ -371,28 +371,40 @@ impl WeatherGrid {
             air.ice_g_kg = 0.;
             air.dust_mg_kg = 0.;
         }
-        let has_mask = masked.clone().next().is_some();
-        for (index, weight) in self.climate_at(x, z)?.sources {
-            if weight == 0. {
-                continue;
-            }
-            let source_index = if !has_mask {
-                index
-            } else {
+        let mut sources = self.climate_at(x, z)?.sources;
+        if masked.clone().next().is_some() {
+            // Remove covered centres and rescale the remaining weights.
+            // Substituting the containing column would switch the entire
+            // missing share discontinuously at each parent face.
+            let mut total = 0.;
+            for (index, weight) in &mut sources {
+                if *weight == 0. {
+                    continue;
+                }
                 let centre = |axis: usize, i: usize| -> Option<f64> {
                     Some(
                         self.origin_xz[axis]
                             + (f64::from(i32::try_from(i).ok()?) + 0.5) * self.spacing_m,
                     )
                 };
-                let cx = centre(0, index % self.size[0])?;
-                let cz = centre(1, index / self.size[0])?;
+                let cx = centre(0, *index % self.size[0])?;
+                let cz = centre(1, *index / self.size[0])?;
                 if masked.clone().any(|site| site.index(cx, cz).is_some()) {
-                    self.index(x, z)?
-                } else {
-                    index
+                    *weight = 0.;
                 }
-            };
+                total += *weight;
+            }
+            if total <= 0. {
+                return None;
+            }
+            for (_, weight) in &mut sources {
+                *weight /= total;
+            }
+        }
+        for (source_index, weight) in sources {
+            if weight == 0. {
+                continue;
+            }
             let source = &self.columns[source_index];
             let h = y - source.ground_m;
             if optical && h < 220. {

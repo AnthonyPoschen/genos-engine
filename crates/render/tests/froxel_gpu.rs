@@ -715,6 +715,36 @@ fn visible_weather_matches_the_cpu_through_a_distant_bank() -> Result<(), String
     let hollow = draw(Some(&grid(bank)?))?;
     assert!((hollow[0] - below).abs() < 0.001);
     assert!((draw(None)?[0] - baseline[0]).abs() < 0.001);
+    // A parallel site replaces the right half of a regional fog bank.
+    // The view stays to its left. Along this ray the two regional rows
+    // should keep their original gradient, even right beside the site.
+    let mut unshadowed = wall_scene(250.);
+    unshadowed.fog.enabled = false;
+    unshadowed.light_mut(0).direction = Vec3::new(0., -1., -1.).normalize();
+    let mut world = World::from_scene(unshadowed);
+    let mut fog = clear;
+    fog.layers[0].liquid_g_kg = 0.045;
+    let mut beside = |offset: f64, wet: Column| -> Result<f64, String> {
+        let regional = WeatherGrid::new(
+            [offset - 512., -732.],
+            [2, 2],
+            512.,
+            vec![wet, clear, clear, clear],
+        )?;
+        let site = WeatherGrid::new([offset, -732.], [2, 4], 256., vec![clear; 8])?;
+        world.set_nested_weather(&regional, [&site])?;
+        PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+        let image = owner.device.read_scene()?;
+        let i = usize::try_from((image.height / 2) * image.width + image.width / 2)
+            .map_err(|e| e.to_string())?;
+        Ok(image.rgb[3 * i])
+    };
+    let interior = beside(256., fog)?;
+    let edge = beside(8., fog)?;
+    let dry = beside(256., clear)?;
+    eprintln!("fog along site interior={interior} edge={edge} dry={dry}");
+    assert!((interior - dry).abs() > 0.005);
+    assert!(((edge - interior) / (interior - dry)).abs() < 0.01);
     Ok(())
 }
 
