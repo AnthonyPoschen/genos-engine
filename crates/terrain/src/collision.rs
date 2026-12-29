@@ -225,6 +225,7 @@ struct Index {
 pub struct Obstacles {
     grades: RwLock<std::sync::Arc<crate::grade::Grades>>,
     solid: Index,
+    solid_materials: Vec<(Range<usize>, std::sync::Arc<str>)>,
     #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
     stream: Option<paging::Stream>,
     ground: Index,
@@ -244,6 +245,9 @@ impl Obstacles {
     pub fn add_model(&mut self, model: &genos_load::GltfScene) -> Result<(), String> {
         #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
         self.stop_streaming();
+        let names: Vec<_> = model.materials.iter()
+            .map(|m| m.name.as_deref().map(std::sync::Arc::<str>::from))
+            .collect();
         let split = fracture::source_names(model);
         for instance in &model.instances {
             let name = instance.node_name.as_deref().unwrap_or_default();
@@ -285,8 +289,15 @@ impl Obstacles {
                 }
             };
             let first = index.faces.len();
+            let solid = name.ends_with(".solid") || name.ends_with(".shard");
             for part in &mesh.primitives {
+                let start = index.faces.len();
                 index.add_part(part, transform)?;
+                if solid && start < index.faces.len() {
+                    if let Some(Some(material)) = part.material.and_then(|i| names.get(i)) {
+                        self.solid_materials.push((start..index.faces.len(), material.clone()));
+                    }
+                }
             }
             let faces = &index.faces;
             if let Some(piece) =
@@ -299,6 +310,15 @@ impl Obstacles {
             }
         }
         Ok(())
+    }
+
+    /// Authored material of the solid triangle returned by `Trace::stopped_by`.
+    /// Triangle IDs survive tree reordering and collision paging.
+    #[must_use]
+    pub fn solid_material(&self, triangle: usize) -> Option<&str> {
+        let i = self.solid_materials.partition_point(|(range, _)| range.end <= triangle);
+        let (range, name) = self.solid_materials.get(i)?;
+        range.contains(&triangle).then_some(name.as_ref())
     }
 
     /// Construct the acceleration trees after adding the last model.
