@@ -167,6 +167,7 @@ fn calculate(
         camera,
         hits: HashMap::new(),
     };
+    let mut fallback = None;
     if let Some((cache, pack)) = projected {
         cache.begin(world);
         // A current projection or terrain sample can prove the last winner
@@ -185,6 +186,7 @@ fn calculate(
                 return full;
             }
         }
+        fallback = Some(cache);
     }
     // A visible contribution always beats a hidden one. Walk the frustum
     // once for both atlases, retaining draw order and all off-budget objects.
@@ -198,9 +200,9 @@ fn calculate(
     });
     if color || normal {
         if let Some(indices) = &candidates {
-            frame.sample_crowd(color, normal, indices.iter().copied());
+            frame.sample_crowd(color, normal, fallback, indices.iter().copied());
         } else {
-            frame.sample_crowd(color, normal, 0..world.objects.len());
+            frame.sample_crowd(color, normal, fallback, 0..world.objects.len());
         }
     }
     for want_color in [true, false] {
@@ -360,7 +362,7 @@ impl Frame<'_> {
     // A crowd can share bind-pose geometry but each projected footprint
     // still depends on its own transform. Split only the independent samples.
     // atlas_view folds the results in draw order just as on the serial path.
-    fn sample_crowd(&mut self, color: bool, normal: bool, candidates: impl Iterator<Item = usize>) {
+    fn sample_crowd(&mut self, color: bool, normal: bool, mut fallback: Option<&mut DemandCache>, candidates: impl Iterator<Item = usize>) {
         let mut jobs = Vec::new();
         let mut samples = 0;
         for index in candidates {
@@ -391,6 +393,9 @@ impl Frame<'_> {
             {
                 continue;
             }
+            if vertices.len() > 6 && fallback.as_deref_mut().is_some_and(|cache| cache.unpacked(self, index)) {
+                continue;
+            }
             samples += (vertices.len() / 3).min(DEMAND_SAMPLES);
             jobs.push(Projection {
                 sample_end: samples,
@@ -405,6 +410,9 @@ impl Frame<'_> {
                     derivatives: None,
                 },
             });
+        }
+        if crate::scene_delta_trace() {
+            eprintln!("mip_work projected={} exact={} triangles={samples}", self.hits.len(), jobs.len());
         }
         // Keep small views on the lazy path. One worker needs enough
         // projections to cover the cost of starting a thread.

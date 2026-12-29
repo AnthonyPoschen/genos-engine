@@ -6,10 +6,20 @@ use super::{
 };
 use crate::pack::{Pack, PackedDraw};
 use genos_load::Streamer;
+use std::sync::{Arc, Weak};
 
 pub(super) const LARGE_VIEW: usize = 8192;
 
 type Missing<'a> = HashMap<u64, (&'a [[f32; 3]], &'a [[f32; 2]])>;
+
+// Unadmitted placements have no packed geometry key. Weak references keep
+// both addresses unique without retaining the underlying vertex buffers.
+struct SharedChart {
+    vertices: Weak<Vec<[f32; 3]>>,
+    uv: Weak<Vec<[f32; 2]>>,
+    density: Option<f32>,
+    seen: u64,
+}
 
 #[derive(Default)]
 pub(crate) struct DemandCache {
@@ -18,6 +28,7 @@ pub(crate) struct DemandCache {
     validate: bool,
     densities: HashMap<u64, (Option<f32>, u64)>,
     groups: HashMap<usize, Group>,
+    charts: HashMap<(usize, usize), SharedChart>,
     tick: u64,
     world: u64,
     hits: usize,
@@ -180,6 +191,10 @@ impl DemandCache {
         // proofs would evict the whole scene before the next turn.
         self.tick = self.tick.wrapping_add(1);
         if self.tick.is_multiple_of(120) {
+            self.charts.retain(|_, chart| {
+                chart.vertices.strong_count() > 0 && chart.uv.strong_count() > 0
+                    && self.tick.wrapping_sub(chart.seen) <= 240
+            });
             self.densities
                 .retain(|_, (_, seen)| self.tick.wrapping_sub(*seen) <= 240);
         }
@@ -258,6 +273,24 @@ impl DemandCache {
                 self.hits += 1;
             }
         }
+    }
+
+    pub(super) fn unpacked(&mut self, frame: &mut Frame<'_>, index: usize) -> bool {
+        let item = &frame.world.objects[index];
+        let DrawKind::Mesh { vertices, texcoords, pose, .. } = &item.kind else {
+            return false;
+        };
+        let key = (Arc::as_ptr(vertices).addr(), Arc::as_ptr(texcoords).addr());
+        let chart = self.charts.entry(key).or_insert_with(|| SharedChart {
+            vertices: Arc::downgrade(vertices),
+            uv: Arc::downgrade(texcoords),
+            density: density::uv_per_metre(vertices, texcoords),
+            seen: self.tick,
+        });
+        chart.seen = self.tick;
+        let Some(density) = chart.density else { return false };
+        let pixels = pixels_per_metre(item.bounds, frame.view_proj, frame.viewport);
+        Self::project(frame, index, density, pixels * stretch(pose))
     }
 
     fn project(frame: &mut Frame<'_>, index: usize, density: f32, pixels: f32) -> bool {
@@ -443,9 +476,7 @@ mod tests {
         assert!(cache.groups.values().all(|g| g.pixels >= 500.));
     }
 
-    #[test]
-    #[expect(clippy::expect_used, reason = "the fixture requires a valid group and projected derivatives")]
-    fn grouped_materials_share_projection_keep_distinct_uv_scales_and_respond_to_zoom() {
+    fn two_charts() -> (World, usize) {
         let mut world = World::from_scene(Scene::empty(Floor {
             position: Vec3::ZERO,
             half_x: 1.,
@@ -478,6 +509,64 @@ mod tests {
                 },
             });
         }
+        (world, first)
+    }
+
+    #[test]
+    #[expect(clippy::expect_used, reason = "visible charts must produce derivatives")]
+    fn unadmitted_placements_track_scale_and_local_edits() {
+        let (mut world, first) = two_charts();
+        let camera = Camera::new(0., 0., 0.);
+        let matrix = identity_pose();
+        let mut pack = crate::pack::pack_frame(
+            &world, &matrix, [0.; 3], &mut crate::budget::FrameMemory::default(),
+        );
+        pack.draw_object.clear();
+        pack.draws.clear();
+        world.objects[first + 1] = world.objects[first].clone();
+        if let DrawKind::Mesh { pose, .. } = &mut world.objects[first + 1].kind {
+            pose[0] = 0.5;
+            pose[5] = 0.5;
+            pose[10] = 0.5;
+        }
+        let mut cache = DemandCache::default();
+        let mut sample = |world: &World| {
+            let estimated = calculate(
+                world, &camera, [64, 64], &matrix, None, Some((&mut cache, &pack)), None,
+            );
+            let exact = frame_views(world, &camera, 64, 64, &matrix, None);
+            let rho = |p: &super::super::PartDemand| {
+                genos_load::texel_rho(32, 32, p.derivatives.expect("visible"))
+            };
+            for (a, b) in estimated.parts.iter().zip(&exact.parts) {
+                assert!(rho(a) <= rho(b));
+            }
+            [rho(&estimated.parts[0]), rho(&estimated.parts[1])]
+        };
+        let [base, smaller] = sample(&world);
+        assert!((smaller - base * 2.).abs() < 1e-5);
+        if let DrawKind::Mesh { texcoords, .. } = &mut world.objects[first + 1].kind {
+            for coord in Arc::make_mut(texcoords) {
+                *coord = coord.map(|v| v * 0.25);
+            }
+        }
+        let [unchanged, edited] = sample(&world);
+        assert_eq!(base, unchanged);
+        assert!((edited - smaller * 0.25).abs() < 1e-5);
+        if let DrawKind::Mesh { vertices, .. } = &mut world.objects[first + 1].kind {
+            for vertex in Arc::make_mut(vertices) {
+                vertex[0] *= 0.5;
+                vertex[1] *= 0.5;
+            }
+        }
+        let [_, resized] = sample(&world);
+        assert!((resized - edited * 2.).abs() < 1e-5);
+    }
+
+    #[test]
+    #[expect(clippy::expect_used, reason = "the fixture requires a valid group and projected derivatives")]
+    fn grouped_materials_share_projection_keep_distinct_uv_scales_and_respond_to_zoom() {
+        let (mut world, first) = two_charts();
         world.set_texture_group(first..first + 2, first).expect("valid texture group");
         let camera = Camera::new(0., 0., 0.);
         let matrix = identity_pose();

@@ -942,6 +942,22 @@ model scale, UV density, atlas rectangle and scope magnification. Terrain
 keeps its world-space calculation. Tiny static triangles and quads, alternate
 occlusion UVs and meshes without reliable density use direct sampling.
 
+A view can include many more textured objects than the frame admits
+for drawing. For these static meshes the renderer caches UV density
+by the pair of shared vertex and texture coordinate arrays. Each placement
+still projects its own bounds and model scale. Weak references prevent
+address reuse after an edit and let the arrays release their buffers.
+The cache prunes dead entries every 120 scans and drops live entries
+after more than 240 scans without use. A world change clears it.
+
+With `GENOS_SCENE_DELTA=1`, `mip_work` reports cached projections,
+remaining direct jobs and their triangle sample budget. In validation
+mode the second line is the reference calculation. At Talar from 974 m
+above ground the final validation frame sampled up to 5,426 triangles
+directly against 7,431,201 in the reference pass. No visible part
+requested less detail across the 25 frames. Finer requests can increase
+residency. Inspect both atlases with the stream probe.
+
 When the world contains more than 8,192 objects and every shared atlas is
 fully resident, the renderer rechecks the previous finest draw and then
 nearby candidates. A visible draw can settle the whole atlas at mip zero
