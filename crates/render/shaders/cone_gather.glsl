@@ -321,13 +321,23 @@ vec4 land_detail(vec3 local, vec3 pos, vec3 n) {
     return light;
 }
 
-vec4 land_sample(vec3 pos, vec3 n) {
+vec4 land_sample(vec3 pos, vec3 n, float near_weight) {
     if (land_base() == 0u) return vec4(0.0);
     vec3 local = pos - land_vec(land_base());
-    vec3 edge = min(local,vec3(float(land_side())*land_step())-local);
-    edge -= uintBitsToFloat(land_word(land_base()+6u));
+    float width = float(land_side()) * land_step();
+    vec3 edge = min(local, vec3(width) - local);
+    float margin = min(edge.x, min(edge.y, edge.z));
+    float radius = uintBitsToFloat(land_word(land_base()+6u));
     const float LAND_FADE = 6.0;
-    float fade = smoothstep(0.0,LAND_FADE,min(edge.x,min(edge.y,edge.z)));
+    float fade = smoothstep(0.0, LAND_FADE, margin);
+    if (radius > 0.0) {
+        // A crowded local grid keeps the nearest surfaces. Tie the broad
+        // blend to the eye so replacing the grid cannot move it across
+        // the receiver. Leave room for two filter taps and interpolation.
+        const float FILTER_MARGIN_STEPS = 3.0;
+        margin = min(margin, radius - length(local - vec3(width * CONE_HALF)));
+        fade = min(near_weight, smoothstep(0.0, FILTER_MARGIN_STEPS * land_step(), margin));
+    }
     if (fade == 0.0) return vec4(0.0);
     int ax = land_axis(n);
     vec4 light = land_read(local,pos,n,ax);
@@ -340,12 +350,12 @@ vec4 land_sample(vec3 pos, vec3 n) {
 vec4 landscape_irradiance(vec3 pos, vec3 n) {
     if ((pc.lamp.x & (1u << 25u)) == 0u || !cone_bounce_on()) return vec4(0.0);
     land_level = 0u;
-    vec4 detail = land_sample(pos,n);
     vec3 delta = abs(scene.eye.xyz-pos);
     float distance_to_eye = max(delta.x,max(delta.y,delta.z));
     const float NEAR_FADE_START = 6.0;
     const float NEAR_FADE_END = 12.0;
     float near_weight = 1.0-smoothstep(NEAR_FADE_START,NEAR_FADE_END,distance_to_eye);
+    vec4 detail = land_sample(pos, n, near_weight);
     if (detail.w == 1.0 && near_weight == 1.0) return detail;
     uint table = land_regions();
     uint count = ccoarse.cw[table];
@@ -363,7 +373,7 @@ vec4 landscape_irradiance(vec3 pos, vec3 n) {
         }
     }
     land_level = selected;
-    vec4 distant = selected == 0u ? vec4(0.0) : land_sample(pos,n);
+    vec4 distant = selected == 0u ? vec4(0.0) : land_sample(pos, n, 1.0);
     float weight = mix(detail.w,min(near_weight,detail.w),distant.w);
     return mix(vec4(distant.rgb * distant.w, distant.w), vec4(detail.rgb, 1.0), weight);
 }

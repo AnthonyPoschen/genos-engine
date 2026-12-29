@@ -513,23 +513,20 @@ impl Ground {
         self.terrain = retained;
     }
 
-    // Drop whole outer shells so sample order cannot open a hole in a nearby wall.
-    fn visibility_inset(&self) -> f32 {
+    // Keep the nearest complete spherical shells. Distant corners
+    // otherwise displace surfaces straight ahead of a walking camera.
+    fn visibility_radius_squared(&self) -> f32 {
         if self.distant || self.samples.len() <= MAX_SURFACES {
             return 0.;
         }
-        let mut distances: Vec<_> = self.samples.iter().map(|p| self.edge_distance(p.0)).collect();
-        let excess = distances.len() - MAX_SURFACES;
-        let (_, edge, _) = distances.select_nth_unstable_by(excess - 1, f32::total_cmp);
-        ((*edge / STEP).floor() + 1.) * STEP
+        let mut distances: Vec<_> = self.samples.iter().map(|p| self.distance_squared(p.0)).collect();
+        let (_, edge, _) = distances.select_nth_unstable_by(MAX_SURFACES, f32::total_cmp);
+        *edge
     }
 
-    fn edge_distance(&self, at: V3) -> f32 {
-        let half = half_extent(false);
-        sub(at, self.origin)
-            .into_iter()
-            .map(|x| half - (x - half).abs())
-            .fold(half, f32::min)
+    fn distance_squared(&self, at: V3) -> f32 {
+        let offset = sub(sub(at, self.origin), [half_extent(false); 3]);
+        dot(offset, offset)
     }
 
     // The coarse buffer ends with a directory of oriented surface columns.
@@ -544,7 +541,7 @@ impl Ground {
         {
             return 0;
         }
-        let inset = self.visibility_inset();
+        let radius_squared = self.visibility_radius_squared();
         let side = grid_side(self.distant);
         let step = spacing(self.distant);
         let plane = usize::from(side).pow(2);
@@ -557,9 +554,9 @@ impl Ground {
         let mut low = f32::MAX;
         let mut high = f32::MIN;
         words.resize(HEADER + 7 * plane, 0);
-        words[6] = inset.to_bits();
+        words[6] = radius_squared.sqrt().to_bits();
         for (&(at, normal, _, color), &terrain) in self.samples.iter().zip(&self.terrain) {
-            if inset > 0. && self.edge_distance(at) < inset {
+            if radius_squared > 0. && self.distance_squared(at) >= radius_squared {
                 continue;
             }
             count += 1;
@@ -779,6 +776,50 @@ mod tests {
     use crate::cone_field::{FieldVoxels, WHOLE_FINEST};
     use crate::{Bounds, DrawKind, Object, Surface, World, MAT_TERRAIN};
     use genos_scene::{Floor, Scene, Vec3};
+
+    #[test]
+    fn crowded_visibility_keeps_nearest_surfaces_in_either_draw_order() {
+        // A stack of decks exceeds the link budget. Check the actual
+        // uploaded columns at large world coordinates in both draw orders.
+        let mut ground = super::Ground {
+            origin: [-80_896., 40., 74_400.],
+            underside_samples: 4 * 128 * 128,
+            ..super::Ground::default()
+        };
+        let centre = super::add(ground.origin, [16.; 3]);
+        for deck in -4_i16..4 {
+            for x in -64_i16..64 {
+                for z in -64_i16..64 {
+                    let offset = |i| (f32::from(i) + 0.5) * super::STEP;
+                    let at = super::add(centre, [offset(x), f32::from(deck) * 2., offset(z)]);
+                    let up = if deck < 0 { 1. } else { -1. };
+                    ground.samples.push((at, [0., up, 0.], 1., [1.; 3]));
+                    ground.terrain.push(false);
+                }
+            }
+        }
+        let mut distances: Vec<_> = ground.samples.iter().map(|p| {
+            let d = super::sub(p.0, centre);
+            super::dot(d, d)
+        }).collect();
+        distances.sort_unstable_by(f32::total_cmp);
+        let first_missing = distances[super::MAX_SURFACES];
+        let expected = distances.partition_point(|&d| d < first_missing);
+        for _ in 0..2 {
+            let mut bytes = Vec::new();
+            let count = ground.append_visibility(&mut bytes) as usize;
+            assert_eq!(count, expected);
+            let word = |i: usize| f32::from_le_bytes(std::array::from_fn(|j| bytes[i * 4 + j]));
+            assert_eq!(word(6), first_missing.sqrt());
+            for i in 0..count {
+                let start = 7 + 7 * 128 * 128 + 10 * i;
+                let at = std::array::from_fn(|axis| word(start + axis));
+                let delta = super::sub(at, centre);
+                assert!(super::dot(delta, delta) < first_missing);
+            }
+            ground.samples.reverse();
+        }
+    }
 
     #[test]
     fn both_faces_of_thin_panels_survive_on_every_axis_and_clip_level() {
