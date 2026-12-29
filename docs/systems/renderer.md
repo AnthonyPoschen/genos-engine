@@ -351,6 +351,20 @@ renderer refreshes the heap reading after a transfer. The limit covers mip
 payloads. Vulkan allocation padding, minimum fallback pages and the sampled
 atlas itself still require space.
 
+A teleport can expose a large atlas at full resolution after a distant
+view needed only its smallest level. After 30 frames without an admission,
+the nearest requested texture can load its next level even on a slow
+frame. Small levels of that same texture can share the transfer up to
+256 KiB total. Larger levels still consume the whole exception. Each
+level must fit the remaining heap and staging allowance.
+
+Run `cargo test --locked -p genos-load teleport_recovers` for the
+4096 × 18600 atlas case. Previously a 245-frame run above budget ended
+at mip 7. Confirm actual presentation with the `texture_stream` line
+in the renderer probe. For a settled full-resolution colour atlas,
+`wanted=0 resident=0 shown=0` should agree. Check the rendered frame
+as well, since residency alone cannot establish what was drawn.
+
 ## GPU memory diagnostics
 
 Standalone games write a snapshot to `game.log` at startup and every ten
