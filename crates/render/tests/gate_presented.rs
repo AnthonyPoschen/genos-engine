@@ -1136,6 +1136,43 @@ fn cloud_over_the_floor_dims_reflected_sun_and_releases_it() -> Result<(), Strin
         );
     }
 
+    // A small solar step must never expose the point lamp sum or an
+    // unfinished exchange. Interrupt the second step with a cloud.
+    world.scene.light_mut(0).color = [3.; 3];
+    world.set_weather(Some(&field(0)?))?;
+    settled(
+        &mut owner.window,
+        &mut owner.device,
+        &world,
+        &camera,
+        DebugView {
+            mode: ViewMode::Bounce,
+            ..DebugView::default()
+        },
+    );
+    for i in 0..2 * SETTLE_FRAMES {
+        if i == 0 || i == SETTLE_FRAMES {
+            world.scene.light_mut(0).direction.x += 0.0004;
+        }
+        let interrupted = i >= SETTLE_FRAMES + 4;
+        if i == SETTLE_FRAMES + 4 {
+            world.set_weather(Some(&field(2)?))?;
+        }
+        let frame = PresentedFrame::from_draw(
+            &mut owner.window,
+            &mut owner.device,
+            &world,
+            &camera,
+        );
+        let expected = if interrupted { shade[last] } else { before[last] };
+        let red = wall_rgb(&frame)[0];
+        assert!(
+            red.abs_diff(expected) <= 5,
+            "solar step frame {i} red {red}, expected {expected}"
+        );
+    }
+    world.scene.light_mut(0).direction.x = 0.;
+
     // Translate one thinner cloud 32 m per draw. The camera, floor and
     // lamp stay fixed. Observe every frame without waiting between positions.
     world.scene.light_mut(0).color = [3.; 3];

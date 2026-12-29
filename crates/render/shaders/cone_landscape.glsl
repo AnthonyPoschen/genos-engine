@@ -56,10 +56,15 @@ uint land_count() {
 uint land_values(uint id) {
     return land_point(land_count()+1u) + (id-1u) * 8u;
 }
+// Keep the point sum outside the two alternating exchange slots and
+// the last published irradiance. The gather still reads eight-word records.
+uint land_lamps(uint id) {
+    return land_values(land_count()+1u) + (id-1u);
+}
 uint land_links(uint id) {
     // Store a row per pair. Neighbouring receivers read adjacent words
     // during each of the seven irradiance exchanges.
-    return land_values(land_count()+1u) + (id-1u);
+    return land_lamps(id) + land_count();
 }
 int land_axis(vec3 n) {
     return abs(n.y) >= LAND_MIN_UP ? 1 : (abs(n.x) >= abs(n.z) ? 0 : 2);

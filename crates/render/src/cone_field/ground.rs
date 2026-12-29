@@ -482,6 +482,10 @@ impl GroundRaster {
 }
 
 impl Ground {
+    // Eight words per receiver, one cached point sum and 64 first-hit
+    // pairs. Keep allocation and distant upload trimming in sync.
+    pub(crate) const VISIBILITY_BYTES: usize = (8 + 1 + 64) * 4;
+
     // An uninterrupted apron can exhaust the 16-bit link table by itself.
     // Keep the floor beneath each roof and a ring of sunlit ground outside.
     fn keep_sheltered_ground(&mut self) {
@@ -609,9 +613,8 @@ impl Ground {
         words[4] = low.to_bits();
         words[5] = high.to_bits();
         bytes.extend(words.into_iter().flat_map(u32::to_le_bytes));
-        // Four clipping planes, direct and exchanged light, irradiance and
-        // 128 packed first hits per sample (cone_landscape.glsl).
-        bytes.resize(bytes.len() + count as usize * (8 + 64) * 4, 0);
+        // The shader initializes the working storage (cone_landscape.glsl).
+        bytes.resize(bytes.len() + count as usize * Self::VISIBILITY_BYTES, 0);
         count
     }
 

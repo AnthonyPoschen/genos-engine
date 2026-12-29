@@ -159,10 +159,9 @@ void direct_surface(uint index) {
     }
     if (id <= land_count()) {
         uint values = land_values(id);
-        // The final irradiance slot is free during the seven exchanges.
         // Quantize identically on the first solve and on later sun changes.
-        uint local = reuse ? land_word(values+1u) : lighting_pack_rgb9e5(direct);
-        land_store(values+3u, local);
+        uint local = reuse ? land_word(land_lamps(id)) : lighting_pack_rgb9e5(direct);
+        if (!reuse) land_store(land_lamps(id), local);
         land_store(values, lighting_pack_rgb9e5(lighting_unpack_rgb9e5(local)+directional));
     }
 }
@@ -219,7 +218,7 @@ void main() {
         int ax = land_axis(n);
         ivec2 cell = ivec2(floor(land_uv(pos-land_vec(land_base()),ax)/land_step()));
         ivec2 axis = stage == 10u ? ivec2(1,0) : ivec2(0,1);
-        uint src = stage == 10u ? 3u : 2u;
+        uint src = stage == 10u ? 1u : 2u;
         vec3 sum = vec3(0.0);
         float total = 0.0;
         vec3 peak = vec3(0.0);
@@ -255,7 +254,7 @@ void main() {
             float support = dot(second,CONE_LUMA) / dot(peak,CONE_LUMA);
             sum = max(vec3(0.0), sum - peak_weight * (1.0 - support) * peak);
         }
-        if (total > 0.0) land_store(values+5u-src,lighting_pack_rgb9e5(sum/total));
+        if (total > 0.0) land_store(values+src+1u,lighting_pack_rgb9e5(sum/total));
         return;
     }
     vec3 sky = cone_sky_on() ? scene.sky.rgb : vec3(0.0);
@@ -274,9 +273,9 @@ void main() {
     vec3 mean = sum / float(2u*pairs);
     vec3 direct = lighting_unpack_rgb9e5(land_word(values));
     if (stage == 8u) {
-        // Stage eight reads slot two. Slot one stays idle until the next solve.
-        land_store(values+1u, land_word(values+3u));
-        land_store(values+3u, lighting_pack_rgb9e5(CONE_PI*mean));
+        // Keep the last complete irradiance in slot three until the
+        // second filter publishes the new result for every receiver.
+        land_store(values+1u, lighting_pack_rgb9e5(CONE_PI*mean));
     } else {
         land_store(values+1u+(stage&1u), lighting_pack_rgb9e5(direct+albedo*mean));
     }

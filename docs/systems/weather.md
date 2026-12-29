@@ -529,11 +529,18 @@ each cloud or lamp change. Collapsing repeats alone cannot test latency.
 After a complete landscape relight, a change to sunlight or weather can
 reuse the point lamps’ reflected contribution at each resident surface.
 Stage 12 retraces the suns and uses the same seven exchanges and two
-filters as a full solve. The packed lamp sum occupies the final irradiance
-slot during the exchanges. Stage eight moves it into the unused first
-exchange slot before publishing irradiance. This costs no extra field
-storage. A new field, incomplete visibility, a change to blockers or a
-different point lamp key requires a full solve before reuse.
+filters as a full solve. A separate row after the eight-word records
+stores the packed lamp sums at four extra bytes per surface. A replacement
+field can keep these sums across a solar turn if the lamp and blocker
+keys still match for both new and retained regions.
+
+For a weather-driven sun above 11.54° elevation at both samples, a turn
+under 0.12° with otherwise unchanged lighting can run one stage per
+submitted frame. Direct shadows follow the new direction immediately.
+The landscape keeps the previous reflected light until the tenth frame
+publishes the final filter. A further change during the solve forces
+all stages to run together. Low sun, changed cloud or lamp inputs,
+incomplete visibility and field replacement also bypass this schedule.
 
 In the same wall check, turn sunlight on and off with a dim point lamp,
 then move the lamp behind the wall and return it. The RTX 4070 gave

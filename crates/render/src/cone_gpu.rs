@@ -409,6 +409,7 @@ struct ConeGpu {
     budget: LandscapeBudget,
     preparation: LandscapePreparation,
     prepared: Option<(u64, u32)>,
+    prepared_points: Option<(u64, u32)>,
     next_report: String,
     dispatch: ConeFieldDispatch,
     next_dispatch: ConeFieldDispatch,
@@ -480,6 +481,8 @@ struct ConeGpu {
     /// layer) and whether last frame ran a full world-layer pass.
     light_key: u64,
     light_key_set: bool,
+    sun_step: light_key::SunStep,
+    resident_relight: ResidentRelight,
     point_key: u64,
     traced_point_key: Option<u64>,
     landscape_points: Option<u64>,
@@ -538,6 +541,7 @@ impl ConeGpu {
             budget: LandscapeBudget::default(),
             preparation: LandscapePreparation::default(),
             prepared: None,
+            prepared_points: None,
             next_report: String::new(),
             dispatch: ConeFieldDispatch::default(),
             next_dispatch: ConeFieldDispatch::default(),
@@ -579,6 +583,8 @@ impl ConeGpu {
             sun_turns: 0,
             light_key: 0,
             light_key_set: false,
+            sun_step: Default::default(),
+            resident_relight: ResidentRelight::default(),
             point_key: 0,
             traced_point_key: None,
             landscape_points: None,
@@ -1085,7 +1091,7 @@ impl Gpu {
             self.cone.sun_turns = CONE_SUN_SHARE;
         }
         self.cone.point_key = light_key::point_positions(world);
-        let light_key = cone_light_key(world, &self.lighting.settings);
+        let light_key = cone_light_key(world, &self.lighting.settings, &mut self.cone.sun_step);
         if !self.cone.light_key_set {
             self.cone.light_key = light_key;
             self.cone.light_key_set = true;
@@ -1287,6 +1293,7 @@ impl Gpu {
         self.cone.report = std::mem::take(&mut self.cone.next_report);
         self.cone.visibility_pairs = self.cone.next_pairs;
         self.cone.prepared = self.cone.preparation.inputs;
+        self.cone.prepared_points = self.cone.preparation.points;
         self.cone.dispatch = std::mem::take(&mut self.cone.next_dispatch);
         self.cone.field_clip = self.cone.next_clip;
         self.cone.fresh = true;
@@ -1612,9 +1619,6 @@ impl Gpu {
             | if turning { 0x4000_0000 } else { 0 }
             | if prev_world_full { 0x2000_0000 } else { 0 };
         let inputs = (self.cone.light_key, self.cone.map_field);
-        // The landscape solves every bounce stage in one dispatch sequence.
-        // Only the probe history needs the remaining flush frames. Keep
-        // invalidating a field that arrives during a lighting change.
         let relight = self.cone.light_flush == CONE_LIGHT_FLUSH_FRAMES || (fresh && flushing);
         let prepared = self.cone.prepared.take() == Some(inputs) && !geometry_changed;
         if !self.cone.next.is_empty() && self.cone.pending.is_empty() && !self.cone.next_full {
@@ -1627,13 +1631,32 @@ impl Gpu {
             self.cone.visibility_pairs = 0;
         }
         let start = self.cone.visibility_pairs;
-        // Never reuse a replacement's scratch slots or a partial first solve.
-        if fresh || geometry_changed || !cone.bounce || start < LANDSCAPE_PAIRS {
+        // A replacement may have finished tracing the point lamps before
+        // the sun changed. Validate both its new and retained regions.
+        let prepared_points = self.cone.prepared_points.take();
+        let points = Some(self.cone.point_key);
+        if fresh {
+            let traced = prepared_points == Some((self.cone.point_key, self.cone.map_field));
+            let retained = self.cone.dispatch.distant.regions.iter().any(|region| region.reused);
+            if traced && (!retained || self.cone.landscape_points == points) {
+                self.cone.landscape_points = points;
+            } else {
+                self.cone.landscape_points = None;
+            }
+        }
+        if geometry_changed || !cone.bounce || start < LANDSCAPE_PAIRS {
             self.cone.landscape_points = None;
         }
-        let reuse_points = self.cone.landscape_points == Some(self.cone.point_key);
+        let reuse_points = self.cone.landscape_points == points;
+        let stages = self.cone.resident_relight.passes(
+            relight,
+            self.cone.sun_step.small,
+            reuse_points && !fresh,
+        );
+        let relight = !stages.is_empty();
+        let stages = if relight { stages } else { &LANDSCAPE_STAGES[..] };
         if cone.bounce && start == LANDSCAPE_PAIRS && relight {
-            self.cone.landscape_points = Some(self.cone.point_key);
+            self.cone.landscape_points = points;
         }
         let distant = &self.cone.dispatch.distant;
         for (level, samples) in (0..).zip(std::iter::once(surfaces).chain(distant.regions.iter().map(|r| r.samples))) {
@@ -1656,7 +1679,7 @@ impl Gpu {
             }
             pass[10] = ground;
             pass[11] = self.cone.visibility_pairs;
-            for stage in LANDSCAPE_STAGES {
+            for &stage in stages {
                 let stage = if stage == 1 && reuse_points { LANDSCAPE_SUN_ONLY } else { stage };
                 self.solve_landscape(pass, samples, stage);
             }

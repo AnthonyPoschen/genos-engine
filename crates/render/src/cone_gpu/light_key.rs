@@ -32,11 +32,28 @@ pub(super) fn point_positions(world: &World) -> u64 {
     h.finish()
 }
 
-/// Only changes to cached lighting should flush the field.
-pub(super) fn cone_light_key(world: &World, settings: &genos_scene::LightingSettings) -> u64 {
+#[derive(Default)]
+pub(super) struct SunStep {
+    previous: Option<BounceSun>,
+    pub(super) small: bool,
+}
+
+struct BounceSun {
+    inputs: u64,
+    direction: genos_scene::Vec3,
+}
+
+/// Only changes to cached lighting should flush the field. Direct shadow
+/// rays and the faces' sun shares still see every change of direction.
+pub(super) fn cone_light_key(
+    world: &World,
+    settings: &genos_scene::LightingSettings,
+    step: &mut SunStep,
+) -> u64 {
     let scene = &world.scene;
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
+    let mut sun = None;
     scene.light_len().hash(&mut h);
     for i in 0..scene.light_len() {
         let light = scene.light(i);
@@ -45,13 +62,23 @@ pub(super) fn cone_light_key(world: &World, settings: &genos_scene::LightingSett
             i.hash(&mut h);
             continue;
         }
+        let mut direction = light.direction;
+        if world.weather.is_some() && sun.is_none() && genos_scene::is_sun(light) {
+            let unit = direction.normalize();
+            // Near the horizon even a small turn can move a shadow far.
+            if unit.y < -0.2 {
+                i.hash(&mut h);
+                sun = Some(unit);
+                direction = genos_scene::Vec3::ZERO;
+            }
+        }
         [
             light.position.x.to_bits(),
             light.position.y.to_bits(),
             light.position.z.to_bits(),
-            light.direction.x.to_bits(),
-            light.direction.y.to_bits(),
-            light.direction.z.to_bits(),
+            direction.x.to_bits(),
+            direction.y.to_bits(),
+            direction.z.to_bits(),
             light.color[0].to_bits(),
             light.color[1].to_bits(),
             light.color[2].to_bits(),
@@ -76,6 +103,26 @@ pub(super) fn cone_light_key(world: &World, settings: &genos_scene::LightingSett
         settings.cone.bounce,
     ]
     .hash(&mut h);
+    step.small = false;
+    if let Some(direction) = sun {
+        let inputs = h.finish();
+        // Only spread a small solar turn with otherwise identical
+        // lighting. Changing cloud, lamp or sky inputs takes effect now.
+        if let Some(old) = &step.previous {
+            let distance = (old.direction - direction).length_squared();
+            step.small =
+                inputs == old.inputs && distance > 0. && distance < 0.12_f32.to_radians().powi(2);
+        }
+        step.previous = Some(BounceSun { inputs, direction });
+        [
+            direction.x.to_bits(),
+            direction.y.to_bits(),
+            direction.z.to_bits(),
+        ]
+        .hash(&mut h);
+    } else {
+        step.previous = None;
+    }
     h.finish()
 }
 
@@ -94,7 +141,7 @@ fn moving_spotlight_preserves_cached_lamps() {
         color: [1.; 3],
     };
     let mut world = World::from_scene(Scene::from_lists(floor, vec![], vec![], vec![lamp; 2]));
-    let key = |w: &World| cone_light_key(w, &w.scene.lighting);
+    let key = |w: &World| cone_light_key(w, &w.scene.lighting, &mut SunStep::default());
     let point = key(&world);
     assert!(world.scene.aim_spotlight(1, Vec3::X, 20., 45.));
     let cached = key(&world);
@@ -129,7 +176,7 @@ fn weather_changes_bounce_but_preserves_shadow_geometry() -> Result<(), String> 
         color: [1.; 3],
     };
     let mut world = World::from_scene(Scene::from_lists(floor, vec![], vec![], vec![sun]));
-    let key = |w: &World| cone_light_key(w, &w.scene.lighting);
+    let key = |w: &World| cone_light_key(w, &w.scene.lighting, &mut SunStep::default());
     let geometry = |w: &World| (cone_sun_key(&w.scene), point_positions(w));
     let initial = (key(&world), geometry(&world));
     let column = Column::new(0., 12., 4., [0.; 2]);
@@ -146,5 +193,52 @@ fn weather_changes_bounce_but_preserves_shadow_geometry() -> Result<(), String> 
     assert_eq!(initial.1, geometry(&world));
     world.set_weather(None)?;
     assert_eq!(initial.0, key(&world));
+    Ok(())
+}
+
+#[test]
+fn spread_only_small_solar_turns_in_stable_weather() -> Result<(), String> {
+    use genos_scene::{
+        sun_direction,
+        weather::{Column, WeatherGrid},
+        Floor, Light, Scene, Vec3,
+    };
+    let floor = Floor {
+        position: Vec3::ZERO,
+        half_x: 10.,
+        half_z: 10.,
+        color: [1.; 3],
+    };
+    let sun = Light {
+        position: Vec3::ZERO,
+        direction: -Vec3::Y,
+        color: [1.; 3],
+    };
+    let mut world = World::from_scene(Scene::from_lists(floor, vec![], vec![], vec![sun]));
+    let mut step = SunStep::default();
+    let mut sample = |w: &mut World, elevation| {
+        w.scene.light_mut(0).direction = sun_direction(225., elevation, 1.);
+        let _ = cone_light_key(w, &w.scene.lighting, &mut step);
+        step.small
+    };
+    assert!(!sample(&mut world, 30.));
+    assert!(!sample(&mut world, 30.025));
+    let field = |water| {
+        let mut column = Column::new(0., 12., 4., [0.; 2]);
+        column.layers[4].liquid_g_kg = water;
+        WeatherGrid::new([0.; 2], [1, 1], 512., vec![column])
+    };
+    world.set_weather(Some(&field(0.)?))?;
+    assert!(!sample(&mut world, 30.05));
+    assert!(sample(&mut world, 30.075));
+    assert!(!sample(&mut world, 30.075));
+    world.set_weather(Some(&field(0.2)?))?;
+    assert!(!sample(&mut world, 30.1));
+    world.scene.light_mut(0).color = [2.; 3];
+    assert!(!sample(&mut world, 30.125));
+    assert!(sample(&mut world, 30.15));
+    assert!(!sample(&mut world, 32.));
+    assert!(!sample(&mut world, 5.));
+    assert!(!sample(&mut world, 5.025));
     Ok(())
 }

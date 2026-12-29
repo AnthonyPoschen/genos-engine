@@ -188,7 +188,7 @@ impl ConeBuilt {
                 region.size = size;
                 region.samples = samples;
                 // The compute passes initialize all links and radiance.
-                data.truncate(data.len() - samples as usize * (8 + 64) * 4);
+                data.truncate(data.len() - samples as usize * crate::cone_field::Ground::VISIBILITY_BYTES);
                 self.uploads.push((offset, data));
             } else {
                 for (j, original) in displaced {
@@ -302,12 +302,55 @@ const LANDSCAPE_SUN_ONLY: u32 = 12;
 // Direct light, seven exchanges, then the two filter directions.
 const LANDSCAPE_STAGES: [u32; 10] = [1, 2, 3, 4, 5, 6, 7, 8, 10, 11];
 
+// Publish just the final filter. A second change mid-solve requires all
+// passes with the current inputs so old and new lighting never mix.
+#[derive(Default)]
+struct ResidentRelight {
+    next: usize,
+}
+
+impl ResidentRelight {
+    fn passes(&mut self, requested: bool, small_turn: bool, reusable: bool) -> &'static [u32] {
+        let pending = self.next != 0;
+        if !pending && !requested {
+            return &[];
+        }
+        if !reusable || (requested && (pending || !small_turn)) {
+            self.next = 0;
+            return &LANDSCAPE_STAGES;
+        }
+        let at = self.next;
+        self.next = (at + 1) % LANDSCAPE_STAGES.len();
+        &LANDSCAPE_STAGES[at..=at]
+    }
+}
+
+#[test]
+fn resident_sun_turn_publishes_once_and_restarts_on_interruption() {
+    let mut work = ResidentRelight::default();
+    let idle = |work: &mut ResidentRelight| work.passes(false, false, true);
+    assert!(idle(&mut work).is_empty());
+    for &pass in &LANDSCAPE_STAGES {
+        assert_eq!(work.passes(pass == 1, pass == 1, true), &[pass]);
+    }
+    assert!(idle(&mut work).is_empty());
+    for (new_light, small, resident) in [(true, false, true), (true, true, true), (false, false, false)] {
+        assert_eq!(work.passes(true, true, true), &[1]);
+        assert_eq!(idle(&mut work), &[2]);
+        assert_eq!(work.passes(new_light, small, resident), LANDSCAPE_STAGES);
+        assert!(idle(&mut work).is_empty());
+    }
+}
+
 #[derive(Default)]
 struct LandscapePreparation {
     cursor: LandscapeCursor,
     stage: usize,
     region: usize,
     inputs: Option<(u64, u32)>,
+    // A sun change invalidates the combined result but leaves the point
+    // sum usable if the lamp and blocker keys are still current.
+    points: Option<(u64, u32)>,
 }
 
 // One full 256-square grid per frame. Never split a region within a pass.
@@ -433,14 +476,22 @@ impl Gpu {
             self.cone.next_pairs = cursor.pairs;
             let finished = cursor.kind().is_none();
             if kind == Sweep::Direct {
+                let points = (self.cone.point_key, inputs.1);
+                let prep = &mut self.cone.preparation;
                 if batch.groups.start == 0 {
-                    self.cone.preparation.inputs = Some(inputs);
-                } else if changed || self.cone.preparation.inputs != Some(inputs) {
-                    self.cone.preparation.inputs = None;
+                    prep.inputs = Some(inputs);
+                    prep.points = Some(points);
+                } else {
+                    if changed || prep.inputs != Some(inputs) {
+                        prep.inputs = None;
+                    }
+                    if changed || prep.points != Some(points) {
+                        prep.points = None;
+                    }
                 }
             }
             let valid = kind != Sweep::Direct || self.cone.preparation.inputs.is_some();
-            if valid && !batch.groups.is_empty() {
+            if (valid || self.cone.preparation.points.is_some()) && !batch.groups.is_empty() {
                 self.cone.budget.work[slot] = Some((kind, batch.groups.end - batch.groups.start));
                 let mut base = 0;
                 for (level, n) in next.missing_samples() {
@@ -478,6 +529,9 @@ impl Gpu {
             let mut work = std::mem::take(&mut self.cone.preparation);
             pass[10] = ground;
             pass[11] = LANDSCAPE_PAIRS;
+            if changed {
+                work.points = None;
+            }
             done = work.advance(next, inputs, changed, |level, samples, stage| {
                 pass[5] = level;
                 self.solve_landscape(pass, samples, stage);
