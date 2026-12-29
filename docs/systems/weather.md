@@ -265,6 +265,36 @@ cubic crown with a triangular base. The base accounts for 590 m of the
 2200 m integral. The crown accounts for the remaining 1610 m. This keeps
 the lower part wet as the top rounds off.
 
+### Regional storm crowns
+
+On regional grids a small contribution from a tall column could keep
+the entire neighbouring sky opaque up to that column's ceiling. For
+each sample, interpolate the growth above 3000 m across the four
+contributing columns. Exclude parent columns covered by a detailed site
+and normalize the remaining weights. Cap each contributing tower at
+that growth before computing its density. Each column retains its
+own terrain height, vertical water integral and detached outflow.
+
+The cap transitions from the full 10.24 km allowance at 1024 m spacing
+to the interpolated growth at 2048 m. On a 100 m grid a hard taper
+can compress the visible tip to a few metres across. Fine grids keep
+their existing profiles so a ray cannot skip that tip.
+
+The CPU splits a horizontal or sloping crossing near a regional tower
+into intervals of at most 32 m horizontally, up to 128 per span.
+The scene test `storm_crown_slopes_into_clear_air_without_losing_vertical_depth`
+checks three vertical integrals and compares level, climbing and descending
+crossings with one-metre samples. At 11.7 km altitude the level crossing
+passed 91.55% of the light. Without horizontal refinement the ray missed
+the crown and passed 100%.
+
+The GPU refines regional view rays in the upper 2280 m of the occupied
+envelope above the ordinary deck. It aims for 80 m per sample and caps
+each piece at 32 samples. In `regional_crown_matches_aircraft_visibility_above_the_anvil`
+the 850 m crossing on the RTX 4070 transmitted 91.98% against 91.64%
+on the CPU. The previous 224 m sampling interval gave 94.08%. The
+test also compares seven paths parallel to the edge of the tower.
+
 ### Storm outflow
 
 Above the solver, `weather/outflow.rs` redistributes part of the optical

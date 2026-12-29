@@ -161,8 +161,8 @@ impl WeatherGrid {
         dense.max(sparse) * (4. * (1. - scale)).min(1.)
     }
 
-    fn upper_edges(&self, index: usize) -> (bool, impl Iterator<Item = f64>) {
-        let scale = self.upper_cloud_scale(index);
+    fn upper_edges(&self, index: usize, limit: f64) -> (bool, impl Iterator<Item = f64>) {
+        let scale = self.upper_cloud_scale(index).min(limit);
         let storm = scale != 1. && self.storm_fraction(index, scale) > 0.;
         let pivot = if scale > 1. { 720. } else { UPPER_MID_M };
         let edge = move |y| pivot + (y - pivot) * scale;
@@ -377,6 +377,63 @@ impl WeatherGrid {
             .map(|s| s.0)
     }
 
+    fn optical_sources<'a>(
+        &self,
+        x: f64,
+        z: f64,
+        masked: impl Iterator<Item = &'a Self> + Clone,
+    ) -> Option<[(usize, f64); 4]> {
+        let mut sources = self.climate_at(x, z)?.sources;
+        if masked.clone().next().is_some() {
+            // Remove covered centres and rescale the remaining weights.
+            // Substituting the containing column would switch the entire
+            // missing share discontinuously at each parent face.
+            let mut total = 0.;
+            for (index, weight) in &mut sources {
+                if *weight == 0. {
+                    continue;
+                }
+                let centre = |axis: usize, i: usize| -> Option<f64> {
+                    Some(
+                        self.origin_xz[axis]
+                            + (f64::from(i32::try_from(i).ok()?) + 0.5) * self.spacing_m,
+                    )
+                };
+                let cx = centre(0, *index % self.size[0])?;
+                let cz = centre(1, *index / self.size[0])?;
+                if masked.clone().any(|site| site.index(cx, cz).is_some()) {
+                    *weight = 0.;
+                }
+                total += *weight;
+            }
+            if total <= 0. {
+                return None;
+            }
+            for (_, weight) in &mut sources {
+                *weight /= total;
+            }
+        }
+        Some(sources)
+    }
+
+    // Only convective growth above the ordinary deck follows the
+    // neighbouring columns. Cap each tower at this shared stretch so
+    // it tapers into clear air without lifting dust or detached outflow.
+    fn tower_limit(&self, sources: [(usize, f64); 4]) -> f64 {
+        if self.spacing_m <= 1024. {
+            return f64::INFINITY;
+        }
+        let mut limit = 1.;
+        for (i, weight) in sources {
+            if weight > 0. && self.columns[i].cloud_top_m() > 3000. {
+                limit += weight * (self.upper_cloud_scale(i) - 1.).max(0.);
+            }
+        }
+        let t = ((self.spacing_m - 1024.) / 1024.).min(1.);
+        let max = 1. + 10240. / 2280.;
+        max + (limit - max) * t * t * (3. - 2. * t)
+    }
+
     fn sample_air<'a>(
         &self,
         [x, y, z]: [f64; 3],
@@ -409,36 +466,8 @@ impl WeatherGrid {
             air.ice_g_kg = 0.;
             air.dust_mg_kg = 0.;
         }
-        let mut sources = self.climate_at(x, z)?.sources;
-        if masked.clone().next().is_some() {
-            // Remove covered centres and rescale the remaining weights.
-            // Substituting the containing column would switch the entire
-            // missing share discontinuously at each parent face.
-            let mut total = 0.;
-            for (index, weight) in &mut sources {
-                if *weight == 0. {
-                    continue;
-                }
-                let centre = |axis: usize, i: usize| -> Option<f64> {
-                    Some(
-                        self.origin_xz[axis]
-                            + (f64::from(i32::try_from(i).ok()?) + 0.5) * self.spacing_m,
-                    )
-                };
-                let cx = centre(0, *index % self.size[0])?;
-                let cz = centre(1, *index / self.size[0])?;
-                if masked.clone().any(|site| site.index(cx, cz).is_some()) {
-                    *weight = 0.;
-                }
-                total += *weight;
-            }
-            if total <= 0. {
-                return None;
-            }
-            for (_, weight) in &mut sources {
-                *weight /= total;
-            }
-        }
+        let sources = self.optical_sources(x, z, masked)?;
+        let limit = self.tower_limit(sources);
         for (source_index, weight) in sources {
             if weight == 0. {
                 continue;
@@ -467,7 +496,7 @@ impl WeatherGrid {
                 }
             }
             let extent = if h >= CLOUD_KNOTS[3].0 && h < source.cloud_top_m() {
-                self.upper_cloud_scale(source_index)
+                self.upper_cloud_scale(source_index).min(limit)
             } else {
                 1.
             };

@@ -57,9 +57,37 @@ float spread_at(uint at, vec2 heights) {
 
 // Evaluate each contributing profile at the same absolute altitude.
 // Blending mixing ratios first would lift the whole bank at a cell face.
+// Interpolate only convective growth above the 3 km deck. Hidden
+// parent columns have no support. Keep the anvil at its own altitude.
+float tower_rise(uint at, uint code) {
+    return 160.0*(float(code)-192.0) + 0.625*(1.0+float(scene.tail[at+1u].y & 255u));
+}
+
+float tower_limit(uint grid, ivec2 size, vec2 p) {
+    // Fine grids already resolve the edges of a storm. Compressing a
+    // kilometre of growth into a narrow cell can hide the tip between taps.
+    float spacing = uintBitsToFloat(scene.tail[grid+1u].x);
+    if (spacing <= 1024.0) return 10240.0;
+    vec2 f = fract(p-0.5);
+    ivec2 lo = ivec2(floor(p-0.5));
+    float growth = 0.0, support = 0.0;
+    for (int j=0;j<4;j++) {
+        ivec2 offset = ivec2(j&1,j>>1);
+        ivec2 c = clamp(lo+offset,ivec2(0),size-1);
+        uint at = grid+3u+4u*uint(c.y*size.x+c.x);
+        uvec2 data = scene.tail[at+2u].xy;
+        if (data.y == 0u) continue;
+        vec2 w = mix(1.0-f,f,vec2(offset));
+        uint code = (data.x>>16u)&255u;
+        support += w.x*w.y;
+        if (code >= 192u) growth += w.x*w.y*tower_rise(at,code);
+    }
+    return mix(10240.0,growth/max(support,1e-6),smoothstep(1024.0,2048.0,spacing));
+}
+
 // The third component is live support. Normalize only after filtering
 // so a fine site's masked parent cannot introduce a step at a cell face.
-vec4 particle_at(uint grid, ivec2 size, ivec2 cell, vec2 heights) {
+vec4 particle_at(uint grid, ivec2 size, ivec2 cell, vec2 heights, float limit_m) {
     cell = clamp(cell,ivec2(0),size-1);
     uint at = grid + 3u + 4u*uint(cell.y*size.x+cell.x);
     if (scene.tail[at+2u].y == 0u) return vec4(0.0);
@@ -85,7 +113,7 @@ vec4 particle_at(uint grid, ivec2 size, ivec2 cell, vec2 heights) {
     shape.x = round(shape.x * 255.0);
     float upper_weight = particle_profile(1,h.x,h.y);
     if (profile.y > 0.0 && shape.x > 191.0) {
-        float step_m = 160.0*(shape.x-192.0) + 0.625*(1.0+float(upper.y & 255u));
+        float step_m = min(tower_rise(at,uint(shape.x)),limit_m);
         float stretch = 1.0 + step_m/2280.0;
         vec2 y = 720.0 + (h-720.0)/stretch;
         float foot = mean_ramp(y.x,y.y,720.0,880.0)-mean_ramp(y.x,y.y,880.0,1900.0);
@@ -107,13 +135,14 @@ vec4 particle_at(uint grid, ivec2 size, ivec2 cell, vec2 heights) {
 }
 
 vec4 particle_sample(uint grid, ivec2 size, vec2 p, vec2 heights) {
+    float limit_m = tower_limit(grid,size,p);
     vec2 q = p - 0.5;
     ivec2 lo = ivec2(floor(q));
     vec2 f = fract(q);
-    vec4 a = particle_at(grid,size,lo,heights);
-    vec4 b = particle_at(grid,size,lo+ivec2(1,0),heights);
-    vec4 c = particle_at(grid,size,lo+ivec2(0,1),heights);
-    vec4 d = particle_at(grid,size,lo+ivec2(1,1),heights);
+    vec4 a = particle_at(grid,size,lo,heights,limit_m);
+    vec4 b = particle_at(grid,size,lo+ivec2(1,0),heights,limit_m);
+    vec4 c = particle_at(grid,size,lo+ivec2(0,1),heights,limit_m);
+    vec4 d = particle_at(grid,size,lo+ivec2(1,1),heights,limit_m);
     vec4 sum = mix(mix(a,b,f.x),mix(c,d,f.x),f.y);
     return sum;
 }
@@ -134,6 +163,7 @@ vec4 solar_sample(uint grid, ivec2 size, vec2 p, vec2 heights) {
     float width = min(1.0,256.0 / spacing);
     ivec2 centre = ivec2(floor(p));
     vec2 u = fract(p) - 0.5;
+    float limit_m = tower_limit(grid,size,p);
     vec3 x = shadow_weights(u.x,width);
     vec3 z = shadow_weights(u.y,width);
     vec4 density = vec4(0.0);
@@ -141,7 +171,7 @@ vec4 solar_sample(uint grid, ivec2 size, vec2 p, vec2 heights) {
         for (int i=0;i<3;++i) {
             float w = x[i]*z[j];
             if (w > 0.0)
-                density += w*particle_at(grid,size,centre+ivec2(i-1,j-1),heights);
+                density += w*particle_at(grid,size,centre+ivec2(i-1,j-1),heights,limit_m);
         }
     }
     return density;
@@ -228,7 +258,11 @@ vec2 weather_column(uint at, vec4 edges, float ceiling, vec2 heights, float metr
         // On a long ray through a regional cloud, a contributor can
         // occupy just one corner. Split at both cell centre lines so the
         // integration never jumps across a change of interpolation stencil.
-        bool split = !solar && span.y > low.x + 720.0 && metres * width > 350.0;
+        // At a sloping regional crown the ray can leave dense water
+        // within one normal step. Refine the uppermost profile depth.
+        bool crown = span.y > low.x + 3000.0 && span.y > envelope.y - 2280.0
+                  && uintBitsToFloat(scene.tail[grid+1u].x) > 1024.0;
+        bool split = !solar && span.y > low.x + 720.0 && metres * width > (crown ? 80.0 : 350.0);
         vec2 cuts = occupied.yy;
         ivec3 counts = ivec3(0);
         if (split) {
@@ -241,7 +275,8 @@ vec2 weather_column(uint at, vec4 edges, float ceiling, vec2 heights, float metr
             // Size each piece independently so a glancing face crossing
             // cannot change the sampling rate over the entire column.
             vec3 lengths = max(vec3(cuts,occupied.y) - vec3(occupied.x,cuts),vec3(0.0));
-            counts = ivec3(clamp(ceil(lengths*(metres/224.0)),vec3(2.0),vec3(12.0)));
+            counts = ivec3(clamp(ceil(lengths*(metres/(crown ? 80.0 : 224.0))),
+                                 vec3(2.0),vec3(crown ? 32.0 : 12.0)));
             counts = mix(ivec3(0),counts,greaterThan(lengths,vec3(0.0)));
             steps = counts.x + counts.y + counts.z;
         }
@@ -334,7 +369,7 @@ float cloud_texture(vec3 point, float scale) {
 
 // Approximate the light reaching a visible cloud patch. Only the eye
 // path uses this estimate. Direct shadows still integrate the full ray.
-float sunward_density(uint grid, ivec2 size, ivec2 cell, float altitude) {
+float sunward_density(uint grid, ivec2 size, ivec2 cell, float altitude, float limit_m) {
     cell = clamp(cell,ivec2(0),size-1);
     uint at = grid + 3u + 4u*uint(cell.y*size.x+cell.x);
     if (scene.tail[at+2u].y == 0u) return 0.0;
@@ -344,7 +379,7 @@ float sunward_density(uint grid, ivec2 size, ivec2 cell, float altitude) {
     uint packed = scene.tail[at+2u].x;
     uint code = (packed >> 16u) & 255u;
     uvec4 upper = scene.tail[at+1u];
-    float top = code >= 192u ? 3000.0 + float(code-192u)*160.0 + 0.625*float(1u+(upper.y & 255u))
+    float top = code >= 192u ? 3000.0 + min(tower_rise(at,code),limit_m)
                              : 1900.0+1100.0*float(code+64u)/255.0;
     float depth = uintBitsToFloat(upper.y)*unpackUnorm2x16(packed).x;
     float fill = smoothstep(720.0,1250.0,h)*(1.0-smoothstep(0.64*top,top,h));
@@ -352,10 +387,11 @@ float sunward_density(uint grid, ivec2 size, ivec2 cell, float altitude) {
 }
 
 float probe_density(uint grid, ivec2 size, vec2 uv, float y) {
+    float limit_m = tower_limit(grid,size,uv);
     vec2 f = fract(uv-0.5);
     ivec2 lo = ivec2(floor(uv-0.5));
-    return mix(mix(sunward_density(grid,size,lo,y),sunward_density(grid,size,lo+ivec2(1,0),y),f.x),
-               mix(sunward_density(grid,size,lo+ivec2(0,1),y),sunward_density(grid,size,lo+ivec2(1),y),f.x),f.y);
+    return mix(mix(sunward_density(grid,size,lo,y,limit_m),sunward_density(grid,size,lo+ivec2(1,0),y,limit_m),f.x),
+               mix(sunward_density(grid,size,lo+ivec2(0,1),y,limit_m),sunward_density(grid,size,lo+ivec2(1),y,limit_m),f.x),f.y);
 }
 
 // Evaluate the noise inside the contributing cell. Blending distances

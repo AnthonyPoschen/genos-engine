@@ -939,3 +939,55 @@ fn vertical_ray_sees_the_parent_anvil_over_a_clear_site_edge() -> Result<(), &'s
     }
     Ok(())
 }
+
+#[test]
+fn storm_crown_slopes_into_clear_air_without_losing_vertical_depth() -> Result<(), &'static str> {
+    let mut tower = Column::new(0., 30., 20., [0.; 2]);
+    let upper = &mut tower.layers[4];
+    upper.liquid_g_kg = 3.;
+    upper.humidity_g_kg = saturation_g_kg(upper.temperature_c, upper.pressure_pa);
+    let grid = WeatherGrid::new([0.; 2], [2, 1], 2560., vec![tower, clear()])?;
+    let vertical = |x| {
+        grid.optics_between([x, 0., 1280.], [x, 14000., 1280.], 0, Band::Visible)
+            .map(|path| path.depth)
+            .ok_or("vertical")
+    };
+    let left = vertical(1280.)?;
+    let right = vertical(3840.)?;
+    for t in [0.25, 0.5, 0.75] {
+        let x = 1280. + t * 2560.;
+        let depth = vertical(x)?;
+        let expected = left + t * (right - left);
+        assert!((depth - expected).abs() < 1e-7, "{t} {depth} {expected}");
+    }
+    // The detached anvil ends at 11600 m. A short horizontal sightline
+    // above it sees the core near the updraft and clear air halfway out.
+    let flight = |x| {
+        grid.optics_between([x, 11700., 1280.], [x, 11700., 2280.], 0, Band::Visible)
+            .map(|path| path.transmission)
+            .ok_or("flight")
+    };
+    assert!(flight(1280.)? < 0.99);
+    assert!(flight(2560.)? > 0.9999);
+    // A shallow crossing can enter the sloping crown for only a
+    // fraction of a column. Check against one-metre point samples.
+    for slope in [0., 0.15, -0.15] {
+        let point = |d: f64| [1280. + d, 11700. + slope * d, 1280.];
+        let path = grid
+            .optics_between(point(0.), point(1280.), 0, Band::Visible)
+            .ok_or("crossing")?;
+        let mut reference = 0.;
+        for i in 0..1280 {
+            reference += grid
+                .visible_extinction_at(point(f64::from(i) + 0.5), 0., 0)
+                .ok_or("point")?;
+        }
+        let expected = (-reference * slope.hypot(1.)).exp();
+        assert!(
+            (expected - path.transmission).abs() < 0.001,
+            "crossing {slope}: {} vs {expected}",
+            path.transmission
+        );
+    }
+    Ok(())
+}

@@ -237,3 +237,68 @@ fn regional_storm_lighting_survives_a_lateral_grid_shift() -> Result<(), String>
     assert!(lo > 0. && hi - lo < 0.01);
     Ok(())
 }
+
+#[test]
+fn regional_crown_matches_aircraft_visibility_above_the_anvil() -> Result<(), String> {
+    use genos_scene::weather::{Band, saturation_g_kg};
+    let mut owner = open(65, 65)?;
+    let mut camera = composed_frame_camera();
+    camera.far = 1000.;
+    camera.set_pose(Vec3::new(0., 11700., 0.), 0., 0.);
+    let mut scene = super::wall_target(850., 150.);
+    scene.wall_mut(0).base += 11699.;
+    scene.fog.enabled = false;
+    scene.light_mut(0).direction = Vec3::new(-0.1, -1., -0.15).normalize();
+    let mut white = World::from_scene(scene.clone());
+    scene.wall_mut(0).color = [0.; 3];
+    let mut black = World::from_scene(scene);
+    let air = Column::new(0., 30., 20., [0.; 2]);
+    let mut tower = air;
+    let top = &mut tower.layers[4];
+    top.liquid_g_kg = 3.;
+    top.humidity_g_kg = saturation_g_kg(top.temperature_c, top.pressure_pa);
+    // Translate the field under the same 800 m flight path. The wall
+    // lies beyond the weather grid, keeping its illumination constant.
+    let mut probe = |x, column, crossing| -> Result<(f64, f64), String> {
+        let field = if crossing {
+            WeatherGrid::new([-1280., -3840.], [1, 2], 2560., vec![air, column])?
+        } else {
+            WeatherGrid::new([-1280. - x, -800.], [2, 1], 2560., vec![column, air])?
+        };
+        let mut draw = |world: &mut World| -> Result<f64, String> {
+            world.set_nested_weather(&field, [])?;
+            PresentedFrame::from_draw(&mut owner.window, &mut owner.device, world, &camera);
+            Ok(owner.device.read_scene()?.rgb[3 * (32 * 65 + 32)])
+        };
+        let cpu = field
+            .optics_between(
+                [0., 11700., 0.],
+                [0., 11700., if crossing { -850. } else { -800. }],
+                0,
+                Band::Visible,
+            )
+            .ok_or("missing high flight path")?;
+        Ok((draw(&mut white)? - draw(&mut black)?, cpu.transmission))
+    };
+    let clear = probe(0., air, false)?.0;
+    assert!(clear > 0.01);
+    for x in [0., 40., 80., 120., 160., 240., 1280.] {
+        let (contrast, expected) = probe(x, tower, false)?;
+        let measured = contrast / clear;
+        eprintln!("crown offset={x} measured={measured} expected={expected}");
+        assert!((measured - expected).abs() < 0.01);
+        if x == 0. {
+            assert!(expected < 0.99);
+        }
+        if x == 1280. {
+            assert!(expected > 0.9999);
+        }
+    }
+    // Turn across the gradient. This flight starts at the peak and
+    // leaves the crown well before reaching the wall.
+    let (contrast, expected) = probe(0., tower, true)?;
+    let measured = contrast / probe(0., air, true)?.0;
+    eprintln!("crown crossing measured={measured} expected={expected}");
+    assert!((0.1..0.99).contains(&expected) && (measured - expected).abs() < 0.01);
+    Ok(())
+}

@@ -358,6 +358,33 @@ impl WeatherGrid {
             let transition = id != 0 && self.edge_fraction(active, [x, z]) < 1.;
             let mut storm = transition;
             let ground = active.columns[column].ground_m;
+            // A nearly horizontal ray can graze the sloping crown for
+            // only a few metres. Layer heights alone give no cuts at all
+            // on a level ray. Refine only spans beside a regional tower.
+            let grids = std::iter::once(active).chain(transition.then_some(self));
+            let lateral = delta[0].hypot(delta[2]) * (span[1] - span[0]);
+            if lateral > 0. {
+                for grid in grids.clone() {
+                    if grid.spacing_m <= 1024. {
+                        continue;
+                    }
+                    let high = point(span[0])[1].max(point(span[1])[1]);
+                    if grid.climate_at(x, z)?.sources.iter().any(|&(i, w)| {
+                        let c = &grid.columns[i];
+                        w > 0. && high > c.ground_m + 720. && c.cloud_top_m() > 3000.
+                    }) {
+                        storm = true;
+                        // Bound work even for a very large user grid.
+                        let pieces = genos_math::floor_i32((lateral / 32.).ceil().min(128.));
+                        for i in 1..pieces {
+                            layers.push(
+                                span[0] + (span[1] - span[0]) * f64::from(i) / f64::from(pieces),
+                            );
+                        }
+                        break;
+                    }
+                }
+            }
             if delta[1] != 0. {
                 let mut cut = |y: f64| {
                     let t = (y - start[1]) / delta[1];
@@ -370,8 +397,14 @@ impl WeatherGrid {
                 }
                 // A parent anvil can contribute above an otherwise
                 // clear patch. Split at its profile knots as well.
-                for grid in std::iter::once(active).chain(transition.then_some(self)) {
-                    for (index, w) in grid.climate_at(x, z)?.sources {
+                for (index, grid) in grids.enumerate() {
+                    let masked = if id == 0 || index > 0 { sites } else { &[] };
+                    let masked = masked.iter().copied();
+                    let Some(sources) = grid.optical_sources(x, z, masked) else {
+                        continue;
+                    };
+                    let limit = grid.tower_limit(sources);
+                    for (index, w) in sources {
                         if w == 0. {
                             continue;
                         }
@@ -389,7 +422,7 @@ impl WeatherGrid {
                                 cut(centre + half);
                             }
                         }
-                        let (has_core, edges) = grid.upper_edges(index);
+                        let (has_core, edges) = grid.upper_edges(index, limit);
                         storm |= has_core;
                         for edge in edges {
                             cut(grid.columns[index].ground_m + edge);
@@ -399,12 +432,13 @@ impl WeatherGrid {
                         }
                     }
                 }
-                layers.sort_unstable_by(f64::total_cmp);
-                layers.dedup();
             }
+            layers.sort_unstable_by(f64::total_cmp);
+            layers.dedup();
             for slice in layers.windows(2) {
                 // Bilinear weights times altitude ramps are cubic. A storm
-                // core raises the degree to five, requiring three Gauss points.
+                // core raises the degree to five. Use three Gauss points
+                // also for the non-polynomial, height-varying crown.
                 let mid = f64::midpoint(slice[0], slice[1]);
                 let half = 0.5 * (slice[1] - slice[0]);
                 const LINEAR: [(f64, f64); 2] =
