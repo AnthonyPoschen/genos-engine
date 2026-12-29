@@ -169,3 +169,89 @@ fn a_fog_bank_in_front_of_glass_hides_the_pane_but_a_bank_behind_does_not() {
     eprintln!("glass delta behind={behind} front={front}");
     assert!(behind > 30 && front <= 2, "guard weather_grid");
 }
+
+#[test]
+fn passing_cloud_dims_the_sun_reflected_by_glass() -> Result<(), String> {
+    use genos_render::{Glass, Surface};
+    use genos_scene::{
+        sun_direction,
+        weather::{Column, WeatherGrid},
+        Light, LightingPreset, Sky, Vec3,
+    };
+    let (_gpu, mut owner) = open_size(129, 129);
+    let mut world = card::empty_world();
+    world.scene.lighting = genos_scene::LightingSettings::preset(LightingPreset::High);
+    world.scene.lighting.cone.enabled = false;
+    world.scene.lighting.compose_reuse = false;
+    world.scene.lighting.atmosphere_per_km = 0.14;
+    world.scene.hdr = genos_scene::HdrSettings::for_preset(LightingPreset::High);
+    world.scene.hdr.exposure_mode = genos_scene::ExposureMode::Fixed;
+    world.scene.sky = Some(Sky { color: [0.4; 3] });
+    world.scene.fog.enabled = false;
+    world.scene.set_lights(vec![Light {
+        position: Vec3::ZERO,
+        direction: sun_direction(180., 45., 1.),
+        color: [1.; 3],
+    }]);
+    world.surfaces = vec![Surface {
+        glass: Some(Glass::pane(0.1)),
+        ..Surface::default()
+    }];
+    let pane_index = world.objects.len();
+    world.objects.push(card::card(0, 0., 161., 0., 16., 1.));
+    let mut camera = genos_render::grade_camera();
+    camera.far = 2500.;
+    camera.view_tan = 0.04;
+    camera.set_pose(Vec3::new(0., 1., 160.), 0., 45_f32.to_radians());
+
+    // At z=240 the reflected ray is 401 m up in the cloud. The direct
+    // ray from the eye passes underneath at 81 m. The bank stays behind
+    // the camera, out of the transmitted view through the pane.
+    let mut samples = Vec::new();
+    for step in -12..=12 {
+        let x = f64::from(step) * 8.;
+        let mut columns = vec![Column::new(0., 12., 4., [0.; 2]); 11 * 14];
+        for row in 9..12 {
+            for col in 4..7 {
+                columns[row * 11 + col].layers[3].liquid_g_kg = 0.5;
+            }
+        }
+        let bank = WeatherGrid::new([x - 176., -96.], [11, 14], 32., columns)?;
+        let solar = |p| {
+            bank.solar_path(p, [0., 1., 1.], 0, &[])
+                .map(|r| r.transmission)
+                .ok_or("missing solar ray")
+        };
+        assert!(solar([0., 1., 160.])? > 0.99);
+        let t = solar([0., 161., 0.])?;
+        world.set_weather(Some(&bank))?;
+        let mut green = |hidden| {
+            world.objects[pane_index].hidden = hidden;
+            let frame =
+                PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+            frame.pixels[4 * (64 * 129 + 64) + 1]
+        };
+        let pane = green(false);
+        let sky = green(true);
+        eprintln!("glass x={x} t={t} pane={pane} sky={sky}");
+        samples.push((t, pane, sky));
+    }
+    // Compare against the transmitted sky at each step so a brightness
+    // change affecting the whole frame cannot pass for a reflection.
+    assert!(samples[0].0 > 0.99 && samples[12].0 < 0.001);
+    let contrast = |i: usize| samples[i].1.saturating_sub(samples[i].2);
+    assert!(
+        contrast(0).saturating_sub(contrast(12)) > 40,
+        "(guard weather_grid) {samples:?}"
+    );
+    for (i, &(t, _, sky)) in samples.iter().enumerate() {
+        assert!(sky.abs_diff(samples[0].2) <= 10, "background shifted at {i}");
+        assert!(contrast(i).abs_diff(contrast(samples.len() - 1 - i)) <= 10);
+        if t > 0.99 {
+            assert!(contrast(i) > 50, "missing reflection at {i}");
+        } else if t < 0.01 {
+            assert!(contrast(i) < 20, "sunlight leaked through the cloud at {i}");
+        }
+    }
+    Ok(())
+}

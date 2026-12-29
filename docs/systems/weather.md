@@ -718,6 +718,14 @@ centre pixel's green channel went from 255 to 19 and back to 255 in
 the direction and symmetry of the change in the presented image.
 Use the CPU path for physical transmission through the cloud.
 
+Run `cargo test --locked -p genos-render --test gate_presented passing_cloud -- --nocapture`
+for a vertical pane. The bank stays behind the camera. At the centre of
+the bank the ray from the eye passes underneath at 81 m while the
+reflection passes through at 401 m. Hide the pane at every step to
+separate the transmitted sky from the reflection. On an RTX 4070 the
+green channel difference fell from 90 to 5 and recovered to 97.
+With the weather grid disabled the difference stayed above 89.
+
 With a weather grid, water integrates scattering only as far as the
 surface. The old pass sampled the opaque background as the colour of the
 foreground air. This exposed the edge of submerged terrain in aerial views.
