@@ -93,6 +93,8 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
   the shoulder with lane paint hidden as well.
 
 ### Body and head
+
+- Mark diagonal shadows on the flat cage and check both possible quad splits. For a stripe that crosses several faces, compare the steepest adjacent turns in the same sampled patch on both sides. In [B17](../../docs/plans/dunlin-b17.md), two cheeks with zero slivers and identical whole-head fold totals turned 79.5° and 20.9°. Recheck lid visibility after smoothing.
 - Check position and direction separately. B15 passed its pose checks with four six-edge facial junctions. The [B16 audit](../../docs/plans/dunlin-b16.md) exposes those junctions, abrupt edge bends and spacing changes. Check the raised and lowered brow against the neutral cage. Inspect new poles on the moving cheek.
 - Check ears separately on every head rebuild. The facial mask excluded both B14 placeholders. Run the [ear test](../../docs/plans/dunlin-b15.md#repeat-the-study) and record misses, attachment continuity and lobe intersections. Compare against the previous accepted ear as well as the latest head.
 - Walk the lip loop and test the corners in motion. A [B14 trial](../../docs/plans/dunlin-b14.md) passed the blink and stretched a mouth edge 3.05× on jaw opening. Compare gap, maximum stretch and intersections on the cage and after subdivision. Inspect the low view for missed rays even when mean depth improves.

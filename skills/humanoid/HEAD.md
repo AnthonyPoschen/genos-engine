@@ -566,3 +566,22 @@ Fade edits before the moving lid rows. Transfer motion across the new
 support rows and retest the blink, frown and brow raise on two shapes.
 Check the original surface again after fitting. A cleaner wireframe
 can still lose the nose or soften an intentional brow overhang.
+
+## Review a low-poly plane study
+
+Name the intended shadow break before fitting. For example, keep a
+short plane below the outer eye and let it fade well before the ear.
+Lock the scale, camera, light and expression. Mark the brow, cheek
+and ear on the flat cage. Show the reverse angle and the profile
+beside each edit, including one rejected pass. Check the silhouette
+against the original at the same scale. Then subdivide once. A
+recessed eye can disappear even when the wire looks orderly.
+
+Separate a diagonal inside a quad from a ridge across several rows.
+Use [the two probes](../../docs/plans/dunlin-b17.md#reproduce) before
+adding rows. For the former, redistribute depth among the four corners
+and check both triangulations. For the latter, taper the displacement
+over neighbouring rows and inspect both sides in fixed spatial boxes.
+Keep the lip seam and lid margin out of cheek relaxation. Repeat on a
+wide and a narrow head with identical connectivity. Keep any sealed
+eye or lip studies separate from the moving template.

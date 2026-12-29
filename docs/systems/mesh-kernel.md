@@ -923,3 +923,20 @@ Use `compare-portraits.py -- HEAD.json --b15` in Blender to include B15
 in the scan comparison and sample B15 instead of B12 for surface drift.
 `tools/mesh/test-face-template.sh` runs both profiles including native
 checks, the B15 comparison, expression sampling and the ear regression.
+
+### Offline quad plane studies
+
+`python tools/mesh/quad_planes.py MESH... [--threshold DEGREES]` reads
+native all-quad JSON documents. It reports the larger normal turn
+across the two possible diagonals of each quad, aggregated as p95,
+count above the threshold (default 30°), maximum, worst face ID and
+centre in mm. A high value indicates sensitivity to triangulation.
+Use topology-flow.py for angles between adjacent faces.
+
+`python tools/mesh/facial-planes.py [--out DIR]` writes head.json,
+broad.json and long.json to genos-debug/planes by default. Use a
+dedicated directory. It replaces files of those names. Requires NumPy,
+SciPy, the B10 second fit and B16 native document from LFS.
+`tools/mesh/test-facial-planes.sh` takes no arguments. It uses the
+release mesh_do example, jq and Blender to check the [B17 cases](../plans/dunlin-b17.md).
+The two Python entry points and shell test accept --help.
