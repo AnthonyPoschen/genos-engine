@@ -108,3 +108,66 @@ fn clear_sky_matches_integrated_air_columns() -> Result<(), String> {
     eprintln!("sky peak absolute RGB error {peak}");
     Ok(())
 }
+
+#[test]
+fn still_water_mirrors_the_solar_disk() -> Result<(), String> {
+    use genos_scene::{Floor, Light, Scene};
+    let mut owner = open(129, 129)?;
+    let mut camera = composed_frame_camera();
+    camera.view_tan = 0.04;
+    let mut scene = Scene::empty(Floor {
+        position: Vec3::new(0., -80., 0.),
+        half_x: 300.,
+        half_z: 300.,
+        color: [0.1; 3],
+    });
+    scene.fog.enabled = false;
+    scene.lighting.cone.enabled = false;
+    scene.hdr = genos_scene::HdrSettings::for_preset(genos_scene::LightingPreset::High);
+    scene.hdr.exposure_mode = genos_scene::ExposureMode::Fixed;
+    scene.lighting.compose_reuse = false;
+    scene.lighting.direct.resolution_scale = 1;
+    scene.lighting.atmosphere_per_km = 0.14;
+    scene.sky = Some(Sky { color: [0.4; 3] });
+    scene.set_lights(vec![Light {
+        position: Vec3::ZERO,
+        direction: sun_direction(1., 20., 1.),
+        color: [1.; 3],
+    }]);
+    scene.reflections.water = true;
+    scene.water.add_ocean(0., 80., vec![])?;
+    let world = World::from_scene(scene);
+    let mut centroid = |pitch: f32| {
+        camera.set_pose(Vec3::new(0., 5., 0.), 0., pitch.to_radians());
+        let frame =
+            PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+        let green: Vec<_> = frame.pixels.chunks_exact(4).map(|p| p[1]).collect();
+        let low = green.iter().min().copied().unwrap();
+        let high = green.iter().max().copied().unwrap();
+        // The disk is about 15 pixels across before bloom. Isolate the
+        // bright core in each image independently of Fresnel attenuation.
+        let mut sum = [0.; 3];
+        for (index, &channel) in green.iter().enumerate() {
+            if channel > high - (high - low) / 10 {
+                sum[0] += f64::from(u32::try_from(index % 129).unwrap());
+                sum[1] += f64::from(u32::try_from(index / 129).unwrap());
+                sum[2] += 1.;
+            }
+        }
+        assert!(
+            high - low > 20 && (60.0..320.0).contains(&sum[2]),
+            "(guard water_light) pitch {pitch} range {low}..{high} disk pixels {}",
+            sum[2]
+        );
+        [sum[0] / sum[2], sum[1] / sum[2]]
+    };
+    let sky = centroid(19.);
+    let water = centroid(-19.);
+    eprintln!("disk {sky:?} reflection {water:?}");
+    assert!((sky[0] - 64.).abs() > 15. && (sky[1] - 64.).abs() > 15.);
+    assert!(
+        (sky[0] - water[0]).abs() < 1. && (sky[1] + water[1] - 128.).abs() < 1.,
+        "(guard water_light) disk {sky:?} reflection {water:?}"
+    );
+    Ok(())
+}
