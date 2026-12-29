@@ -1122,7 +1122,7 @@ fn step(
     apply_debug(rig, renderer)?;
     if editing {
         if let Some(settings) = &mut rig.settings {
-            let seconds = now_ms.saturating_sub(rig.preview_ms).min(100) as f32 / 1000.;
+            let seconds = preview::frame_seconds(&mut rig.preview_ms, now_ms);
             settings.update(&mut rig.live, preview::View {
                 eye: rig.camera.position,
                 yaw: rig.camera.yaw,
@@ -1130,7 +1130,6 @@ fn step(
                 hint: String::new(),
             }, seconds)?;
         }
-        rig.preview_ms = now_ms;
     }
     refresh_components(rig);
     let mut model = rig.live.panel(&rig.tools);

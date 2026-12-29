@@ -119,9 +119,25 @@ pub struct Controls<'a> {
     pad: Option<usize>,
 }
 
+const MAX_STEP_MS: u64 = 100;
+
+/// Keep at most one update in reserve after a slow frame. A pause or a
+/// long load starts a fresh interval instead of replaying stale controls.
+pub(super) fn frame_seconds(cursor: &mut u64, now: u64) -> f32 {
+    let elapsed = now.saturating_sub(*cursor);
+    let step = elapsed.min(MAX_STEP_MS);
+    *cursor = if elapsed <= 2 * MAX_STEP_MS && now >= *cursor {
+        *cursor + step
+    } else {
+        now
+    };
+    std::time::Duration::from_millis(step).as_secs_f32()
+}
+
 impl<'a> Controls<'a> {
+    #[cfg(test)]
     fn new(elapsed_ms: u64, input: Option<&'a InputSystem>, look: [f32; 2]) -> Self {
-        let seconds = std::time::Duration::from_millis(elapsed_ms.min(100)).as_secs_f32();
+        let seconds = frame_seconds(&mut 0, elapsed_ms);
         Self::sample(seconds, input, look)
     }
 
@@ -490,8 +506,7 @@ impl super::Rig {
         let Some(project) = &mut self.preview else {
             return Ok(());
         };
-        let elapsed = now_ms.saturating_sub(self.preview_ms);
-        self.preview_ms = now_ms;
+        let seconds = frame_seconds(&mut self.preview_ms, now_ms);
         let look = if captured {
             mouse_look(self.motion.unwrap_or_default())
         } else if project.menu().is_some() {
@@ -500,7 +515,7 @@ impl super::Rig {
         } else {
             self.editor.play_look()
         };
-        let mut controls = Controls::new(elapsed, input, look);
+        let mut controls = Controls::sample(seconds, input, look);
         controls.screen = screen;
         controls.menu_choice = self.editor.take_play_choice();
         if self.play.is_none()
@@ -803,6 +818,26 @@ mod scope_fixture;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn isolated_slow_frames_do_not_accumulate_clock_drift() {
+        let mut cursor = 0;
+        let mut wall = 0;
+        let mut simulated = 0.;
+        for _ in 0..60 {
+            for dt in [148, 16, 16, 16] {
+                wall += dt;
+                let seconds = frame_seconds(&mut cursor, wall);
+                assert!(seconds <= 0.1);
+                simulated += f64::from(seconds);
+            }
+            assert!((simulated - wall as f64 / 1000.).abs() < 0.001);
+        }
+        assert_eq!(frame_seconds(&mut cursor, wall + 5000), 0.1);
+        assert_eq!(frame_seconds(&mut cursor, wall + 5016), 0.016);
+        assert_eq!(frame_seconds(&mut cursor, 1), 0.);
+        assert_eq!(frame_seconds(&mut cursor, 17), 0.016);
+    }
 
     #[test]
     fn right_stick_bindings_keep_pressure_and_respect_the_right_deadzone() {
