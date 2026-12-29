@@ -29,6 +29,20 @@ from 1.118 to 0.976 kg/m³ at the 800 m boundary.
 The grid uses 1 s steps at spacing up to 256 m and 10 s otherwise. A caller can supply a boundary column.
 Monitor external precipitation, transport fluxes, runoff and total water in mm. Separate grids do not exchange fluxes automatically.
 
+After transport, each layer steers wind away from excess air mass and
+towards depleted neighbours. Divide mass per unit area by hydrostatic
+pressure first so a resting slope creates no wind. The response ignores
+differences up to 2.5% of the two values' sum. It uses a reduced wave
+speed of at most 32 m/s and diffuses wind along each axis. The maximum
+change per axis is 0.25 m/s per step, or 0.025 m/s at a fine face
+that sees the same regional neighbour for ten steps. Only subsequent
+transport moves air and its tracers. This approximation leaves the
+hydrostatic pressure used for optics unchanged.
+
+Run `cargo test --locked -p genos-scene crossing_winds` for converging
+and diverging winds at both spacings. The test checks local mass and
+total air and water for 720 steps in a closed strip.
+
 Set `Forcing::pond_speed_m_s` and `snow_speed_m_s` to move surface stores downhill.
 Both default to zero. After vertical exchange and drainage, each grid cell sends
 a fraction of each store to its lowest adjacent ground cell. The fraction is speed

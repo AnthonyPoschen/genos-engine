@@ -1,5 +1,6 @@
 mod downhill;
 mod outlets;
+mod pressure;
 
 use super::{Air, Column, Forcing, WaterFlux, WeatherGrid};
 
@@ -136,6 +137,7 @@ impl WeatherGrid {
                 std::mem::swap(&mut next, &mut self.columns);
             }
         }
+        self.pressure_wind(edges, covered);
         self.finish(forcing, report, covered, outlets)
     }
     fn finish(

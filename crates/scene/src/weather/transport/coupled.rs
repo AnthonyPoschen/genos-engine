@@ -124,6 +124,7 @@ impl WeatherGrid {
                 }
             }
         }
+        self.pressure_wind(&self.faces(parent, inflow), &[]);
         self.finish(forcing, report, &[], exits)
     }
 
