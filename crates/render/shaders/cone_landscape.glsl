@@ -57,7 +57,9 @@ uint land_values(uint id) {
     return land_point(land_count()+1u) + (id-1u) * 8u;
 }
 uint land_links(uint id) {
-    return land_values(land_count()+1u) + (id-1u) * LAND_LINK_PAIRS;
+    // Store a row per pair. Neighbouring receivers read adjacent words
+    // during each of the seven irradiance exchanges.
+    return land_values(land_count()+1u) + (id-1u);
 }
 int land_axis(vec3 n) {
     return abs(n.y) >= LAND_MIN_UP ? 1 : (abs(n.x) >= abs(n.z) ? 0 : 2);

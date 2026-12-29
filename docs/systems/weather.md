@@ -512,6 +512,20 @@ both modes. The weather change check exercises enable, a new cloud and
 disable on the same world. Verify the blend in motion with the Assault
 Element doorway walk and compare disabled views with matching terrain.
 
+The landscape stores one row of first hits per ray pair. Each row
+contains a word per surface, in receiver order. Neighbouring lanes read
+adjacent words in each of the seven exchanges. Initial tracing and
+replacement tracing use the same layout, including distant regions that
+use only half the pairs. The allocation and the accumulation order within
+each receiver stay the same.
+
+To check a change to this layout, run the wall test on both builds and
+capture every presented frame. The two Lavapipe runs produced the same
+68 successive images byte for byte after collapsing consecutive copies
+of an unchanged image. One warm-up repeated an identical frame 66 times
+and the other 65. Keep the wall test's frame-by-frame assertions after
+each cloud or lamp change. Collapsing repeats alone cannot test latency.
+
 After a complete landscape relight, a change to sunlight or weather can
 reuse the point lamps’ reflected contribution at each resident surface.
 Stage 12 retraces the suns and uses the same seven exchanges and two

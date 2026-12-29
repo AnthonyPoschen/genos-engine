@@ -208,7 +208,7 @@ void main() {
         uint k = pc.dims.w + index % batch;
         uint a = first_surface(pos,n,direction(n,tangent,phase,k*2u));
         uint b = first_surface(pos,n,direction(n,tangent,phase,k*2u+1u));
-        land_store(land_links(id)+k, a | (b<<16u));
+        land_store(land_links(id)+k*land_count(), a | (b<<16u));
         return;
     }
     uint values = land_values(id);
@@ -263,11 +263,12 @@ void main() {
     uint src = stage == 2u ? 0u : 1u + ((stage-1u)&1u);
     vec3 sum = vec3(0.0);
     uint first = land_links(id);
+    uint stride = land_count();
     // Initial relights follow four steps. Replacements finish all steps
     // before the first exchange, so every block has the same pair count.
     uint pairs = land_level == 0u ? pc.lamp.w : pc.lamp.w / 2u;
     [[dont_unroll]] for (uint i=0u; i<pairs; ++i) {
-        uint pair = land_word(first+i);
+        uint pair = land_word(first+i*stride);
         sum += received(pair & 65535u,src,sky,ground) + received(pair >> 16u,src,sky,ground);
     }
     vec3 mean = sum / float(2u*pairs);
