@@ -241,6 +241,19 @@ this average. These are visual calibration choices. Divide concentration
 by the scale to conserve the column integral. Dust keeps its original
 profile. Dry columns skip this calculation.
 
+Dense margins also taper toward the top and bottom. Blend the deck
+into a symmetric cubic B-spline as liquid plus ice extinction rises
+from 0.012 to 0.030 per metre. Fade this change out as thickness goes
+from 75% to 100%. Both profiles integrate to 2200 m before compression.
+The GPU integrates the spline over the sampled height interval. The CPU
+uses three Gauss points for a sloping storm ray because the product
+of bilinear horizontal weights and a cubic profile can have degree five.
+Run the scene test `a_dense_storm` to check vertical depth and split
+diagonal queries. The render test `storm_fringe` measures the difference
+between a white and black wall to cancel the light added by the cloud.
+Comparing a single wall with a fully opaque cloud would mismeasure
+transmission because cloud brightness varies with optical depth.
+
 CPU sight rays split at the shifted knots too. For the GPU, the last
 two bytes of the particle fraction word hold the scale and the dust
 share of upper particle extinction as normalized bytes. Camera and sun
@@ -272,7 +285,12 @@ the original interval. Aerosols still use the entire interval. Horizontal
 spans longer than half a cell use two samples over the clipped interval.
 Shorter spans use one. For a view ray reaching the low layers, use four
 samples when the clipped segment covers more than 32 m vertically and
-one tenth of a cell horizontally. Solar rays retain their original count.
+one tenth of a cell horizontally. When an occupied interval exceeds
+350 m and reaches above 720 m relative to the cell, split the view
+at both horizontal centre lines. Take two samples per nonempty piece
+(up to six). This catches rays grazing the corner of a storm, where a
+uniform pair of samples could miss all contributions from a neighbour.
+Solar rays retain their original count.
 A steep gradient can still produce differences
 when several low and high layers share one bound.
 

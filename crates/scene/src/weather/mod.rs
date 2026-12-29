@@ -134,11 +134,22 @@ impl WeatherGrid {
         0.25 + 0.75 * (fill / 81.)
     }
 
-    fn upper_edges(&self, index: usize) -> impl Iterator<Item = f64> {
+    fn storm_fraction(&self, index: usize, scale: f64) -> f64 {
+        let upper = self.columns[index].layers[4];
+        let sigma = upper.liquid_extinction() + upper.ice_extinction();
+        ((sigma - 0.012) / 0.018).clamp(0., 1.) * (4. * (1. - scale)).min(1.)
+    }
+
+    fn upper_edges(&self, index: usize) -> (bool, impl Iterator<Item = f64>) {
         let scale = self.upper_cloud_scale(index);
-        CLOUD_KNOTS[3..].iter().filter_map(move |&(y, _)| {
+        let storm = scale < 1. && self.storm_fraction(index, scale) > 0.;
+        let core = [800., 1350., 1900., 2450.].into_iter().filter_map(move |y| {
+            storm.then_some(UPPER_MID_M + (y - UPPER_MID_M) * scale)
+        });
+        let deck = CLOUD_KNOTS[3..].iter().filter_map(move |&(y, _)| {
             (scale < 1.).then_some(UPPER_MID_M + (y - UPPER_MID_M) * scale)
-        })
+        });
+        (storm, core.chain(deck))
     }
 
     /// Rows run along +x, followed by +z. The origin is the minimum corner.
@@ -428,7 +439,13 @@ impl WeatherGrid {
             let upper = if extent == 1. {
                 base[1]
             } else {
-                cloud_weights(UPPER_MID_M + (h - UPPER_MID_M) / extent)[1] / extent
+                let y = (h - UPPER_MID_M) / extent;
+                let deck = cloud_weights(UPPER_MID_M + y)[1];
+                // A cubic B-spline tapers dense storm margins without changing
+                // the integrated water path. Both bases integrate to 2200 m.
+                let t = y.abs() / 1100.;
+                let core = (16. / 3.) * ((1. - t).max(0.).powi(3) - 4. * (0.5 - t).max(0.).powi(3));
+                (deck + self.storm_fraction(source_index, extent) * (core - deck)) / extent
             };
             for (offset, vertical) in [base[0], upper].into_iter().enumerate() {
                 if vertical == 0. && base[offset] == 0. {

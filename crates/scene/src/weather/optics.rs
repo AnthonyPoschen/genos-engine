@@ -289,6 +289,7 @@ impl WeatherGrid {
             let column = active.index(x, z)?;
             let masked = if id == 0 { sites } else { &[] };
             let mut layers = span.to_vec();
+            let mut storm = false;
             let ground = active.columns[column].ground_m;
             if delta[1] != 0. {
                 let mut cut = |y: f64| {
@@ -308,7 +309,9 @@ impl WeatherGrid {
                         cut(active.columns[index].ground_m + lo);
                         cut(active.columns[index].ground_m + hi);
                     }
-                    for edge in active.upper_edges(index) {
+                    let (has_core, edges) = active.upper_edges(index);
+                    storm |= has_core;
+                    for edge in edges {
                         cut(active.columns[index].ground_m + edge);
                     }
                     for (edge, _) in super::CLOUD_KNOTS {
@@ -319,11 +322,18 @@ impl WeatherGrid {
                 layers.dedup();
             }
             for slice in layers.windows(2) {
-                // Along a line, bilinear weights times a linear altitude ramp
-                // are cubic. Two Gauss points integrate each piece exactly.
+                // Bilinear weights times altitude ramps are cubic. A storm
+                // core raises the degree to five, requiring three Gauss points.
                 let mid = f64::midpoint(slice[0], slice[1]);
                 let half = 0.5 * (slice[1] - slice[0]);
-                let offset = half * 0.577_350_269_189_625_7;
+                const LINEAR: [(f64, f64); 2] =
+                    [(-0.577_350_269_189_625_7, 1.), (0.577_350_269_189_625_7, 1.)];
+                const CUBIC: [(f64, f64); 3] = [
+                    (-0.774_596_669_241_483_4, 5. / 9.),
+                    (0., 8. / 9.),
+                    (0.774_596_669_241_483_4, 5. / 9.),
+                ];
+                let samples = if storm { &CUBIC[..] } else { &LINEAR[..] };
                 let mut segment = Segment {
                     grid: id,
                     column,
@@ -335,12 +345,12 @@ impl WeatherGrid {
                     ice_depth: 0.,
                     fog_depth: 0.,
                 };
-                for t in [mid - offset, mid + offset] {
-                    let p = point(t);
+                for &(offset, weight) in samples {
+                    let p = point(mid + half * offset);
                     let floor = if extend { ground.min(p[1]) } else { ground };
                     let (air, fog_per_m) =
                         active.sample_air(p, floor, active.tick, true, masked.iter().copied())?;
-                    let distance = half * length;
+                    let distance = half * length * weight;
                     segment.aerosol_depth += distance * air.aerosol_per_m * aerosol_scale;
                     segment.dust_depth += distance * air.dust_per_m();
                     segment.liquid_depth += distance * air.liquid_extinction();

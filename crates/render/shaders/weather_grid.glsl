@@ -21,6 +21,20 @@ float particle_profile(int layer, float a, float b) {
                  - 1.5*mean_ramp(a,b,2800.0,3000.0);
 }
 
+// Integral of the symmetric cubic storm profile, measured from its centre.
+float storm_integral(float t) {
+    vec2 d = max(vec2(1.0,0.5) - abs(t),vec2(0.0));
+    d *= d;
+    return sign(t)*(1.0 - (4.0/3.0)*dot(d*d,vec2(1.0,-4.0)));
+}
+
+float storm_mean(vec2 t) {
+    if (t.y-t.x > 0.001)
+        return (storm_integral(t.y)-storm_integral(t.x))/(t.y-t.x);
+    vec2 d = max(vec2(1.0,0.5)-abs(0.5*(t.x+t.y)),vec2(0.0));
+    return (16.0/3.0)*dot(d*d*d,vec2(1.0,-4.0));
+}
+
 // Evaluate each contributing profile at the same absolute altitude.
 // Blending mixing ratios first would lift the whole bank at a cell face.
 // The third component is live support. Normalize only after filtering
@@ -50,7 +64,9 @@ vec3 particle_at(uint grid, ivec2 size, ivec2 cell, vec2 heights) {
     float upper_weight = particle_profile(1,h.x,h.y);
     if (profile.y > 0.0 && shape.x > 0.0 && shape.x < 1.0) {
         vec2 y = 1900.0 + (h - 1900.0) / shape.x;
-        float cloud = particle_profile(1,y.x,y.y) / shape.x;
+        float dense = clamp((profile.y*(1.0-shape.y)-0.012)/0.018,0.0,1.0);
+        float storm = dense * min(1.0,4.0*(1.0-shape.x));
+        float cloud = mix(particle_profile(1,y.x,y.y),storm_mean((y-1900.0)/1100.0),storm) / shape.x;
         upper_weight = mix(cloud,upper_weight,shape.y);
     }
     float elevated = profile.x*particle_profile(0,h.x,h.y)+profile.y*upper_weight;
@@ -137,9 +153,29 @@ vec2 weather_column(uint at, vec4 edges, float ceiling, vec2 heights, float metr
         // intervals without increasing the cost of horizontal or solar rays.
         if (!solar && span.x < low.x + 220.0 && abs(rise)*width > 32.0
                 && dot(delta,delta)*width*width > 0.01) steps = 4;
-        float weight = width/float(steps);
+        // On a long ray through a regional cloud, a contributor can
+        // occupy just one corner. Split at both cell centre lines so the
+        // integration never jumps across a change of interpolation stencil.
+        bool split = !solar && span.y > low.x + 720.0 && metres * width > 350.0;
+        vec2 cuts = occupied.yy;
+        if (split) {
+            vec2 centre = floor(start + 0.5 * delta) + 0.5;
+            vec2 at_centre = (centre - start) / mix(delta,vec2(1.0),lessThan(abs(delta),vec2(1e-6)));
+            at_centre = mix(at_centre,occupied.yy,lessThan(abs(delta),vec2(1e-6)));
+            cuts = clamp(vec2(min(at_centre.x,at_centre.y),max(at_centre.x,at_centre.y)),
+                         occupied.xx,occupied.yy);
+            steps = 6;
+        }
         for (int i=0;i<steps;++i) {
-            vec2 ends = occupied.x + vec2(i,i+1)*weight;
+            vec2 ends = occupied.x + vec2(i,i+1)*(width/float(steps));
+            if (split) {
+                vec2 piece = i < 2 ? vec2(occupied.x,cuts.x) :
+                             i < 4 ? cuts : vec2(cuts.y,occupied.y);
+                if (piece.y <= piece.x) continue;
+                float mid = 0.5*(piece.x + piece.y);
+                ends = (i & 1) == 0 ? vec2(piece.x,mid) : vec2(mid,piece.y);
+            }
+            float weight = ends.y - ends.x;
             vec2 y = mix(heights.xx,heights.yy,ends);
             vec2 interval = vec2(min(y.x,y.y),max(y.x,y.y));
             vec2 p = start + (ends.x+ends.y)*0.5*delta;

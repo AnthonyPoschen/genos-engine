@@ -771,3 +771,37 @@ fn a_cloud_along_a_fine_site_keeps_its_gradient_across_parent_faces() -> Result<
     assert_eq!(density(64., 256.), 0.);
     Ok(())
 }
+
+#[test]
+fn a_dense_storm_has_translucent_shoulders_and_conserves_vertical_depth() -> Result<(), &'static str> {
+    let mut storm = clear();
+    storm.layers[4].liquid_g_kg = 0.45;
+    let mut columns = vec![clear(); 25];
+    columns[12] = storm;
+    let grid = WeatherGrid::new([0.; 2], [5, 5], 2560., columns)?;
+    let centre = 6400.;
+    let path = |y| {
+        grid.optics_between([centre - 250., y, centre], [centre + 250., y, centre], 0, Band::Visible)
+            .map(|ray| ray.transmission)
+            .ok_or("missing horizontal ray")
+    };
+    assert!(path(1900.)? < 0.01);
+    for y in [1560., 2240.] {
+        assert!(path(y)? > 0.25, "storm shoulder at {y}");
+    }
+    let vertical = grid.optics_between([centre, 0., centre], [centre, 3100., centre], 0, Band::Visible)
+        .ok_or("missing vertical ray")?;
+    let expected = 2200. * storm.layers[4].visible_extinction_per_m();
+    assert!((vertical.depth - expected).abs() < 1e-8);
+    // Stopping halfway to the storm and then continuing must give the
+    // same optical depth as a single diagonal sight query.
+    let diagonal = |t: f64| [centre + 1800. * t, 1580. + 120. * t, centre + 1400. * t];
+    let depth = |a, b| {
+        grid.optics_between(diagonal(a), diagonal(b), 0, Band::Visible)
+            .map(|ray| ray.depth)
+            .ok_or("missing diagonal ray")
+    };
+    let split = depth(0., 0.5)? + depth(0.5, 1.)?;
+    assert!((depth(0., 1.)? - split).abs() < 1e-8);
+    Ok(())
+}
