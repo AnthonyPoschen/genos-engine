@@ -36,7 +36,18 @@ pub struct Column {
 }
 
 #[derive(Debug, Clone, Copy, Default)]
+pub struct CloudExchange {
+    /// Air changes per hour across the top of the resolved atmosphere.
+    pub turnover_per_h: f64,
+    /// Incoming specific humidity relative to saturation at the receiving temperature.
+    pub saturation_fraction: f64,
+    /// Water equivalent of incoming condensate if the entire top layer were replaced.
+    pub condensate_mm: f64,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
 pub struct Forcing {
+    pub cloud: CloudExchange,
     pub absorbed_w_m2: f64,
     pub cooling_c_h: f64,
     pub evaporation_mm_h: f64,
@@ -60,6 +71,8 @@ pub struct WaterFlux {
     pub pond_sent_mm: f64,
     pub snow_sent_mm: f64,
     pub external_mm: f64,
+    pub cloud_in_mm: f64,
+    pub cloud_out_mm: f64,
     pub intercepted_mm: f64,
     pub infiltrated_mm: f64,
     pub frozen_mm: f64,
@@ -216,6 +229,22 @@ impl Column {
                 / (a.mass_kg_m2 + b.mass_kg_m2);
             self.layers[i - 1].blend(b, fraction * b.mass_kg_m2);
             self.layers[i].blend(a, fraction * a.mass_kg_m2);
+        }
+        // Exchange equal masses of air with the unresolved cloud above the grid.
+        // The ordinary phase and fallout calculations handle the incoming water.
+        let cloud = forcing.cloud;
+        if cloud.turnover_per_h > 0. && hours > 0. {
+            let air = self.layers.last_mut().unwrap();
+            let share = -(-cloud.turnover_per_h * hours).exp_m1();
+            let vapor = cloud.saturation_fraction.clamp(0., 1.)
+                * saturation_g_kg(air.temperature_c, air.pressure_pa);
+            let condensate = cloud.condensate_mm.max(0.);
+            flux.cloud_out_mm = share * air.water_mm();
+            flux.cloud_in_mm = share * (vapor * air.mass_kg_m2 / 1000. + condensate);
+            air.humidity_g_kg += share * (vapor - air.humidity_g_kg);
+            air.liquid_g_kg *= 1. - share;
+            air.ice_g_kg *= 1. - share;
+            air.liquid_g_kg += share * condensate * 1000. / air.mass_kg_m2;
         }
         let fallout = 1. - (-forcing.fallout_per_h.max(0.) * hours).exp();
         for air in &mut self.layers {

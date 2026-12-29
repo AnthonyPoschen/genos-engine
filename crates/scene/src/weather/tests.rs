@@ -669,3 +669,40 @@ fn fog_top_responds_to_local_mixing_without_changing_water_or_optical_mass(
     assert_eq!(probe(bank)?, probe(moving)?);
     Ok(())
 }
+
+#[test]
+fn cloud_exchange_balances_inflow_export_fallout_and_clearing() {
+    for temperature in [28., -5.] {
+        let mut c = Column::new(0., temperature, 1., [0.; 2]);
+        let start = c.water_mm();
+        let mut net = 0.;
+        for i in 0..120 {
+            let flux = c.advance(
+                10.,
+                Forcing {
+                    cloud: CloudExchange {
+                        turnover_per_h: 90.,
+                        saturation_fraction: if i < 60 { 1. } else { 0.65 },
+                        condensate_mm: if i < 60 { 15. } else { 0. },
+                    },
+                    fallout_per_h: 0.8,
+                    ..Forcing::default()
+                },
+            );
+            net += flux.cloud_in_mm - flux.cloud_out_mm;
+            assert!((c.water_mm() - start - net).abs() < 1e-8);
+            if i == 59 {
+                assert!(
+                    if temperature > 0. {
+                        flux.rain_mm
+                    } else {
+                        flux.snowfall_mm
+                    } > 0.03
+                );
+            }
+            if i == 119 {
+                assert!(flux.rain_mm + flux.snowfall_mm < 1e-7);
+            }
+        }
+    }
+}
