@@ -604,9 +604,15 @@ Camera, glass and water rays shade each contributing interval at its
 local centre of extinction. They accumulate the result front to back.
 A wisp in front of a distant tower must fade across the tower without
 dragging the sampled position across kilometres of clear sky. The
-shader samples three noise scales plus one point toward the sun. Dense
-lower columns receive less light than the upper flanks. Contributions
-below 0.001 retain the base scattering without extra noise reads.
+shader estimates optical depth along the next 1440 m toward the sun.
+It samples the current grid at 60, 300 and 960 m, weighting the samples
+by 120, 360 and 960 m. The estimate stops at the grid boundary and
+uses the upper cloud profile and its outflow. Direct light decays
+exponentially. A slower rational falloff approximates diffuse light
+scattered into shadow. Two scales of wind-driven noise modulate the
+exposed light. Contributions below 0.001 retain the base scattering
+without extra noise reads. This local approximation affects colour only.
+The full sight line and projected shadow still use integrated extinction.
 
 The mean wind of
 the upper regional layer moves the texture. Two overlapping 120-second

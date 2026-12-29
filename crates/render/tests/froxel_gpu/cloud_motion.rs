@@ -138,6 +138,18 @@ fn high_cloud_detail_advects_continuously_over_a_fixed_observer() -> Result<(), 
     );
     assert!(detail > 0.005 && movement > 0.005, "(guard weather_grid)");
     assert!(largest < movement * 0.3 && boundary < 0.001);
+    // In a uniform, opaque deck only diffuse fill reaches the lower
+    // surface. Wind should move much less texture through that shadow
+    // than across a sunlit wisp in the same view.
+    column.layers[4].liquid_g_kg = 0.45;
+    let dense = WeatherGrid::new([-4096.; 2], [8, 8], 1024., vec![column; 64])?;
+    world.set_nested_weather(&dense, [])?;
+    world.set_cloud_phase(1, 0.);
+    let shaded = draw(&world, &camera)?;
+    world.set_cloud_phase(1, 1.);
+    let dark_movement = change(&shaded, &draw(&world, &camera)?);
+    eprintln!("shaded cloud movement={dark_movement}, sunlit={movement}");
+    assert!(dark_movement < 0.5 * movement, "grain visible in dense shadow");
     // Thicken a nearby wisp in front of a fixed opaque cloud 10 km
     // farther away. The distant texture should fade in place. Sampling
     // at the mean distance sweeps unrelated noise through the clear gap.

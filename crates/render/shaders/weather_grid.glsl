@@ -304,30 +304,29 @@ float probe_density(uint grid, ivec2 size, vec2 uv, float y) {
 // Evaluate the noise inside the contributing cell. Blending distances
 // across clear air would sample an unrelated stretch of sky whenever
 // the foreground cloud becomes translucent.
-vec4 cloud_response(vec3 p, vec3 ray, vec3 sun, float distance_m, float sigma) {
+vec4 cloud_response(vec3 p, vec3 ray, vec3 sun, float distance_m, float sun_depth) {
     // Within one fine weather cell the eye resolves the integrated veil.
     // Fade in distant relief only beyond that footprint.
     float detail = smoothstep(256.0,600.0,distance_m)*(1.0-smoothstep(14000.0,40000.0,distance_m));
     if (detail <= 0.0) return vec4(0.0);
-    vec4 taps;
-#ifndef GENOS_SHADOW_BUILD
-    [[dont_unroll]]
-#endif
-    for (int i=0;i<4;++i) {
-        float scale = i==1 ? 3.8 : i==2 ? 10.5 : 1.35;
-        taps[i] = cloud_texture(i==3 ? p+80.0*sun : p,scale);
-    }
-    float n = dot(taps.xyz,vec3(0.60,0.28,0.12));
-    float gradient = taps.x - taps.w;
-    float rim = smoothstep(0.05,0.55,gradient);
-    float relief = clamp(0.5 + 0.92*gradient + 1.1*(n-0.5),0.0,1.0);
+    // Direct light is attenuated by the overlying cloud. The diffuse
+    // component falls more slowly as light scatters into the shadow.
+    // Forward scattering keeps part of the incident light in the
+    // solar lobe. Use reduced transport depth for this colour term.
+    float beam = exp(-0.46 * sun_depth);
+    float fill = 1.0 / (1.0 + 0.32 * sun_depth);
     float sunward = pow(max(0.0,dot(ray,sun)),8.0);
-    // A short sunward sample separates shaded bases from lit rims.
-    // Scattered skylight still reaches the interior of a dense core.
-    float shade = (1.0-exp(-sigma*240.0))*smoothstep(0.002,0.010,sigma);
-    float diffuse = (0.64+0.52*relief)*(1.0-0.54*shade);
-    float direct = (0.049+relief*(0.29+0.2*sunward)+0.09*rim)*(1.0-0.92*shade);
-    return detail*vec4(diffuse,direct,smoothstep(0.36,0.68,n+0.28),1.0);
+    // Broad billows modulate only the exposed part of the source. Inside
+    // a thick cloud multiple scattering washes out local texture.
+    float billows = 0.0;
+    if (fill > 0.02) {
+        float coarse = cloud_texture(p,0.48);
+        float fine = cloud_texture(p,1.35);
+        billows = clamp(2.0*(mix(coarse,fine,0.30)-0.5),-1.0,1.0);
+    }
+    float diffuse = 0.42 + fill*(0.49 + 0.14*billows);
+    float direct = 0.016 + fill*0.045 + beam*(0.16 + 0.17*sunward)*(1.0 + 0.65*billows);
+    return detail*vec4(diffuse,direct,0.96+0.04*billows,1.0);
 }
 
 // Walk tile boundaries in distance order, including rays entering from outside.
@@ -407,12 +406,19 @@ vec4 weather_grid_depth(uint at, vec3 eye, vec3 ray, float limit, bool solar, fl
                 if (weight > 0.001 && scene.clouds.w == -1.0 && scene.weather_at >= 16387u) {
                     float distance_m = mix(start,end,centre);
                     vec3 point = eye + distance_m * ray;
-                    vec3 probe = point + sun * 300.0;
-                    vec2 uv = (probe.xz - origin) / shape.x;
-                    float sigma = 0.0;
-                    if (all(greaterThanEqual(uv,vec2(0.0))) && all(lessThan(uv,vec2(size))))
-                        sigma = probe_density(at,size,uv,probe.y);
-                    lighting += weight * cloud_response(point,ray,sun,distance_m,sigma);
+                    // Midpoint quadrature for [0,120], [120,480] and
+                    // [480,1440] metres along the light path.
+                    float sun_depth = 0.0;
+#ifndef GENOS_SHADOW_BUILD
+                    [[dont_unroll]]
+#endif
+                    for (int k=0;k<3;++k) {
+                        vec3 probe = point + sun * (k==0 ? 60.0 : k==1 ? 300.0 : 960.0);
+                        vec2 uv = (probe.xz - origin) / shape.x;
+                        if (any(lessThan(uv,vec2(0.0))) || any(greaterThanEqual(uv,vec2(size)))) break;
+                        sun_depth += probe_density(at,size,uv,probe.y) * (k==0 ? 120.0 : k==1 ? 360.0 : 960.0);
+                    }
+                    lighting += weight * cloud_response(point,ray,sun,distance_m,sun_depth);
                 }
             }
             tau.x += segment.x;
