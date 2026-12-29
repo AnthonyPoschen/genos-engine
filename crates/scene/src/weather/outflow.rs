@@ -6,10 +6,10 @@ use std::sync::{Arc, OnceLock};
 /// (Centre altitude ASL, half thickness, maximum share of liquid path).
 /// The triangular profiles integrate to their respective half thickness.
 pub(super) const BANDS: [(f64, f64, f64); 4] = [
-    (3900., 1200., 0.004),
-    (5900., 1350., 0.006),
-    (8100., 1500., 0.009),
-    (10500., 1100., 0.032),
+    (3900., 1200., 0.024),
+    (5900., 1350., 0.042),
+    (8100., 1500., 0.068),
+    (10500., 1100., 0.023),
 ];
 
 #[derive(Clone, Debug, Default)]
@@ -63,11 +63,11 @@ impl WeatherGrid {
                 }
                 let anvil = band == 3;
                 let radius = if anvil {
-                    3350.
+                    3000.
                 } else {
-                    [790., 990., 900.][band]
+                    [1250., 1400., 1450.][band]
                 };
-                let drift = if anvil { 205. } else { [50., 165., 85.][band] };
+                let drift = if anvil { 340. } else { [64., 132., 245.][band] };
                 // A smooth, bounded crosswind offset breaks up the sides
                 // without tying their shape to a camera or a random frame.
                 let phase = (self.origin_xz[0] + x as f64 * self.spacing_m) * 0.002
@@ -76,22 +76,24 @@ impl WeatherGrid {
                 let offset = if anvil {
                     0.
                 } else {
-                    phase.sin() * radius * 1.05
+                    phase.sin() * radius * 0.62
                 };
                 let dx = u / speed.max(0.01);
                 let dz = v / speed.max(0.01);
-                let advance = (speed * drift).min(radius * if anvil { 0.5 } else { 1.35 });
+                let advance = (speed * drift).min(radius * if anvil { 0.72 } else { 0.65 });
                 // Adjacent updrafts shed lobes at different levels. Keep the
                 // cap connected and let the lower bands break into tufts.
                 let release = if anvil {
                     1.
                 } else {
-                    (0.4 + 0.9 * (phase * 1.7).cos()).clamp(0., 1.)
+                    0.6 + 0.4 * (phase * 1.7).cos()
                 };
-                if release == 0. {
-                    continue;
-                }
-                let reach = ((radius * 3. + offset.abs()) / self.spacing_m)
+                // Strong wind stretches the high outflow along the shear.
+                // In still air there is no preferred horizontal axis.
+                let shear = if anvil { advance / radius } else { 0. };
+                let length = radius + (0.6 + shear) * advance;
+                let breadth = radius / (1. + 1.65 * shear);
+                let reach = ((length + advance + offset.abs() + 0.3 * radius) / self.spacing_m)
                     .ceil()
                     .min(36.) as usize;
                 let mut sum = 0.;
@@ -106,8 +108,13 @@ impl WeatherGrid {
                         let b = (row as f64 - z as f64) * self.spacing_m;
                         let along = if speed < 0.01 { a } else { a * dx + b * dz };
                         let across = if speed < 0.01 { b } else { b * dx - a * dz };
-                        let r = (along - advance) / (radius + 0.6 * advance);
-                        let s = (across - offset) / radius;
+                        let extent = if anvil && along < advance {
+                            radius + 0.6 * advance
+                        } else {
+                            length
+                        };
+                        let r = (along - advance) / extent;
+                        let s = (across - offset) / breadth;
                         // Perturb the rim in metres so fine grids sample the same
                         // lobes. Normalisation below preserves the liquid path.
                         let rim = (along * 0.004 + across * 0.002 + phase).sin()
@@ -157,6 +164,13 @@ fn a_mature_tower_spreads_downwind_without_an_extra_water_source() -> Result<(),
     assert!((total - expected).abs() < 1e-6, "{total} vs {expected}");
     let sigma = |x, y| grid.visible_extinction_at([x, y, 0.], 0., 0).unwrap();
     assert!(sigma(3500., 10500.) > 0.0001);
+    // At 8 m/s the anvil extends well beyond the shoulder downwind,
+    // with a narrow crosswind span and a short upwind lip.
+    assert!(sigma(5500., 10500.) > 0.);
+    assert_eq!(
+        grid.visible_extinction_at([0., 10500., 2500.], 0., 0),
+        Some(0.)
+    );
     assert_eq!(sigma(-3500., 10500.), 0.);
     assert_eq!(sigma(3500., 8000.), 0.);
     assert_eq!(sigma(3500., 11601.), 0.);

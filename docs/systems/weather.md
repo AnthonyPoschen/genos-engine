@@ -264,14 +264,18 @@ by that thickness and distribute it with normalised horizontal weights.
 
 | Centre above sea level | Half thickness | Maximum share of the source liquid path |
 | --- | --- | --- |
-| 3.9 km | 1.2 km | 0.4% |
-| 5.9 km | 1.35 km | 0.6% |
-| 8.1 km | 1.5 km | 0.9% |
-| 10.5 km | 1.1 km | 3.2% |
+| 3.9 km | 1.2 km | 2.4% |
+| 5.9 km | 1.35 km | 4.2% |
+| 8.1 km | 1.5 km | 6.8% |
+| 10.5 km | 1.1 km | 2.3% |
 
 The highest band spreads farther downwind and has a common 11.6 km top.
-The storm core can rise above it. The other bands have different widths
-and lateral offsets so the sides vary with height. The highest resolved
+The storm core can rise above it. As wind increases, the anvil grows
+longer downwind and narrower across the wind. The upwind lip extends
+less far. Each lower band releases between 20% and 100% of its listed
+share at full growth. The release varies smoothly with position, so
+neighbouring updrafts fill in the spaces between tall columns without
+all developing identical shoulders. The highest resolved
 wind provides the direction. The elevations and drift distances are
 calibrated approximations. The model has no upper wind sounding,
 prognostic ice transport or measured tropopause.
