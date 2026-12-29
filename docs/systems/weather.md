@@ -195,6 +195,20 @@ Zero marks a masked parent, one an empty neighbourhood and two an
 unbounded lookup. A zero lower half extends to any depth below ground.
 Skip particles outside the bounds. Retain local aerosol extinction. Each grid clamps at its own boundaries.
 
+Use `WeatherGrid::solar_path` for a CPU reference ray from a receiver
+toward the sun. Pass the regional tick and the disjoint site grids at
+the same simulation time. The ray ends at the regional boundary or the
+highest layer ceiling, whichever it reaches first. It reports droplet,
+ice and dust depth and their combined transmission. It excludes clear
+air, the procedural cloud override, terrain and structures. Below the
+horizon the query returns `None`. The GPU also filters the solar footprint,
+so compare uniform interiors directly and check edge averages separately.
+
+Run `cargo test --locked -p genos-scene sunlight_crosses_a_site`.
+The 45° ray in this check starts outside a fine site and travels 100 m
+horizontally through it before leaving the map. Clear air alone must
+return unit transmission, even with an aerosol density of 0.01 per metre.
+
 Direct sun rays traverse the same five layers from the receiver toward
 the sun. Each layer stores the fraction of extinction due to droplets,
 ice and dust as a normalized 16-bit value. Clear-air extinction already

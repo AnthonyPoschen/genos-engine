@@ -592,3 +592,33 @@ fn low_fog_blends_between_columns_and_keeps_its_vertical_depth() -> Result<(), &
     assert!((ray.depth - fog - 150. * wet.layers[2].dust_per_m()).abs() < 1e-10);
     Ok(())
 }
+
+#[test]
+fn sunlight_crosses_a_site_and_stops_at_the_map_edge() -> Result<(), &'static str> {
+    let mut dry = clear();
+    for layer in &mut dry.layers {
+        layer.aerosol_per_m = 0.01;
+    }
+    let grid = WeatherGrid::new([-100.; 2], [2, 2], 100., vec![dry; 4])?;
+    let mut cloud = dry;
+    cloud.layers[3].liquid_g_kg = 0.02;
+    let patch = WeatherGrid::new([0.; 2], [2, 2], 50., vec![cloud; 4])?;
+    let eye = [-50., 350., 25.];
+    let sun = [1., 1., 0.];
+    let ray = grid
+        .solar_path(eye, sun, 0, &[&patch])
+        .ok_or("solar path")?;
+    let sigma = cloud.layers[3].visible_extinction_per_m() - cloud.layers[3].aerosol_per_m;
+    assert!((ray.depth - sigma * 100. * std::f64::consts::SQRT_2).abs() < 1e-8);
+    assert!(ray.segments.iter().all(|s| s.aerosol_depth == 0.));
+    assert!(grid.solar_path(eye, sun, 0, &[]).ok_or("clear")?.depth == 0.);
+    assert!(grid.solar_path(eye, [0., -1., 0.], 0, &[]).is_none());
+    assert!(grid.solar_path(eye, sun, 1, &[]).is_none());
+    assert!(
+        grid.solar_path([10., 4000., 10.], [0., 1., 0.], 0, &[&patch])
+            .ok_or("above")?
+            .depth
+            == 0.
+    );
+    Ok(())
+}

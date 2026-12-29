@@ -107,7 +107,7 @@ impl WeatherGrid {
                 return None;
             }
         }
-        self.integrate(start, end, band, &[], false)
+        self.integrate(start, end, Some(band), &[], false)
     }
 
     /// Integrate the air in the renderer's disjoint, aligned site grids.
@@ -123,8 +123,7 @@ impl WeatherGrid {
         band: Band,
         sites: &[&Self],
     ) -> Option<Optics> {
-        let seconds = |grid: &Self| u128::from(grid.tick) * u128::from(grid.step_seconds());
-        if tick != self.tick || sites.iter().any(|g| seconds(g) != seconds(self)) {
+        if !self.synchronized(tick, sites) {
             return None;
         }
         for [x, y, z] in [start, end] {
@@ -133,21 +132,72 @@ impl WeatherGrid {
                 return None;
             }
         }
-        self.integrate(start, end, band, sites, true)
+        self.integrate(start, end, Some(band), sites, true)
+    }
+
+    fn synchronized(&self, tick: u64, sites: &[&Self]) -> bool {
+        let seconds = |grid: &Self| u128::from(grid.tick) * u128::from(grid.step_seconds());
+        tick == self.tick && sites.iter().all(|g| seconds(g) == seconds(self))
+    }
+
+    /// Trace from a receiver toward the sun until the ray leaves the weather
+    /// field. This is the unfiltered particle shadow. The sky model accounts
+    /// for clear air separately. Terrain and structures do not participate.
+    /// Returns None below the horizon or without a synchronized receiver.
+    #[must_use]
+    pub fn solar_path(
+        &self,
+        start: [f64; 3],
+        toward: [f64; 3],
+        tick: u64,
+        sites: &[&Self],
+    ) -> Option<Optics> {
+        if !self.synchronized(tick, sites)
+            || !start[1].is_finite()
+            || !toward.iter().all(|v| v.is_finite())
+            || toward[1] <= 0.
+        {
+            return None;
+        }
+        self.index(start[0], start[2])?;
+        let ceiling = std::iter::once(self)
+            .chain(sites.iter().copied())
+            .flat_map(|grid| &grid.columns)
+            .map(|column| column.ground_m + LAYER_EDGES_M[5])
+            .fold(start[1], f64::max);
+        let mut limit = (ceiling - start[1]) / toward[1];
+        for (axis, i) in [0, 2].into_iter().enumerate() {
+            if toward[i] == 0. {
+                continue;
+            }
+            let mut edge = self.origin_xz[axis];
+            if toward[i] > 0. {
+                edge += self.spacing_m * f64::from(u32::try_from(self.size[axis]).ok()?);
+            }
+            limit = limit.min((edge - start[i]) / toward[i]);
+        }
+        // The positive edge is exclusive. Clip there but only sample the
+        // interior quadrature points, including when the ray exits sideways.
+        let end = std::array::from_fn(|i| start[i] + limit * toward[i]);
+        if !end.iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        self.integrate(start, end, None, sites, true)
     }
 
     fn integrate(
         &self,
         start: [f64; 3],
         end: [f64; 3],
-        band: Band,
+        band: Option<Band>,
         sites: &[&Self],
         extend: bool,
     ) -> Option<Optics> {
         let aerosol_scale = match band {
-            Band::Visible => 1.,
-            Band::WavelengthNm(nm) if nm.is_finite() && nm > 0. => (550. / nm).powf(1.3),
-            Band::WavelengthNm(_) => return None,
+            None => 0.,
+            Some(Band::Visible) => 1.,
+            Some(Band::WavelengthNm(nm)) if nm.is_finite() && nm > 0. => (550. / nm).powf(1.3),
+            Some(Band::WavelengthNm(_)) => return None,
         };
         let delta: [f64; 3] = std::array::from_fn(|i| end[i] - start[i]);
         let point = |t: f64| -> [f64; 3] { std::array::from_fn(|i| start[i] + t * delta[i]) };
