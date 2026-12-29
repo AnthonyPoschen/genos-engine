@@ -1383,7 +1383,7 @@ fn projected_sunlight_reuses_only_matching_world_rays() -> Result<(), String> {
     let clear = tiled(dry)?;
     let reference = draw(0., 6., 1., &direct, None)?;
     let lit = draw(0., 6., 1., &clear, Some(0))?;
-    assert!(lit > reference * 1.5);
+    assert!(lit > reference * 1.5, "(guard weather_shadows)");
     for (z, age) in [(0., 0), (125., 1), (256., 0), (257., 1)] {
         let shaded = draw(z, 6., 1., &cloud, Some(age))?;
         assert!((shaded / reference - 1.).abs() < 0.02);
@@ -1410,6 +1410,31 @@ fn projected_sunlight_reuses_only_matching_world_rays() -> Result<(), String> {
             assert!(measured < 0.95 * lit);
         }
     }
+    // Sweep a straight cloud front over the wall in half-texel steps.
+    // Across a 256 m cell the linear density ramp convolved with the
+    // 256 m solar footprint is the CDF of two uniform intervals.
+    let mut previous = 1.;
+    let mut worst = 0_f64;
+    for step in -16..=16 {
+        let x = f64::from(step) * 16.;
+        let grid = WeatherGrid::new(
+            [-1536. - x, -2560.],
+            [12, 12],
+            256.,
+            (0..144)
+                .map(|i| if i % 12 < 6 { dry } else { wet })
+                .collect(),
+        )?;
+        let ratio = draw(0., 6., 1., &grid, Some(0))? / lit;
+        let tail = 0.5 * (1. - x.abs() / 256.).powi(2);
+        let weight = if x < 0. { tail } else { 1. - tail };
+        let expected = (reference / lit).powf(weight);
+        worst = worst.max((ratio - expected).abs());
+        assert!(ratio <= previous + 0.001, "front brightened at {x} m");
+        previous = ratio;
+    }
+    eprintln!("moving cloud front peak transmission error {worst}");
+    assert!(worst < 0.02, "(guard weather_shadows)");
     Ok(())
 }
 

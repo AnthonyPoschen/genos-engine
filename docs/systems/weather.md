@@ -443,6 +443,15 @@ The tiled and direct wall measurements must agree within 2% across a
 camera shift, sun change, bank replacement and two heights in and
 above fog. Check the frame ages alongside the readings.
 
+The same test moves a straight cloud front across the receiver in 33 steps
+of 16 m, half the spacing of the shadow map. The wet fraction follows the
+area under a linear density ramp within a 256 m footprint. Raise the
+fully shaded transmission to that fraction to predict each reading.
+Transmission must fall monotonically within 0.001 and stay within 0.02
+of the prediction. On Lavapipe the largest absolute error was 0.00150.
+Disabling `weather_shadows` removes the initial contrast between clear
+and shaded. This checks one flat deck and a fixed sun angle.
+
 Run `cargo test --locked -p genos-render --test froxel_gpu projected_cloud_centroid -- --nocapture`
 for the projected position. The sheet begins 1 km above the receiver.
 At 45° its base projects 1 km away. The thickness of the sheet moves
