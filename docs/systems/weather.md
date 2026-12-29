@@ -280,6 +280,16 @@ wind provides the direction. The elevations and drift distances are
 calibrated approximations. The model has no upper wind sounding,
 prognostic ice transport or measured tropopause.
 
+The highest band also stores suspended water in `Column::anvil_mm`.
+A deep tower transfers liquid from its highest resolved layer toward
+the listed share with a 90-second time constant. Stored water fills
+part of the optical target while the tower is active. As the tower
+collapses, the excess drifts with the highest resolved wind and decays
+with a 240-second time constant. Both intervals use simulation seconds.
+The water budget records the loss to unresolved air in
+`WaterFlux::cloud_out_mm`. This water produces no surface rain.
+The same transport carries it across coarse and fine grid boundaries.
+
 The cache lives for one grid state. Rebuild it on demand after transport
 or replacement. Each grid confines outflow to its own bounds, so leave
 room around a storm in a review site. The CPU test
@@ -438,7 +448,9 @@ plain and drained hard surfaces at 0.15 and 0.75 of that rate. They use the
 same exposed rain and evaporative demand, with no soil intake and a 12 mm
 overflow limit. They describe alternative materials within a cell and
 are excluded from the column mass balance. Snapshots with nonzero paving
-use GWTHR003. Older snapshots load with zero pavement history.
+use GWTHR003 or later. Snapshots with suspended anvil water use GWTHR004,
+which adds eight bytes per column to GWTHR003. Older snapshots load
+missing stores as zero.
 
 `World::set_weather_with_runoff` accepts an optional `RunoffPatch`.
 Its geometry comes from metre-spaced support heights and collision material

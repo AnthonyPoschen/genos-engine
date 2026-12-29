@@ -74,7 +74,7 @@ impl World {
         let (mut bytes, mut view_top) = encode(regional)?;
         let (base, shape, step) = regional.layout();
         let cloudy = |grid: &WeatherGrid| grid.columns().iter().any(|c|
-            c.layers[3..].iter().any(|air| air.liquid_g_kg + air.ice_g_kg > 0.));
+            c.anvil_mm > 0. || c.layers[3..].iter().any(|air| air.liquid_g_kg + air.ice_g_kg > 0.));
         let mut detail = cloudy(regional);
         let mut used = vec![false; regional.columns().len()];
         let mut count = 0_u32;

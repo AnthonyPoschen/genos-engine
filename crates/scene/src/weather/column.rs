@@ -33,6 +33,9 @@ pub struct Surface {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Column {
+    /// Suspended water equivalent above the resolved layers. Advected
+    /// with the upper wind, independently of precipitation below.
+    pub anvil_mm: f64,
     pub ground_m: f64,
     pub surface: Surface,
     pub material: SurfaceMaterial,
@@ -213,6 +216,7 @@ impl Column {
         });
         Self {
             ground_m,
+            anvil_mm: 0.,
             material: SurfaceMaterial::default(),
             surface: Surface {
                 temperature_c,
@@ -224,7 +228,8 @@ impl Column {
 
     #[must_use]
     pub fn water_mm(&self) -> f64 {
-        self.surface.soil_mm
+        self.anvil_mm
+            + self.surface.soil_mm
             + self.surface.pond_mm
             + self.surface.snow_mm
             + self.surface.ice_mm
@@ -329,6 +334,7 @@ impl Column {
             *depth = (available - out).clamp(0., 12.);
         }
         self.update_dust(hours, &mut flux);
+        self.update_anvil(hours * 3600., &mut flux);
         flux
     }
 }

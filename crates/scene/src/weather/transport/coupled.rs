@@ -110,11 +110,13 @@ impl WeatherGrid {
                 std::mem::swap(&mut next, &mut self.columns);
                 // Debit all faces from their original donor before blending receipts.
                 for t in transfers.iter().filter(|t| t.fraction < 0.) {
+                    parent.columns[t.parent].anvil_mm += area * t.fraction * t.anvil_mm;
                     parent.columns[t.parent].layers[t.layer].mass_kg_m2 +=
                         area * t.fraction * t.source.mass_kg_m2;
                 }
                 for t in transfers.drain(..).filter(|t| t.fraction > 0.) {
                     let c = &mut parent.columns[t.parent];
+                    c.anvil_mm += area * t.fraction * t.anvil_mm;
                     receive(
                         &mut c.layers[t.layer],
                         t.source,
@@ -133,6 +135,7 @@ impl WeatherGrid {
         for a in &mut target.layers {
             a.mass_kg_m2 = 0.;
         }
+        target.anvil_mm = 0.;
         target.surface = super::super::Surface::default();
         let s = &mut target.surface;
         for j in 0..n {
@@ -141,6 +144,7 @@ impl WeatherGrid {
                 for (a, b) in target.layers.iter_mut().zip(c.layers) {
                     receive(a, b, target.ground_m - c.ground_m, weight);
                 }
+                target.anvil_mm += weight * c.anvil_mm;
                 s.temperature_c += weight * c.surface.temperature_c;
                 s.pond_mm += weight * c.surface.pond_mm;
                 for (sum, value) in s.paving_mm.iter_mut().zip(c.surface.paving_mm) {
@@ -168,6 +172,44 @@ mod tests {
             |_, _| Forcing::default(),
             |_, _| {},
         )?;
+        Ok(())
+    }
+
+    #[test]
+    fn detached_anvil_crosses_a_site_without_duplicating_water() -> Result<(), &'static str> {
+        let dry = Column::new(0., 20., 0., [10., 0.]);
+        let mut wet = dry;
+        wet.anvil_mm = 0.5;
+        let mut region = WeatherGrid::new([-512., 0.], [3, 1], 512., vec![wet, wet, dry])?;
+        let mut site = WeatherGrid::new([0.; 2], [2, 2], 256., vec![dry; 4])?;
+        let mut loss = 0.;
+        for _ in 0..8 {
+            let report = region.step_refined(
+                |_| Forcing::default(),
+                None,
+                &mut [&mut site],
+                |_, _| Forcing::default(),
+                |_, step| {
+                    for flux in step.fluxes {
+                        loss += flux.cloud_out_mm / 4.;
+                    }
+                },
+            )?;
+            for flux in report.fluxes {
+                loss += flux.cloud_out_mm;
+            }
+            let mean = site.columns().iter().map(|c| c.anvil_mm).sum::<f64>() / 4.;
+            assert!((region.columns()[1].anvil_mm - mean).abs() < 1e-10);
+            let remaining = region.columns().iter().map(|c| c.anvil_mm).sum::<f64>();
+            assert!((remaining + loss - wet.anvil_mm).abs() < 1e-10);
+        }
+        assert!(region.columns()[2].anvil_mm > 0. && loss > 0.);
+        let mut replay = WeatherGrid::restore(&region.snapshot())?;
+        let mut patch = WeatherGrid::restore(&site.snapshot())?;
+        advance(&mut region, &mut site)?;
+        advance(&mut replay, &mut patch)?;
+        assert_eq!(replay.state_digest(), region.state_digest());
+        assert_eq!(patch.state_digest(), site.state_digest());
         Ok(())
     }
 

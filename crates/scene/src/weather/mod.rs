@@ -25,7 +25,7 @@ pub struct WeatherGrid {
     spacing_m: f64,
     columns: Vec<Column>,
     outflow: outflow::Cache,
-    normals: Vec<Climate>,
+    normals: std::sync::Arc<[Climate]>,
     tick: u64,
 }
 
@@ -221,6 +221,7 @@ impl WeatherGrid {
                 || !c.ground_m.is_finite()
                 || !s.temperature_c.is_finite()
                 || ![
+                    c.anvil_mm,
                     s.pond_mm,
                     s.paving_mm[0],
                     s.paving_mm[1],

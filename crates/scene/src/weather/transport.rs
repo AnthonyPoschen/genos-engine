@@ -31,6 +31,7 @@ struct Face<'a> {
 type Boundary<'a> = [Vec<[Option<Face<'a>>; 2]>; 2];
 
 struct Exchange {
+    anvil_mm: f64,
     parent: usize,
     layer: usize,
     source: Air,
@@ -199,7 +200,7 @@ impl WeatherGrid {
                 continue;
             }
             let position = [i % width, i / width];
-            for air in &mut column.layers {
+            for (k, air) in column.layers.iter_mut().enumerate() {
                 let mut loss = 0.;
                 for (axis, &v) in air.wind_m_s.iter().enumerate() {
                     let edge = self.at_edge(position, axis, v > 0.);
@@ -212,6 +213,9 @@ impl WeatherGrid {
                         loss += v.abs() * scale;
                     }
                 }
+                if k == 4 {
+                    column.anvil_mm *= 1. - loss;
+                }
                 air.mass_kg_m2 *= 1. - loss;
             }
         }
@@ -221,6 +225,7 @@ impl WeatherGrid {
             }
             let position = [i % width, i / width];
             for (k, &air) in source.layers.iter().enumerate() {
+                let anvil = if k == 4 { source.anvil_mm } else { 0. };
                 for axis in 0..2 {
                     let neighbors = edges[axis][position[1 - axis]];
                     let wind = air.wind_m_s[axis];
@@ -228,6 +233,7 @@ impl WeatherGrid {
                     if !self.at_edge(position, axis, wind > 0.) {
                         let j = neighbor(i, axis, wind > 0.);
                         if !masked(j) {
+                            next[j].anvil_mm += anvil * fraction;
                             receive(
                                 &mut next[j].layers[k],
                                 air,
@@ -241,11 +247,12 @@ impl WeatherGrid {
                                 parent,
                                 layer: k,
                                 source: air,
+                                anvil_mm: anvil,
                                 ground_m: source.ground_m,
                                 fraction,
                             });
                         }
-                        report.outgoing_mm += air.water_mm() * fraction;
+                        report.outgoing_mm += (air.water_mm() + anvil) * fraction;
                         report.outgoing_dust_mg_m2 += air.dust_mg_kg * air.mass_kg_m2 * fraction;
                     }
                     for (side, neighbor) in neighbors.into_iter().enumerate() {
@@ -259,16 +266,19 @@ impl WeatherGrid {
                         let speed = incoming.wind_m_s[axis];
                         if speed != 0. && (speed < 0.) == (side == 1) {
                             let amount = speed.abs() * scale;
+                            let cloud = if k == 4 { outside.column.anvil_mm } else { 0. };
+                            next[i].anvil_mm += amount * cloud;
                             if let Some(parent) = outside.parent {
                                 exchange(Exchange {
                                     parent,
                                     layer: k,
                                     source: incoming,
+                                    anvil_mm: cloud,
                                     ground_m: outside.column.ground_m,
                                     fraction: -amount,
                                 });
                             }
-                            report.incoming_mm += incoming.water_mm() * amount;
+                            report.incoming_mm += (incoming.water_mm() + cloud) * amount;
                             report.incoming_dust_mg_m2 +=
                                 incoming.dust_mg_kg * incoming.mass_kg_m2 * amount;
                             receive(

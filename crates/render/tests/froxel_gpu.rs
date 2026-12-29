@@ -1821,8 +1821,9 @@ fn storm_fringe_matches_aircraft_visibility() -> Result<(), String> {
     let mut bright = World::from_scene(wall.clone());
     wall.wall_mut(0).color = [0.; 3];
     let mut dark = World::from_scene(wall);
-    let mut contrast = |water| -> Result<(f64, f64), String> {
+    let mut contrast = |water, suspended| -> Result<(f64, f64), String> {
         let mut cells = vec![Column::new(0., 30., 10., [8., 0.]); 61];
+        cells[17].anvil_mm = suspended;
         let a = &mut cells[17].layers[4];
         a.humidity_g_kg = genos_scene::weather::saturation_g_kg(a.temperature_c, a.pressure_pa);
         a.liquid_g_kg = water;
@@ -1839,10 +1840,12 @@ fn storm_fringe_matches_aircraft_visibility() -> Result<(), String> {
             ray.ok_or("missing anvil")?.transmission,
         ))
     };
-    let base = contrast(0.)?.0;
-    let (wall, expected) = contrast(3.)?;
-    let measured = wall / base;
-    eprintln!("downwind anvil measured={measured} expected={expected}");
-    assert!((0.1..0.95).contains(&expected) && (measured - expected).abs() < 0.01);
+    let base = contrast(0., 0.)?.0;
+    for (water, suspended) in [(3., 0.), (0., 0.12)] {
+        let (wall, expected) = contrast(water, suspended)?;
+        let measured = wall / base;
+        eprintln!("downwind anvil water={water} measured={measured} expected={expected}");
+        assert!((0.1..0.95).contains(&expected) && (measured - expected).abs() < 0.01);
+    }
     Ok(())
 }

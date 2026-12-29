@@ -1,6 +1,5 @@
-//! Optical redistribution above the last resolved weather layer.
-//! No additional water is added to the precipitation or snapshot stores.
-use super::WeatherGrid;
+//! Optical redistribution and suspended water above the resolved layers.
+use super::{Column, DROPLET_RADIUS_M, WaterFlux, WeatherGrid};
 use std::sync::{Arc, OnceLock};
 
 /// (Centre altitude ASL, half thickness, maximum share of liquid path).
@@ -11,6 +10,48 @@ pub(super) const BANDS: [(f64, f64, f64); 4] = [
     (8100., 1500., 0.068),
     (10500., 1100., 0.023),
 ];
+
+// A millimetre of water is one kg per square metre. Match the droplet
+// cross section used by Air::liquid_extinction, integrated over depth.
+const PATH_PER_MM: f64 = 1.5e-3 / DROPLET_RADIUS_M;
+
+fn growth(top: f64, centre: f64, half: f64) -> f64 {
+    ((top - centre - half * 0.5) / half).clamp(0., 1.)
+}
+
+impl Column {
+    pub(super) fn update_anvil(&mut self, seconds: f64, flux: &mut WaterFlux) {
+        if seconds <= 0. || (self.anvil_mm == 0. && self.layers[4].rain_water_g_kg() <= 0.4) {
+            return;
+        }
+        let (centre, half, share) = BANDS[3];
+        let height = self.cloud_top_m();
+        let top = self.ground_m + height;
+        let upper = &mut self.layers[4];
+        let liquid = upper.liquid_g_kg * upper.mass_kg_m2 / 1000.;
+        let target = if height > 3000. && self.ground_m < centre - half {
+            share * growth(top, centre, half) * liquid
+        } else {
+            0.
+        };
+        if target > self.anvil_mm {
+            // Transfer condensate from a sustained updraft over 90 s.
+            let lifted = (target - self.anvil_mm) * -(-seconds / 90.).exp_m1();
+            upper.liquid_g_kg -= lifted * 1000. / upper.mass_kg_m2;
+            self.anvil_mm += lifted;
+        } else {
+            // Dry upper air entrains the detached condensate. Account for
+            // this boundary loss without raining it through the warm deck.
+            let loss = (self.anvil_mm - target) * -(-seconds / 240.).exp_m1();
+            self.anvil_mm -= loss;
+            flux.cloud_out_mm += loss;
+            if self.anvil_mm < 1e-5 {
+                flux.cloud_out_mm += self.anvil_mm;
+                self.anvil_mm = 0.;
+            }
+        }
+    }
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct CloudOutflow {
@@ -42,11 +83,11 @@ impl WeatherGrid {
         let [width, height] = self.size;
         let mut samples = Vec::new();
         for (index, column) in self.columns.iter().enumerate() {
-            if column.cloud_top_m() <= 3000. {
+            if column.anvil_mm == 0. && column.cloud_top_m() <= 3000. {
                 continue;
             }
             let scale = self.upper_cloud_scale(index);
-            if scale <= 1. {
+            if column.anvil_mm == 0. && scale <= 1. {
                 continue;
             }
             let top = column.ground_m + 720. + 2280. * scale;
@@ -56,12 +97,20 @@ impl WeatherGrid {
             let x = index % width;
             let z = index / width;
             for (band, (centre, half, share)) in BANDS.into_iter().enumerate() {
-                // Only cells that reach the spreading level contribute.
-                let growth = ((top - centre - half * 0.5) / half).clamp(0., 1.);
-                if growth == 0. || column.ground_m >= centre - half {
+                let anvil = band == 3;
+                let stored = if anvil {
+                    column.anvil_mm * PATH_PER_MM
+                } else {
+                    0.
+                };
+                let growth = if scale > 1. {
+                    growth(top, centre, half)
+                } else {
+                    0.
+                };
+                if (growth == 0. && stored == 0.) || column.ground_m >= centre - half {
                     continue;
                 }
-                let anvil = band == 3;
                 let radius = if anvil {
                     3000.
                 } else {
@@ -127,9 +176,14 @@ impl WeatherGrid {
                     }
                 }
                 if sum > 0. {
-                    let fraction = share * growth * release;
-                    field[index].diverted += fraction;
-                    let sigma = fraction * air.liquid_extinction() * 2200. / (half * sum);
+                    // The store supplies the anvil first. Only borrow any
+                    // shortfall from the current tower's optical path.
+                    let path = air.liquid_extinction() * 2200.;
+                    let borrowed = (share * growth * release * path - stored).max(0.);
+                    if path > 0. {
+                        field[index].diverted += borrowed / path;
+                    }
+                    let sigma = (borrowed + stored) / (half * sum);
                     for &(i, w) in &samples {
                         field[i].extinction[band] += sigma * w;
                     }
@@ -180,5 +234,58 @@ fn a_mature_tower_spreads_downwind_without_an_extra_water_source() -> Result<(),
         grid.visible_extinction_at([3500., 10500., 0.], 0., 0),
         Some(0.)
     );
+    Ok(())
+}
+
+#[test]
+fn detached_cloud_moves_with_the_upper_wind_and_balances_water() -> Result<(), &'static str> {
+    use super::Forcing;
+    let mut core = Column::new(0., 30., 10., [0.; 2]);
+    let upper = &mut core.layers[4];
+    upper.liquid_g_kg = 3.;
+    upper.humidity_g_kg = super::saturation_g_kg(upper.temperature_c, upper.pressure_pa);
+    let before = core.water_mm();
+    core.advance(90., Forcing::default());
+    assert!(core.anvil_mm > 0.05);
+    assert!((before - core.water_mm()).abs() < 1e-9);
+
+    // Isolate the reservoir in air with no source of rain. Only the top
+    // layer moves. The replacement water leaves with the unresolved air.
+    let mut dry = Column::new(0., 24., 0., [0.; 2]);
+    dry.layers[4].wind_m_s = [10., 0.];
+    let mut cells = vec![dry; 41];
+    cells[10].anvil_mm = core.anvil_mm;
+    let mut grid = WeatherGrid::new([0.; 2], [41, 1], 512., cells)?;
+    let mut loss = 0.;
+    for _ in 0..24 {
+        let report = grid.step(Forcing::default(), None);
+        for flux in report.fluxes {
+            assert_eq!(flux.rain_mm + flux.snowfall_mm, 0.);
+            loss += flux.cloud_out_mm;
+        }
+    }
+    let remaining: f64 = grid.columns().iter().map(|c| c.anvil_mm).sum();
+    assert!((remaining + loss - core.anvil_mm).abs() < 1e-10);
+    assert!((remaining / core.anvil_mm - (-1_f64).exp()).abs() < 0.01);
+    let centroid = grid
+        .columns()
+        .iter()
+        .enumerate()
+        .map(|(i, c)| (i as f64 - 10.) * 512. * c.anvil_mm)
+        .sum::<f64>()
+        / remaining;
+    assert!((centroid - 2400.).abs() < 50., "travel {centroid} m");
+    let snapshot = grid.snapshot();
+    assert_eq!(&snapshot[..8], b"GWTHR004");
+    let mut replay = WeatherGrid::restore(&snapshot)?;
+    assert_eq!(
+        grid.cloud_outflow()[15].extinction,
+        replay.cloud_outflow()[15].extinction
+    );
+    assert!(grid.cloud_outflow()[15].extinction[3] > 0.);
+    for _ in 0..240 {
+        replay.step(Forcing::default(), None);
+    }
+    assert!(replay.columns().iter().all(|c| c.anvil_mm == 0.));
     Ok(())
 }
