@@ -120,10 +120,56 @@ impl WeatherGrid {
             }
         }
         if let Some(site) = local {
-            return site.visible_extinction_at(point, ground, site.tick);
+            return self
+                .site_air(site, point, ground, sites)
+                .map(|s| s.0.visible_extinction_per_m());
         }
         self.sample_air(point, ground, tick, true, sites)
             .map(|s| s.0.visible_extinction_per_m())
+    }
+
+    fn edge_fraction(&self, site: &Self, xz: [f64; 2]) -> f64 {
+        // Use half the difference between the two centre-to-face
+        // distances. Leave the fine interior intact at small ratios.
+        let width = (self.spacing_m - site.spacing_m) * 0.25;
+        if width <= 0. {
+            return 1.;
+        }
+        let mut edge = width;
+        for (axis, pos) in xz.into_iter().enumerate() {
+            let offset = pos - site.origin_xz[axis];
+            edge = edge
+                .min(offset)
+                .min(site.size[axis] as f64 * site.spacing_m - offset);
+        }
+        (edge / width).clamp(0., 1.)
+    }
+
+    // The outer half of a parent cell still has unmasked regional
+    // neighbours. Match their upper cloud at the edge, retaining local
+    // fog, low cloud and aerosols. Blend extinction in physical units.
+    fn site_air<'a>(
+        &self,
+        site: &Self,
+        point: [f64; 3],
+        ground: f64,
+        sites: impl Iterator<Item = &'a Self> + Clone,
+    ) -> Option<(Air, f64)> {
+        let (mut air, fog, high) =
+            site.sample_air(point, ground, site.tick, true, std::iter::empty())?;
+        let t = self.edge_fraction(site, [point[0], point[2]]);
+        if t < 1. {
+            if let Some((parent, _, remote)) =
+                self.sample_air(point, ground, self.tick, true, sites)
+            {
+                let w = (1. - t).powi(2) * (1. + 2. * t);
+                let ratio = parent.density_kg_m3() / air.density_kg_m3();
+                air.liquid_g_kg += w * (remote[0] * ratio - high[0]);
+                air.ice_g_kg += w * (remote[1] * ratio - high[1]);
+                air.dust_mg_kg += w * (remote[2] * ratio - high[2]);
+            }
+        }
+        Some((air, fog))
     }
 
     #[must_use]
@@ -308,9 +354,9 @@ impl WeatherGrid {
                 }
             }
             let column = active.index(x, z)?;
-            let masked = if id == 0 { sites } else { &[] };
             let mut layers = span.to_vec();
-            let mut storm = false;
+            let transition = id != 0 && self.edge_fraction(active, [x, z]) < 1.;
+            let mut storm = transition;
             let ground = active.columns[column].ground_m;
             if delta[1] != 0. {
                 let mut cut = |y: f64| {
@@ -322,31 +368,35 @@ impl WeatherGrid {
                 for edge in LAYER_EDGES_M {
                     cut(ground + edge);
                 }
-                for (index, w) in active.climate_at(x, z)?.sources {
-                    if w == 0. {
-                        continue;
-                    }
-                    for (lo, hi) in active.columns[index].fog_ramps() {
-                        cut(active.columns[index].ground_m + lo);
-                        cut(active.columns[index].ground_m + hi);
-                    }
-                    for ((centre, half, _), sigma) in super::outflow::BANDS
-                        .into_iter()
-                        .zip(active.cloud_outflow()[index].extinction)
-                    {
-                        if sigma > 0. {
-                            cut(centre - half);
-                            cut(centre);
-                            cut(centre + half);
+                // A parent anvil can contribute above an otherwise
+                // clear patch. Split at its profile knots as well.
+                for grid in std::iter::once(active).chain(transition.then_some(self)) {
+                    for (index, w) in grid.climate_at(x, z)?.sources {
+                        if w == 0. {
+                            continue;
                         }
-                    }
-                    let (has_core, edges) = active.upper_edges(index);
-                    storm |= has_core;
-                    for edge in edges {
-                        cut(active.columns[index].ground_m + edge);
-                    }
-                    for (edge, _) in super::CLOUD_KNOTS {
-                        cut(active.columns[index].ground_m + edge);
+                        for (lo, hi) in grid.columns[index].fog_ramps() {
+                            cut(grid.columns[index].ground_m + lo);
+                            cut(grid.columns[index].ground_m + hi);
+                        }
+                        for ((centre, half, _), sigma) in super::outflow::BANDS
+                            .into_iter()
+                            .zip(grid.cloud_outflow()[index].extinction)
+                        {
+                            if sigma > 0. {
+                                cut(centre - half);
+                                cut(centre);
+                                cut(centre + half);
+                            }
+                        }
+                        let (has_core, edges) = grid.upper_edges(index);
+                        storm |= has_core;
+                        for edge in edges {
+                            cut(grid.columns[index].ground_m + edge);
+                        }
+                        for (edge, _) in super::CLOUD_KNOTS {
+                            cut(grid.columns[index].ground_m + edge);
+                        }
                     }
                 }
                 layers.sort_unstable_by(f64::total_cmp);
@@ -379,8 +429,13 @@ impl WeatherGrid {
                 for &(offset, weight) in samples {
                     let p = point(mid + half * offset);
                     let floor = if extend { ground.min(p[1]) } else { ground };
-                    let (air, fog_per_m) =
-                        active.sample_air(p, floor, active.tick, true, masked.iter().copied())?;
+                    let (air, fog_per_m) = if id == 0 {
+                        let (air, fog, _) =
+                            self.sample_air(p, floor, self.tick, true, sites.iter().copied())?;
+                        (air, fog)
+                    } else {
+                        self.site_air(active, p, floor, sites.iter().copied())?
+                    };
                     let distance = half * length * weight;
                     segment.aerosol_depth += distance * air.aerosol_per_m * aerosol_scale;
                     segment.dust_depth += distance * air.dust_per_m();

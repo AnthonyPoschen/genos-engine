@@ -859,6 +859,7 @@ fn opaque_cloud_hides_the_far_bank_as_well_as_the_wall() -> Result<(), String> {
     haze.layers[4].aerosol_per_m = 0.2;
     let (behind, distant) = draw(cloud, haze, false)?;
     let (fine, nested) = draw(cloud, haze, true)?;
+    eprintln!("opaque cloud regional={inside} fine={fine} fogged={fogged} far={distant} nested={nested}");
     assert!(visible.abs_diff(fogged) > 8, "(guard {WEATHER_GRID})");
     assert!(fogged.abs_diff(distant) <= 2 && fogged.abs_diff(nested) <= 2);
     assert!(
@@ -1847,5 +1848,34 @@ fn storm_fringe_matches_aircraft_visibility() -> Result<(), String> {
         eprintln!("downwind anvil water={water} measured={measured} expected={expected}");
         assert!((0.1..0.95).contains(&expected) && (measured - expected).abs() < 0.01);
     }
+    // Looking along a clear site's edge, a neighbouring anvil must
+    // still enter its empty acceleration bounds. Keep its shadow off the wall.
+    let mut crossing = |mm| -> Result<(f64, f64), String> {
+        let clear = Column::new(0., 30., 10., [0.; 2]);
+        let mut cloudy = clear;
+        cloudy.anvil_mm = mm;
+        let parent = WeatherGrid::new([-140., -448.], [3, 3], 128., vec![cloudy; 9])?;
+        let patch = WeatherGrid::new([-12., -320.], [4, 4], 32., vec![clear; 16])?;
+        let path = parent
+            .optics_with_sites(
+                [0., 10500., -64.001],
+                [0., 10500., -448.],
+                0,
+                Band::Visible,
+                &[&patch],
+            )
+            .ok_or("nested cloud")?;
+        let mut sample = |world: &mut World| -> Result<f64, String> {
+            world.set_nested_weather(&parent, [&patch])?;
+            PresentedFrame::from_draw(&mut owner.window, &mut owner.device, world, &camera);
+            Ok(owner.device.read_scene()?.rgb[3 * (32 * 65 + 32)])
+        };
+        Ok((sample(&mut bright)? - sample(&mut dark)?, path.transmission))
+    };
+    let clear = crossing(0.)?.0;
+    let (wall, expected) = crossing(0.008)?;
+    let measured = wall / clear;
+    eprintln!("nested anvil measured={measured} expected={expected}");
+    assert!((0.1..0.95).contains(&expected) && (measured - expected).abs() < 0.01);
     Ok(())
 }

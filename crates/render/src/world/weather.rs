@@ -111,6 +111,8 @@ impl World {
             // A view ray must see the fine site before any haze behind it.
             // Store the child header offset in the masked parent column.
             let child = u32::try_from(bytes.len() / 16).map_err(|e| e.to_string())?;
+            let (mut site_bytes, site_top) = encode(site)?;
+            extend_cloud_support(&bytes, &mut site_bytes, shape, size, &bounds);
             for z in bounds[1].clone() {
                 for x in bounds[0].clone() {
                     let i = z * shape[0] + x;
@@ -122,7 +124,6 @@ impl World {
                     bytes[at..at + 4].copy_from_slice(&child.to_ne_bytes());
                 }
             }
-            let (site_bytes, site_top) = encode(site)?;
             view_top = view_top.max(site_top);
             bytes.extend(site_bytes);
             count += 1;
@@ -161,6 +162,43 @@ impl World {
         });
         Ok(())
     }
+}
+
+// A site edge can borrow upper clouds even where its own columns
+// are clear. The parent envelope already covers a 3x3 neighbourhood.
+fn extend_cloud_support(
+    parent: &[u8],
+    site: &mut [u8],
+    shape: [usize; 2],
+    size: [usize; 2],
+    bounds: &[std::ops::Range<usize>; 2],
+) {
+    let ratio = size[0] / bounds[0].len();
+    let read = |data: &[u8], at| u32::from_ne_bytes(data[at..at + 4].try_into().unwrap());
+    for z in 0..size[1] {
+        for x in 0..size[0] {
+            if 4 * x.min(size[0] - 1 - x).min(z).min(size[1] - 1 - z) >= ratio - 1 {
+                continue;
+            }
+            let i = (bounds[1].start + z / ratio) * shape[0] + bounds[0].start + x / ratio;
+            let coarse = read(parent, 48 + i * COLUMN_BYTES + 36);
+            if coarse <= 1 {
+                continue;
+            }
+            let at = 48 + (z * size[0] + x) * COLUMN_BYTES + 36;
+            let fine = read(site, at);
+            let union = if fine == 1 {
+                coarse
+            } else if fine == 2 || coarse == 2 {
+                2
+            } else {
+                (fine & 65535).min(coarse & 65535) | (fine.max(coarse) & 0xffff0000)
+            };
+            site[at..at + 4].copy_from_slice(&union.to_ne_bytes());
+        }
+    }
+    let top = f32::from_bits(read(parent, 20)).max(f32::from_bits(read(site, 20)));
+    site[20..24].copy_from_slice(&top.to_ne_bytes());
 }
 
 fn encode(grid: &WeatherGrid) -> Result<(Vec<u8>, f32), String> {

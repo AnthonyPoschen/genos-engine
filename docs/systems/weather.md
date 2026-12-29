@@ -98,6 +98,16 @@ site numbers start at one. Segment distances run from the original eye
 even when a ray leaves a site. Covered parent cells do not contribute
 density or leak through neighbour interpolation.
 
+Inside the site edge, blend the upper cloud and its outflow with
+the remaining regional neighbours. The blend width is a quarter of the
+difference in cell sizes, or 576 m for a 256 m site in a 2,560 m grid.
+A cubic smoothstep gives full weight to regional extinction at the
+edge and full weight to the site at the inner limit. The lower cloud,
+fog and surface response keep their local values. A vertical ray there
+must also split at the regional profile heights, including over a clear
+site. The shader extends the bounds of those cells to cover the regional
+profile for view and sunlight rays.
+
 This query integrates air to the requested range. It extends surface air
 below mean terrain, matching the rendered air over a cutting. Test solid
 geometry separately. Add aerosol, dust, liquid and ice depths to recover

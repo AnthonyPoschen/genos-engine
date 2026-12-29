@@ -384,7 +384,7 @@ impl WeatherGrid {
         tick: u64,
         optical: bool,
         masked: impl Iterator<Item = &'a Self> + Clone,
-    ) -> Option<(Air, f64)> {
+    ) -> Option<(Air, f64, [f64; 3])> {
         let height = y - ground;
         if !height.is_finite() || height < 0. {
             return None;
@@ -403,6 +403,7 @@ impl WeatherGrid {
         };
         let density = air.density_kg_m3();
         let mut fog_per_m = 0.;
+        let mut high = [0.; 3];
         if optical || layer >= 3 {
             air.liquid_g_kg = 0.;
             air.ice_g_kg = 0.;
@@ -461,7 +462,7 @@ impl WeatherGrid {
                 for ((centre, half, _), sigma) in outflow::BANDS.into_iter().zip(spread.extinction)
                 {
                     let strength = (1. - (y - centre).abs() / half).max(0.);
-                    air.liquid_g_kg +=
+                    high[0] +=
                         weight * strength * sigma * DROPLET_RADIUS_M / (1.5e-6 * density);
                 }
             }
@@ -504,12 +505,24 @@ impl WeatherGrid {
                 } else {
                     1.
                 };
-                air.liquid_g_kg += scale * vertical * sample.liquid_g_kg * retained;
-                air.ice_g_kg += scale * vertical * sample.ice_g_kg;
-                air.dust_mg_kg += scale * base[offset] * sample.dust_mg_kg;
+                let liquid = scale * vertical * sample.liquid_g_kg * retained;
+                let ice = scale * vertical * sample.ice_g_kg;
+                let dust = scale * base[offset] * sample.dust_mg_kg;
+                if offset == 1 {
+                    high[0] += liquid;
+                    high[1] += ice;
+                    high[2] += dust;
+                } else {
+                    air.liquid_g_kg += liquid;
+                    air.ice_g_kg += ice;
+                    air.dust_mg_kg += dust;
+                }
             }
         }
-        Some((air, fog_per_m))
+        air.liquid_g_kg += high[0];
+        air.ice_g_kg += high[1];
+        air.dust_mg_kg += high[2];
+        Some((air, fog_per_m, high))
     }
 }
 

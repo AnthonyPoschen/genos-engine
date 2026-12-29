@@ -768,7 +768,14 @@ fn a_cloud_along_a_fine_site_keeps_its_gradient_across_parent_faces() -> Result<
             assert!((fraction - (x + 128.) / 256.).abs() < 1e-8, "{x} {z} {fraction}");
         }
     }
-    assert_eq!(density(64., 256.), 0.);
+    // Carry the unmasked gradient into the patch, then recover its
+    // clear interior. The covered regional row cannot supply cloud.
+    for x in [-64., 0., 64.] {
+        let rim = density(x, 255.99);
+        assert!((density(x, 256.) - rim).abs() < 1e-12);
+        assert!((density(x, 272.) - rim * 0.5).abs() < 1e-12);
+        assert_eq!(density(x, 384.), 0.);
+    }
     Ok(())
 }
 
@@ -904,5 +911,31 @@ fn rain_onset_preserves_the_sparse_margin_before_a_tower_forms() -> Result<(), &
         assert!((depth - sigma * 2200.).abs() < 1e-7, "{step} {depth}");
     }
     assert!(previous > 1.);
+    Ok(())
+}
+
+#[test]
+fn vertical_ray_sees_the_parent_anvil_over_a_clear_site_edge() -> Result<(), &'static str> {
+    let mut wet = clear();
+    wet.anvil_mm = 0.01;
+    let grid = WeatherGrid::new([-256.; 2], [3, 3], 256., vec![wet; 9])?;
+    let site = WeatherGrid::new([0.; 2], [4, 4], 64., vec![clear(); 16])?;
+    for (x, fraction) in [(0., 1.), (24., 0.5), (128., 0.)] {
+        let ray = grid
+            .optics_with_sites(
+                [x, 3200., 128.],
+                [x, 14000., 128.],
+                0,
+                Band::Visible,
+                &[&site],
+            )
+            .ok_or("missing vertical ray")?;
+        let expected = grid.cloud_outflow()[3].extinction[3] * 1100. * fraction;
+        assert!(
+            (ray.depth - expected).abs() < 1e-9,
+            "{} {expected}",
+            ray.depth
+        );
+    }
     Ok(())
 }
