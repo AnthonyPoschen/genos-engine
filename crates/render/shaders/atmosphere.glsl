@@ -1,17 +1,21 @@
 #include "night_sky.glsl"
 // Directional sky in scene-linear units. The ambient input is diffuse sky
 // radiance. Only camera and reflection rays see the solar disk.
-vec3 sky_radiance(vec3 ray, vec3 sun, vec3 direct, vec3 ambient, float extinction, bool disk) {
+vec3 sky_radiance(float altitude, vec3 ray, vec3 sun, vec3 direct, vec3 ambient, float extinction, bool disk) {
     float elevation = clamp(ray.y, 0.0, 1.0);
     float mu = clamp(dot(ray, sun), -1.0, 1.0);
     float air = exp(-elevation * 4.5);
-    float haze = clamp(extinction * 0.7, 0.0, 0.85);
+    // Remaining molecular and aerosol columns above the ray origin.
+    // Fade back to ground lighting for descending rays through valley air.
+    float height = max(altitude, 0.0) * smoothstep(-0.08, 0.0, ray.y);
+    vec2 above = exp(-height / vec2(8000.0, 350.0));
+    float haze = clamp(extinction * 0.7, 0.0, 0.85) * above.y;
     vec3 zenith = ambient * vec3(0.34, 0.69, 1.35);
     vec3 horizon = ambient * vec3(2.4, 2.0, 1.65);
     vec3 molecular = mix(zenith, horizon, air) * (0.85 + 0.35 * mu * mu);
-    vec3 scattered = mix(molecular, horizon, haze);
+    vec3 scattered = mix(molecular * above.x, horizon, haze);
     float facing = max(mu, 0.0);
-    float forward = pow(facing, 9.0) * (0.05 + haze * 0.28) + pow(facing, 160.0) * 0.24;
+    float forward = pow(facing, 9.0) * (0.05 * above.x + haze * 0.28) + pow(facing, 160.0) * 0.24 * above.y;
     // 0.53 degree diameter, with a narrow soft edge for subpixel coverage.
     float solar = disk ? 120.0 * smoothstep(0.999983, 0.999994, mu) : 0.0;
     vec3 sky = scattered + direct * (forward + solar);
@@ -69,8 +73,8 @@ vec3 regional_radiance(vec2 depth, vec3 ray, vec3 air, vec3 target, vec3 direct,
 // from fog encountered after the ray reflects away from the surface.
 vec3 reflected_air(vec3 point, vec3 ray, vec3 sun, vec3 direct, vec3 ambient,
                    float extinction, vec4 layer, float sharpness) {
-    vec3 air = sky_radiance(ray, sun, direct, ambient, extinction, false);
-    vec3 sky = mix(air, sky_radiance(ray, sun, direct, ambient, extinction, true), sharpness);
+    vec3 air = sky_radiance(point.y, ray, sun, direct, ambient, extinction, false);
+    vec3 sky = mix(air, sky_radiance(point.y, ray, sun, direct, ambient, extinction, true), sharpness);
     vec3 target = cloud_view(layer, point, ray, 1e30, sky, direct, ambient, sun);
     if (scene.weather_at == 0u) return target;
     vec2 depth = weather_path(point, ray, 1e30, false);

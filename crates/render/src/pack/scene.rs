@@ -208,7 +208,7 @@ pub(crate) fn encode_scene(pack: &Pack, mut bytes: Vec<u8>) -> Vec<u8> {
 
 /// Shared diffuse scale for the sky and water.
 pub(crate) fn sky_scale(scene: &genos_scene::Scene) -> [f32; 3] {
-    if scene.lighting.atmosphere_per_km > 0.0 {
+    if scene.lighting.atmosphere_per_km > 0.0 && crate::gate::guard(crate::gate::SKY_SCATTERING) {
         if let Some(sun) = scene.lights().find(|l| genos_scene::is_sun(l)) {
             let height = -sun.direction.normalize().y;
             let scale = scene.night_sky.map_or(1., |sky| sky.ambient_scale(height));

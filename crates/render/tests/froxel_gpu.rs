@@ -8,6 +8,8 @@
 //! Times are lavapipe timestamps, not RTX 4070 measurements.
 
 mod common;
+#[path = "froxel_gpu/daylight.rs"]
+mod daylight;
 use common::PresentedFrame;
 use genos_render::{
     column_peak, composed_frame_camera, composed_frame_scene, inject, integrate_unshadowed,

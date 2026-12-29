@@ -25,6 +25,7 @@ pub const DEFOCUS: &str = "defocus";
 pub const WEATHER_SURFACE: &str = "weather_surface";
 pub const WEATHER_SHADOWS: &str = "weather_shadows";
 pub const WEATHER_GRID: &str = "weather_grid";
+pub const SKY_SCATTERING: &str = "sky_scattering";
 pub const FOG_DEPTH: &str = "fog_depth";
 
 /// The surface-cache value writes.
@@ -323,6 +324,7 @@ mod tests {
         assert!(super::guard(super::CACHE_FILL));
         assert!(super::guard(super::WEATHER_SURFACE));
         assert!(super::guard(super::WEATHER_GRID));
+        assert!(super::guard(super::SKY_SCATTERING));
         assert!(super::guard(super::WEATHER_SHADOWS));
         assert!(super::guard(super::FOG_DEPTH));
         assert!(super::guard(super::TEMPORAL_AA));

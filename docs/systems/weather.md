@@ -310,6 +310,21 @@ reference uses the same model with 64 orders. This measures interpolation
 and truncation error only. A separate directional sky shader supplies the
 disk and forward scattering for the view and reflected rays.
 
+The directional sky uses the molecular and aerosol columns remaining
+above the camera or reflection point. The narrow halo fades faster
+with altitude than the broad molecular glow. For downward views the
+shader blends back to valley lighting over the first 0.08 of vertical
+direction below the horizon. This is an approximation for descending
+rays. Moving the observer leaves world irradiance unchanged.
+
+The `froxel_gpu` daylight test reads linear RGB before exposure near
+the horizon, near the zenith and 3° above the sun. It integrates slant
+and vertical columns independently and sums the diffuse series in
+closed form. The 108 samples span four heights, three aerosol loads
+and three sun elevations. The 0.003 channel tolerance checks the
+numerics of the authored angular model. It does not establish how
+closely that model matches a measured sky.
+
 A `clouds` scene line specifies X and Z offsets in metres, base altitude
 in metres and fractional cover. The shader samples a 360 m layer with
 up to 20 view steps and four light steps. Shadows use the same profile.

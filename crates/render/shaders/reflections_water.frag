@@ -52,7 +52,7 @@ vec3 weather_over_water(vec3 surface, vec3 ray, float range) {
     vec2 depth = weather_path(water.eye.xyz, ray, range, false);
     vec3 sun = water.sun.xyz;
     vec3 direct = water.sunlight.rgb / max(water.sun.y, 0.01);
-    vec3 air = sky_radiance(ray, sun, direct, scene.sky.rgb, water.sunlight.w, false);
+    vec3 air = sky_radiance(water.eye.y, ray, sun, direct, scene.sky.rgb, water.sunlight.w, false);
     float sheet;
     vec3 layer = cloud_integral(water.clouds, water.eye.xyz, ray, range, air,
                                 direct, scene.sky.rgb, sun, sheet);
