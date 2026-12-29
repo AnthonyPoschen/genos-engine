@@ -63,7 +63,7 @@ void main() {
     float t1;
     lighting_cascade_ray_range(ray, t0, t1);
     if (!trace_ray(origin, dir, t0, t1, hit)) {
-        vec4 miss = lighting_miss_slot(has_sky() ? scene.sky.rgb : vec3(0.0));
+        vec4 miss = lighting_miss_slot(has_sky() ? scene.sky.rgb * lunar_visibility(origin) : vec3(0.0));
         work.v[at] = miss;
         return;
     }

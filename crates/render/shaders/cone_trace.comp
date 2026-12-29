@@ -157,7 +157,7 @@ void main() {
         vec3 radiance = vec3(0.0);
         cone_march_least(start, ray, width, cone_size(least_level), from, end, covered, radiance);
         if (last && cone_sky_on()) {
-            radiance += cone_environment(ray.y, 0.0) * (1.0 - covered);
+            radiance += cone_environment(ray.y, 0.0) * lunar_visibility(start) * (1.0 - covered);
         }
         light += radiance;
         moment += ray * dot(radiance, CONE_LUMA);

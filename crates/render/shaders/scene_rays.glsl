@@ -586,7 +586,7 @@ vec3 sky_beyond(vec3 origin, vec3 dir, float t_end) {
     if (scene_ray(origin, dir, t_end, 1.0e7, hit)) {
         return vec3(0.0);
     }
-    return scene.sky.rgb;
+    return scene.sky.rgb * lunar_visibility(origin);
 }
 
 // ---- Lamps -------------------------------------------------------------------

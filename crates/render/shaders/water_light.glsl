@@ -16,7 +16,7 @@ vec3 water_light(vec3 ray) {
     float forward = pow(max(0.0, dot(ray, water.sun.xyz)), phase_exponent);
     float angle = fill + sky_gain * clamp(ray.y + grazing_fill, 0.0, 1.0);
     float direct = diffuse_sun + up_gain * max(ray.y, 0.0) + forward_gain * forward;
-    return v_appearance.rgb * (water.ambient.rgb * angle + water.sunlight.rgb * direct * cloud_sun(water.clouds, water.eye.xyz + v_pos, water.sun.xyz));
+    return v_appearance.rgb * (water.ambient.rgb * lunar_visibility(water.eye.xyz + v_pos) * angle + water.sunlight.rgb * direct * cloud_sun(water.clouds, water.eye.xyz + v_pos, water.sun.xyz));
 }
 
 // Analytic integral of exp(-extinction*t - downward*depth(t)) along

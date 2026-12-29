@@ -1038,48 +1038,85 @@ fn terrain_under_a_roof_reflects_its_colour_in_shade() {
     assert!(open > shaded + 20 && open.abs_diff(reopened) <= 2);
 }
 
+fn cloud_field(centre: usize) -> Result<genos_scene::weather::WeatherGrid, &'static str> {
+    use genos_scene::weather::{Column, WeatherGrid};
+    let dry = Column::new(0., 12., 4., [0.; 2]);
+    let mut wet = dry;
+    wet.layers[4].liquid_g_kg = 0.2;
+    let mut columns = vec![dry; 5];
+    columns[centre] = wet;
+    WeatherGrid::new([-1280., -256.], [5, 1], 512., columns)
+}
+
+fn moving_cloud(
+    owner: &mut genos_window::Lifecycle<Renderer>,
+    camera: &Camera,
+    world: &mut World,
+    centre: usize,
+    warm: Option<ViewMode>,
+) -> Result<[u32; SETTLE_FRAMES], String> {
+    // Warm once per lighting setup. Each sample starts on the first presented
+    // frame after the cloud moves, with no cache reset or readiness wait.
+    world.set_weather(Some(&cloud_field(centre)?))?;
+    if let Some(mode) = warm {
+        settled(
+            &mut owner.window,
+            &mut owner.device,
+            world,
+            camera,
+            DebugView {
+                mode,
+                ..DebugView::default()
+            },
+        );
+    }
+    Ok(std::array::from_fn::<_, SETTLE_FRAMES, _>(|_| {
+        wall_rgb(&PresentedFrame::from_draw(
+            &mut owner.window,
+            &mut owner.device,
+            world,
+            camera,
+        ))[0]
+    }))
+}
+
+#[test]
+fn cloud_shadows_only_the_lunar_part_of_sky_light() -> Result<(), String> {
+    use genos_scene::Vec3;
+    let (_gpu, mut owner) = open();
+    let mut world = ground_bounce_scene(0., 0., BounceScene::Open);
+    world.scene.light_mut(0).direction = Vec3::Y;
+    world.scene.lighting.atmosphere_per_km = 0.04;
+    world.scene.sky = Some(genos_scene::Sky { color: [3.; 3] });
+    world.scene.night_sky = Some(genos_scene::NightSky::at(0., 80., 0., 0.5));
+    let mut camera = Camera::opening();
+    camera.set_pose(Vec3::new(0., 1., 3.), 0., -0.27);
+    let mut sample = |world: &mut World, centre, warm| {
+        moving_cloud(&mut owner, &camera, world, centre, warm)
+    };
+    let last = SETTLE_FRAMES - 1;
+    let full = sample(&mut world, 0, Some(ViewMode::Bounce))?[last];
+    let shade = sample(&mut world, 2, None)?[last];
+    let restored = sample(&mut world, 4, None)?[last];
+    world.scene.night_sky = Some(genos_scene::NightSky::at(0., 80., 0., 0.));
+    let new = sample(&mut world, 0, Some(ViewMode::Bounce))?[last];
+    let floor = sample(&mut world, 2, None)?[last];
+    eprintln!("full {full} -> {shade} -> {restored}, new {new} -> {floor}");
+    assert!(full > shade + 5, "(guard {})", genos_render::WEATHER_SHADOWS);
+    assert!(restored.abs_diff(full) <= 3);
+    assert!(new > 0 && new.abs_diff(floor) <= 2 && shade + 2 >= floor);
+    Ok(())
+}
+
 #[test]
 fn cloud_over_the_floor_dims_reflected_sun_and_releases_it() -> Result<(), String> {
-    use genos_scene::{
-        weather::{Column, WeatherGrid},
-        Light, Vec3,
-    };
+    use genos_scene::{Light, Vec3};
     let (_gpu, mut owner) = open();
     let mut world = ground_bounce_scene(0., 3., BounceScene::Open);
     let mut camera = Camera::opening();
     camera.set_pose(Vec3::new(0., 1., 3.), 0., -0.27);
-    let dry = Column::new(0., 12., 4., [0.; 2]);
-    let mut wet = dry;
-    wet.layers[4].liquid_g_kg = 0.2;
-    let field = |centre: usize| {
-        let mut columns = vec![dry; 5];
-        columns[centre] = wet;
-        WeatherGrid::new([-1280., -256.], [5, 1], 512., columns)
-    };
-    // Warm once per lighting setup. Each sample starts on the first presented
-    // frame after the cloud moves, with no cache reset or readiness wait.
-    let mut sample = |world: &mut World, centre, warm: Option<ViewMode>| -> Result<_, String> {
-        world.set_weather(Some(&field(centre)?))?;
-        if let Some(mode) = warm {
-            settled(
-                &mut owner.window,
-                &mut owner.device,
-                world,
-                &camera,
-                DebugView {
-                    mode,
-                    ..DebugView::default()
-                },
-            );
-        }
-        Ok(std::array::from_fn::<_, SETTLE_FRAMES, _>(|_| {
-            wall_rgb(&PresentedFrame::from_draw(
-                &mut owner.window,
-                &mut owner.device,
-                world,
-                &camera,
-            ))[0]
-        }))
+    let mut sample = |world: &mut World, centre, warm| {
+        moving_cloud(&mut owner, &camera, world, centre, warm)
     };
     let before = sample(&mut world, 0, Some(ViewMode::Bounce))?;
     let shade = sample(&mut world, 2, None)?;
@@ -1139,7 +1176,7 @@ fn cloud_over_the_floor_dims_reflected_sun_and_releases_it() -> Result<(), Strin
     // A small solar step must never expose the point lamp sum or an
     // unfinished exchange. Interrupt the second step with a cloud.
     world.scene.light_mut(0).color = [3.; 3];
-    world.set_weather(Some(&field(0)?))?;
+    world.set_weather(Some(&cloud_field(0)?))?;
     settled(
         &mut owner.window,
         &mut owner.device,
@@ -1156,7 +1193,7 @@ fn cloud_over_the_floor_dims_reflected_sun_and_releases_it() -> Result<(), Strin
         }
         let interrupted = i >= SETTLE_FRAMES + 4;
         if i == SETTLE_FRAMES + 4 {
-            world.set_weather(Some(&field(2)?))?;
+            world.set_weather(Some(&cloud_field(2)?))?;
         }
         let frame = PresentedFrame::from_draw(
             &mut owner.window,
@@ -1176,6 +1213,8 @@ fn cloud_over_the_floor_dims_reflected_sun_and_releases_it() -> Result<(), Strin
     // Translate one thinner cloud 32 m per draw. The camera, floor and
     // lamp stay fixed. Observe every frame without waiting between positions.
     world.scene.light_mut(0).color = [3.; 3];
+    use genos_scene::weather::{Column, WeatherGrid};
+    let dry = Column::new(0., 12., 4., [0.; 2]);
     let mut cloud = dry;
     cloud.layers[4].liquid_g_kg = 0.004;
     let mut sweep = Vec::new();

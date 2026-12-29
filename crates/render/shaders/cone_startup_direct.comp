@@ -93,7 +93,7 @@ void main() {
     if (scene.eye.w > 0.0 && cone_view() == CONE_VIEW_LIGHT && cone_bounce_on() && cone_sky_on()) {
         float skyShare = 0.5 + 0.5 * n.y;
         if (two_sided) skyShare = 0.5 + 0.25 * abs(n.y);
-        direct += scene.sky.rgb * (CONE_PI * skyShare * gbuf_ambient_visibility(pixel));
+        direct += scene.sky.rgb * lunar_visibility(pos) * (CONE_PI * skyShare * gbuf_ambient_visibility(pixel));
     }
     vec3 result = glow + albedo * lighting_lambert(p) * direct + specular;
     gbuf.words[pixel * GBUF_STRIDE + 3u] = lighting_pack_rgb9e5(result);

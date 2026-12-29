@@ -257,8 +257,9 @@ void main() {
         if (total > 0.0) land_store(values+src+1u,lighting_pack_rgb9e5(sum/total));
         return;
     }
-    vec3 sky = cone_sky_on() ? scene.sky.rgb : vec3(0.0);
-    vec3 ground = cone_sky_on() ? cone_environment(-1.0,0.0) : vec3(0.0);
+    float visibility = lunar_visibility(pos);
+    vec3 sky = cone_sky_on() ? scene.sky.rgb * visibility : vec3(0.0);
+    vec3 ground = cone_sky_on() ? cone_environment(-1.0,0.0) * visibility : vec3(0.0);
     uint src = stage == 2u ? 0u : 1u + ((stage-1u)&1u);
     vec3 sum = vec3(0.0);
     uint first = land_links(id);

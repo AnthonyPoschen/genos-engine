@@ -1,3 +1,4 @@
+#include "clouds.glsl"
 // Sky light for the uncovered part of a cone. Include after cone_common.glsl.
 bool cone_sky_on() {
     return (pc.lamp.x & CONE_SKY_FLAG) != 0u && any(greaterThan(scene.sky.rgb, vec3(0.0)));

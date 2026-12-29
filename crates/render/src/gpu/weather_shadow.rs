@@ -75,7 +75,13 @@ impl Cache {
         let Some(lamp) = pack.lamps.iter().find(|l| l.directional) else {
             return;
         };
-        let sun = lamp.pos.map(|v| -v);
+        let mut sun = lamp.pos.map(|v| -v);
+        // Direct sun and lunar sky fill never need the projection together.
+        if sun[1] < -0.06 {
+            if let Some(sky) = pack.night_sky.filter(|sky| sky.illuminated > 0.) {
+                sun = [sky.moon.x, sky.moon.y, sky.moon.z];
+            }
+        }
         if sun[1] < 0.2 {
             return;
         }

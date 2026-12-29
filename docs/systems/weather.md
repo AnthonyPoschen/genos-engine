@@ -606,8 +606,14 @@ the moon, the illuminated fraction and the rotation of the star field.
 At night the diffuse scale reaches 0.35 with no moon and 3 with a full
 moon overhead. These are relative to the clear-air table's night values.
 The scale fades to the original table as the sun rises. Clouds obscure
-the celestial image along view and reflection rays. The diffuse scale
-is global and does not trace a second shadow map for the moon.
+the celestial image along view and reflection rays. Each outdoor receiver traces toward
+the moon to attenuate only its share of diffuse sky and reflected ground
+light. The moonless floor and point lamps remain independent. Once the
+sun falls below twilight, the same projection cache can serve the moon.
+Low angles and points outside the cache use the weather ray directly.
+
+Run `cargo test --locked -p genos-render --test gate_presented cloud_shadows_only -- --nocapture`
+to move a cloud across a full moon and repeat with a new moon.
 
 Run `cargo test --locked -p genos-render --test froxel_gpu moon -- --test-threads=1 --nocapture`
 to check sky visibility through weather, lunar phase and floor lighting.
