@@ -259,11 +259,11 @@ fn regional_crown_matches_aircraft_visibility_above_the_anvil() -> Result<(), St
     top.humidity_g_kg = saturation_g_kg(top.temperature_c, top.pressure_pa);
     // Translate the field under the same 800 m flight path. The wall
     // lies beyond the weather grid, keeping its illumination constant.
-    let mut probe = |x, column, crossing| -> Result<(f64, f64), String> {
+    let mut probe = |x, column, crossing, distance: f64| -> Result<(f64, f64), String> {
         let field = if crossing {
             WeatherGrid::new([-1280., -3840.], [1, 2], 2560., vec![air, column])?
         } else {
-            WeatherGrid::new([-1280. - x, -800.], [2, 1], 2560., vec![column, air])?
+            WeatherGrid::new([-1280. - x, -distance], [2, 1], 2560., vec![column, air])?
         };
         let mut draw = |world: &mut World| -> Result<f64, String> {
             world.set_nested_weather(&field, [])?;
@@ -273,17 +273,36 @@ fn regional_crown_matches_aircraft_visibility_above_the_anvil() -> Result<(), St
         let cpu = field
             .optics_between(
                 [0., 11700., 0.],
-                [0., 11700., if crossing { -850. } else { -800. }],
+                [0., 11700., if crossing { -850. } else { -distance }],
                 0,
                 Band::Visible,
             )
             .ok_or("missing high flight path")?;
         Ok((draw(&mut white)? - draw(&mut black)?, cpu.transmission))
     };
-    let clear = probe(0., air, false)?.0;
+    let clear = probe(0., air, false, 800.)?.0;
     assert!(clear > 0.01);
+    // Translate a shallow bank vertically under the same flight path.
+    // Leave 650 m of clear sky behind the bank so the light ray from
+    // the wall passes above the cloud before entering the grid.
+    for height in [1300., 1900., 2500.] {
+        let mut bank = air;
+        bank.ground_m = 11700. - height;
+        bank.layers[4].liquid_g_kg = 0.02;
+        for x in [0., 1920.] {
+            let (contrast, expected) = probe(x, bank, false, 200.)?;
+            let measured = contrast / clear;
+            eprintln!("bank height={height} offset={x} measured={measured} expected={expected}");
+            assert!((measured - expected).abs() < 0.01);
+            if x > 0. && height != 1900. {
+                assert!(expected > 0.999);
+            } else {
+                assert!(expected < 0.8);
+            }
+        }
+    }
     for x in [0., 40., 80., 120., 160., 240., 1280.] {
-        let (contrast, expected) = probe(x, tower, false)?;
+        let (contrast, expected) = probe(x, tower, false, 800.)?;
         let measured = contrast / clear;
         eprintln!("crown offset={x} measured={measured} expected={expected}");
         assert!((measured - expected).abs() < 0.01);
@@ -296,8 +315,8 @@ fn regional_crown_matches_aircraft_visibility_above_the_anvil() -> Result<(), St
     }
     // Turn across the gradient. This flight starts at the peak and
     // leaves the crown well before reaching the wall.
-    let (contrast, expected) = probe(0., tower, true)?;
-    let measured = contrast / probe(0., air, true)?.0;
+    let (contrast, expected) = probe(0., tower, true, 850.)?;
+    let measured = contrast / probe(0., air, true, 850.)?.0;
     eprintln!("crown crossing measured={measured} expected={expected}");
     assert!((0.1..0.99).contains(&expected) && (measured - expected).abs() < 0.01);
     Ok(())
@@ -360,5 +379,40 @@ fn regional_sky_preserves_the_direct_view_as_the_camera_turns() -> Result<(), St
         means.push(mean);
     }
     assert!((means[0] - means[2]).abs() > 0.01);
+    Ok(())
+}
+
+#[test]
+fn regional_bank_lighting_crosses_the_fine_grid_edge() -> Result<(), String> {
+    let mut owner = open(65, 65)?;
+    let mut scene = wall_scene(5.);
+    scene.fog.enabled = false;
+    scene.lighting.clouds[3] = 0.;
+    scene.sky = Some(Sky { color: [0.4; 3] });
+    scene.lighting.atmosphere_per_km = 0.12;
+    scene.light_mut(0).direction = Vec3::new(0., -1., -0.2).normalize();
+    let mut world = World::from_scene(scene);
+    let mut camera = composed_frame_camera();
+    camera.view_tan = 0.015;
+    // The sightline runs parallel to the site boundary. At the edge the
+    // upper bank comes from the neighbouring regional columns on both sides.
+    let dry = Column::new(0., 25., 10., [0.; 2]);
+    let mut wet = dry;
+    wet.layers[4].liquid_g_kg = 0.12;
+    let region = |c| WeatherGrid::new([-7680., -12800.], [6, 6], 2560., vec![c; 36]);
+    let site = WeatherGrid::new([-2560., -10240.], [10, 40], 256., vec![dry; 400])?;
+    let mut sample = |world: &World, x| -> Result<f64, String> {
+        camera.set_pose(Vec3::new(x, 300., -512.), 0., 0.29);
+        PresentedFrame::from_draw(&mut owner.window, &mut owner.device, world, &camera);
+        Ok(owner.device.read_scene()?.rgb[3 * (32 * 65 + 32) + 1])
+    };
+    world.set_nested_weather(&region(dry)?, [&site])?;
+    let sky = sample(&world, -1.)?;
+    world.set_nested_weather(&region(wet)?, [&site])?;
+    let inside = sample(&world, -1.)?;
+    let outside = sample(&world, 1.)?;
+    eprintln!("bank across site boundary: sky={sky} inside={inside} outside={outside}");
+    assert!((sky - outside).abs() > 0.01);
+    assert!((inside - outside).abs() < 0.01);
     Ok(())
 }

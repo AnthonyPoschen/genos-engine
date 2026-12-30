@@ -360,7 +360,7 @@ impl WeatherGrid {
             let ground = active.columns[column].ground_m;
             // A nearly horizontal ray can graze the sloping crown for
             // only a few metres. Layer heights alone give no cuts at all
-            // on a level ray. Refine only spans beside a regional tower.
+            // on a level ray. Refine sloping regional crowns and shallow margins.
             let grids = std::iter::once(active).chain(transition.then_some(self));
             let lateral = delta[0].hypot(delta[2]) * (span[1] - span[0]);
             if lateral > 0. {
@@ -369,10 +369,20 @@ impl WeatherGrid {
                         continue;
                     }
                     let high = point(span[0])[1].max(point(span[1])[1]);
-                    if grid.climate_at(x, z)?.sources.iter().any(|&(i, w)| {
+                    let low = point(span[0])[1].min(point(span[1])[1]);
+                    let sources = grid.climate_at(x, z)?.sources;
+                    let mut margin = false;
+                    let tower = sources.iter().any(|&(i, w)| {
                         let c = &grid.columns[i];
-                        w > 0. && high > c.ground_m + 720. && c.cloud_top_m() > 3000.
-                    }) {
+                        if w == 0. || high <= c.ground_m + 720. {
+                            return false;
+                        }
+                        let upper = c.layers[4];
+                        margin |= low < c.ground_m + 3000.
+                            && upper.liquid_g_kg + upper.ice_g_kg > 0.;
+                        c.cloud_top_m() > 3000.
+                    });
+                    if tower || (margin && grid.tower_limit(sources) < 1.) {
                         storm = true;
                         // Bound work even for a very large user grid.
                         let pieces = genos_math::floor_i32((lateral / 32.).ceil().min(128.));

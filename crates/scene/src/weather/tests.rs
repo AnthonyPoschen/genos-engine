@@ -991,3 +991,37 @@ fn storm_crown_slopes_into_clear_air_without_losing_vertical_depth() -> Result<(
     }
     Ok(())
 }
+
+#[test]
+fn regional_bank_rounds_both_shoulders_without_losing_its_water_path() -> Result<(), &'static str> {
+    let mut wet = clear();
+    wet.layers[4].liquid_g_kg = 0.02;
+    let grid = WeatherGrid::new([0.; 2], [2, 1], 2560., vec![wet, clear()])?;
+    let sight = |x, y| {
+        grid.optics_between([x, y, 100.], [x, y, 500.], 0, Band::Visible)
+            .map(|ray| ray.transmission)
+            .ok_or("missing horizontal ray")
+    };
+    for y in [1300., 2500.] {
+        assert!(sight(1280., y)? < 0.5);
+        assert!(sight(3200., y)? > 0.999);
+    }
+    assert!(sight(3200., 1900.)? < 0.8);
+    // A level flight grazes the curved underside between the two centres.
+    let flight = grid.optics_between(
+        [1280., 1300., 100.], [3840., 1300., 100.], 0, Band::Visible,
+    ).ok_or("missing flight")?;
+    let mut reference = 0.;
+    for metre in 0..2560 {
+        let p = [1280.5 + f64::from(metre), 1300., 100.];
+        reference += grid.visible_extinction_at(p, 0., 0).ok_or("missing sample")?;
+    }
+    assert!((flight.depth - reference).abs() < 1e-4, "{} vs {reference}", flight.depth);
+    for fraction in [0.1, 0.25, 0.5, 0.9] {
+        let x = 3840. - 2560. * fraction;
+        let sun = grid.solar_path([x, 0., 1280.], [0., 1., 0.], 0, &[]).ok_or("sun")?;
+        let depth = wet.layers[4].liquid_extinction() * 2200. * fraction;
+        assert!((sun.depth - depth).abs() < 1e-7, "{fraction} {sun:?}");
+    }
+    Ok(())
+}

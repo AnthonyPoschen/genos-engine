@@ -70,7 +70,7 @@ float tower_limit(uint grid, ivec2 size, vec2 p) {
     if (spacing <= 1024.0) return 10240.0;
     vec2 f = fract(p-0.5);
     ivec2 lo = ivec2(floor(p-0.5));
-    float growth = 0.0, support = 0.0;
+    float growth = 0.0, support = 0.0, cover = 0.0;
     for (int j=0;j<4;j++) {
         ivec2 offset = ivec2(j&1,j>>1);
         ivec2 c = clamp(lo+offset,ivec2(0),size-1);
@@ -80,9 +80,17 @@ float tower_limit(uint grid, ivec2 size, vec2 p) {
         vec2 w = mix(1.0-f,f,vec2(offset));
         uint code = (data.x>>16u)&255u;
         support += w.x*w.y;
+        // Negative rise narrows a bank about 1900 m at a clear margin.
+        // Match the CPU profile without contracting dust or the anvil.
+        float sigma = uintBitsToFloat(scene.tail[at+1u].y) * unpackUnorm2x16(data.x).x
+                    * (1.0 - float(data.x >> 24u) / 255.0);
+        cover += w.x*w.y*min(1.0,sigma*2000.0);
         if (code >= 192u) growth += w.x*w.y*tower_rise(at,code);
     }
-    return mix(10240.0,growth/max(support,1e-6),smoothstep(1024.0,2048.0,spacing));
+    float rise = growth/max(support,1e-6);
+    float gap = 1.0 - cover/max(support,1e-6);
+    float taper = 1710.0*gap*(1.0-smoothstep(0.0,160.0,growth/max(cover,1e-6)));
+    return mix(10240.0,rise-taper,smoothstep(1024.0,2048.0,spacing));
 }
 
 // The third component is live support. Normalize only after filtering
@@ -112,7 +120,7 @@ vec4 particle_at(uint grid, ivec2 size, ivec2 cell, vec2 heights, float limit_m)
     vec2 shape = unpackUnorm4x8(scene.tail[at+2u].x).zw;
     shape.x = round(shape.x * 255.0);
     float upper_weight = particle_profile(1,h.x,h.y);
-    if (profile.y > 0.0 && shape.x > 191.0) {
+    if (profile.y > 0.0 && shape.x > 191.0 && limit_m > 0.0) {
         float step_m = min(tower_rise(at,uint(shape.x)),limit_m);
         float stretch = 1.0 + step_m/2280.0;
         vec2 y = 720.0 + (h-720.0)/stretch;
@@ -120,8 +128,8 @@ vec4 particle_at(uint grid, ivec2 size, ivec2 cell, vec2 heights, float limit_m)
         float core = foot + (1610.0/2200.0)*storm_mean((y-1900.0)/1100.0);
         float tower = mix(particle_profile(1,y.x,y.y),core,clamp(stretch-2.0,0.0,1.0));
         upper_weight = mix(tower/stretch,upper_weight,shape.y);
-    } else if (profile.y > 0.0 && shape.x < 191.0) {
-        shape.x = (shape.x + 64.0) / 255.0;
+    } else if (profile.y > 0.0 && (shape.x < 191.0 || limit_m < 0.0)) {
+        shape.x = min((shape.x + 64.0) / 255.0,1.0+limit_m/2280.0);
         vec2 y = 1900.0 + (h - 1900.0) / shape.x;
         float dense = clamp((profile.y*(1.0-shape.y)-0.012)/0.018,0.0,1.0);
         // Match WeatherGrid::storm_fraction at sparsely filled edges.
@@ -369,29 +377,56 @@ float cloud_texture(vec3 point, float scale) {
 
 // Approximate the light reaching a visible cloud patch. Only the eye
 // path uses this estimate. Direct shadows still integrate the full ray.
-float sunward_density(uint grid, ivec2 size, ivec2 cell, float altitude, float limit_m) {
+vec2 sunward_density(uint grid, ivec2 size, ivec2 cell, float altitude, float limit_m) {
     cell = clamp(cell,ivec2(0),size-1);
     uint at = grid + 3u + 4u*uint(cell.y*size.x+cell.x);
-    if (scene.tail[at+2u].y == 0u) return 0.0;
+    if (scene.tail[at+2u].y == 0u) return vec2(0.0);
     vec4 spread = max(1.0-abs((altitude-spread_centre)/spread_half),vec4(0.0));
     float sigma = dot(spread,uintBitsToFloat(scene.tail[at+3u]));
     float h = altitude-uintBitsToFloat(scene.tail[at].x);
     uint packed = scene.tail[at+2u].x;
     uint code = (packed >> 16u) & 255u;
     uvec4 upper = scene.tail[at+1u];
-    float top = code >= 192u ? 3000.0 + min(tower_rise(at,code),limit_m)
-                             : 1900.0+1100.0*float(code+64u)/255.0;
+    float top = code >= 192u && limit_m > 0.0 ? 3000.0 + min(tower_rise(at,code),limit_m)
+                  : 1900.0+1100.0*min(float(code+64u)/255.0,1.0+limit_m/2280.0);
     float depth = uintBitsToFloat(upper.y)*unpackUnorm2x16(packed).x;
     float fill = smoothstep(720.0,1250.0,h)*(1.0-smoothstep(0.64*top,top,h));
-    return sigma + depth * fill * (2280.0 / (top-720.0));
+    return vec2(sigma + depth * fill * (2280.0 / (top-720.0)),1.0);
 }
 
-float probe_density(uint grid, ivec2 size, vec2 uv, float y) {
+vec2 probe_density(uint grid, ivec2 size, vec2 uv, float y) {
     float limit_m = tower_limit(grid,size,uv);
     vec2 f = fract(uv-0.5);
     ivec2 lo = ivec2(floor(uv-0.5));
     return mix(mix(sunward_density(grid,size,lo,y,limit_m),sunward_density(grid,size,lo+ivec2(1,0),y,limit_m),f.x),
                mix(sunward_density(grid,size,lo+ivec2(0,1),y,limit_m),sunward_density(grid,size,lo+ivec2(1),y,limit_m),f.x),f.y);
+}
+
+// Light the same blended upper bank that nested_particles samples.
+// A sun ray can leave a fine patch while its first visible surface
+// is still inside. Masked regional columns carry no optical weight.
+float sun_probe(vec3 point) {
+    uint parent = scene.weather_at;
+    uvec4 head = scene.tail[parent];
+    ivec2 size = ivec2(head.xy);
+    float coarse = uintBitsToFloat(scene.tail[parent+1u].x);
+    vec2 uv = (point.xz-uintBitsToFloat(head.zw))/coarse;
+    if (any(lessThan(uv,vec2(0.0))) || any(greaterThanEqual(uv,vec2(size)))) return 0.0;
+    uint column = parent + 3u + 4u*uint(int(uv.y)*size.x+int(uv.x));
+    float local = 0.0;
+    float blend = 1.0;
+    if (scene.tail[column+2u].y == 0u) {
+        uint site = parent + scene.tail[column].x;
+        uvec4 patch_head = scene.tail[site];
+        float fine = uintBitsToFloat(scene.tail[site+1u].x);
+        vec2 p = (point.xz-uintBitsToFloat(patch_head.zw))/fine;
+        vec2 edge = min(p,vec2(patch_head.xy)-p)*fine;
+        local = probe_density(site,ivec2(patch_head.xy),p,point.y).x;
+        blend = 1.0-smoothstep(0.0,0.25*(coarse-fine),min(edge.x,edge.y));
+        if (blend <= 0.0) return local;
+    }
+    vec2 remote = probe_density(parent,size,uv,point.y);
+    return remote.y > 1e-6 ? mix(local,remote.x/remote.y,blend) : local;
 }
 
 // Evaluate the noise inside the contributing cell. Blending distances
@@ -519,9 +554,7 @@ vec4 weather_grid_depth(uint at, vec3 eye, vec3 ray, float limit, bool solar, fl
 #endif
                     for (int k=0;k<3;++k) {
                         vec3 probe = point + sun * (k==0 ? 60.0 : k==1 ? 300.0 : 960.0);
-                        vec2 uv = (probe.xz - origin) / shape.x;
-                        if (any(lessThan(uv,vec2(0.0))) || any(greaterThanEqual(uv,vec2(size)))) break;
-                        sun_depth += probe_density(at,size,uv,probe.y) * (k==0 ? 120.0 : k==1 ? 360.0 : 960.0);
+                        sun_depth += sun_probe(probe) * (k==0 ? 120.0 : k==1 ? 360.0 : 960.0);
                     }
                     previous_distance = distance_m;
                     previous_weight = weight;

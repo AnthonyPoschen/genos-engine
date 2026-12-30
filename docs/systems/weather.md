@@ -360,6 +360,27 @@ this average. These are visual calibration choices. Divide concentration
 by the scale to conserve the column integral. Dust keeps its original
 profile. Dry columns skip this calculation.
 
+At regional resolution a second limit varies across the space between
+column centres. Each centre counts as fully occupied at a resolved
+cloud extinction of 0.0005 per metre. Bilinear coverage limits depth
+to 25–100% of a full deck. The limit fades out across the first
+160 m of convective growth per occupied fraction. This lets the top
+and bottom of a shallow bank converge without compressing a mature
+tower again where its horizontal weight falls. The transition from
+fine to regional treatment spans grid spacings of 1024–2048 m.
+The sightline integrator subdivides oblique and level spans at those
+margins as it does near a storm crown. Run the scene test
+`regional_bank_rounds_both_shoulders_without_losing_its_water_path`
+for the vertical integral and a one-metre reference along a grazing ray.
+
+At a site boundary, sunward probes use the grid at the probe position
+and the same edge blend as the viewing ray. A masked regional centre
+stores a site offset relative to the regional weather header. Exclude
+it from the regional density and renormalize the remaining weights.
+Run the `froxel_gpu` tests `regional_bank_lighting`, `regional_crown`
+and `regional_storm_lighting` to check boundary brightness, contrast
+through the shoulders and the effect of a lateral grid shift.
+
 Cloud margins taper toward the top and bottom. Blend the deck into
 a symmetric cubic B-spline as liquid plus ice extinction rises from
 0.012 to 0.030 per metre. At a sparse edge, use at least the blend

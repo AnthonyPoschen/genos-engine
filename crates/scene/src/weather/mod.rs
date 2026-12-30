@@ -416,19 +416,33 @@ impl WeatherGrid {
         Some(sources)
     }
 
-    // Only convective growth above the ordinary deck follows the
-    // neighbouring columns. Cap each tower at this shared stretch so
-    // it tapers into clear air without lifting dust or detached outflow.
+    // Taper the resolved upper deck toward its centre height where the
+    // stencil crosses clear air. Keep the vertical integral unchanged.
+    // Match tower_limit in weather_grid.glsl, including detached outflow.
     fn tower_limit(&self, sources: [(usize, f64); 4]) -> f64 {
         if self.spacing_m <= 1024. {
             return f64::INFINITY;
         }
-        let mut limit = 1.;
+        let mut cover = 0.;
+        let mut growth = 0.;
         for (i, weight) in sources {
-            if weight > 0. && self.columns[i].cloud_top_m() > 3000. {
-                limit += weight * (self.upper_cloud_scale(i) - 1.).max(0.);
+            if weight > 0. {
+                let column = &self.columns[i];
+                let upper = column.layers[4];
+                let sigma = upper.liquid_extinction() * (1. - self.cloud_outflow()[i].diverted)
+                    + upper.ice_extinction();
+                cover += weight * (sigma * 2000.).min(1.);
+                if column.cloud_top_m() > 3000. {
+                    growth += weight * (self.upper_cloud_scale(i) - 1.).max(0.);
+                }
             }
         }
+        // Convective columns already narrow above the base. Hand off
+        // over the first 160 m of growth per occupied fraction. This
+        // keeps a mature tower from contracting again at a thin margin.
+        let rise = (growth * (2280. / 160.) / cover.max(1e-6)).min(1.);
+        let taper = (1. - rise).powi(2) * (1. + 2. * rise);
+        let limit = 1. + growth - 0.75 * (1. - cover) * taper;
         let t = ((self.spacing_m - 1024.) / 1024.).min(1.);
         let max = 1. + 10240. / 2280.;
         max + (limit - max) * t * t * (3. - 2. * t)
