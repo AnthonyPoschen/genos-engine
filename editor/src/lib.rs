@@ -74,6 +74,7 @@ genos-editor: the scene editor
   --grass-brush     start with terrain painting active (B toggles). Wheel sets radius,
                     Ctrl+wheel sets length, Shift erases. Drags save <out>/foliage/grass.json.
   --headless        open the proof window without focus or background model cooking
+  --performance-profile  stream renderer and lighting pass samples to stdout
   --viewer-gpu      draw the mesh viewer with the full GPU path (lit maps, ambient
                     specular) on a software device too (lavapipe review renders);
                     by default only a hardware GPU draws it
@@ -251,6 +252,8 @@ fn options() -> Result<Option<Options>, String> {
             }
             "--grass-brush" => opts.grass_brush = true,
             "--headless" => opts.headless = true,
+            // Renderer reads this switch directly, as in the game launcher.
+            "--performance-profile" => {}
             "--viewer-gpu" => opts.viewer_gpu = true,
             "--audio-bank" => opts.audio_bank = Some(value("--audio-bank")?.into()),
             "--out" => opts.out = PathBuf::from(value("--out")?),
@@ -865,6 +868,11 @@ fn finish_frame(
     let shot = genos_mcp::take_shot_request();
     let read_back = read || shot || last || due.is_some() || opts.capture == Capture::Sequence;
     let pixels = draw_frame(&mut session.rig, renderer, overlay, read_back, shot, &mut session.clock)?;
+    if let Some(samples) = renderer.take_performance_samples() {
+        use std::io::Write;
+        std::io::stdout().lock().write_all(samples.as_bytes())
+            .map_err(|e| format!("editor performance profile: {e}"))?;
+    }
     if session.drawn == 1 {
         for (name, elapsed) in renderer.pipeline_times().into_iter().skip(session.initial_pipelines) {
             eprintln!("genos-startup first scene pipeline {name}: {:.1} ms", elapsed.as_secs_f64() * 1000.0);

@@ -164,6 +164,20 @@ an object without starting an orbit. A double-click on the sun turns the
 camera toward it. Framing an object or starting an orbit ends Walk.
 Releasing orbit returns to Free.
 
+### Measure the renderer during a capture
+
+Add `--performance-profile` to the editor command and redirect stdout to
+a file. The editor streams the renderer's samples after each draw. The
+game launcher writes its own profile file and includes game loop timings.
+
+Match `GPU_MS` and `CONE_MS` by `collected_at` and `slot`. With two
+frames in flight, the results describe the submission two frames earlier.
+The cone stages sit inside GPU lighting. Subtract their sum from lighting
+on each frame before computing percentiles for the remaining work.
+This remainder includes composition and other lighting work. It does
+not isolate atmospheric scattering. Compare the same camera and weather
+tick with atmospheric rendering disabled to measure the total difference.
+
 ### Capture terrain after a camera jump
 
 For a headless capture with opening `--drive` commands, the editor checks
