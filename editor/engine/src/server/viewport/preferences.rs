@@ -140,7 +140,8 @@ impl Setting {
         match scale {
             Scale::Antialias => match Self::aa_modes().nth(step).unwrap_or_default() {
                 Antialias::Taa => "taa8x",
-                mode => mode.name(),
+                mode @ (Antialias::Off | Antialias::Fxaa | Antialias::Taa2x | Antialias::Taa4x
+                    | Antialias::Fsr | Antialias::Dlaa) => mode.name(),
             }.into(),
             Scale::View => Self::views().nth(step).unwrap_or_default().name().into(),
             Scale::Preset => LightingPreset::all()

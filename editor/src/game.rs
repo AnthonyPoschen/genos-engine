@@ -319,9 +319,10 @@ fn play(
             );
             let flush = transition || elapsed >= next_memory;
             if flush {
-                row.push_str(&format!("SETTINGS vsync={:?} fps_limit={:?} distance={:?} shadows={:?} aa={:?} anisotropy={:?}\n",
+                use std::fmt::Write as _;
+                let _ = writeln!(row, "SETTINGS vsync={:?} fps_limit={:?} distance={:?} shadows={:?} aa={:?} anisotropy={:?}",
                     project.vsync(), project.fps_limit(), project.draw_distance(), project.shadow_quality(),
-                    renderer.antialias(), renderer.material_settings().anisotropy));
+                    renderer.antialias(), renderer.material_settings().anisotropy);
                 row.push_str(&renderer.memory_report());
                 row.push('\n');
                 next_memory = elapsed + Duration::from_secs(1);

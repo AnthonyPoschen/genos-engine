@@ -4,7 +4,7 @@ mod library;
 mod patch;
 mod ui;
 
-use super::*;
+use super::{Point, EditorInput, panel, EditorKey, Plant, ScreenRect, Value, Grass, Vec3, LiveScene, Brush, Draft, Mode, Link};
 use genos_editor_dock::OrbitCamera;
 use genos_foliage::grass::{Edge, EdgePattern};
 use genos_scene::Camera;
@@ -128,8 +128,8 @@ impl Studio {
         panel: &mut panel::Panel,
         selected: Option<usize>,
         scene: &genos_scene::Scene,
-    ) -> Self {
-        let data = Library::load(grass);
+    ) -> Result<Self, String> {
+        let data = Library::load(grass)?;
         for terrain in &data.terrains {
             panel.remember(&terrain.plants);
         }
@@ -202,7 +202,7 @@ impl Studio {
             (studio.seed, studio.density, studio.height) = studio.samples[i];
         }
         studio.refresh();
-        studio
+        Ok(studio)
     }
 
     fn preset(&mut self, index: usize) {
@@ -337,13 +337,13 @@ impl Brush {
         let grass = live
             .terrain_grass()
             .ok_or("Flora Studio needs a terrain scene")?;
-        self.active = true;
         self.studio = Some(Box::new(Studio::new(
             grass,
             &mut self.panel,
             self.draft.id,
             live.scene(),
-        )));
+        )?));
+        self.active = true;
         Ok(())
     }
     pub fn studio_preview(
@@ -408,7 +408,9 @@ impl Brush {
                 s.notice = "Fix the preview error first".into();
                 return true;
             }
-            if s.data != s.original {
+            if s.data == s.original {
+                s.notice = "No unsaved template changes".into();
+            } else {
                 if let Err(e) = s.save(live) {
                     s.notice = e;
                     return true;
@@ -416,8 +418,6 @@ impl Brush {
                 self.undo = None;
                 self.draft = Draft::default();
                 self.mode = Mode::Select;
-            } else {
-                s.notice = "No unsaved template changes".into();
             }
             if action == Action::Save {
                 return true;
@@ -431,8 +431,15 @@ impl Brush {
         self.reset();
         if let Some((name, seed, density, height)) = place {
             if let Some(grass) = live.terrain_grass() {
+                let link = match Link::load(grass, &name, 1.) {
+                    Ok(link) => link,
+                    Err(error) => {
+                        self.note = error;
+                        return true;
+                    }
+                };
                 self.mode = Mode::Draw;
-                self.draft.link = Some(Link::load(grass, &name, 1.));
+                self.draft.link = Some(link);
                 self.draft.stroke.seed = seed;
                 self.draft.stroke.density = density;
                 self.draft.stroke.length = [height * 0.6, height];

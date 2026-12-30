@@ -60,7 +60,7 @@ fn model(id: &str) -> Result<PlantMesh, String> {
     if id.starts_with("grass:") {
         return genos_render::foliage::bundle_preview(id).ok_or_else(|| "unknown grass form".into());
     }
-    let dir = std::env::var_os("GENOS_SCENES").ok_or("missing scene directory")?;
+    let dir = genos_scene_program::game_scenes_dir().ok_or("missing scene directory")?;
     genos_scene_program::brush_mesh(std::path::Path::new(&dir), id)
 }
 
@@ -91,7 +91,7 @@ fn thumbnail(mut mesh: PlantMesh) -> Vec<ScreenRect> {
     let scale = f32::from(samples - 2 * rate) / span;
     for v in &mut mesh.vertices {
         for i in 0..2 {
-            v[i] = (v[i] - (lo[i] + hi[i]) * 0.5) * scale + f32::from(samples) * 0.5;
+            v[i] = (v[i] - f32::midpoint(lo[i], hi[i])) * scale + f32::from(samples) * 0.5;
         }
     }
 

@@ -190,12 +190,10 @@ mod tests {
     #[test]
     fn north_is_up_and_missing_cells_do_not_set_the_range() {
         let map = ClimateMap::sample([-317, 290], "Height", "m", |[x, z]| {
-            if x < -317 {
-                None
-            } else if x > -317 {
-                Some(f32::NAN)
-            } else {
-                Some(if z < 290 { 100. } else { 200. })
+            match x.cmp(&-317) {
+                std::cmp::Ordering::Less => None,
+                std::cmp::Ordering::Greater => Some(f32::NAN),
+                std::cmp::Ordering::Equal => Some(if z < 290 { 100. } else { 200. }),
             }
         });
         let rects = map.draw([1280., 720.]);

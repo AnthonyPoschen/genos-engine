@@ -1,4 +1,4 @@
-use super::*;
+use super::{Rect, Point, Studio, EditorInput, panel, Action, Slider, EditorKey, Dialog, FLOORS, Edge, Row, Plant, Field};
 
 fn inside(r: Rect, [x, y]: Point) -> bool {
     x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
@@ -71,7 +71,23 @@ impl Studio {
                         }
                     }
                     EditorKey::Enter => action = Some(Action::Accept),
-                    _ => {}
+                    EditorKey::Find
+                    | EditorKey::Undo
+                    | EditorKey::UndoAgent
+                    | EditorKey::Redo
+                    | EditorKey::Delete
+                    | EditorKey::Duplicate
+                    | EditorKey::Frame
+                    | EditorKey::SelectParent
+                    | EditorKey::Clear
+                    | EditorKey::Move
+                    | EditorKey::Rotate
+                    | EditorKey::Scale
+                    | EditorKey::Char(_)
+                    | EditorKey::Up
+                    | EditorKey::Down
+                    | EditorKey::Left
+                    | EditorKey::Right => {}
                 }
             }
         }
@@ -101,14 +117,15 @@ impl Studio {
         }
         let action = action?;
         self.notice.clear();
-        match action {
-            Action::Back if self.data != self.original => self.dialog = Some(Dialog::Discard),
-            Action::Back | Action::Discard | Action::Save | Action::Place => return Some(action),
-            _ => {
-                if let Err(error) = self.perform(action, p.shift, panel) {
-                    self.notice = error;
-                }
-            }
+        if action == Action::Back && self.data != self.original {
+            self.dialog = Some(Dialog::Discard);
+        } else if matches!(
+            action,
+            Action::Back | Action::Discard | Action::Save | Action::Place
+        ) {
+            return Some(action);
+        } else if let Err(error) = self.perform(action, p.shift, panel) {
+            self.notice = error;
         }
         self.refresh();
         None
@@ -204,7 +221,7 @@ impl Studio {
                     create: true,
                     text: String::new(),
                     replace: false,
-                })
+                });
             }
             Action::New(group) => {
                 if group && self.data.terrains.is_empty() {
@@ -260,7 +277,9 @@ impl Studio {
                 self.edge_offset = 0;
             }
             Action::Source(next) => {
-                let n = self.data.groups[self.group.unwrap()].rows.len();
+                let n = self.data.groups[self.group.ok_or("Select a group")?]
+                    .rows
+                    .len();
                 self.row = if next {
                     (self.row + 1) % n
                 } else {
@@ -291,7 +310,7 @@ impl Studio {
             Action::View(i) => self.preset(i),
             Action::Zoom(closer) if self.regions => {
                 if let Some(p) = &mut self.patch {
-                    p.extent = (p.extent * if closer { 0.5 } else { 2. }).clamp(5., 655360.);
+                    p.extent = (p.extent * if closer { 0.5 } else { 2. }).clamp(5., 655_360.);
                     self.dirty_preview = true;
                 }
             }
@@ -366,7 +385,9 @@ impl Studio {
                 self.adjust(field, up, large);
                 self.dirty_preview = true;
             }
-            _ => unreachable!(),
+            Action::Back | Action::Discard | Action::Save | Action::Place | Action::Slide(_) => {
+                return Err("Unexpected studio action".into())
+            }
         }
         Ok(())
     }
@@ -390,7 +411,7 @@ impl Studio {
             Field::Colour(..) => {}
             Field::Seed => self.seed = change(self.seed, if large { 10 } else { 1 }),
             Field::Density => {
-                self.density = change(self.density, if large { 10 } else { 1 }).clamp(1, 225)
+                self.density = change(self.density, if large { 10 } else { 1 }).clamp(1, 225);
             }
             Field::Height => self.height = (self.height + step * 0.05).clamp(0.05, 30.),
             Field::Coverage(kind) => {
@@ -400,39 +421,43 @@ impl Studio {
                     (t.density(kind) + f64::from(step) * 0.01).clamp(0., 1.),
                 );
             }
-            _ => {
+            Field::Variance | Field::Region => {
+                if let Some(g) = self.group {
+                    let row = &mut self.data.groups[g].rows[self.row];
+                    if field == Field::Variance {
+                        row.variance =
+                            ((row.variance * 100.).round() + step * 5.).clamp(0., 100.) / 100.;
+                    } else {
+                        row.region = (row.region + step * 10.).clamp(1., 100_000.);
+                    }
+                }
+            }
+            Field::Weight => {
+                let target = if let Some(g) = self.group {
+                    &mut self.data.groups[g].rows[self.row].weight
+                } else {
+                    let terrain = &mut self.data.terrains[self.terrain];
+                    terrain.split();
+                    &mut terrain.plants[self.plant].weight
+                };
+                *target = weight(*target);
+            }
+            Field::Min | Field::Max => {
                 if let Some(g) = self.group {
                     let r = &mut self.data.groups[g].rows[self.row];
-                    match field {
-                        Field::Variance => {
-                            r.variance =
-                                ((r.variance * 100.).round() + step * 5.).clamp(0., 100.) / 100.
-                        }
-                        Field::Region => r.region = (r.region + step * 10.).clamp(1., 100000.),
-                        Field::Weight => r.weight = weight(r.weight),
-                        Field::Min => r.clump[0] = (r.clump[0] + step * 0.5).clamp(1., r.clump[1]),
-                        Field::Max => {
-                            r.clump[1] = (r.clump[1] + step * 0.5).clamp(r.clump[0], 10000.)
-                        }
-                        _ => unreachable!(),
+                    if field == Field::Min {
+                        r.clump[0] = (r.clump[0] + step * 0.5).clamp(1., r.clump[1]);
+                    } else {
+                        r.clump[1] = (r.clump[1] + step * 0.5).clamp(r.clump[0], 10000.);
                     }
                 } else {
-                    let t = &mut self.data.terrains[self.terrain];
-                    if field == Field::Weight {
-                        t.split();
-                    }
-                    let p = &mut t.plants[self.plant];
-                    match field {
-                        Field::Weight => p.weight = weight(p.weight),
-                        Field::Min => {
-                            p.scale[0] =
-                                (p.scale[0] + step * 0.1).clamp(0.01f32.min(p.scale[1]), p.scale[1])
-                        }
-                        Field::Max => {
-                            p.scale[1] =
-                                (p.scale[1] + step * 0.1).clamp(p.scale[0], p.scale[0].max(100.))
-                        }
-                        _ => unreachable!(),
+                    let p = &mut self.data.terrains[self.terrain].plants[self.plant];
+                    if field == Field::Min {
+                        p.scale[0] =
+                            (p.scale[0] + step * 0.1).clamp(0.01f32.min(p.scale[1]), p.scale[1]);
+                    } else {
+                        p.scale[1] =
+                            (p.scale[1] + step * 0.1).clamp(p.scale[0], p.scale[0].max(100.));
                     }
                 }
             }
@@ -449,13 +474,17 @@ impl Studio {
                 let [r, g, b] = if light { m.high } else { m.low };
                 format!("{r:02X}{g:02X}{b:02X}")
             }
-            Field::Variance => format!(
-                "{:.2}",
-                self.data.groups[self.group.unwrap()].rows[self.row].variance * 100.
-            ),
-            Field::Region => self.data.groups[self.group.unwrap()].rows[self.row]
-                .region
-                .to_string(),
+            Field::Variance | Field::Region => {
+                let Some(g) = self.group else {
+                    return String::new();
+                };
+                let row = &self.data.groups[g].rows[self.row];
+                if field == Field::Variance {
+                    format!("{:.2}", row.variance * 100.)
+                } else {
+                    row.region.to_string()
+                }
+            }
             Field::Seed => self.seed.to_string(),
             Field::Density => self.density.to_string(),
             Field::Height => format!("{:.3}", self.height),
@@ -463,7 +492,7 @@ impl Studio {
                 "{:.1}",
                 self.data.terrains[self.terrain].density(kind) * 100.
             ),
-            _ => {
+            Field::Weight | Field::Min | Field::Max => {
                 let (weight, range) = if let Some(g) = self.group {
                     let r = &self.data.groups[g].rows[self.row];
                     (r.weight, r.clump)
@@ -471,10 +500,10 @@ impl Studio {
                     let p = &self.data.terrains[self.terrain].plants[self.plant];
                     (p.weight, p.scale)
                 };
-                match field {
-                    Field::Weight => weight.to_string(),
-                    Field::Min => range[0].to_string(),
-                    _ => range[1].to_string(),
+                if field == Field::Weight {
+                    weight.to_string()
+                } else {
+                    range[usize::from(field == Field::Max)].to_string()
                 }
             }
         }
@@ -510,11 +539,12 @@ impl Studio {
                 }
             }
             Field::Variance => {
-                self.data.groups[self.group.unwrap()].rows[self.row].variance =
-                    real(0., 100.)? / 100.
+                self.data.groups[self.group.ok_or("Select a group")?].rows[self.row].variance =
+                    real(0., 100.)? / 100.;
             }
             Field::Region => {
-                self.data.groups[self.group.unwrap()].rows[self.row].region = real(1., 100000.)?
+                self.data.groups[self.group.ok_or("Select a group")?].rows[self.row].region =
+                    real(1., 100_000.)?;
             }
             Field::Seed => self.seed = unsigned(0, u32::MAX)?,
             Field::Density => self.density = unsigned(1, 225)?,

@@ -38,7 +38,11 @@ pub trait EditorSettings {
     fn climate_map(&self) -> Option<&ClimateMap> { None }
     fn apply(&mut self, action: &Action) -> bool;
     fn take_request(&mut self) -> bool { false }
+    /// # Errors
+    /// Returns the project error if it cannot update the open scene.
     fn update(&mut self, live: &mut LiveScene, view: View, seconds: f32) -> Result<(), String>;
+    /// # Errors
+    /// Returns the project error if it cannot start a preview of the open scene.
     fn play(&mut self, live: &mut LiveScene) -> Result<Box<dyn Preview>, String>;
 
 }
@@ -326,18 +330,31 @@ impl<'a> Controls<'a> {
             return 0.;
         };
         let pad = &input.gamepads[slot];
-        match code {
-            K::gamepad_left_stick_right => self.stick(K::gamepad_left_stick).x.max(0.),
-            K::gamepad_left_stick_left => (-self.stick(K::gamepad_left_stick).x).max(0.),
-            K::gamepad_left_stick_up => self.stick(K::gamepad_left_stick).y.max(0.),
-            K::gamepad_left_stick_down => (-self.stick(K::gamepad_left_stick).y).max(0.),
-            K::gamepad_right_stick_right => self.stick(K::gamepad_right_stick).x.max(0.),
-            K::gamepad_right_stick_left => (-self.stick(K::gamepad_right_stick).x).max(0.),
-            K::gamepad_right_stick_up => self.stick(K::gamepad_right_stick).y.max(0.),
-            K::gamepad_right_stick_down => (-self.stick(K::gamepad_right_stick).y).max(0.),
-            K::gamepad_left_trigger if pad.left_trigger > 0.01 => pad.left_trigger,
-            K::gamepad_right_trigger if pad.right_trigger > 0.01 => pad.right_trigger,
-            _ => f32::from(u8::from(pad.down(code))),
+        for (stick, right, left, up, down) in [
+            (K::gamepad_left_stick, K::gamepad_left_stick_right, K::gamepad_left_stick_left,
+             K::gamepad_left_stick_up, K::gamepad_left_stick_down),
+            (K::gamepad_right_stick, K::gamepad_right_stick_right, K::gamepad_right_stick_left,
+             K::gamepad_right_stick_up, K::gamepad_right_stick_down),
+        ] {
+            if code == right {
+                return self.stick(stick).x.max(0.);
+            }
+            if code == left {
+                return (-self.stick(stick).x).max(0.);
+            }
+            if code == up {
+                return self.stick(stick).y.max(0.);
+            }
+            if code == down {
+                return (-self.stick(stick).y).max(0.);
+            }
+        }
+        if code == K::gamepad_left_trigger && pad.left_trigger > 0.01 {
+            pad.left_trigger
+        } else if code == K::gamepad_right_trigger && pad.right_trigger > 0.01 {
+            pad.right_trigger
+        } else {
+            f32::from(u8::from(pad.down(code)))
         }
     }
 
@@ -853,7 +870,7 @@ mod tests {
                 assert!(seconds <= 0.1);
                 simulated += f64::from(seconds);
             }
-            assert!((simulated - wall as f64 / 1000.).abs() < 0.001);
+            assert!((simulated - f64::from(u32::try_from(wall).unwrap()) / 1000.).abs() < 0.001);
         }
         assert_eq!(frame_seconds(&mut cursor, wall + 5000), 0.1);
         assert_eq!(frame_seconds(&mut cursor, wall + 5016), 0.016);

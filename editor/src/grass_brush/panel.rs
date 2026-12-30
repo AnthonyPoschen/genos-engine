@@ -1,5 +1,5 @@
 //! The control rectangles used for drawing also drive hit testing.
-use super::*;
+use super::{Mode, Point, gallery, LiveScene, PathBuf, Value, Plant, Grass, Picture, Path, Brush, Link, boundary, studio, EditorInput, ScreenRect, Draft, ScreenLine};
 use genos_ui::{Rect, WorkspaceFont};
 fn toggle_rect() -> Rect {
     rect(428., 14., 82., 46.)
@@ -59,7 +59,7 @@ enum Action {
     Corner(bool),
     Pop,
 }
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum Field {
     Density,
     Template,
@@ -102,7 +102,7 @@ impl Panel {
         let mut labels = std::collections::HashMap::new();
         let mut library: Vec<_> = (0..8).map(|i| format!("grass:{i}")).collect();
         library.extend((0..8).map(|i| format!("grass:dense:{i}")));
-        if let Some(dir) = std::env::var_os("GENOS_SCENES") {
+        if let Some(dir) = genos_scene_program::game_scenes_dir() {
             let file = PathBuf::from(dir).join(format!("{}.flora.json", live.scene_name()));
             if file.is_file() {
                 let json =
@@ -294,23 +294,29 @@ impl Brush {
                     s.seed.wrapping_sub(step.into())
                 }
             }
-            Field::PatchScale | Field::Share | Field::ClumpMin | Field::ClumpMax => {
-                let Some(link) = self.draft.link.as_mut() else {
+            Field::Template | Field::Terrain => {}
+            Field::PatchScale => {
+                if let Some(link) = &mut self.draft.link {
+                    if self.panel.focus < link.rows.len() {
+                        link.scale = (link.scale + shift * 0.1).clamp(0.1, 10.);
+                    }
+                }
+            }
+            Field::Share | Field::ClumpMin | Field::ClumpMax => {
+                let Some(row) = self
+                    .draft
+                    .link
+                    .as_mut()
+                    .and_then(|l| l.rows.get_mut(self.panel.focus))
+                else {
                     return;
                 };
-                let Some(row) = link.rows.get_mut(self.panel.focus) else {
-                    return;
-                };
-                match field {
-                    Field::PatchScale => link.scale = (link.scale + shift * 0.1).clamp(0.1, 10.),
-                    Field::Share => row.weight = change(row.weight),
-                    Field::ClumpMin => {
-                        row.clump[0] = (row.clump[0] + shift).clamp(1., row.clump[1])
-                    }
-                    Field::ClumpMax => {
-                        row.clump[1] = (row.clump[1] + shift).clamp(row.clump[0], 10000.)
-                    }
-                    _ => unreachable!(),
+                if field == Field::Share {
+                    row.weight = change(row.weight);
+                } else if field == Field::ClumpMin {
+                    row.clump[0] = (row.clump[0] + shift).clamp(1., row.clump[1]);
+                } else {
+                    row.clump[1] = (row.clump[1] + shift).clamp(row.clump[0], 10000.);
                 }
             }
             Field::Density => s.density = change(s.density).min(225),
@@ -319,21 +325,18 @@ impl Brush {
                 let h = (s.length[1] + shift * 0.05).clamp(0.03, 30.);
                 s.length = [s.length[0] * h / s.length[1], h];
             }
-            _ => {
+            Field::Weight | Field::Min | Field::Max => {
                 let Some(plant) = self.draft.plants_mut().get_mut(self.panel.focus) else {
                     return;
                 };
-                match field {
-                    Field::Weight => plant.weight = change(plant.weight),
-                    Field::Min => {
-                        plant.scale[0] =
-                            (plant.scale[0] + shift * 0.1).clamp(0.05, plant.scale[1].max(0.05))
-                    }
-                    Field::Max => {
-                        plant.scale[1] = (plant.scale[1] + shift * 0.1)
-                            .clamp(plant.scale[0], plant.scale[0].max(40.))
-                    }
-                    _ => unreachable!(),
+                if field == Field::Weight {
+                    plant.weight = change(plant.weight);
+                } else if field == Field::Min {
+                    plant.scale[0] =
+                        (plant.scale[0] + shift * 0.1).clamp(0.05, plant.scale[1].max(0.05));
+                } else {
+                    plant.scale[1] = (plant.scale[1] + shift * 0.1)
+                        .clamp(plant.scale[0], plant.scale[0].max(40.));
                 }
             }
         }
@@ -449,7 +452,7 @@ impl Brush {
                             cycle(i, names.len(), matches!(a, Action::Change(_, true)))
                         });
                     let name = names.get(index).ok_or("No templates in this scene")?;
-                    Some(Link::load(grass, name, current.map_or(1., |l| l.scale)))
+                    Some(Link::load(grass, name, current.map_or(1., |l| l.scale))?)
                 };
                 self.panel.focus = 0;
             }
@@ -462,7 +465,7 @@ impl Brush {
             Action::AddTerrain => {
                 let grass = live.terrain_grass().ok_or("No terrain")?;
                 let link = self.draft.link.as_mut().ok_or("Select a template first")?;
-                link.add_soil(grass);
+                link.add_soil(grass)?;
                 self.panel.focus = link.rows.len() - 1;
             }
             Action::Raise => self.draft.raise = !self.draft.raise,
@@ -853,7 +856,7 @@ impl Ui<'_> {
                 w: p.w,
                 h: p.h,
                 color: p.color,
-            })
+            });
         });
     }
     fn button(&mut self, r: Rect, label: &str, a: Action, active: bool) {
@@ -1278,7 +1281,7 @@ impl Brush {
                 match &d.link {
                     None => ui.button(slot, "Make template", Action::MakeTemplate, false),
                     Some(link) if link.rows.len() < 16 => {
-                        ui.button(slot, "+ Terrain", Action::AddTerrain, false)
+                        ui.button(slot, "+ Terrain", Action::AddTerrain, false);
                     }
                     Some(_) => ui.text(slot, "16 terrains", DIM, BG),
                 }

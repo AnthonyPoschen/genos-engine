@@ -25,7 +25,7 @@ pub fn serve(port: u16, panel: &str, command: Handler) -> io::Result<()> {
 fn handle(socket: &mut TcpStream, host: &str, panel: &str, command: Handler) -> io::Result<()> {
     socket.set_read_timeout(Some(Duration::from_secs(3)))?;
     socket.set_write_timeout(Some(Duration::from_secs(5)))?;
-    let mut reader = BufReader::new(socket.take(131072));
+    let mut reader = BufReader::new(socket.take(131_072));
     let mut header = String::new();
     while !header.ends_with("\r\n\r\n") {
         if reader.read_line(&mut header)? == 0 || header.len() > 8192 {

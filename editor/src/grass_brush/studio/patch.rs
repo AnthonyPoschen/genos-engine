@@ -154,14 +154,14 @@ impl Patch {
                 &mut self.plants
             };
             if !draw.has_mesh(id) {
-                let dir = std::env::var_os("GENOS_SCENES").ok_or("missing scene directory")?;
+                let dir = genos_scene_program::game_scenes_dir().ok_or("missing scene directory")?;
                 genos_scene_program::brush_mesh(Path::new(&dir), id)
                     .and_then(|mesh| draw.register_mesh(id, mesh))
                     .map_err(|e| format!("{id}: {e}"))?;
             }
         }
         self.plants.load_details(field.detail_meshes(), |id| {
-            let dir = std::env::var_os("GENOS_SCENES").ok_or("missing scene directory")?;
+            let dir = genos_scene_program::game_scenes_dir().ok_or("missing scene directory")?;
             genos_scene_program::brush_mesh(Path::new(&dir), id)
         })?;
         let trees = field.painted_trees([0.; 2], HALF * std::f32::consts::SQRT_2);
@@ -178,14 +178,14 @@ impl Patch {
                     channel.push(weight);
                 }
                 for channel in &mut self.shares {
-                    *channel.last_mut().unwrap() /= total;
+                    *channel.last_mut().ok_or("Missing terrain weight")? /= total;
                 }
             }
         }
         self.areas = vec![0; field.terrain_layers(0).len()];
         for z in 0..64u16 {
             for x in 0..64u16 {
-                let p = [x, z].map(|c| (f32::from(c) + 0.5) * 0.5 - HALF);
+                let p = [x, z].map(|c| f32::midpoint(f32::from(c), 0.5) - HALF);
                 if let Some(i) = field.layer_index(0, p) {
                     self.areas[i] += 1;
                 }

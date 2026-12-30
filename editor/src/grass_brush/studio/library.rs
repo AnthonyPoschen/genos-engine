@@ -167,7 +167,7 @@ fn checked_name<'a>(
 }
 
 impl Library {
-    pub fn load(grass: &Grass) -> Self {
+    pub fn load(grass: &Grass) -> Result<Self, String> {
         let history = grass.to_json();
         let definitions = entries(&history, "terrains");
         let terrains: Vec<_> = definitions
@@ -175,7 +175,8 @@ impl Library {
             .map(|(name, def)| {
                 let edge = def
                     .get("edge")
-                    .map(|v| Edge::parse(v).expect("validated terrain edge"))
+                    .map(Edge::parse)
+                    .transpose()?
                     .unwrap_or_default();
                 let edges = entries(def, "edges")
                     .iter()
@@ -183,12 +184,12 @@ impl Library {
                         let index = definitions
                             .iter()
                             .position(|(id, _)| id == target)
-                            .expect("validated edge target");
-                        (index, Edge::parse(value).expect("validated edge override"))
+                            .ok_or_else(|| format!("Missing edge target {target}"))?;
+                        Ok((index, Edge::parse(value)?))
                     })
-                    .collect();
-                let row = template::Row::read(grass, name, 1, [1., 1.]);
-                Terrain {
+                    .collect::<Result<_, String>>()?;
+                let row = template::Row::read(grass, name, 1, [1., 1.])?;
+                Ok(Terrain {
                     name: name.clone(),
                     ground: row.ground,
                     coverage: match (
@@ -202,40 +203,42 @@ impl Library {
                     detail: def.get("detail").cloned(),
                     edge,
                     edges,
-                }
+                })
             })
-            .collect();
+            .collect::<Result<_, String>>()?;
         let groups = entries(&history, "templates")
             .iter()
             .map(|(name, _)| {
                 let rows = grass
                     .template_rows(name)
                     .zip(grass.template_regions(name))
-                    .map(|((id, weight, clump), (variance, region))| Row {
-                        variance,
-                        region,
-                        terrain: terrains
-                            .iter()
-                            .position(|t| t.name == id)
-                            .expect("validated terrain"),
-                        weight,
-                        clump,
+                    .map(|((id, weight, clump), (variance, region))| {
+                        Ok(Row {
+                            variance,
+                            region,
+                            terrain: terrains
+                                .iter()
+                                .position(|t| t.name == id)
+                                .ok_or_else(|| format!("Missing terrain {id}"))?,
+                            weight,
+                            clump,
+                        })
                     })
-                    .collect();
-                Group {
+                    .collect::<Result<_, String>>()?;
+                Ok(Group {
                     name: name.clone(),
                     rows,
-                }
+                })
             })
-            .collect();
-        Self {
+            .collect::<Result<_, String>>()?;
+        Ok(Self {
             terrains,
             groups,
             materials: grass
                 .materials()
                 .map(|(name, m)| (name.to_owned(), m))
                 .collect(),
-        }
+        })
     }
 
     pub fn material_name(&self, i: usize) -> &str {
@@ -497,7 +500,7 @@ mod tests {
         }"#,
         )?)?;
         let base = original.to_json();
-        let mut draft = Library::load(&original);
+        let mut draft = Library::load(&original)?;
         assert!(draft.rename_group(0, "Cut").is_err());
         draft.rename_group(0, "Track")?;
         draft.rename_terrain(0, "Earth")?;
@@ -543,7 +546,7 @@ mod tests {
             },
         );
         let original = draft.preview(Some(group), shore, 1, 110, 0.25)?;
-        let mut renamed = Library::load(&load(&original)?);
+        let mut renamed = Library::load(&load(&original)?)?;
         renamed.rename_terrain(sand, "Dune")?;
         for history in [
             renamed.preview(Some(group), shore, 42, 110, 0.25)?,
@@ -552,7 +555,7 @@ mod tests {
             let restored = load(&history)?;
             let layer = &restored.terrain_layers(0)[0];
             assert_eq!(layer.edge(1), draft.terrains[shore].edges[&sand]);
-            let reopened = Library::load(&restored);
+            let reopened = Library::load(&restored)?;
             assert_eq!(reopened.terrains[sand].name, "Dune");
             assert_eq!(reopened.terrains[shore].edge, draft.terrains[shore].edge);
         }
@@ -568,12 +571,12 @@ mod tests {
             "strokes":[]
         }"#,
         )?;
-        let mut draft = Library::load(&load(&base)?);
+        let mut draft = Library::load(&load(&base)?)?;
         let unchanged = draft.history(&base)?;
         let bank = unchanged.get("terrains").unwrap().get("Bank").unwrap();
         assert!(bank.get("grass_density").is_none());
         draft.terrains[0].set_density(Kind::Grass, 0.);
-        let saved = Library::load(&load(&draft.history(&base)?)?);
+        let saved = Library::load(&load(&draft.history(&base)?)?)?;
         assert_eq!(
             saved.terrains[0].density(Kind::Plant).to_bits(),
             0.125_f64.to_bits()
@@ -606,7 +609,7 @@ mod tests {
         assert!(mixed.clumps().next().is_some());
         let saved = load(&draft.history(&base)?)?;
         assert!(saved.strokes().is_empty());
-        assert!(Library::load(&saved) == draft);
+        assert!(Library::load(&saved)? == draft);
         Ok(())
     }
 }

@@ -83,7 +83,7 @@ impl Edit {
             Field::X => m.slope[0] += d * 0.001,
             Field::Z => m.slope[1] += d * 0.001,
             Field::Spacing => {
-                m.spacing = (m.spacing * if dir > 0 { 2. } else { 0.5 }).clamp(0.078125, 20.)
+                m.spacing = (m.spacing * if dir > 0 { 2. } else { 0.5 }).clamp(0.078_125, 20.);
             }
             Field::Priority => m.priority = m.priority.saturating_add(i32::from(step)),
             Field::Channel(i) => {
@@ -155,9 +155,9 @@ fn frame(m: &Modifier, pic: Picture) -> Option<Vec3> {
         / (span * pic.view_tan.max(0.1)))
     .max(10.);
     Some(Vec3::new(
-        (min[0] + max[0]) * 0.5 - 386. * h * pic.view_tan / pic.height,
+        f32::midpoint(min[0], max[0]) - 386. * h * pic.view_tan / pic.height,
         m.height + h,
-        (min[1] + max[1]) * 0.5 + h / genos_scene::PITCH_LIMIT.tan(),
+        f32::midpoint(min[1], max[1]) + h / genos_scene::PITCH_LIMIT.tan(),
     ))
 }
 
@@ -248,7 +248,7 @@ impl Panel {
                 }
             }
             Action::Surface => {
-                use genos_terrain::collision::Surface::*;
+                use genos_terrain::collision::Surface::{Grass, Pavement, Dirt, Gravel, LooseGravel, Mud, Metal};
                 if let Some(m) = self.edit.draft.as_mut() {
                     if m.relative {
                         return Err("Offsets inherit grip.".into());
@@ -278,7 +278,7 @@ impl Panel {
                         pos.y += live.terrain_height(Vec3::new(x, pic.eye.y, z))? - m.height;
                     }
                     Some(pos)
-                })
+                });
             }
             Action::Change(f, dir) => self.edit.change(f, dir, ctrl),
             Action::Pop => {
@@ -450,8 +450,7 @@ impl Panel {
             .edit
             .draft
             .as_ref()
-            .map(std::slice::from_ref)
-            .unwrap_or(&self.edit.saved.modifiers);
+            .map_or(self.edit.saved.modifiers.as_slice(), std::slice::from_ref);
         for m in grades {
             let color = if selected { MINT } else { [1., 0.78, 0.42] };
             let mut a = m.points.last().and_then(|p| project(live, pic, *p));
@@ -517,7 +516,7 @@ impl Panel {
                         w: p.w,
                         h: p.h,
                         color: p.color,
-                    })
+                    });
                 },
             );
         };

@@ -1,4 +1,4 @@
-use super::*;
+use super::{Rect, Library, panel, Action, ScreenRect, Point, Field, Studio, Kind, Dialog, Slider, Patch, EdgePattern, FLOORS};
 
 type Color = [f32; 3];
 const BAR: Color = [0.047, 0.091, 0.12];
@@ -57,7 +57,7 @@ impl Ui<'_> {
                 w: p.w,
                 h: p.h,
                 color: p.color,
-            })
+            });
         });
     }
     fn button(&mut self, r: Rect, label: &str, a: Action, accent: bool) {
@@ -587,7 +587,7 @@ impl Studio {
         panel: &mut panel::Panel,
         [width, height]: Point,
     ) -> Vec<ScreenRect> {
-        let scale = (width / 1152.).min(height / 676.).min(1.).max(0.1);
+        let scale = (width / 1152.).min(height / 676.).clamp(0.1, 1.);
         let [w, h] = [width / scale, height / scale];
         let mut ui = Ui {
             panel,
@@ -617,10 +617,10 @@ impl Studio {
         ui.text(
             box_at(312., 0., w - 650., 56.),
             status,
-            if self.data != self.original {
-                GOLD
-            } else {
+            if self.data == self.original {
                 MUTED
+            } else {
+                GOLD
             },
             BAR,
         );

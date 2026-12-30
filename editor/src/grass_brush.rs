@@ -87,7 +87,7 @@ impl Default for Draft {
     }
 }
 impl Draft {
-    fn load(grass: &Grass, id: usize) -> Self {
+    fn load(grass: &Grass, id: usize) -> Result<Self, String> {
         let scales = grass.scales(id);
         let mut plants: Vec<_> = grass
             .mix(id)
@@ -102,7 +102,7 @@ impl Draft {
         if plants.is_empty() {
             plants = default_mix();
         }
-        Self {
+        Ok(Self {
             id: Some(id),
             stroke: grass.strokes()[id],
             polygon: grass.polygon(id).unwrap_or_default().to_vec(),
@@ -110,9 +110,10 @@ impl Draft {
             litter: grass.is_litter(id),
             link: grass
                 .template(id)
-                .map(|name| Link::load(grass, name, grass.patch_scale(id))),
+                .map(|name| Link::load(grass, name, grass.patch_scale(id)))
+                .transpose()?,
             raise: false,
-        }
+        })
     }
     fn json(&self, stamp: Option<Point>, erase: bool) -> Result<Value, String> {
         let mut stroke = self.stroke;
@@ -218,8 +219,13 @@ impl Brush {
     }
     fn select(&mut self, grass: &Grass, id: usize) {
         self.reset();
-        self.draft = Draft::load(grass, id);
-        self.panel.remember(&self.draft.plants);
+        match Draft::load(grass, id) {
+            Ok(draft) => {
+                self.panel.remember(&draft.plants);
+                self.draft = draft;
+            }
+            Err(error) => self.note = error,
+        }
     }
     fn undo_last(&mut self, live: &mut LiveScene) -> Result<(), String> {
         if self.dirty {
@@ -283,7 +289,7 @@ impl Brush {
         }
         let id = self.draft.id.ok_or("Pick a zone first")?;
         let grass = live.terrain_grass().ok_or("No terrain")?;
-        if id >= grass.strokes().len() || Draft::load(grass, id) != self.draft {
+        if id >= grass.strokes().len() || Draft::load(grass, id)? != self.draft {
             return Err("Zone changed. Pick it again.".into());
         }
         let old = grass.to_json();
@@ -316,7 +322,7 @@ impl Brush {
         };
         self.undo = Some(old);
         self.mode = Mode::Select;
-        self.draft = Draft::load(live.terrain_grass().ok_or("No terrain")?, id);
+        self.draft = Draft::load(live.terrain_grass().ok_or("No terrain")?, id)?;
         self.panel.focus = 0;
         self.dirty = false;
         self.boundary = boundary::Boundary::default();

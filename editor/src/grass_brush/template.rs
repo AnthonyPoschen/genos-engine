@@ -1,4 +1,4 @@
-use super::*;
+use super::{Point, Plant, Grass, Draft, Value, array, object, int, float, mix_json};
 
 #[derive(Clone, PartialEq)]
 pub(super) struct Row {
@@ -25,27 +25,27 @@ impl Link {
         if draft.plants.is_empty() {
             return Err("Add a plant first".into());
         }
-        let name = (1..)
+        let name = (1..=usize::MAX)
             .map(|i| format!("Group {i}"))
             .find(|n| !grass.template_names().any(|existing| existing == n))
-            .unwrap();
-        let mut link = Self::load(grass, &name, 1.);
-        link.add_soil(grass);
+            .ok_or("No unused flora name")?;
+        let mut link = Self::load(grass, &name, 1.)?;
+        link.add_soil(grass)?;
         let first = &mut link.rows[0];
         first.ground = if draft.litter { "litter" } else { "grass" }.into();
         first.weight = 4;
         first.coverage = 1.;
-        first.plants = draft.plants.clone();
+        first.plants.clone_from(&draft.plants);
         Ok(link)
     }
 
-    pub fn add_soil(&mut self, grass: &Grass) {
-        let terrain = (1..)
+    pub fn add_soil(&mut self, grass: &Grass) -> Result<(), String> {
+        let terrain = (1..=usize::MAX)
             .map(|i| format!("Terrain {i}"))
             .find(|n| {
                 grass.terrain_definition(n).is_none() && self.rows.iter().all(|r| r.terrain != *n)
             })
-            .unwrap();
+            .ok_or("No unused flora name")?;
         self.rows.push(Row {
             terrain,
             weight: 1,
@@ -55,20 +55,21 @@ impl Link {
             split: false,
             plants: vec![],
         });
+        Ok(())
     }
 
-    pub fn load(grass: &Grass, name: &str, scale: f32) -> Self {
+    pub fn load(grass: &Grass, name: &str, scale: f32) -> Result<Self, String> {
         let rows: Vec<_> = grass
             .template_rows(name)
             .map(|(terrain, weight, clump)| Row::read(grass, terrain, weight, clump))
-            .collect();
-        Self {
+            .collect::<Result<_, String>>()?;
+        Ok(Self {
             name: name.into(),
             editor: None,
             scale,
             original: rows.clone(),
             rows,
-        }
+        })
     }
 
     pub fn editing(&self) -> Option<&Row> {
@@ -92,7 +93,7 @@ impl Link {
         if !self.changed() {
             return Ok(());
         }
-        if Self::load(grass, &self.name, self.scale).rows != self.original {
+        if Self::load(grass, &self.name, self.scale)?.rows != self.original {
             return Err("Template changed. Select the zone again.".into());
         }
         if self.original.is_empty() {
@@ -154,34 +155,40 @@ impl Draft {
 }
 
 impl Row {
-    pub(super) fn read(grass: &Grass, terrain: &str, weight: u32, clump: Point) -> Self {
+    pub(super) fn read(
+        grass: &Grass,
+        terrain: &str,
+        weight: u32,
+        clump: Point,
+    ) -> Result<Self, String> {
         let def = grass
             .terrain_definition(terrain)
-            .expect("validated terrain reference");
+            .ok_or_else(|| format!("Missing terrain {terrain}"))?;
         let ground = def
             .get("ground")
             .and_then(Value::as_str)
-            .expect("validated ground")
+            .ok_or_else(|| format!("Missing ground for {terrain}"))?
             .to_owned();
         let coverage = def.get("coverage").and_then(Value::as_f64).unwrap_or(1.);
         let entries = def.get("mix").and_then(Value::as_array).unwrap_or_default();
-        let plants = genos_foliage::grass::parse_mix(def)
-            .expect("validated plant mix")
+        let plants = genos_foliage::grass::parse_mix(def)?
             .into_iter()
             .zip(entries)
             .map(|((id, weight), entry)| {
-                let scale = entry
-                    .get("scale")
-                    .and_then(Value::as_array)
-                    .map_or([1.; 2], |v| {
-                        std::array::from_fn(|i| {
-                            genos_math::f32_from_f64(v[i].as_f64().expect("validated scale"))
-                        })
-                    });
-                Plant { id, weight, scale }
+                let mut scale = [1.; 2];
+                if let Some(values) = entry.get("scale").and_then(Value::as_array) {
+                    for (i, bound) in scale.iter_mut().enumerate() {
+                        let value = values
+                            .get(i)
+                            .and_then(Value::as_f64)
+                            .ok_or_else(|| format!("Invalid scale for {id}"))?;
+                        *bound = genos_math::f32_from_f64(value);
+                    }
+                }
+                Ok(Plant { id, weight, scale })
             })
-            .collect();
-        Self {
+            .collect::<Result<_, String>>()?;
+        Ok(Self {
             terrain: terrain.into(),
             weight,
             clump,
@@ -189,7 +196,7 @@ impl Row {
             coverage,
             split: def.get("grass_density").is_some(),
             plants,
-        }
+        })
     }
     fn flora_changed(&self, original: &Self) -> bool {
         self.coverage != original.coverage

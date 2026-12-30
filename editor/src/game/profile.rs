@@ -73,7 +73,7 @@ fn ram() -> Option<u64> {
 }
 
 pub(super) fn hardware() -> String {
-    let threads = std::thread::available_parallelism().map_or(0, |v| v.get());
+    let threads = std::thread::available_parallelism().map_or(0, std::num::NonZero::get);
     let memory = ram().map_or_else(|| "unknown".into(), |n| n.to_string());
     format!("PROFILE version=1 os={OS} arch={ARCH} cpu={:?} logical_threads={threads} ram_bytes={memory}", cpu())
 }

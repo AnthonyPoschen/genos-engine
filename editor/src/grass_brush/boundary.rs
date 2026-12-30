@@ -1,5 +1,5 @@
 //! Editable world XZ outlines. Picking and drawing use the same projected segments.
-use super::*;
+use super::{Point, ScreenLine, LiveScene, Picture, Vec3, Brush, EditorInput, Pixel, hit, Mode, Grass};
 
 #[derive(Clone, Copy)]
 pub(super) struct Pick {
@@ -293,8 +293,7 @@ impl Brush {
         let points = if self.mode == Mode::Paint {
             self.boundary
                 .cursor
-                .map(|p| circle(p, self.draft.stroke.radius))
-                .unwrap_or_default()
+                .map_or_default(|p| circle(p, self.draft.stroke.radius))
         } else {
             self.outline()
         };
@@ -356,7 +355,7 @@ impl Brush {
                                 [0.32, 0.67, 0.68]
                             },
                             width: if hover { 2. } else { 1. },
-                        })
+                        });
                     },
                 );
             }
@@ -368,7 +367,7 @@ impl Brush {
                 b,
                 color,
                 width: 3.,
-            })
+            });
         });
         if self.mode != Mode::Paint {
             for point in points {
