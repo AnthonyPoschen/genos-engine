@@ -82,20 +82,26 @@ fn a_shove_slows_the_car_and_moves_a_sleeping_block_without_dragging_it_in_rever
 
 #[test]
 fn a_roof_load_slides_off_when_the_vehicle_backs_away() {
-    let mut rubble = Rubble::default();
-    let start = GROUND + Vec3::Y * 2.;
-    rubble.spawn(0, start, BLOCK, Vec3::ZERO, 70.);
-    simulate(&mut rubble, 120, Some(vehicle(Vec3::ZERO, Vec3::ZERO)));
-    let supported = center(&rubble, 0, start);
-    assert!((supported.y - 1.2).abs() < 0.03, "{supported:?}");
-    assert_eq!(rubble.height(GROUND), None);
-    let reverse = -Vec3::Z * 6.;
-    for tick in 0..90_u16 {
-        let car = vehicle(reverse * (f32::from(tick) * DT), reverse);
-        rubble.step(DT, &|_| Some(GROUND.y), Some(car));
+    for retained in [false, true] {
+        let mut rubble = Rubble::default();
+        let start = GROUND + Vec3::Y * 2.;
+        rubble.spawn(0, start, BLOCK, Vec3::ZERO, 70.);
+        if retained {
+            rubble.keep_support(&[0]);
+        }
+        simulate(&mut rubble, 120, Some(vehicle(Vec3::ZERO, Vec3::ZERO)));
+        let supported = center(&rubble, 0, start);
+        assert!((supported.y - 1.2).abs() < 0.03, "{supported:?}");
+        assert_eq!(rubble.height(GROUND), None);
+        assert_eq!(rubble.stats().1, 0);
+        let reverse = -Vec3::Z * 6.;
+        for tick in 0..90_u16 {
+            let car = vehicle(reverse * (f32::from(tick) * DT), reverse);
+            rubble.step(DT, &|_| Some(GROUND.y), Some(car));
+        }
+        let end = center(&rubble, 0, start);
+        assert!(end.z > -4. && end.z < -0.05 && end.y < 0.4, "{end:?}");
     }
-    let end = center(&rubble, 0, start);
-    assert!(end.z > -4. && end.z < -0.05 && end.y < 0.4, "{end:?}");
 }
 
 #[test]
@@ -141,23 +147,31 @@ fn a_turn_sheds_loose_rubble_at_the_rear_edge() {
 
 #[test]
 fn loss_of_a_wall_wakes_the_supported_fragment_but_leaves_distant_rubble_asleep() {
-    let mut rubble = Rubble::default();
-    let start = GROUND + Vec3::Y * 1.5;
-    let wall = Hull::new(
-        Mat4::IDENTITY,
-        GROUND + Vec3::Y * 0.45,
-        Vec3::new(0.5, 0.45, 0.5),
-    );
-    rubble.spawn(0, start, BLOCK, Vec3::ZERO, 42.);
-    rubble.spawn(1, start + Vec3::Z * 40., BLOCK, Vec3::ZERO, 32.);
-    rubble.set_walls(&[wall]);
-    simulate(&mut rubble, 120, None);
-    assert!(center(&rubble, 0, start).y > 1.);
-    rubble.set_walls(&[]);
-    assert_eq!(rubble.stats().1, 1);
-    simulate(&mut rubble, 90, None);
-    let end = center(&rubble, 0, start);
-    assert!((end.y - BLOCK.y).abs() < 0.01, "{end:?}");
+    for retained in [false, true] {
+        let mut rubble = Rubble::default();
+        let start = GROUND + Vec3::Y * 1.5;
+        let wall = Hull::new(
+            Mat4::IDENTITY,
+            GROUND + Vec3::Y * 0.45,
+            Vec3::new(0.5, 0.45, 0.5),
+        );
+        rubble.spawn(0, start, BLOCK, Vec3::ZERO, 42.);
+        rubble.spawn(1, start + Vec3::Z * 40., BLOCK, Vec3::ZERO, 32.);
+        if retained {
+            rubble.keep_support(&[0, 1]);
+        }
+        rubble.set_walls(&[wall]);
+        simulate(&mut rubble, 120, None);
+        assert!(center(&rubble, 0, start).y > 1.);
+        rubble.set_walls(&[]);
+        assert_eq!(rubble.stats().1, 1);
+        simulate(&mut rubble, 90, None);
+        let end = center(&rubble, 0, start);
+        assert!((end.y - BLOCK.y).abs() < 0.01, "{end:?}");
+        if retained {
+            assert!((rubble.fixed_height(GROUND, 0.4) - GROUND.y - 2. * BLOCK.y).abs() < 0.01);
+        }
+    }
 }
 
 #[test]

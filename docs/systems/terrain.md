@@ -522,6 +522,10 @@ turn to dust. Successive impacts and sustained pressure
 accumulate per piece. Losing a third of a support by weight counts it
 once. At the game's threshold, the rest of that structure falls.
 
+When a wall cell disappears, nearby rubble wakes even if it had
+settled into a static support. Fragments on a vehicle roof stay
+dynamic so they can fall when the vehicle moves away.
+
 To replay permanent openings, collect `Obstacles::broken_faces()`. Each
 entry identifies the first triangle of one disabled draw in scene order.
 Use the same assets, placements, cuts and support threshold on both sides.

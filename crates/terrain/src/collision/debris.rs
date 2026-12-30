@@ -111,10 +111,18 @@ impl Rubble {
             let radius = half_extents.length() + 1.5;
             for fragment in self.fragments.values() {
                 let body = &mut self.world.bodies[fragment.body];
-                if body.sleeping && (body.position - center).length_squared() <= radius * radius {
-                    body.sleeping = false;
-                    body.sleep_time = 0.;
+                if (body.position - center).length_squared() > radius * radius {
+                    continue;
                 }
+                if let Some(inverse_mass) = self.fixed.remove(&fragment.body) {
+                    body.inverse_mass = inverse_mass;
+                    self.settling.insert(fragment.body);
+                } else if !body.sleeping {
+                    continue;
+                }
+                body.sleeping = false;
+                body.sleep_time = 0.;
+                self.world.reindex(fragment.body);
             }
         }
         for (slot, &hull) in walls.iter().enumerate() {
@@ -318,13 +326,7 @@ impl Rubble {
             if offset.x * offset.x + offset.z * offset.z > fragment.half.length_squared() {
                 continue;
             }
-            if self.last_hull.is_some_and(|hull| {
-                let delta = body.position - (hull.center - self.origin);
-                let [side, up, forward] = hull.axes;
-                delta.dot(up) >= up.length_squared()
-                    && delta.dot(side).abs() <= side.length_squared()
-                    && delta.dot(forward).abs() <= forward.length_squared()
-            }) {
+            if on_roof(self.last_hull, self.origin, body.position) {
                 continue;
             }
             if let Some(y) = vertical_hit(offset, body.orientation, fragment.half) {
@@ -358,11 +360,25 @@ impl Rubble {
                 mass += inverse.recip();
             } else {
                 mass += body.mass();
-                awake += usize::from(!body.sleeping || self.settling.contains(&fragment.body));
+                awake += usize::from(
+                    !body.sleeping
+                        || (self.settling.contains(&fragment.body)
+                            && !on_roof(self.last_hull, self.origin, body.position)),
+                );
             }
         }
         (count, awake, mass)
     }
+}
+
+fn on_roof(hull: Option<Hull>, origin: Vec3, position: Vec3) -> bool {
+    hull.is_some_and(|hull| {
+        let delta = position - (hull.center - origin);
+        let [side, up, forward] = hull.axes;
+        delta.dot(up) >= up.length_squared()
+            && delta.dot(side).abs() <= side.length_squared()
+            && delta.dot(forward).abs() <= forward.length_squared()
+    })
 }
 
 fn box_body(hull: Hull, origin: Vec3, mass: f32) -> Body {

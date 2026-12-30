@@ -1,4 +1,4 @@
-//! Keep selected fragments as static ground until an explicit launch.
+//! Keep selected fragments as static ground until a launch or loss of support.
 use super::{vertical_hit, Hull, Quat, Rubble, Vec3};
 
 impl Rubble {
@@ -18,7 +18,7 @@ impl Rubble {
     pub(super) fn fix_sleepers(&mut self, dt: f32, ground: &dyn Fn(Vec3) -> Option<f32>) {
         self.settling.retain(|&index| {
             let body = &mut self.world.bodies[index];
-            if !body.sleeping {
+            if !body.sleeping || super::on_roof(self.last_hull, self.origin, body.position) {
                 return true;
             }
             if let Some(y) = ground(body.position + self.origin) {
