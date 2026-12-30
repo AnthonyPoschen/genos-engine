@@ -880,8 +880,10 @@ range in scene-linear green fell from 0.0786 to 0.0059. A coarser
 A wisp in front of a distant tower must fade across the tower without
 dragging the sampled position across kilometres of clear sky. The
 shader estimates optical depth along the next 1440 m toward the sun.
-It samples the current grid at 60, 300 and 960 m, weighting the samples
-by 120, 360 and 960 m. The estimate stops at the grid boundary and
+It samples the current grid at 80, 440 and 1080 m, weighting the samples
+by 160, 560 and 720 m. Separating the first two probes by 360 m along
+the solar ray reduces vertical stripes on a sunlit coastal bank.
+The estimate stops at the grid boundary and
 uses the upper cloud profile and its outflow. Direct light decays
 exponentially. A slower rational falloff approximates diffuse light
 scattered into shadow. Two scales of wind-driven noise modulate the

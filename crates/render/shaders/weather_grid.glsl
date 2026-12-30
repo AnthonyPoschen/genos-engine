@@ -572,13 +572,14 @@ vec4 weather_grid_depth(uint at, vec3 eye, vec3 ray, float limit, bool solar, fl
                     distance_m = mix(distance_m,previous_distance,shared_weight/weight);
                     lighting -= previous_light * overlap;
                     vec3 point = eye + distance_m * ray;
-                    // Midpoint quadrature for [0,120], [120,480] and
-                    // [480,1440] metres along the light path.
+                    // Midpoints of [0,160], [160,720] and [720,1440].
+                    // Space the first two samples more than a fine cell
+                    // apart to reduce repeated bands on a sloping bank.
                     float sun_depth = 0.0;
                     [[dont_unroll]]
                     for (int k=0;k<3;++k) {
-                        vec3 probe = point + sun * (k==0 ? 60.0 : k==1 ? 300.0 : 960.0);
-                        sun_depth += sun_probe(probe) * (k==0 ? 120.0 : k==1 ? 360.0 : 960.0);
+                        vec3 probe = point + sun * (k==0 ? 80.0 : k==1 ? 440.0 : 1080.0);
+                        sun_depth += sun_probe(probe) * (k==0 ? 160.0 : k==1 ? 560.0 : 720.0);
                     }
                     previous_distance = distance_m;
                     previous_weight = weight;
