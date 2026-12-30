@@ -513,9 +513,12 @@ after damage sync and restore them on reset.
 
 `prepare_model` reads authored boxes in groups of 36 triangle indices.
 Wall panels and supports become closed Voronoi cells. Their fittings
-follow the cut. Roof slabs use coarser cells. The contact footprint,
-remaining shared edges and attachment to the top or bottom of the panel
-determine which cells detach. Successive impacts and sustained pressure
+follow the cut. Roof slabs use coarser cells. The contact footprint and remaining
+shared faces determine which cells break on impact. After each cut,
+adjacent sections must still connect to the bottom of the panel.
+Sections that lose this support fall under gravity, even inside the dust
+radius. Only cells broken directly by the strike receive its impulse or
+turn to dust. Successive impacts and sustained pressure
 accumulate per piece. Losing a third of a support by weight counts it
 once. At the game's threshold, the rest of that structure falls.
 

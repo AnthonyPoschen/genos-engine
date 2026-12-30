@@ -104,17 +104,31 @@ fn edge_contact_cannot_hold_a_fragment_after_its_footing_breaks() -> Result<(), 
     let walls = panel(&[block(0., 0.), block(0., 1.), block(1., 2.)])?;
     let mut strike = contact(0.05);
     strike.energy_kj = 8.;
-    let hit = walls.fracture(0, strike).ok_or("no fracture")?;
+    let hit = walls
+        .fracture_with_dust(0, strike, 2.)
+        .ok_or("no fracture")?;
+    assert!(walls.pulverized(0));
+    let center = Vec3::new(0.5, 1.5, 0.125);
+    for _ in 0..6 {
+        walls.step_rubble(1. / 60., &|_| Some(0.), None);
+    }
+    let fallen = walls
+        .fragment_pose(1)
+        .ok_or("lost upper block")?
+        .transform_point(center);
+    assert!(
+        fallen.y < center.y && (fallen.z - center.z).abs() < 0.001,
+        "{fallen:?}"
+    );
     assert_eq!(hit.released, 2);
-    assert!(walls.fragment_pose(1).is_some());
     assert!(walls.fragment_pose(2).is_none());
     Ok(())
 }
 
 #[test]
 fn local_wear_follows_cell_boundaries_and_releases_an_island() -> Result<(), String> {
-    let cells = (0_u16..9)
-        .map(|i| block(f32::from(i % 3), f32::from(i / 3)))
+    let cells = (0_u16..25)
+        .map(|i| block(f32::from(i % 5), f32::from(i / 5)))
         .collect::<Vec<_>>();
     let walls = panel(&cells)?;
     let face = |i: usize| walls.fracture.cells[i].triangles.start;
@@ -123,11 +137,11 @@ fn local_wear_follows_cell_boundaries_and_releases_an_island() -> Result<(), Str
     assert_eq!(walls.cell_wear(face(0)), 0.);
     walls.reset_damage();
     assert_eq!(walls.cell_wear(face(1)), 0.);
-    for i in [1, 3, 5, 7] {
-        assert!(walls.fragment_pose(4).is_none());
+    for i in [7, 11, 13, 17] {
+        assert!(walls.fragment_pose(12).is_none());
         assert_eq!(walls.wear_cell(face(i), 1., contact(3.)), Some(1.));
     }
-    assert!(walls.fragment_pose(4).is_some());
+    assert!(walls.fragment_pose(12).is_some());
     assert_eq!(walls.broken_faces().len(), 5);
     walls.reset_damage();
     assert!(walls.broken_faces().is_empty());

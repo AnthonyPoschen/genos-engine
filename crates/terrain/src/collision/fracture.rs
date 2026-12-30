@@ -63,6 +63,7 @@ pub(super) struct Panels {
 struct Cell {
     triangles: Range<usize>,
     corners: Vec<Vec3>,
+    radius: f32,
     hull: Hull,
     volume: f32,
     edges: Vec<(usize, f32)>,
@@ -87,6 +88,10 @@ impl Panels {
             .or_default();
         for &other in group.iter() {
             let neighbor = &mut self.cells[other];
+            let reach = cell.radius + neighbor.radius;
+            if (cell.hull.center - neighbor.hull.center).length_squared() > reach * reach {
+                continue;
+            }
             let area = neighbor.shared_area(masonry);
             if area > 0. {
                 cell.edges.push((other, area));
@@ -140,6 +145,7 @@ impl Cell {
         }
         Some(Self {
             triangles,
+            radius: corners.iter().map(|&p| (p - hull.center).length()).fold(0., f32::max) + 0.001,
             corners,
             hull,
             volume: volume.abs(),
@@ -317,7 +323,6 @@ impl Cell {
 impl Panels {
     fn break_cells(
         &self,
-        group: &[usize],
         hit: usize,
         strike: &Strike,
         detached: &BTreeSet<usize>,
@@ -336,45 +341,42 @@ impl Panels {
             broken.insert(id);
             stack.extend(cell.edges.iter().map(|&(next, _)| next));
         }
-        self.release_islands(group, detached, broken)
+        broken
     }
 
-    fn release_islands(&self, group: &[usize], detached: &BTreeSet<usize>, mut broken: BTreeSet<usize>) -> BTreeSet<usize> {
-        let mut stack = Vec::new();
-        // A connected remainder can hang from the lintel or bear on its
-        // footing. A loose island inside the opening has neither load path.
-        let extent = |id: usize, sign: f32| {
+    fn release_islands(
+        &self,
+        group: &[usize],
+        detached: &BTreeSet<usize>,
+        broken: &BTreeSet<usize>,
+    ) -> Vec<usize> {
+        let base = |id: usize| {
             let h = self.cells[id].hull;
-            h.center.y + sign * h.axes[1].length()
+            h.center.y - h.axes[1].length()
         };
-        let bottom = group
-            .iter()
-            .map(|&i| extent(i, -1.))
-            .fold(f32::INFINITY, f32::min);
-        let top = group
-            .iter()
-            .map(|&i| extent(i, 1.))
-            .fold(f32::NEG_INFINITY, f32::max);
-        let mut fixed = BTreeSet::new();
-        stack.extend(
-            group
-                .iter()
-                .copied()
-                .filter(|&i| extent(i, -1.) < bottom + 0.05 || extent(i, 1.) > top - 0.05),
-        );
-        while let Some(id) = stack.pop() {
-            if detached.contains(&id) || broken.contains(&id) || !fixed.insert(id) {
-                continue;
+        let bottom = group.iter().copied().map(base).fold(f32::INFINITY, f32::min);
+        let neighbors = |id: usize| self.cells[id].edges.iter().map(|&(next, _)| next);
+        // Only components bordering the new cut can lose a path to the footing.
+        let mut visited = BTreeSet::new();
+        let mut stack = Vec::new();
+        let mut component = Vec::new();
+        let mut loose = Vec::new();
+        for start in broken.iter().copied().flat_map(neighbors) {
+            stack.push(start);
+            while let Some(id) = stack.pop() {
+                if detached.contains(&id) || broken.contains(&id) || !visited.insert(id) {
+                    continue;
+                }
+                component.push(id);
+                stack.extend(neighbors(id));
             }
-            stack.extend(self.cells[id].edges.iter().map(|&(next, _)| next));
+            if component.iter().any(|&id| base(id) < bottom + 0.05) {
+                component.clear();
+            } else {
+                loose.append(&mut component);
+            }
         }
-        broken.extend(
-            group
-                .iter()
-                .copied()
-                .filter(|i| !fixed.contains(i) && !detached.contains(i)),
-        );
-        broken
+        loose
     }
 }
 
@@ -437,8 +439,8 @@ impl Obstacles {
             return None;
         }
         let joinery = matches!(part.role.as_str(), "timber" | "door");
-        let mut broken = if local {
-            self.fracture.release_islands(group, &state.detached, BTreeSet::from([id]))
+        let direct = if local {
+            BTreeSet::from([id])
         } else if joinery {
             group
                 .iter()
@@ -451,8 +453,12 @@ impl Obstacles {
                 pressure.energy_kj = pressure.energy_kj.max(cost * 0.48);
             }
             self.fracture
-                .break_cells(group, id, &pressure, &state.detached)
+                .break_cells(id, &pressure, &state.detached)
         };
+        let mut broken = direct.clone();
+        if direct.len() < group.len() {
+            broken.extend(self.fracture.release_islands(group, &state.detached, &direct));
+        }
         let released = broken.iter().map(|&i| cells[i].weight()).sum::<f32>();
         let lost = group
             .iter()
@@ -486,12 +492,13 @@ impl Obstacles {
             state.disabled[cell.triangles.clone()].fill(true);
             state.detached.insert(i);
             let dir = cell.hull.center - strike.point;
-            if radius > 0. && dir.length_squared() <= radius * radius && group.contains(&i) {
+            let struck = direct.contains(&i);
+            if struck && radius > 0. && dir.length_squared() <= radius * radius {
                 state.pulverized.insert(i);
                 continue;
             }
             // Loss of support releases the remaining mass to gravity.
-            let velocity = if group.contains(&i) {
+            let velocity = if struck {
                 // A single worn cell must clear its neighbours before it can tumble.
                 let spread = if local { 0.12 } else if joinery { 0.25 } else { 1.5 };
                 (-strike.normal + dir.normalize() * spread).normalize() * launch
