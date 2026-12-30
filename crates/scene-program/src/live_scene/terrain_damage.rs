@@ -20,7 +20,9 @@ const MODEL: &str = r#"{
         {"mesh":1,"name":"damage.hut.roof.shell.solid","translation":[3,3,0],"scale":[1,0.2,1]},
         {"mesh":1,"name":"damage.hut.left.debris","translation":[4,0,0],"scale":[1,0.3,1]},
         {"mesh":1,"name":"damage.hut.pile.rubble","translation":[5,0,0]},
-        {"mesh":1,"name":"damage.shed.gate.wall.solid","translation":[100,0,0]}
+        {"mesh":1,"name":"damage.shed.gate.wall.solid","translation":[100,0,0]},
+        {"mesh":1,"name":"damage.hut.left.intact","translation":[6,0,0]},
+        {"mesh":1,"name":"damage.hut.left.intact.trim","translation":[7,0,0]}
     ]
 }"#;
 
@@ -84,7 +86,11 @@ fn cached_draws_follow_breaks_collapse_and_reset() -> Result<(), Box<dyn std::er
     let all = [-2., 5.];
     let both_primitives =
         |nodes: &[[f32; 2]]| nodes.iter().flat_map(|&xy| [xy; 2]).collect::<Vec<_>>();
-    let intact = both_primitives(&[[1., 0.], [2., 0.], [3., 3.], [100., 0.]]);
+    let intact = both_primitives(&[
+        [1., 0.], [2., 0.], [3., 3.], [100., 0.], [6., 0.], [7., 0.],
+    ]);
+    // Each cosmetic mesh contributes two visible draws and no solid triangles.
+    assert_eq!(obstacles.triangles(), 10);
     assert_eq!(packed(&live, &mut cache, all), intact);
     let glass = |live: &LiveScene, cache: &mut FrameMemory| {
         let mut view = identity_pose();
@@ -100,9 +106,13 @@ fn cached_draws_follow_breaks_collapse_and_reset() -> Result<(), Box<dyn std::er
     live.sync_terrain_damage(0.);
     assert_eq!(glass(&live, &mut cache), 3);
     assert_eq!(packed(&live, &mut cache, all), intact);
-    let left: Vec<_> = live.terrain_piece_draws("hut").into_iter()
-        .filter_map(|(name, index)| (name == "left").then_some(index)).collect();
-    assert_eq!(left.len(), 2);
+    // Rebuilding the ceiling can change the first terrain draw index.
+    let left_draws = |scene: &LiveScene| {
+        scene.terrain_piece_draws("hut").into_iter()
+            .filter_map(|(name, index)| (name == "left").then_some(index)).collect::<Vec<_>>()
+    };
+    let left = left_draws(&live);
+    assert_eq!(left.len(), 6);
     assert!(left.iter().all(|&i| !live.world().objects[i].hidden));
     obstacles.destroy_piece(hit("left")?, 2);
     live.sync_terrain_damage(0.);
@@ -118,6 +128,8 @@ fn cached_draws_follow_breaks_collapse_and_reset() -> Result<(), Box<dyn std::er
         color: [0.6; 3],
     });
     live.replace_scene(edit);
+    let left = left_draws(&live);
+    assert_eq!(left.len(), 6);
     assert!(left.iter().all(|&i| live.world().objects[i].hidden));
     obstacles.destroy_piece(hit("right")?, 2);
     live.sync_terrain_damage(0.4);

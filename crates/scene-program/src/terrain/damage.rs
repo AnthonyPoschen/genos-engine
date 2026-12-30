@@ -65,6 +65,15 @@ impl Stage {
         let structure = fields.next().filter(|s| !s.is_empty())?;
         let piece = fields.next().filter(|s| !s.is_empty())?;
         let stage = match (piece, fields.next()?, fields.next()) {
+            // Cosmetic nodes share the solid's state. The optional final
+            // field lets exporters keep each child name unique.
+            (_, "intact", None) => Self::Intact(piece.to_owned()),
+            (_, "intact", Some(label))
+                if !matches!(label, "" | "solid" | "shard" | "deck" | "walk" | "ground")
+                    && fields.next().is_none() =>
+            {
+                Self::Intact(piece.to_owned())
+            }
             ("pile", "rubble", None) => Self::Rubble,
             (_, "debris", None) => Self::Debris(piece.to_owned()),
             _ => return None,

@@ -541,6 +541,17 @@ surface traces.
 `LiveScene::sync_terrain_damage` follows the rigid bodies. Older scenery
 without generated cells can still use `damage.STRUCTURE.PIECE.debris`
 and `damage.STRUCTURE.pile.rubble` for the visible change.
+
+Attach visual detail to a breakable solid with
+`damage.STRUCTURE.PIECE.intact`. Add one optional label such as
+`.handle-1` to distinguish several draws. Reserve the endings `.solid`,
+`.shard`, `.deck`, `.walk` and `.ground` for collision geometry.
+The detail shares the piece's visibility, fall and reset without adding
+solid triangles or replicated state. Inspect the grouped draws with
+`LiveScene::terrain_piece_draws`. Refresh the indices after a scene edit.
+Run `cargo test -p genos-scene-program cached_draws_follow` to check the
+packed draws and collision count before and after damage.
+
 `reset_damage` restores the local preview. Run
 `cargo test -p genos-terrain collision` for support loss, pressure,
 timber, furniture, rubble and reset checks.
