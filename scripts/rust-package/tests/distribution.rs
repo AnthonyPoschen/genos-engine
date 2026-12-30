@@ -86,11 +86,12 @@ fn movable_zip_and_steam_content_survive_a_failed_build() -> Result<()> {
         .with_extension("zip");
     let original = fs::read(&archive)?;
     let mut zip = ZipArchive::new(std::io::Cursor::new(&original))?;
-    assert!(!zip
-        .file_names()
+    let names = zip.file_names().map(|name| name.map(std::borrow::Cow::into_owned))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    assert!(!names.iter()
         .any(|name| name.ends_with("full.wav") || name.ends_with("app_build.vdf")));
     let other = tempfile::tempdir()?;
-    assert!(zip.file_names().any(|name| name.ends_with("/LiberationSans-OFL.txt")));
+    assert!(names.iter().any(|name| name.ends_with("/LiberationSans-OFL.txt")));
     zip.extract(other.path())?;
     let exe = if cfg!(windows) {
         "sample.exe"
@@ -208,8 +209,10 @@ fn cook_selected_models_and_repair_stale_geometry_before_shipping() -> Result<()
     let zip = ZipArchive::new(fs::File::open(
         release.join(release.file_name().ok_or("missing name")?).with_extension("zip")
     )?)?;
-    assert!(zip.file_names().any(|name| name.ends_with("/tri.gcook")));
-    assert!(!zip.file_names().any(|name| name.contains("unused") || name.contains(".gcook.tmp")));
+    let names = zip.file_names().map(|name| name.map(std::borrow::Cow::into_owned))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    assert!(names.iter().any(|name| name.ends_with("/tri.gcook")));
+    assert!(!names.iter().any(|name| name.contains("unused") || name.contains(".gcook.tmp")));
     let missing = package(root, &["--cook-only", "--exclude", "assets/source", "--exclude", "assets/tri.bin"])?;
     assert!(!missing.status.success());
     Ok(())
@@ -239,19 +242,21 @@ fn cooked_only_zip_replaces_models_and_their_buffers() -> Result<()> {
     )?)?;
     let unpacked = tempfile::tempdir()?;
     zip.extract(unpacked.path())?;
+    let names = zip.file_names().map(|name| name.map(std::borrow::Cow::into_owned))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
     for name in ["tri.gltf", "tri.bin", "quad.glb"] {
         assert!(assets.join(name).is_file());
-        assert!(!zip.file_names().any(|file| file.ends_with(name)), "{name}");
+        assert!(!names.iter().any(|file| file.ends_with(name)), "{name}");
     }
     for name in ["quad.png", "other.bin"] {
-        assert!(zip.file_names().any(|file| file.ends_with(name)), "{name}");
+        assert!(names.iter().any(|file| file.ends_with(name)), "{name}");
     }
     // The texture may have other consumers. The cooked scene must not need it.
-    let image = zip.file_names().find(|file| file.ends_with("/quad.png")).ok_or("missing image")?;
+    let image = names.iter().find(|file| file.ends_with("/quad.png")).ok_or("missing image")?;
     fs::remove_file(unpacked.path().join(image))?;
     for source in ["tri.gltf", "quad.glb"] {
         let path = Path::new(source).with_extension("gcook");
-        let name = zip.file_names().find(|file| Path::new(file).ends_with(&path))
+        let name = names.iter().find(|file| Path::new(file).ends_with(&path))
             .ok_or("missing cooked model")?.to_owned();
         assert_eq!(zip.by_name(&name)?.compression(), zip::CompressionMethod::Stored);
         let staged = unpacked.path().join(name);
