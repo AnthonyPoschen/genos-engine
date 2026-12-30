@@ -588,8 +588,11 @@ fn start(opts: &Options, play: Option<preview::Play>, saved: Option<&resume::Vie
     let vehicle = drive_opening(opts, &mut editor, &mut live, &mut camera, &mut tools, renderer)?;
     // A scripted camera can open beyond the scene's initial terrain window.
     // Start the capture clock with that window resident, even on slow disks.
-    // Interactive navigation keeps streaming asynchronously.
-    if opts.headless && !opts.drive.is_empty() && live.terrain_cell_m().is_some() && !live.loading() {
+    // Play opens its own camera. Loading the parked editor view first
+    // can seed the indirect lighting with terrain the player never sees.
+    if opts.headless && !opts.drive.is_empty() && !editor.playing()
+        && live.terrain_cell_m().is_some() && !live.loading()
+    {
         let eye = editor.camera().eye();
         if live.terrain_height(eye).is_none() {
             live.prepare_terrain(eye)?;

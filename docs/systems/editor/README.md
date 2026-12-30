@@ -184,6 +184,9 @@ For a headless capture with opening `--drive` commands, the editor checks
 the final camera position before counting frames. If the local height
 samples are missing, it waits for the terrain window there. This can add
 startup time. Interactive navigation still streams terrain in the background.
+When the opening commands start Play, the project owns the camera and
+prepares any terrain it needs. The editor skips the parked camera so its
+terrain window cannot change the first frame of indirect lighting.
 
 To check a distant site, point `--drive '{"do":"camera","target":[x,y,z],"yaw":0,"pitch":-1.2,"distance":400}'`
 at a ridge beyond the opening terrain window. Replace the coordinates
