@@ -60,10 +60,36 @@ Use a separate stream for each renderer. Switching streams replaces the persiste
 A queue that exceeds 1,024 pending steps or 128 MiB discards its backlog and resets the simulation.
 Each height grid supports up to 1,024 samples per side.
 
+### Measuring dense bursts
+
+Use `Renderer::world_effect_times_ms()` after a diagnostic readback or a
+profiled frame with completed timestamps. The six values measure simulation,
+projection, sorting and gathering, lighting, drawing and composition in
+milliseconds. Unavailable timings read as zero. Measure whole frames as well.
+For a separate benchmark of simple unlit cards run
+`cargo test --locked -p genos-render --test particle_throughput -- --ignored --nocapture`.
+
+When testing overlapping submissions with Vulkan layers that disable
+shader access checks by default, use
+`VK_LAYER_SYNCVAL_SHADER_ACCESSES_HEURISTIC=1 cargo test --locked -p genos-render --test particles_gpu overlapping_flights`.
+The negative control deliberately skips a barrier and must report a hazard.
+
+Simulation still visits the pool. Sorting uses 16-byte keys in blocks of
+512 and gathers visible cards once. The keys reuse lighting scratch space
+before lighting starts. A 64 × 64 table packs four noise corners per entry
+so animated billows can interpolate them with one buffer read.
+
+A step with at least 128 soft billows can draw at half width and height
+once sharp particles have expired. This requires an even HDR viewport of
+at least 640 × 360. The pass reuses the full-size target. Both clipping and
+reconstruction use the closest opaque depth in each 2 × 2 footprint.
+Check foreground silhouettes during the transition and compare the same
+camera and particle seeds at full resolution.
+
 ### Volumetric lighting
 
 Each visible particle has eight light samples in its volume. The compute pass evaluates direct light with scene visibility and a directional scattering phase.
-The cone backend traces six directions at each sample for indirect light. The cache backend samples the spherical harmonic field.
+The cone backend traces six directions for indirect light. Low quality shares one central estimate across the eight corners. Higher quality levels trace at each corner. The cache backend samples the spherical harmonic field.
 The lighting settings control bounce, sunlight and local lights. With lighting disabled the shader uses the supplied color and emission.
 
 The fragment shader clips the ray to the sphere and, in HDR, to the opaque scene distance.

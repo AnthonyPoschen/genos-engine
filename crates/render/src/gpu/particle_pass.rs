@@ -159,6 +159,7 @@ pub(super) struct Pass {
     flights: [Flight; 2],
     /// 1x1 depth image kept in shader-read layout when this frame does not sample.
     dummy: Image,
+    noise: Buffer,
     dummy_ready: bool,
     sampler: Handle,
     compute_desc_layout: Handle,
@@ -280,6 +281,12 @@ impl Gpu {
         let slot = self.flight.min(1);
         let other = 1 - slot;
         self.ensure_particle_pass(job.budget, depth_bytes)?;
+        if let Some(pass) = &self.particle_pass {
+            let pool = pass.flights[slot].queries;
+            if !pool.is_null() {
+                unsafe { (self.fns.cmd_reset_query)(self.cmd, pool, 10, 6); }
+            }
+        }
         self.prepare_world_effects(slot)?;
         if self.copy_picture {
             let bytes = u64::from(job.budget).saturating_mul(COMPACT_STRIDE);
@@ -833,6 +840,14 @@ impl Gpu {
         );
     }
 
+    // Keep the existing HDR target. A reduced viewport avoids reallocating
+    // images when sharp fragments appear or expire.
+    fn reduce_smoke(&self, job: &Job, width: u32, height: u32) -> bool {
+        width >= 640 && height >= 360 && width % 2 == 0 && height % 2 == 0
+            && job.count == 0 && job.streaks == 0 && self.effect_bytes.is_empty()
+            && self.effect_frame.as_ref().is_some_and(|f| f.dense_smoke)
+    }
+
     /// Draw the compact into `pass`. `clear` clears the colour attachment.
     ///
     /// The HDR target is cleared. The keep pass loads the picture.
@@ -902,7 +917,9 @@ impl Gpu {
             (self.fns.cmd_begin_rp)(self.cmd, &rp as *const RpBegin as *const u8, 0);
             (self.fns.cmd_bind_pipe)(self.cmd, 0, pipe);
             (self.fns.cmd_bind_set)(self.cmd, 0, layout, 0, 1, &set, 0, std::ptr::null());
-            let viewport = [0.0f32, 0.0, width as f32, height as f32, 0.0, 1.0];
+            let reduce = clear && self.reduce_smoke(job, width, height);
+            let scale = if reduce { 0.5 } else { 1. };
+            let viewport = [0.0f32, 0.0, width as f32 * scale, height as f32 * scale, 0.0, 1.0];
             (self.fns.cmd_viewport)(self.cmd, 0, 1, viewport.as_ptr());
             let scissor = [0i32, 0, extent_i32(width), extent_i32(height)];
             (self.fns.cmd_scissor)(self.cmd, 0, 1, scissor.as_ptr());
@@ -920,6 +937,7 @@ impl Gpu {
             (self.fns.cmd_draw_indirect)(self.cmd, indirect, 0, 1, 16);
             if !self.effect_bytes.is_empty() || self.effect_frame.is_some() {
                 write_f32(&mut push, 0, &job.projection);
+                write_f32(&mut push, 16, &[if reduce { 2. } else { 1. }]);
                 write_f32(&mut push, 76, &[if self.lighting_active() { 1.0 } else { 0.0 }]);
                 write_f32(&mut push, 92, &[if clear { width as f32 } else { -1.0 }]);
                 (self.fns.cmd_push)(self.cmd, layout, 1, 0, 96, push.as_ptr() as *const c_void);
@@ -1009,9 +1027,8 @@ impl Gpu {
         // The pass ends in shader-read. The composite samples that image.
         self.image_barrier(image, 5, 5, 0x400, 0x800, 0x100, 0x20);
         memory_barrier(self, 0x80, 0x800, 0x20, 0x40);
-        let mut push = [0u8; 8];
-        push[..4].copy_from_slice(&width.to_ne_bytes());
-        push[4..].copy_from_slice(&height.to_ne_bytes());
+        write_particle_stamp(self, 14, COMPUTE_STAGE);
+        let push = [width, height, u32::from(self.reduce_smoke(&job, width, height))];
         unsafe {
             (self.fns.cmd_bind_pipe)(self.cmd, 1, comp_pipe);
             (self.fns.cmd_bind_set)(
@@ -1029,7 +1046,7 @@ impl Gpu {
                 comp_layout,
                 0x20,
                 0,
-                8,
+                12,
                 push.as_ptr() as *const c_void,
             );
             (self.fns.cmd_dispatch)(
@@ -1039,6 +1056,7 @@ impl Gpu {
                 1,
             );
         }
+        write_particle_stamp(self, 15, COMPUTE_STAGE);
         self.particle_drawn = true;
         Ok(())
     }
@@ -1089,7 +1107,7 @@ impl Gpu {
         let comp_desc_layout = create_desc_layout(self, &bindings)?;
         let (pool0, set0) = alloc_hdr_set(self, comp_desc_layout)?;
         let (pool1, set1) = alloc_hdr_set(self, comp_desc_layout)?;
-        let comp_layout = create_pipe_layout(self, comp_desc_layout, 8, 0x20)?;
+        let comp_layout = create_pipe_layout(self, comp_desc_layout, 12, 0x20)?;
         let module = self.shader(super::PARTICLES_HDR_SPV)?;
         let comp_pipe = create_compute_pipe(self, module, comp_layout)?;
         unsafe {
@@ -1389,6 +1407,7 @@ impl Gpu {
             pass.touch,
             pass.sink,
             pass.scan,
+            pass.noise,
             flight0.volume,
             flight1.volume,
             flight0.effect_draw,
@@ -1542,7 +1561,7 @@ impl Gpu {
             self.write_buffer(&indirect, &zero_bytes(INDIRECT_BYTES)?)?;
             self.write_buffer(&stats, &zero_bytes(8)?)?;
             let queries = if self.timestamp_period > 0.0 {
-                self.make_query_pool_n(10).unwrap_or(std::ptr::null_mut())
+                self.make_query_pool_n(16).unwrap_or(std::ptr::null_mut())
             } else {
                 std::ptr::null_mut()
             };
@@ -1584,9 +1603,16 @@ impl Gpu {
         let emit_pipe = self.particle_emit_pipeline(compute.3)?;
         let read_pipe = self.particle_touch_read_pipeline(touch.buffer, sink.buffer)?;
         let draw = self.particle_draw_pipeline(compact0.buffer)?;
-        let (draw_pool1, draw_set1) = alloc_set(self, draw.0, 4)?;
+        let (draw_pool1, draw_set1) = alloc_set(self, draw.0, 5)?;
         write_storage_bindings(self, draw_set1, &[compact1.buffer; 4])?;
+        let tile = noise_tile();
+        let noise = self.make_buffer(tile.len() as u64, 0x20, Memory::Upload)?;
+        self.write_buffer(&noise, &tile)?;
+        for set in [draw.2, draw_set1] {
+            write_storage_bindings_from(self, set, 4, &[noise.buffer])?;
+        }
         let bytes = buffer_bytes(budget)
+            .saturating_add(noise.size)
             .saturating_add(PARAMS_BYTES)
             .saturating_add(u64::from(budget) * COMPACT_STRIDE)
             .saturating_add(INDIRECT_BYTES)
@@ -1650,6 +1676,7 @@ impl Gpu {
             ],
             dummy,
             dummy_ready: false,
+            noise,
             sampler,
             compute_desc_layout: compute.0,
             compute_layout: compute.3,
@@ -1871,6 +1898,7 @@ impl Gpu {
         push_handle(&mut out, pass.state.buffer);
         push_handle(&mut out, pass.slots.buffer);
         push_handle(&mut out, pass.dead.buffer);
+        push_handle(&mut out, pass.noise.buffer);
         push_handle(&mut out, pass.canary.buffer);
         push_handle(&mut out, pass.touch.buffer);
         push_handle(&mut out, pass.sink.buffer);
@@ -2071,9 +2099,9 @@ impl Gpu {
         &mut self,
         compact: Handle,
     ) -> Result<(Handle, Handle, Handle, Handle, Handle, Handle), String> {
-        let bindings = [storage_binding(0, 0x1), storage_binding(1, 0x1), storage_binding(2, 0x10), storage_binding(3, 0x10)];
+        let bindings = [storage_binding(0, 0x1), storage_binding(1, 0x1), storage_binding(2, 0x10), storage_binding(3, 0x10), storage_binding(4, 0x10)];
         let desc_layout = create_desc_layout(self, &bindings)?;
-        let (pool, set) = alloc_set(self, desc_layout, 4)?;
+        let (pool, set) = alloc_set(self, desc_layout, 5)?;
         write_storage_bindings(self, set, &[compact; 4])?;
         let pipe_layout = create_pipe_layout(self, desc_layout, 96, 1)?;
         let vert = self.shader(super::PARTICLES_VERT_SPV)?;
@@ -2133,8 +2161,27 @@ fn pod_f32(values: &[f32]) -> Vec<u8> {
     bytes
 }
 
+// Pack four adjacent lattice values into one read per octave. The wrap
+// includes the corners across the seam, so rotating puffs stay continuous.
+fn noise_tile() -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(64 * 64 * 4);
+    for y in 0..64 {
+        for x in 0..64 {
+            for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                let a = (((x + dx + 16) % 64 - 16) as f32 * 0.1031).rem_euclid(1.);
+                let b = (((y + dy + 16) % 64 - 16) as f32 * 0.1031).rem_euclid(1.);
+                let d = a * (b + 33.33) + b * (a + 33.33) + a * (a + 33.33);
+                let h = ((a + d + (b + d)) * (a + d)).fract();
+                bytes.push((255. * h).round() as u8);
+            }
+        }
+    }
+    bytes
+}
+
 fn flight_buffer_bytes(pass: &Pass) -> u64 {
     buffer_bytes(pass.budget)
+        .saturating_add(pass.noise.size)
         .saturating_add(PARAMS_BYTES)
         .saturating_add(u64::from(pass.budget) * COMPACT_STRIDE)
         .saturating_add(INDIRECT_BYTES)

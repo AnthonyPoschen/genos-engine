@@ -9,21 +9,21 @@ layout(std430, set = 0, binding = 2) readonly buffer SceneDepth {
 } scene;
 layout(location = 0) out vec4 out_color;
 
-float hash(vec2 p) {
-    vec3 q = fract(p.xyx * vec3(.1031,.1030,.0973));
-    q += dot(q,q.yzx+33.33);
-    return fract((q.x+q.y)*q.z);
-}
+layout(std430, set = 0, binding = 4) readonly buffer NoiseTile {
+    uint corners[];
+};
 
 float noise(vec2 p) {
-    vec2 i = floor(p);
+    ivec2 i = ivec2(floor(p)) & 63;
     vec2 f = smoothstep(vec2(0.), vec2(1.), fract(p));
-    return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),
-               mix(hash(i+vec2(0,1)),hash(i+vec2(1)),f.x),f.y);
+    vec4 h = unpackUnorm4x8(corners[i.y*64+i.x]);
+    vec2 row = mix(h.xz, h.yw, f.x);
+    return mix(row.x, row.y, f.y);
 }
 
 layout(location = 7) flat in int volume_id;
 layout(location = 8) flat in float emission;
+layout(location = 9) flat in uint stride_px;
 layout(std430, set = 0, binding = 3) readonly buffer VolumeLight {
     vec4 radiance[];
 };
@@ -55,8 +55,8 @@ vec2 billow(vec2 p, float seed, float age, float pixels) {
     n += .32*(noise(uv)-.5)*smoothstep(5.,14.,pixels);
     if (pixels > 10.) {
         uv = turn*uv*2.17 + phase;
-        n += .20*(noise(uv)-.5)*smoothstep(10.,24.,pixels);
-        n += .11*(noise(turn*uv*2.17)-.5)*smoothstep(20.,48.,pixels);
+        n += .27*(noise(uv)-.5)*smoothstep(10.,24.,pixels);
+        n += .18*(noise(turn*uv*2.17)-.5)*smoothstep(20.,48.,pixels);
     }
     // Raised folds scatter more light on their exposed crests.
     return vec2(smoothstep(.23,.75,n), n);
@@ -72,8 +72,17 @@ vec4 cloud(float pixels) {
     float start = max(0., t-halfLength);
     float end = t+halfLength;
     if (material.w > 0.) {
-        uint index = uint(gl_FragCoord.y)*uint(material.w)+uint(gl_FragCoord.x);
+        // Clip to the nearest opaque surface of the whole footprint.
+        // A single corner can miss thin cover and leave a clear outline.
+        uvec2 pixel = uvec2(gl_FragCoord.xy) * stride_px;
+        uint width = uint(material.w);
+        uint index = pixel.y*width+pixel.x;
         end = min(end,abs(unpackHalf2x16(scene.px[index].y).y));
+        if (stride_px == 2u) {
+            end = min(end,abs(unpackHalf2x16(scene.px[index+1u].y).y));
+            end = min(end,abs(unpackHalf2x16(scene.px[index+width].y).y));
+            end = min(end,abs(unpackHalf2x16(scene.px[index+width+1u].y).y));
+        }
     }
     if (end <= start) return vec4(0.);
     if (material.y >= 131072.) {

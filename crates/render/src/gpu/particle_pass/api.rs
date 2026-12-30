@@ -1,6 +1,20 @@
 use crate::particle_sim::{ParticleFault, ParticleStats};
 
 impl crate::gpu::Renderer {
+    /// Last world effect frame in milliseconds. Returns update (including births),
+    /// projection, sorting and gather, volume lighting, card draw and HDR composite.
+    /// Call after readback or finish_gpu_times. Unavailable spans report zero.
+    #[must_use]
+    pub fn world_effect_times_ms(&self) -> [f64; 6] {
+        let gpu = &self.gpu;
+        let Some(pass) = gpu.particle_pass.as_ref().filter(|_| gpu.particle_stamped && gpu.effect_frame.is_some()) else {
+            return [0.; 6];
+        };
+        let pool = pass.flights[gpu.particle_submitted].queries;
+        [(10,11), (11,12), (12,13), (8,9), (2,3), (14,15)]
+            .map(|(a,b)| gpu.particle_query_ms(pool, a, b))
+    }
+
     /// GPU time for the last submitted world-space volume lighting pass,
     /// including field construction and receiver lighting. Read after
     /// `finish_gpu_times` on a profiled frame. Zero means unavailable.

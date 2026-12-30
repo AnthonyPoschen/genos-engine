@@ -40,7 +40,7 @@ struct Inputs {
 
 impl Gpu {
     fn new_sim(&self, stream: &Stream) -> Result<Simulation, String> {
-        let desc = create_desc_layout(self, &storage_bindings(5, 0x20))?;
+        let desc = create_desc_layout(self, &storage_bindings(6, 0x20))?;
         let layout = create_pipe_layout(self, desc, 16, 0x20)?;
         let module = self.shader(super::super::EFFECTS_SPV)?;
         let pipe = create_compute_pipe(self, module, layout)?;
@@ -49,7 +49,7 @@ impl Gpu {
         }
         let count = u64::from(stream.capacity);
         let input = || -> Result<Inputs, String> {
-            let (pool, set) = alloc_set(self, desc, 5)?;
+            let (pool, set) = alloc_set(self, desc, 6)?;
             Ok(Inputs {
                 pool,
                 set,
@@ -198,6 +198,7 @@ impl Gpu {
                     sim.counters.buffer,
                     flight.effects.buffer,
                     sim.live.buffer,
+                    flight.volume.buffer,
                 ],
             )?;
             memory_barrier(self, 0x1800, 0x800, 0x840, 0x60);
@@ -205,13 +206,16 @@ impl Gpu {
                 (self.fns.cmd_bind_pipe)(self.cmd, 1, sim.pipe);
                 (self.fns.cmd_bind_set)(self.cmd, 1, sim.layout, 0, 1, &f.set, 0, std::ptr::null());
             }
+            // Match TILE in effects.comp. Each group sorts eight keys per lane.
+            const TILE: u32 = 512;
             let count = flight.effect_count;
             let run = |mode: u32, offset: u32, k: u32, j: u32| {
                 let push = [mode, offset, k, j];
-                let groups = if mode == 1 || mode == 7 {
-                    1
-                } else {
-                    count.div_ceil(64)
+                let groups = match mode {
+                    1 | 7 => 1,
+                    6 => count.div_ceil(128),
+                    8 => count.div_ceil(TILE),
+                    _ => count.div_ceil(64),
                 };
                 unsafe {
                     (self.fns.cmd_push)(self.cmd, sim.layout, 0x20, 0, 16, push.as_ptr().cast());
@@ -219,6 +223,14 @@ impl Gpu {
                 }
                 memory_barrier(self, 0x800, 0x800, 0x40, 0x60);
             };
+            let stamp = |index| {
+                if !flight.queries.is_null() {
+                    unsafe {
+                        (self.fns.cmd_write_timestamp)(self.cmd, super::COMPUTE_STAGE, flight.queries, index);
+                    }
+                }
+            };
+            stamp(10);
             if new || frame.reset {
                 run(0, 0, 0, 0);
             }
@@ -232,21 +244,25 @@ impl Gpu {
                     run(2, offset, 0, 0);
                 }
             }
+            stamp(11);
             run(4, 0, 0, 0);
             run(5, 0, 0, 0);
-            let mut k = if crate::gate::guard(crate::gate::PARTICLE_SORT) {
-                2
-            } else {
-                count + 1
-            };
-            while k <= count {
-                let mut j = k / 2;
-                while j > 0 {
-                    run(6, 0, k, j);
-                    j /= 2;
+            stamp(12);
+            if crate::gate::guard(crate::gate::PARTICLE_SORT) {
+                run(8, 0, 0, 0);
+                let mut k = TILE * 2;
+                while k <= count {
+                    let mut j = k / 2;
+                    while j >= TILE {
+                        run(6, 0, k, j);
+                        j /= 2;
+                    }
+                    run(8, 0, k, 0);
+                    k *= 2;
                 }
-                k *= 2;
             }
+            run(9, 0, 0, 0);
+            stamp(13);
             memory_barrier(self, 0x800, 0x1808, 0x40, 0x820);
             copy_regions(
                 self,

@@ -31,7 +31,10 @@ layout(std430, binding = 2) buffer Counts {
     uvec4 stats;
 };
 layout(std430, binding = 3) buffer Visible { Card cards[]; };
-layout(std430, binding = 4) writeonly buffer Live { Card particles[]; };
+layout(std430, binding = 4) buffer Live { Card particles[]; };
+// Depth, exact material tie break, live index and padding. Lighting
+// overwrites this scratch range after the sorted cards have been gathered.
+layout(std430, binding = 5) buffer Scratch { vec4 keys[]; };
 
 const float TAU = 6.28318530718;
 const uint HEADER = 8u;
@@ -193,39 +196,93 @@ void projectParticle(uint id) {
     float angle = s.radius_rotation.w - shape*8. + age * s.dynamics.w;
     Card card = Card(vec4(s.position_age.xyz, radius),
         vec4(angle, s.opacity_seed.w, s.color_density.w, s.end_emission.w), vec4(color, opacity));
-    particles[atomicAdd(stats.x, 1u)] = card;
+    uint liveIndex = atomicAdd(stats.x, 1u);
+    particles[liveIndex] = card;
     vec3 d = s.position_age.xyz - param(4).xyz;
     vec3 v = vec3(dot(d, param(5).xyz), dot(d, param(6).xyz), dot(d, param(7).xyz));
     if (!(radius > 0. && opacity > 0. && v.z + radius > 0. && v.z - radius < param(6).w)) return;
     if (abs(v.x) > (v.z + radius) * param(4).w + radius ||
         abs(v.y) > (v.z + radius) * param(5).w + radius) return;
-    card.center_radius.xyz = v;
     card.material.y = float(floatBitsToUint(s.opacity_seed.w) >> 16u);
     // Smooth cards keep the original 16-bit seed. Detailed cards use
     // eight seed bits and a continuous life phase in the same channel.
     if (shape > 0.) card.material.y = 65536.*shape + floor(card.material.y/256.)*256. + t*255.;
-    cards[atomicAdd(draw.y, 1u)] = card;
+    keys[atomicAdd(draw.y, 1u)] = vec4(v.z, card.material.y, float(liveIndex), 0.);
 }
 
-void sortPair(uint id) {
-    uint other = id ^ pc.j;
-    if (id >= other) return;
-    Card a = cards[id];
-    Card b = cards[other];
-    float da = a.center_radius.w > 0. ? a.center_radius.z : -3.4e38;
-    float db = b.center_radius.w > 0. ? b.center_radius.z : -3.4e38;
-    bool reverse = (id & pc.k) != 0u;
-    if (da == db) {
-        da = a.material.y;
-        db = b.material.y;
+void gatherCard(uint id) {
+    if (id >= draw.y) return;
+    vec4 key = keys[id];
+    Card card = particles[uint(key.z)];
+    vec3 d = card.center_radius.xyz - param(4).xyz;
+    card.center_radius.xyz = vec3(dot(d, param(5).xyz), dot(d, param(6).xyz), key.x);
+    card.material.y = key.y;
+    cards[id] = card;
+}
+
+bool exchange(vec4 a, vec4 b, uint index, uint k) {
+    float da = a.x == b.x ? a.y : a.x;
+    float db = a.x == b.x ? b.y : b.x;
+    return (index & k) != 0u ? da > db : da < db;
+}
+
+// The bitonic network needs only the smallest power of two covering
+// the visible prefix. All lanes of a tile must agree on early returns.
+uint sortCount() {
+    return 1u << uint(findMSB(max(draw.y, 2u) - 1u) + 1);
+}
+
+const uint TILE = 512u;
+shared vec4 blockKeys[TILE];
+
+void sortTile() {
+    uint base = gl_WorkGroupID.x * TILE;
+    uint count = sortCount();
+    if (base >= count || pc.k > count || draw.y < 2u) return;
+    uint n = min(count, TILE);
+    uint lane = gl_LocalInvocationIndex;
+    for (uint i = lane; i < n; i += 64u) {
+        uint at = base + i;
+        blockKeys[i] = pc.k == 0u && at >= draw.y ? vec4(-3.4e38, 0., 0., 0.) : keys[at];
     }
-    if (reverse ? da > db : da < db) {
-        cards[id] = b;
-        cards[other] = a;
+    barrier();
+    // k=0 sorts a new tile. Later passes finish a cross-tile merge.
+    uint start = pc.k == 0u ? 2u : pc.k;
+    uint end = pc.k == 0u ? n : pc.k;
+    for (uint k = start; k <= end; k *= 2u) {
+        for (uint j = min(n, k) / 2u; j > 0u; j /= 2u) {
+            for (uint pair = lane; pair < n / 2u; pair += 64u) {
+                uint i = pair + (pair & ~(j - 1u));
+                vec4 a = blockKeys[i];
+                vec4 b = blockKeys[i + j];
+                if (exchange(a, b, base + i, k)) {
+                    blockKeys[i] = b;
+                    blockKeys[i + j] = a;
+                }
+            }
+            barrier();
+        }
+    }
+    for (uint i = lane; i < n; i += 64u) keys[base + i] = blockKeys[i];
+}
+
+void sortPair(uint pair) {
+    uint count = sortCount();
+    if (pc.k > count || pair >= count / 2u) return;
+    uint i = pair + (pair & ~(pc.j - 1u));
+    vec4 a = keys[i];
+    vec4 b = keys[i + pc.j];
+    if (exchange(a, b, i, pc.k)) {
+        keys[i] = b;
+        keys[i + pc.j] = a;
     }
 }
 
 void main() {
+    if (pc.mode == 8u) {
+        sortTile();
+        return;
+    }
     uint id = gl_GlobalInvocationID.x;
     if (id >= uint(param(0).y)) return;
     if (pc.mode == 0u) {
@@ -239,6 +296,8 @@ void main() {
             draw = uvec4(6, 0, 0, 0);
         }
         cards[id] = Card(vec4(0.), vec4(0.), vec4(0.));
+    } else if (pc.mode == 9u) {
+        gatherCard(id);
     } else if (pc.mode == 6u) {
         sortPair(id);
     } else if (pc.mode == 7u) {

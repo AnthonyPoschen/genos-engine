@@ -29,9 +29,11 @@ layout(location = 6) flat out vec4 material;
 layout(location = 7) flat out int volume_id;
 layout(location = 8) flat out float emission;
 
+layout(location = 9) flat out uint stride_px;
 const float HALF = 0.5;
 
 void main() {
+    stride_px = 1u;
     int id = gl_VertexIndex;
     float x = (id == 1 || id == 4 || id == 5) ? 1.0 : -1.0;
     float y = (id == 2 || id == 3 || id == 5) ? 1.0 : -1.0;
@@ -41,6 +43,7 @@ void main() {
     sphere = vec4(0);
     ray = vec2(0);
     if (pc.up.w != 0.0) {
+        stride_px = uint(pc.view_proj[1].x);
         Compact fx = effects.items[gl_InstanceIndex];
         sphere = fx.position_age;
         volume_id = pc.right.w > 0. ? gl_InstanceIndex : -1;

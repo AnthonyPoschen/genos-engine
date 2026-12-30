@@ -38,6 +38,8 @@ struct Queue {
     epoch: u64,
     size: usize,
     remaining: f32,
+    sharp_remaining: f32,
+    dense_remaining: f32,
     reset: bool,
 }
 
@@ -53,6 +55,7 @@ pub(crate) struct Frame {
     pub offsets: Vec<(u32, bool, bool)>,
     pub bytes: Vec<u8>,
     pub reset: bool,
+    pub dense_smoke: bool,
     queued: usize,
     epoch: u64,
     size: usize,
@@ -73,6 +76,7 @@ impl Stream {
         let mut frame = Frame {
             stream: self.clone(),
             reset: queue.reset,
+            dense_smoke: queue.sharp_remaining <= 0. && queue.dense_remaining > 0.,
             queued: queue.steps.len(),
             epoch: queue.epoch,
             size: queue.size,
@@ -347,9 +351,25 @@ impl GpuEffects {
             .queue
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Keep sharp particles and mixed sets in the sorted full-resolution
+        // draw. Only a substantial burst of soft cards pays for reconstruction.
+        let mut soft = 0u32;
+        let mut longest = 0_f32;
         for b in &self.bursts {
-            q.remaining = q.remaining.max(b.emitter.life);
+            let e = b.emitter;
+            q.remaining = q.remaining.max(e.life);
+            if e.shape == super::Shape::Billow && e.density > 0. && e.emission == 0. {
+                soft = soft.saturating_add(b.count);
+                longest = longest.max(e.life);
+            } else {
+                q.sharp_remaining = q.sharp_remaining.max(e.life);
+            }
         }
+        if soft >= 128 {
+            q.dense_remaining = q.dense_remaining.max(longest);
+        }
+        q.sharp_remaining = (q.sharp_remaining - dt).max(0.);
+        q.dense_remaining = (q.dense_remaining - dt).max(0.);
         q.remaining -= dt;
         let size = 128
             + 128 * self.bursts.len()
