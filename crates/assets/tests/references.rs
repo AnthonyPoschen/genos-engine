@@ -437,3 +437,25 @@ fn a_skeleton_keeps_its_limits_and_shares_and_a_clip_key_past_a_limit_is_an_erro
         assert!(codes(&Index::build(&root), Some("assets/rigs/humanoid.skeleton")).iter().any(|c| c.starts_with("asset_unreadable")), "{share}");
     }
 }
+
+#[test]
+fn project_check_distinguishes_scratch_copies_from_duplicate_assets() {
+    let root = project();
+    let mesh = std::fs::read_to_string(root.join("assets/meshes/rifle.json")).expect("rifle");
+    let scratch = "genos-debug/work/copy.json";
+    write(&root, scratch, &mesh);
+    let check = || {
+        std::process::Command::new(env!("CARGO_BIN_EXE_genos-assets"))
+            .arg("check")
+            .arg("--root")
+            .arg(&root)
+            .output()
+            .expect("check assets")
+    };
+    assert!(Index::build(&root).key(scratch).is_some());
+    assert!(check().status.success());
+    write(&root, "assets/meshes/copy.json", &mesh);
+    let duplicate = check();
+    assert!(!duplicate.status.success());
+    assert!(String::from_utf8_lossy(&duplicate.stdout).contains("key_duplicate"));
+}

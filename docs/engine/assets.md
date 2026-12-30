@@ -110,6 +110,11 @@ git lfs pull --include="assets/built/sponza/**,assets/source/sponza/**"
 
 Do not commit `lfs.fetchexclude`. Git LFS 3.8 applies that list to `git lfs push` as well as fetch, so a committed exclude would stop the objects from uploading. A normal `git push` uploads them. `GIT_LFS_SKIP_SMUDGE=1` does not.
 
+The pre-push hook runs `genos-assets check` over `assets/` and `debug/scenes/`.
+A working copy in `genos-debug/` can share its source key. The browser lists it,
+and `genos-assets check PATH` inspects it explicitly. Project-wide checks and
+repairs leave these local copies alone. Run `cargo test -p genos-assets --test references project_check_distinguishes` to verify that a duplicate in `assets/` still fails.
+
 Do not point a checkout at `$HOME` to store these files. The lighting debug binary writes its own screenshots under `./genos-debug/`, which is gitignored and is not an LFS path.
 
 ### Rebuild Sponza

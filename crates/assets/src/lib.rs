@@ -197,11 +197,23 @@ impl Library {
     /// Scan the project at `root`. A missing folder is an empty one.
     #[must_use]
     pub fn scan(root: &Path) -> Library {
+        Self::scan_folders(root, true)
+    }
+
+    /// Scan project assets and scenes without local debug output.
+    #[must_use]
+    pub fn scan_project(root: &Path) -> Library {
+        Self::scan_folders(root, false)
+    }
+
+    fn scan_folders(root: &Path, include_debug: bool) -> Library {
         let mut assets = Vec::new();
         for folder in FOLDERS {
             walk(root, &root.join(folder), &mut assets);
         }
-        walk_debug_meshes(root, &root.join("genos-debug"), 0, &mut assets);
+        if include_debug {
+            walk_debug_meshes(root, &root.join("genos-debug"), 0, &mut assets);
+        }
         assets.sort_by(|a, b| a.path.cmp(&b.path));
         Library {
             root: root.to_path_buf(),
