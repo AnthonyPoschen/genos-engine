@@ -104,7 +104,7 @@ fn cloud_weights(height: f64) -> [f64; 2] {
     std::array::from_fn(|j| a[j] + (b[j] - a[j]) * t)
 }
 
-// Compress the upper layer about its midpoint without moving the lower
+// Compress the upper layer about its wet base or dry midpoint without moving the lower
 // deck or dust. The reciprocal scale preserves the vertical optical depth.
 const UPPER_MID_M: f64 = 1900.;
 
@@ -147,6 +147,27 @@ impl WeatherGrid {
         }
     }
 
+    /// How strongly the upper deck should remain attached to the layer
+    /// below it. At optical depth one over a kilometre the lower cloud
+    /// anchors the join at 800 m. Dust alone cannot anchor a cloud.
+    #[must_use]
+    pub fn cloud_attachment(&self, index: usize) -> u8 {
+        let Some(column) = self.columns.get(index) else {
+            return 0;
+        };
+        let low = column.layers[3];
+        let t = (1000. * (low.liquid_extinction() + low.ice_extinction())).min(1.);
+        (255. * t * t * (3. - 2. * t)).round() as u8
+    }
+
+    fn upper_pivot(&self, index: usize, scale: f64) -> f64 {
+        if scale > 1. {
+            720.
+        } else {
+            UPPER_MID_M - 1100. * f64::from(self.cloud_attachment(index)) / 255.
+        }
+    }
+
     fn storm_fraction(&self, index: usize, scale: f64) -> f64 {
         if scale > 1. {
             return (scale - 2.).clamp(0., 1.);
@@ -164,7 +185,7 @@ impl WeatherGrid {
     fn upper_edges(&self, index: usize, limit: f64) -> (bool, impl Iterator<Item = f64>) {
         let scale = self.upper_cloud_scale(index).min(limit);
         let storm = scale != 1. && self.storm_fraction(index, scale) > 0.;
-        let pivot = if scale > 1. { 720. } else { UPPER_MID_M };
+        let pivot = self.upper_pivot(index, scale);
         let edge = move |y| pivot + (y - pivot) * scale;
         let core = [800., 1350., 1900., 2450.]
             .into_iter()
@@ -529,9 +550,9 @@ impl WeatherGrid {
             let upper = if extent == 1. {
                 base[1]
             } else {
-                // Grow towers about the base, taper shallow margins about
-                // the middle. Dust always retains the solver profile.
-                let pivot = if extent > 1. { 720. } else { UPPER_MID_M };
+                // Towers grow about the base. A thin cloud above a wet
+                // layer contracts toward the join. Dust stays in place.
+                let pivot = self.upper_pivot(source_index, extent);
                 let y = pivot + (h - pivot) / extent - UPPER_MID_M;
                 let deck = cloud_weights(UPPER_MID_M + y)[1];
                 // A cubic B-spline tapers cloud margins without changing

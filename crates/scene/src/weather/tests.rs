@@ -1122,3 +1122,37 @@ fn snow_uses_the_thaw_budget_before_road_ice() {
     assert_eq!(c.surface.paving_ice_mm, [1.75, 0.]);
     assert_eq!(c.surface.paving_mm, [1., 0.875]);
 }
+
+#[test]
+fn contiguous_cloud_layers_stay_connected_as_the_margin_thins() -> Result<(), &'static str> {
+    for spacing in [256., 2560.] {
+        let mut columns = vec![clear(); 25];
+        let c = &mut columns[12];
+        c.layers[3].liquid_g_kg = 0.5;
+        c.layers[4].liquid_g_kg = 0.21;
+        let expected =
+            c.layers[3].liquid_extinction() * 600. + c.layers[4].liquid_extinction() * 2200.;
+        let grid = WeatherGrid::new([0.; 2], [5, 5], spacing, columns)?;
+        let x = spacing * 2.5;
+        let depth = grid
+            .solar_path([x, 0., x], [0., 1., 0.], 0, &[])
+            .ok_or("sun")?
+            .depth;
+        assert!((depth - expected).abs() < 1e-7, "{depth} vs {expected}");
+        let mut entered = 0;
+        let mut cloudy = false;
+        for y in (200..3000).step_by(5) {
+            let air = grid.weather_at([x, f64::from(y), x], 0).ok_or("probe")?;
+            let wet = air.liquid_g_kg > 0.00001;
+            if wet && !cloudy {
+                entered += 1;
+            }
+            cloudy = wet;
+        }
+        assert_eq!(
+            entered, 1,
+            "clear seam between wet layers at {spacing} m spacing"
+        );
+    }
+    Ok(())
+}

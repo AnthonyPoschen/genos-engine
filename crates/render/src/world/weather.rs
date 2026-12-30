@@ -333,6 +333,10 @@ fn encode(grid: &WeatherGrid, paving: &mut Vec<u8>, base: usize) -> Result<(Vec<
             255. * scale - 64.
         };
         bytes.push(0);
+        // Reuse the tower rise byte for attachment in shallow columns.
+        if shape <= 191. && upper.liquid_g_kg + upper.ice_g_kg > 0. {
+            bytes[48 + index * COLUMN_BYTES + 20] = grid.cloud_attachment(index);
+        }
         store_shape(&mut bytes[48 + index * COLUMN_BYTES..], f32_from_f64(shape));
         bytes.push(
             u8::try_from(genos_math::floor_i32(dust.clamp(0., 1.) * 255. + 0.5))

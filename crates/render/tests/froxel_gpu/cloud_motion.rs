@@ -301,6 +301,25 @@ fn regional_crown_matches_aircraft_visibility_above_the_anvil() -> Result<(), St
             }
         }
     }
+    // The thin margin of a detached cloud leaves this sightline clear.
+    // Condensate below it should close the gap at the same coordinate.
+    let mut bank = air;
+    bank.ground_m = 11700. - 1150.;
+    bank.layers[4].liquid_g_kg = 0.02;
+    for wet in [false, true] {
+        if wet {
+            bank.layers[3].liquid_g_kg = 0.1;
+        }
+        let (contrast, expected) = probe(1920., bank, false, 200.)?;
+        let measured = contrast / clear;
+        eprintln!("lower deck wet={wet} measured={measured} expected={expected}");
+        assert!((measured - expected).abs() < 0.01);
+        if wet {
+            assert!(expected < 0.9);
+        } else {
+            assert!(expected > 0.999);
+        }
+    }
     for x in [0., 40., 80., 120., 160., 240., 1280.] {
         let (contrast, expected) = probe(x, tower, false, 800.)?;
         let measured = contrast / clear;

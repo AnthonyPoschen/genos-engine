@@ -130,15 +130,16 @@ vec4 particle_at(uint grid, ivec2 size, ivec2 cell, vec2 heights, float limit_m,
         upper_weight = mix(tower/stretch,upper_weight,shape.y);
     } else if (profile.y > 0.0 && (shape.x < 191.0 || limit_m < 0.0)) {
         shape.x = (shape.x + 64.0) / 255.0;
-        float compact = clamp(3.5 - 6.0*shape.x,0.0,1.0);
         shape.x = min(shape.x,1.0+limit_m/2280.0);
-        vec2 y = 1900.0 + (h - 1900.0) / shape.x;
+        float attached = unpackUnorm4x8(upper.y).x;
+        float pivot = 1900.0 - 1100.0 * attached;
+        vec2 y = pivot + (h - pivot) / shape.x;
         float dense = clamp((profile.y*(1.0-shape.y)-0.012)/0.018,0.0,1.0);
         // Match WeatherGrid::storm_fraction at sparsely filled edges.
         float sparse = clamp(3.5 - 6.0*shape.x,0.0,1.0);
         float storm = max(sparse,dense) * min(1.0,4.0*(1.0-shape.x));
         float cloud = mix(particle_profile(1,y.x,y.y),storm_mean((y-1900.0)/1100.0),storm) / shape.x;
-        upper_weight = mix(cloud * mix(1.0,shoulder,compact),upper_weight,shape.y);
+        upper_weight = mix(cloud * mix(1.0,shoulder,sparse),upper_weight,shape.y);
     }
     float elevated = spread + profile.x*particle_profile(0,h.x,h.y)+profile.y*upper_weight;
     return vec4(fog+elevated,elevated,1.0,spread+profile.y*upper_weight);

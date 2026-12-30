@@ -420,8 +420,16 @@ and the view through a moving anvil with `storm_fringe` in `froxel_gpu`.
 
 ### Shallow cloud edges
 
-At a cloud edge, thin the upper droplet and ice profile around 1900 m
-above local ground. Estimate coverage from the combined liquid and ice
+At a cloud edge with dry air below, thin the upper droplet and ice profile
+around 1900 m above local ground. Where a lower deck forms, move that
+centre down to the shared boundary at 800 m. Apply smoothstep to the
+lower deck's liquid and ice extinction from zero to 0.001 per metre.
+This keeps adjacent wet layers together without pulling isolated ice
+down onto dust. The CPU and GPU share an 8-bit weight. Shallow clouds
+reuse the tower height byte and interpolate the weight with cloud water
+between weather updates.
+
+Estimate coverage from the combined liquid and ice
 mixing ratio, with 0.02 g/kg counting as full coverage. Average across
 five centres on each axis with weights [1, 2, 3, 2, 1] divided by nine,
 clamping at grid edges. The thickness scale runs from 0.25 to 1 with

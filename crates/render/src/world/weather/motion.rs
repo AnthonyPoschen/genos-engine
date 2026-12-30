@@ -26,6 +26,7 @@ struct Layer {
     particles: f32,
     scale: f32,
     dust: f32,
+    attachment: f32,
 }
 
 fn word(bytes: &[u8], at: usize) -> u32 {
@@ -51,6 +52,11 @@ fn layers(bytes: &[u8], at: usize) -> [Layer; 2] {
                 f32::from(bytes[at + 34])
             },
             dust: f32::from(bytes[at + 35]),
+            attachment: if bytes[at + 34] >= 192 {
+                255.
+            } else {
+                f32::from(bytes[at + 20])
+            },
         }
     })
 }
@@ -245,6 +251,10 @@ impl World {
                             let right = q * (255. - b.dust);
                             if left + right > 0. {
                                 let scale = (left * a.scale + right * b.scale) / (left + right);
+                                if scale <= 191. {
+                                    let join = left * a.attachment + right * b.attachment;
+                                    bytes[at + 20] = (join / (left + right)).round() as u8;
+                                }
                                 super::store_shape(&mut bytes[at..], scale);
                             }
                             bytes[at + 35] = dust.round() as u8;
@@ -317,4 +327,38 @@ fn a_growing_tower_crosses_the_packed_height_intervals_smoothly() {
         assert!(((upper.scale - 191.) * 160. - rise).abs() <= 0.32);
         assert!((upper.extinction / extinction - 1.).abs() < 0.000031);
     }
+}
+
+#[test]
+fn upper_cloud_meets_a_forming_lower_deck_over_the_tick() -> Result<(), String> {
+    use genos_scene::{
+        Floor, Scene, Vec3,
+        weather::{Column, WeatherGrid},
+    };
+    let mut world = World::from_scene(Scene::empty(Floor {
+        position: Vec3::ZERO,
+        half_x: 4.,
+        half_z: 4.,
+        color: [0.5; 3],
+    }));
+    let dry = Column::new(0., 15., 4., [0.; 2]);
+    let mut columns = vec![dry; 9];
+    columns[4].layers[4].liquid_g_kg = 0.05;
+    columns[4].layers[3].dust_mg_kg = 1.;
+    let field = |columns| WeatherGrid::new([0.; 2], [3, 3], 256., columns);
+    let old = field(columns.clone())?;
+    world.set_weather(Some(&old))?;
+    world.set_cloud_phase(0, 1.);
+    columns[4].layers[3].ice_g_kg = 0.5;
+    let next = field(columns)?;
+    world.set_weather(Some(&next))?;
+    for frame in 0..=60 {
+        let t = frame as f32 / 60.;
+        world.set_cloud_phase(1, t);
+        let bytes = world.weather_for_frame().unwrap();
+        let upper = layers(&bytes, 48 + 4 * COLUMN_BYTES)[1];
+        assert!(upper.scale < 191.);
+        assert!((upper.attachment - 255. * t).abs() < 0.51, "{frame}: {upper:?}");
+    }
+    Ok(())
 }
