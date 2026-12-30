@@ -90,7 +90,7 @@ def _paint(cfg, size=2048):
     r = np.hypot(dx, dy)
     theta = np.arctan2(dy, dx)
     iris = sat((6 - r) * 3)
-    mix([197, 183, 172], disk)
+    mix(cfg["sclera_rgb"], disk)
     mix(cfg["iris_rgb"], iris * disk)
     ray = (
         13 * np.sin(theta * 102 + r * 0.35)
@@ -171,7 +171,7 @@ def _cross(s, t):
     return s[0] * t[1] - s[1] * t[0]
 
 
-def _raster(charts, sample, strength):
+def _raster(charts, sample, strength, cavities):
     tri = _triangles(charts["dst"]) * SIZE - 0.5
     attr = _triangles(
         np.concatenate([charts["src"], charts["q"], charts["rest"]], axis=2)
@@ -198,6 +198,21 @@ def _raster(charts, sample, strength):
         w = np.stack([1 - r - t, r, t], 1)[ok]
         s, h, px, py, _, rx, ry, rz = np.einsum("ij,ijk->ik", w, attr[i[ok]]).T
         shade, skin = _skin_masks(rx, ry, rz)
+        if cavities:
+            # Recessed nostril tubes and lip returns receive little direct fill.
+            # Locate the lining before deformation so the mask tracks the fit.
+            tube = (
+                sat((140 - rz) / 3)
+                * sat((rz - 126) / 5)
+                * sat((6 - abs(abs(rx) - 10)) / 2)
+                * sat((9 - abs(ry + 37)) / 4)
+            )
+            contact = (
+                sat((23 - abs(rx)) / 6)
+                * sat((4.8 - abs(ry + 70)) / 2.8)
+                * sat((rz - 123) / 10)
+            )
+            shade *= 1 - np.maximum(0.82 * tube, 0.76 * contact)
         eye = h > 0.825
         shade[eye] = 1
         skin[eye] = 0
@@ -220,7 +235,7 @@ def bake(folder: Path, photo: Path, cfg: dict):
     """Bake colour, roughness and tangent normals for the packed portrait charts."""
     sample = _projection(photo, cfg["pupils"])
     with np.load(folder / "charts.npz") as charts:
-        tex = _raster(charts, sample, cfg["detail"])
+        tex = _raster(charts, sample, cfg["detail"], cfg["cavity_shade"])
     colour, rough, height = _paint(cfg)
     coords = tex[:, :, [1, 0]].transpose(2, 0, 1) * len(height) - 0.5
 
@@ -237,6 +252,22 @@ def bake(folder: Path, photo: Path, cfg: dict):
         rgb[:, :, i] = resample(colour[:, :, i]) * tex[:, :, 2] + tex[:, :, 3]
     save("colour", rgb)
     save("roughness", resample(rough))
+    # Genos discovers material maps by the colour filename. Keep eye surfaces
+    # distinct from skin. Steep lid and lip returns need broad highlights.
+    if cfg["native_skin"]:
+        layer = tex[:, :, 1]
+        matte = np.clip(0.38 * resample(rough) + 146, 155, 229)
+        # Broaden grazing highlights at recessed lid and lip returns.
+        co = tex[:, :, 0]
+        u = abs(co - 0.5) * 628.31853
+        y = 124 - 400 * layer
+        lids = sat((21 - abs(u - 31)) / 7) * sat((10 - abs(y)) / 4)
+        lips = sat((31 - u) / 7) * sat((9 - abs(y + 70)) / 3)
+        nose = sat((21 - u) / 7) * sat((9 - abs(y + 39)) / 4)
+        matte += np.maximum.reduce([lids, lips, nose]) * (253 - matte)
+        skin = layer < 0.825
+        native = np.where(skin, matte, np.where(tex[:, :, 0] < 0.21, 109, 192))
+        save("colour_roughness", native)
     # Packed charts rotate independently. Texture V increases upward in Blender.
     dy, dx = np.gradient(resample(height))
     normal = np.stack([-dx, dy, np.ones_like(dx)], 2)

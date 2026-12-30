@@ -674,3 +674,18 @@ bridge and lower lids in clay and at 30 cm in the target viewer. See the
 [Pinkett retry](../../docs/plans/pinkett.md). Freeze the front-only result
 before revealing a reserved angle. A good frontal outline can still
 underestimate nasal projection.
+
+### Adding a profile to a front fit
+
+Freeze the front fit and record its side error before using the profile.
+Align both views at the pupils, check head pitch, then register over
+several bridge rows. A single landmark dragged a ridge across Pinkett's
+nose. Blend corrections over different widths at the bridge, tip, lips
+and chin. Check the unshifted contour and front widths again. A fitted
+profile can hide a poor three-quarter alar transition.
+
+Seat the lid margins on the globes before baking. Compare projected eye
+openings and inspect both canthi in clay. Check lip contact separately
+from roll volume and cavity shade. Require a separate blink and speech
+test before using the resting fit for animation. See the
+[B21 example](../../docs/plans/dunlin-b21.md).

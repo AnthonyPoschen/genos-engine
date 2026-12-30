@@ -275,3 +275,13 @@ When a finish slider seems stuck, test three distinct values in sequence at one 
 - Do not put two materials on one part. Split the part (`select_separate`) and give each part its own material.
 - Do not raise a recipe default outside its range. Change the range in `params` first, on purpose.
 - Do not use alpha-masked foliage cards or heavy World Position Offset (WPO) shaders on virtualized (Nanite) foliage. Author opaque leaf/needle assemblies and drive wind through skeletal skinning instead.
+
+### Bright lines on curved skin
+
+Check the base colour alone and repeat with a flat colour on the same
+mesh. A streak that survives flat colour and changes with roughness
+suggests a specular highlight. Compare identical lit captures with and
+without the roughness sibling. Verify the loaded material in the viewer.
+For Pinkett, Genos found `colour_roughness.png` beside `colour.png`.
+Blender's standalone `roughness.png` left bright lid and lip edges in
+Genos. Inspect nearby skin and eye reflections as well as the line.

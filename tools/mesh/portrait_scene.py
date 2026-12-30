@@ -116,6 +116,23 @@ names = np.array(
 eye = np.char.startswith(names, "eye")
 p = reshape(raw, f, cfg)
 p[eye] = raw[eye]
+if cfg["lid_wrap"]:
+    from portrait_lids import fit_lids
+
+    fit_lids(p, names, cfg["lid_wrap"])
+if "profile" in cfg:
+    from portrait_profile import fit_profile
+
+    fit_profile(
+        p,
+        f,
+        names,
+        cfg["profile"],
+        cfg["profile_strength"],
+        cfg["lip_seal"],
+        cfg["mouth_drop_mm"],
+        cfg["profile_shift_mm"],
+    )
 me.vertices.foreach_set(
     "co", (p[:, [0, 2, 1]] * [1, -1, 1] / 1000 + [0, 0, 1.684]).astype("f").ravel()
 )

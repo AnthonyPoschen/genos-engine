@@ -94,6 +94,10 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
 
 ### Body and head
 
+- Inspect lit eyelid, nasal bridge and lip edges at close range in engine.
+  Clean UVs missed bright streaks on Pinkett. Hold the mesh and colour
+  fixed and toggle the roughness map. Use the [Pinkett check](../../docs/systems/mesh-kernel.md#two-view-portrait-fitting) only with its calibrated camera.
+
 - In the [front-only retry](../../docs/plans/pinkett.md), the mesh passed intersection checks with a visible horizontal ridge across the nose. Inspect the bridge under side lighting and compare profile depth separately for the nose and mouth. Check short-strip UVs from stored world coordinates. Millimetre-scale strands amplify rounding.
 
 - A transferred groom can pass every contour check while it sweeps across the photographed part. Inspect both sides and the sideburn tips. After removing a beard, check the [lower chin and cheek stripe](../../assets/source/fresh-portrait/repair.jpg) in bare colour and from below. Use the [paired portrait checks](../../docs/systems/mesh-kernel.md#review-a-second-attempt-on-the-same-portrait).

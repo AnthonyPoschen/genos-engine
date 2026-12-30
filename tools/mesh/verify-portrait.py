@@ -87,6 +87,34 @@ for label in sorted(set(labels)):
                 "mean absolute error in mm",
                 float(np.abs(depth - expected_depth).mean()),
             )
+            for region, lo, hi in (("nose", -40, 0), ("mouth", -75, -40)):
+                selected = (heights >= lo) & (heights < hi)
+                if selected.any():
+                    print(
+                        region,
+                        "mean absolute error in mm",
+                        float(np.abs(depth - expected_depth)[selected].mean()),
+                    )
+            head = bpy.data.objects[character]
+            groups = np.array(
+                [
+                    head.vertex_groups[max(v.groups, key=lambda g: g.weight).group].name
+                    for v in me.vertices
+                ]
+            )
+            for eye, sign in (("eye_l", 1), ("eye_r", -1)):
+                if eye not in groups:
+                    continue
+                visible = 0
+                for x in np.arange(155, 476):
+                    for y in range(-80, 81):
+                        hit = tree.ray_cast(
+                            (float(sign * x) / 10000, y / 10000 + 1.684, 0.18),
+                            (0, 0, -1),
+                        )[2]
+                        if hit is not None and groups[q[hit, 0]] == eye:
+                            visible += 1
+                print(eye, "visible area in square mm", visible / 100)
         if not generated and character != "Evan":
             from photo_fit import fit, metrics
 

@@ -1074,3 +1074,46 @@ in mm against an independent profile. Supply a header, then two columns
 for Y above the pupil line and forward displacement from the contour
 at Y zero. The check ignores hair. Never use the held-out trace as a
 builder input. Keep the measured error separate from asset validity.
+
+### Two-view portrait fitting
+
+Freeze the single-view result first. For a separate two-view experiment,
+promote the trace to fitting data. Report its residual as an in-sample
+measurement. The B19 template builder accepts an optional checkout-relative
+`--profile CSV` in the verification format above, with ascending heights
+spanning zero and the 6–18 mm bridge band. It aligns against the median
+bridge offset and spreads smoothed contour corrections across the face
+before baking. It cannot recover hidden anatomy.
+
+With a profile, `profile_strength` (0–1, default 1) blends the correction,
+`profile_shift_mm` (default 0) adjusts local vertical registration around
+the nose and `lip_seal` (0–1, default 0) brings the lip edges together.
+Verification always uses the original trace. The verifier also reports
+nose and mouth bands and visible globe area from frontal rays.
+`lid_wrap` (0–1, default 0) moves the resting lids around the spheres.
+`sclera_rgb` defaults to [197,183,172]. Set `cavity_shade` to 1 for
+nostril and lip interior shading and `native_skin` to 1 for the Genos
+colour_roughness.png sibling. Both default to 0. Blender's roughness.png
+alone will leave the native material on its fallback.
+
+Run from the checkout with separate output directories.
+
+```sh
+src=assets/source/pinkett
+b=assets/source/dunlin-b21
+d=genos-debug/b21
+python tools/mesh/build-portrait.py "$src/front.png" "$b/recipe.json" --profile "$src/profile.csv" --out "$d/replay"
+tools/mesh/test-portrait.sh --generated assets/built/dunlin-b21/Pinkett.gmesh --profile "$src/profile.csv"
+tools/mesh/test-portrait.sh --generated assets/built/pinkett/FrontStudy.gmesh --profile "$src/profile.csv"
+blender -b assets/source/dunlin-b20/William.blend --python-exit-code 1 -P tools/mesh/portrait-studio.py -- "$b/Pinkett.blend" --out "$d/studio"
+python tools/mesh/portrait-viewer.py assets/built/pinkett/FrontStudy.gmesh --out "$d/original"
+python tools/mesh/portrait-viewer.py assets/built/dunlin-b21/Pinkett.gmesh --out "$d/native"
+python tools/mesh/check-portrait-seams.py "$d/original/close.png" "$d/native/close.png"
+```
+
+The seam check takes baseline and candidate PNG paths in that order.
+Use the default 1260 × 920 Pinkett 30 cm captures. It checks cheek
+colour and requires at least 20 baseline pixels above 155 in every RGB
+channel per window and at least a 90% reduction in each. Camera,
+lighting or subject changes require new windows and thresholds.
+See the [B21 controls](../plans/dunlin-b21.md).

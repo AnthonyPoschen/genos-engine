@@ -15,6 +15,13 @@ from portrait_skin import bake
 
 DEFAULTS = {
     "temple_inset_mm": 0,
+    "native_skin": 0,
+    "cavity_shade": 0,
+    "profile_shift_mm": 0,
+    "profile_strength": 1,
+    "lip_seal": 0,
+    "lid_wrap": 0,
+    "sclera_rgb": [197, 183, 172],
     "ear_tuck": 0,
     "ear_drop_mm": 0,
     "crown_drop_mm": 0,
@@ -74,6 +81,11 @@ def main():
         type=Path,
         default=Path("genos-debug/portrait-build"),
         help="Output folder in checkout for studio, maps, resolved settings and native mesh",
+    )
+    parser.add_argument(
+        "--profile",
+        type=Path,
+        help="Side contour CSV, ascending height above eyes and forward depth in mm",
     )
     args = parser.parse_args()
     out = args.out.resolve().relative_to(Path.cwd())
@@ -149,6 +161,20 @@ def main():
         )
     ):
         parser.error("Choose a separate output directory")
+    if not all(
+        0 <= cfg[key] <= 1 for key in ("profile_strength", "lip_seal", "lid_wrap")
+    ):
+        parser.error("Expected profile_strength, lip_seal and lid_wrap between 0 and 1")
+    if cfg["lip_seal"] and not args.profile:
+        parser.error("lip_seal requires --profile")
+    if any(cfg[k] not in (0, 1) for k in ("native_skin", "cavity_shade")):
+        parser.error("native_skin and cavity_shade must be zero or one")
+    if (out / "colour_roughness.png").exists() and not cfg["native_skin"]:
+        parser.error(
+            "Use a separate directory to avoid reusing an existing native roughness map"
+        )
+    if args.profile:
+        cfg["profile"] = str(args.profile.resolve().relative_to(Path.cwd()))
     cfg["texture"] = str(out / "colour.png")
     cfg["key"] = previous.get("key", secrets.token_hex(8))
     with tempfile.TemporaryDirectory(dir=out) as tmp:
