@@ -416,3 +416,59 @@ fn regional_bank_lighting_crosses_the_fine_grid_edge() -> Result<(), String> {
     assert!((inside - outside).abs() < 0.01);
     Ok(())
 }
+
+#[test]
+fn projected_sunlight_keeps_the_coastal_shadow_during_a_climb() -> Result<(), String> {
+    let mut owner = open(65, 65)?;
+    let mut camera = composed_frame_camera();
+    camera.far = 4000.;
+    let mut scene = super::shadow_receiver();
+    scene.fog.enabled = false;
+    scene.light_mut(0).direction = Vec3::new(-2., -1., -1.).normalize();
+    let mut world = World::from_scene(scene);
+    let mut draw = |altitude: f32, grid: &WeatherGrid| -> Result<f64, String> {
+        // Hold the centre ray on the same wall 32 m above sea level.
+        let drop = altitude - 32.;
+        camera.set_pose(Vec3::new(32., altitude, 0.), 0., -drop.atan2(1800.));
+        world.set_weather(Some(grid))?;
+        PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+        let image = owner.device.read_scene()?;
+        let i = usize::try_from((image.height / 2) * image.width + image.width / 2)
+            .map_err(|e| e.to_string())?;
+        assert!((image.distance_m[i] - f64::from(drop.hypot(1800.))).abs() < 2.);
+        Ok(image.rgb[3 * i])
+    };
+    let dry = Column::new(0., 12., 4., [0.; 2]);
+    let mut cloud = dry;
+    cloud.layers[3].liquid_g_kg = 0.014;
+    let mut fog = dry;
+    fog.layers[1].liquid_g_kg = 0.02;
+    let tiled = |air| WeatherGrid::new([-2560.; 2], [10, 10], 512., vec![air; 100]);
+    // The camera ray stays at x=32. Only the sun ray crosses this bank,
+    // so the cloud cannot darken the wall through view extinction alone.
+    let bank = WeatherGrid::new(
+        [-2560.; 2],
+        [10, 10],
+        512.,
+        (0..100).map(|i| if i % 10 >= 6 { cloud } else { dry }).collect(),
+    )?;
+    let mut initial = None;
+    for altitude in [1023., 1024., 1200., 3300.] {
+        let lit = draw(altitude, &tiled(dry)?)?;
+        let shadow = draw(altitude, &bank)?;
+        eprintln!("altitude {altitude} clear {lit} shadow {shadow}");
+        assert!(shadow < lit * 0.85, "(guard weather_shadows)");
+        let transmission = shadow / lit;
+        let reference = *initial.get_or_insert(transmission);
+        assert!((transmission - reference).abs() < 0.01, "shadow moved at {altitude} m");
+        for air in [cloud, fog] {
+            let direct = WeatherGrid::new([-2560.; 2], [1, 1], 5120., vec![air])?;
+            let traced = draw(altitude, &direct)?;
+            let cached = draw(altitude, &tiled(air)?)?;
+            eprintln!("altitude {altitude} lit {lit} traced {traced} cached {cached}");
+            assert!(traced > 0. && traced < lit);
+            assert!((cached / traced - 1.).abs() < 0.02);
+        }
+    }
+    Ok(())
+}

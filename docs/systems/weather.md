@@ -942,9 +942,13 @@ Bilinear interpolation needs four valid texels. Reject a texel when the
 first 128 vertical metres have particle optical depth above 0.001.
 Inside low fog this preserves the amount of air above the receiver.
 Outside the map, outside its altitude interval or for another sun,
-use the direct trace. From −16 to 1024 m camera altitude the map covers
-receivers between −16 and 112 m. Elsewhere it covers the camera's
-128 m altitude band.
+use the direct trace. From −16 m up to 1024 m camera altitude the map
+covers receivers between −16 and 112 m. Elsewhere the first channel
+covers the camera's 128 m altitude band. At and above 1024 m the second
+channel retains the coastal projection. This adds a second set of rays
+when rebuilding the map in flight. Both channels share the existing
+allocation, lattice and update schedule. Each tests its own lower
+128 m for particles before allowing interpolation.
 
 The origin moves in 256 m increments and stays on the world lattice.
 A changed origin, sun or weather field replaces the map before the next
@@ -956,6 +960,13 @@ Run `cargo test --locked -p genos-render --test froxel_gpu projected_sunlight --
 The tiled and direct wall measurements must agree within 2% across a
 camera shift, sun change, bank replacement and two heights in and
 above fog. Check the frame ages alongside the readings.
+
+The climb test keeps the wall receiver at 32 m and moves the camera
+through 1023, 1024, 1200 and 3300 m. The sun crosses a bank outside
+the camera ray. The shadow must stay within 0.01 transmission of the
+first view. Disabling `weather_shadows` must remove the contrast.
+Uniform cloud and fog fixtures also compare the cached view with the
+single-column direct trace at each height.
 
 The same test sweeps a straight cloud front through 33 positions at
 16 m intervals. It checks a receiver on a lattice line and another

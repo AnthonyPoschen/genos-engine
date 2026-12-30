@@ -16,6 +16,7 @@ tests=(
   "froxel_gpu:cloud_shadow_tracks_receiver_height_and_matches_the_air_column:weather_shadows"
   "froxel_gpu:projected_cloud_centroid_stays_fixed_when_the_camera_moves:weather_shadows"
   "froxel_gpu:projected_sunlight_reuses_only_matching_world_rays:weather_shadows"
+  "froxel_gpu:cloud_motion::projected_sunlight_keeps_the_coastal_shadow_during_a_climb:weather_shadows"
   "froxel_gpu:cloud_motion::sky_and_projected_sunlight_follow_cloud_phase:weather_grid"
   "froxel_gpu:cloud_motion::high_cloud_detail_advects_continuously_over_a_fixed_observer:weather_grid"
   "froxel_gpu:weather_surface_distinguishes_water_snow_and_shelter:weather_surface"

@@ -703,14 +703,19 @@ float projected_sun(vec3 origin, vec3 toward) {
     vec4 sun = uintBitsToFloat(scene.tail[head+1u]);
     if (any(greaterThan(abs(sun.xyz - toward),vec3(0.00001)))) return -1.0;
     vec3 base = uintBitsToFloat(config.yzw);
+    // Above the coastal flight cutoff the first channel serves the
+    // aircraft's altitude band. Keep the same ground rays in the second.
+    bool coast = base.y >= 1024.0 && origin.y <= 112.0;
+    if (coast) base.y = -16.0;
     float rise = origin.y - base.y;
     if (rise < 0.0 || rise > 128.0) return -1.0;
     vec2 uv = (origin.xz - base.xz - rise * (sun.xz / sun.y)) / sun.w;
     if (any(lessThan(uv,vec2(0.0))) || any(greaterThanEqual(uv,vec2(SHADOW_SIDE-1u)))) return -1.0;
     uvec2 p = uvec2(uv);
     uint at = config.x + p.y*SHADOW_SIDE + p.x;
-    vec4 t = uintBitsToFloat(uvec4(scene.tail[at].x,scene.tail[at+1u].x,
-                                   scene.tail[at+SHADOW_SIDE].x,scene.tail[at+SHADOW_SIDE+1u].x));
+    uint channel = coast ? 1u : 0u;
+    vec4 t = uintBitsToFloat(uvec4(scene.tail[at][channel],scene.tail[at+1u][channel],
+                                   scene.tail[at+SHADOW_SIDE][channel],scene.tail[at+SHADOW_SIDE+1u][channel]));
     if (any(lessThan(t,vec4(0.0)))) return -1.0;
     vec2 f = fract(uv);
     return mix(mix(t.x,t.y,f.x),mix(t.z,t.w,f.x),f.y);
