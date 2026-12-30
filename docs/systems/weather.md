@@ -1250,7 +1250,10 @@ or advancing the clouds refreshes it. With `GENOS_SCENE_DELTA=1`,
 `weather_sky age_frames=0` marks a refresh. Each sample stores transmission,
 cloud contribution, low particle depth and weighted lighting. The
 renderer interpolates transmission before applying the current sky
-colour and celestial discs. Finite rays to opaque geometry, other
+colour and celestial discs. If the cloud contributions of the four
+samples span 0.08 or more, trace the sky ray directly. This threshold
+targets sharp cloud edges that otherwise follow the grid in visible
+steps. The sea keeps its existing interpolation. Finite rays to opaque geometry, other
 camera origins and out-of-view directions keep the direct trace.
 Set `GENOS_FULL_SKY=1` to trace the sky and sea directly for comparison.
 

@@ -22,8 +22,9 @@ void sample_sea_air() {
     uint row = base + SKY_DIMS.x*SKY_DIMS.y + cell.y*SEA_DIMS.x;
     uint a = row+cell.x, b = row+(cell.x+1u)%SEA_DIMS.x;
     uint offset = SEA_DIMS.x*SEA_DIMS.y;
-    sea_view = sky_filter(a,b,SEA_DIMS.x,p-vec2(cell),sea_view_light);
-    sea_sky = sky_filter(a+offset,b+offset,SEA_DIMS.x,p-vec2(cell),sea_sky_light);
+    float unused;
+    sea_view = sky_filter(a,b,SEA_DIMS.x,p-vec2(cell),sea_view_light,unused);
+    sea_sky = sky_filter(a+offset,b+offset,SEA_DIMS.x,p-vec2(cell),sea_sky_light,unused);
     sea_cached = true;
 }
 

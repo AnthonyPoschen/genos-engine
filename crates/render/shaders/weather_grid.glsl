@@ -619,19 +619,21 @@ vec2 sky_scale() {
 #ifndef GENOS_SHADOW_BUILD
 // Filter transmission and premultiplied scattering across the sky.
 // Stars, discs and scattering phase are still evaluated per pixel.
-void sky_sample(uint index, float weight, inout vec4 depth, inout vec4 lighting) {
-    uvec4 v = scene.tail[index];
-    depth += weight * vec4(unpackHalf2x16(v.x),unpackHalf2x16(v.y));
-    lighting += weight * vec4(unpackHalf2x16(v.z),unpackHalf2x16(v.w));
-}
-
-vec4 sky_filter(uint a, uint b, uint stride, vec2 f, out vec4 lighting) {
+vec4 sky_filter(uint a, uint b, uint stride, vec2 f, out vec4 lighting, out float contrast) {
     lighting = vec4(0.0);
     vec4 d = vec4(0.0);
-    sky_sample(a,(1.0-f.x)*(1.0-f.y),d,lighting);
-    sky_sample(b,f.x*(1.0-f.y),d,lighting);
-    sky_sample(a+stride,(1.0-f.x)*f.y,d,lighting);
-    sky_sample(b+stride,f.x*f.y,d,lighting);
+    float lo = 1.0, hi = 0.0;
+    for (uint i=0u; i<4u; ++i) {
+        bool right = (i&1u)!=0u, bottom = i>=2u;
+        uvec4 v = scene.tail[(right ? b : a) + (bottom ? stride : 0u)];
+        float w = (right ? f.x : 1.0-f.x)*(bottom ? f.y : 1.0-f.y);
+        vec2 sample_xy = unpackHalf2x16(v.x);
+        lo = min(lo,sample_xy.y);
+        hi = max(hi,sample_xy.y);
+        d += w * vec4(sample_xy,unpackHalf2x16(v.y));
+        lighting += w * vec4(unpackHalf2x16(v.z),unpackHalf2x16(v.w));
+    }
+    contrast = hi-lo;
     return vec4(-log(max(1e-7,d.x)),d.yzw);
 }
 #endif
@@ -649,7 +651,12 @@ vec4 weather_path(vec3 eye, vec3 ray, float limit, bool solar, vec3 sun, out vec
                 vec2 p = (ndc*0.5+0.5)*vec2(SKY_DIMS-1u);
                 uvec2 cell = min(uvec2(p),SKY_DIMS-2u);
                 uint a = base + cell.y*SKY_DIMS.x + cell.x;
-                return sky_filter(a,a+1u,SKY_DIMS.x,p-vec2(cell),lighting);
+                // Trace only sharp cloud silhouettes where bilinear sampling
+                // would expose the coarse sky grid.
+                float contrast;
+                vec4 filtered = sky_filter(a,a+1u,SKY_DIMS.x,p-vec2(cell),lighting,contrast);
+                if (contrast < 0.08) return filtered;
+                lighting = vec4(0.0);
             }
         }
     }
