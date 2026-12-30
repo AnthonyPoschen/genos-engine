@@ -544,11 +544,14 @@ ramps up with contact over that first film. Drainage increases with head
 up to the configured rate at 2 mm. The two `paving_mm` values forecast
 plain and drained hard surfaces at 0.15 and 0.75 of that rate. They use the
 same exposed rain and evaporative demand, with no soil intake and a 12 mm
-overflow limit. They describe alternative materials within a cell and
+liquid overflow limit. Each has a matching frozen store in
+`paving_ice_mm`. Snow melts first. Both surfaces receive that meltwater
+and use the remaining heat to thaw their own ice. Frozen water cannot
+drain or evaporate. These stores describe alternative materials within a cell and
 are excluded from the column mass balance. Snapshots with nonzero paving
-use GWTHR003 or later. Snapshots with suspended anvil water use GWTHR004,
-which adds eight bytes per column to GWTHR003. Older snapshots load
-missing stores as zero.
+use GWTHR003 or later. Suspended anvil water needs GWTHR004 or later.
+GWTHR005 adds two 64-bit frozen depths per column when any paving has ice.
+Older snapshots load missing stores as zero.
 
 `World::set_weather_with_runoff` accepts an optional `RunoffPatch`.
 Its geometry comes from metre-spaced support heights and collision material
@@ -572,9 +575,10 @@ upper 24 bits locate an optional surface header in 16-byte words relative
 to `weather_at`. The first three words hold the runoff origin and side
 length. A zero side means there is no local survey. The last word locates
 a table of plain and drained paving depths relative to `weather_at`.
-A zero offset means all paving is dry. The table uses two square-root
-encoded bytes per 64-byte column over 0–10 mm with gaps for nested grid
-headers. Decode the depths before mixing them by drain capacity, then
+A zero offset means all paving is dry. Each 64-byte column has four square-root
+encoded bytes covering 0–10 mm, with gaps for nested grid headers.
+The two liquid depths precede the two frozen depths. Decode the depths
+before mixing them by drain capacity, then
 evaluate the film response. The local survey still resolves downhill flow.
 
 Run `cargo test --locked -p genos-render --test froxel_gpu weather_surface -- --test-threads=1`

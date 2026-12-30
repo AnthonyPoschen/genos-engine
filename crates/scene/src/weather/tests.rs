@@ -1042,3 +1042,45 @@ fn regional_bank_rounds_both_shoulders_without_losing_its_water_path() -> Result
     }
     Ok(())
 }
+
+#[test]
+fn frozen_pavement_survives_drainage_and_restart_then_receives_snowmelt() -> Result<(), &'static str> {
+    let mut c = Column::new(0., -25., 0., [0.; 2]);
+    c.surface.paving_mm = [10., 4.];
+    c.surface.snow_mm = 2.;
+    let water = c.water_mm();
+    let drains = Forcing { runoff_mm_h: 80., ..Default::default() };
+    c.advance(10., drains);
+    assert_eq!(c.surface.paving_mm, [0.; 2]);
+    assert_eq!(c.surface.paving_ice_mm, [10., 4.]);
+    assert_eq!(c.water_mm(), water);
+
+    let grid = WeatherGrid::new([0.; 2], [1, 1], 256., vec![c])?;
+    let mut resumed = WeatherGrid::restore(&grid.snapshot())?;
+    assert_eq!(resumed, grid);
+    for _ in 0..360 {
+        resumed.step(drains, None);
+    }
+    let mut thaw = resumed.columns()[0];
+    assert_eq!(thaw.surface.paving_ice_mm, [10., 4.]);
+    thaw.surface.temperature_c = 30.;
+    thaw.advance(10., Forcing::default());
+    assert_eq!(thaw.surface.paving_ice_mm, [0.; 2]);
+    assert_eq!(thaw.surface.paving_mm, [12., 6.]);
+    assert_eq!(thaw.surface.pond_mm, 2.);
+    assert!((thaw.water_mm() - water).abs() < 1e-9);
+    Ok(())
+}
+
+#[test]
+fn snow_uses_the_thaw_budget_before_road_ice() {
+    let mut c = Column::new(0., 1., 0., [0.; 2]);
+    c.layers[0].temperature_c = c.surface.temperature_c;
+    c.material.heat_capacity_j_m2_k = FUSION_J_PER_MM_M2;
+    c.surface.snow_mm = 0.75;
+    c.surface.paving_ice_mm = [2., 0.125];
+    c.advance(10., Forcing::default());
+    assert_eq!(c.surface.snow_mm, 0.);
+    assert_eq!(c.surface.paving_ice_mm, [1.75, 0.]);
+    assert_eq!(c.surface.paving_mm, [1., 0.875]);
+}

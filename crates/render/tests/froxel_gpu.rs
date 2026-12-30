@@ -1743,7 +1743,7 @@ fn weather_surface_uses_authored_drains_outside_the_survey() -> Result<(), Strin
     let region = WeatherGrid::new([-30., -10.], [2, 6], 20., vec![bare; 12])?;
     let west = WeatherGrid::new([-30., -10.], [2, 2], 10., vec![bare; 4])?;
     let remote = RunoffPatch::resolve([-40., 60.], |_, _| None);
-    let mut sample = |node: &str, depths, survey: bool, scoped: bool| -> Result<f64, String> {
+    let mut sample = |node: &str, depths, ice, survey: bool, scoped: bool| -> Result<f64, String> {
         let mut world = World::from_scene(scene.clone());
         world.add_landscape(&GltfScene {
             meshes: vec![GltfMesh {
@@ -1771,6 +1771,7 @@ fn weather_surface_uses_authored_drains_outside_the_survey() -> Result<(), Strin
         });
         let mut wet = bare;
         wet.surface.paving_mm = depths;
+        wet.surface.paving_ice_mm = ice;
         let local = WeatherGrid::new([-10.; 2], [2, 2], 10., vec![wet; 4])?;
         world.set_weather_with_runoff(&region, [&west, &local], survey.then_some(&remote))?;
         if scoped {
@@ -1798,20 +1799,25 @@ fn weather_surface_uses_authored_drains_outside_the_survey() -> Result<(), Strin
     };
     let lane = "lane.asphalt.ground";
     let water = [0.2, 0.];
-    let dry = sample(lane, [0.; 2], false, false)?;
-    let wet = sample(lane, water, false, false)?;
-    let drained = sample("lane.drained.pavement.ground", water, true, false)?;
-    let half = sample("lane.drain=50.asphalt.deck", water, false, false)?;
-    let reference = sample(lane, [0.1, 0.], true, false)?;
+    let dry = sample(lane, [0.; 2], [0.; 2], false, false)?;
+    let wet = sample(lane, water, [0.; 2], false, false)?;
+    let drained = sample("lane.drained.pavement.ground", water, [0.; 2], true, false)?;
+    let half = sample("lane.drain=50.asphalt.deck", water, [0.; 2], false, false)?;
+    let reference = sample(lane, [0.1, 0.], [0.; 2], true, false)?;
     eprintln!("dry {dry} wet {wet} drained {drained} half {half} reference {reference}");
     assert!(wet < dry * 0.9 && (drained - dry).abs() < dry * 0.01);
     assert!(wet < half && half < dry && (half - reference).abs() < dry * 0.025);
-    let scoped_dry = sample(lane, [0.; 2], true, true)?;
-    let scoped_wet = sample(lane, water, true, true)?;
-    let scoped_drained = sample("lane.drained.pavement.ground", water, true, true)?;
+    let scoped_dry = sample(lane, [0.; 2], [0.; 2], true, true)?;
+    let scoped_wet = sample(lane, water, [0.; 2], true, true)?;
+    let scoped_drained = sample("lane.drained.pavement.ground", water, [0.; 2], true, true)?;
     eprintln!("4x dry {scoped_dry} wet {scoped_wet} drained {scoped_drained}");
     assert!(scoped_wet < scoped_dry * 0.9);
     assert!((scoped_drained - scoped_dry).abs() < scoped_dry * 0.01);
+    let frozen = sample(lane, [0.; 2], [4., 0.], true, true)?;
+    let clear = sample("lane.drained.pavement.ground", [0.; 2], [4., 0.], true, true)?;
+    eprintln!("4x frozen {frozen} clear {clear}");
+    assert!((frozen - scoped_dry).abs() > scoped_dry * 0.05);
+    assert!((clear - scoped_dry).abs() < scoped_dry * 0.01);
     Ok(())
 }
 

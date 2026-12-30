@@ -25,6 +25,8 @@ pub struct Surface {
     /// Response of exposed pavement without and with drains. These
     /// alternative material depths do not add water to the cell budget.
     pub paving_mm: [f64; 2],
+    /// Frozen water equivalent for each pavement response.
+    pub paving_ice_mm: [f64; 2],
     pub snow_mm: f64,
     pub ice_mm: f64,
     pub intercepted_mm: f64,
@@ -305,7 +307,8 @@ impl Column {
             air.ice_g_kg *= 1. - fallout;
         }
         surface.receive(flux.rain_mm, flux.snowfall_mm, self.material, &mut flux);
-        surface.phase_change(self.material.heat_capacity_j_m2_k, &mut flux);
+        let (snowmelt, phase_budget) =
+            surface.phase_change(self.material.heat_capacity_j_m2_k, &mut flux);
         if surface.temperature_c >= 0. {
             // Only part of the pore network is in contact with a shallow
             // film. Saturate the intake rate once the film covers the cell.
@@ -329,8 +332,16 @@ impl Column {
         let rain = flux.external_mm + flux.rain_mm;
         let drying = (forcing.evaporation_mm_h.max(0.) * hours)
             .min(deficit * self.layers[0].mass_kg_m2 / 1000.);
-        for (depth, multiplier) in surface.paving_mm.iter_mut().zip([0.15, 0.75]) {
-            let available = (*depth + rain - drying).max(0.);
+        for (i, multiplier) in [0.15, 0.75].into_iter().enumerate() {
+            let depth = &mut surface.paving_mm[i];
+            let ice = &mut surface.paving_ice_mm[i];
+            // Apply the same energy after melting the shared snow cover.
+            // Only liquid can evaporate or drain. These hypothetical surfaces
+            // never feed heat or water back into the column.
+            let liquid = (*depth + rain - drying).max(0.) + snowmelt;
+            let thaw = phase_budget.clamp(-liquid, *ice);
+            *ice -= thaw;
+            let available = liquid + thaw;
             let out = forcing.runoff_mm_h.max(0.) * multiplier * hours
                 * (available / 2.).min(1.);
             *depth = (available - out).clamp(0., 12.);

@@ -72,14 +72,15 @@ impl Surface {
         self.snow_mm += snow * (1. - material.shelter);
     }
 
-    pub(super) fn phase_change(&mut self, capacity: f64, flux: &mut WaterFlux) {
+    /// Return snowmelt and the signed melt budget left after snow, in mm.
+    pub(super) fn phase_change(&mut self, capacity: f64, flux: &mut WaterFlux) -> (f64, f64) {
         let melt_budget = self.temperature_c * capacity / FUSION_J_PER_MM_M2;
+        let snow_loss = self.snow_mm.min(melt_budget.max(0.));
         if melt_budget < 0. {
             flux.frozen_mm = self.pond_mm.min(-melt_budget);
             self.ice_mm += flux.frozen_mm;
             self.pond_mm -= flux.frozen_mm;
         } else {
-            let snow_loss = self.snow_mm.min(melt_budget);
             let ice_loss = self.ice_mm.min(melt_budget - snow_loss);
             self.snow_mm -= snow_loss;
             self.ice_mm -= ice_loss;
@@ -87,6 +88,7 @@ impl Surface {
             self.pond_mm += flux.melted_mm;
         }
         self.temperature_c += (flux.frozen_mm - flux.melted_mm) * FUSION_J_PER_MM_M2 / capacity;
+        (snow_loss, melt_budget - snow_loss)
     }
 }
 

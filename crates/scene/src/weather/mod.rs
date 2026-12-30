@@ -225,6 +225,8 @@ impl WeatherGrid {
                     s.pond_mm,
                     s.paving_mm[0],
                     s.paving_mm[1],
+                    s.paving_ice_mm[0],
+                    s.paving_ice_mm[1],
                     s.soil_mm,
                     s.snow_mm,
                     s.ice_mm,

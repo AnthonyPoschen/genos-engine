@@ -37,13 +37,12 @@ void surface_sample(uint at, vec2 position, bool pavement, float drain, out vec4
         // Decode the sealed flag before interpolation. Low bits hold fog width.
         response.z = float((state.w >> 23u) & 1u);
         if (pavement) {
-            value.y = 0.0;
+            value.yw = vec2(0.0);
             if (reservoirs != 0u) {
                 uint i = (column - scene.weather_at) >> 2u;
-                uvec4 depths = scene.tail[scene.weather_at + reservoirs + (i >> 3u)];
-                uint pair = depths[(i >> 1u) & 3u] >> ((i & 1u) * 16u);
-                vec2 depth = unpackUnorm4x8(pair).xy;
-                value.y = mix(depth.x * depth.x, depth.y * depth.y, drain);
+                uvec4 depths = scene.tail[scene.weather_at + reservoirs + (i >> 2u)];
+                vec4 d = unpackUnorm4x8(depths[i & 3u]);
+                value.yw = mix(d.xz * d.xz, d.yw * d.yw, drain);
             }
             response.z = 1.0;
         }

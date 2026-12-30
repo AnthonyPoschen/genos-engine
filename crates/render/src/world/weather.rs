@@ -164,7 +164,7 @@ impl World {
             // reservoirs even when the camera has no local runoff survey.
             let offset = u32::try_from(bytes.len() / 16).map_err(|e| e.to_string())?;
             bytes[trailer + 12..trailer + 16].copy_from_slice(&offset.to_ne_bytes());
-            paving.resize((trailer.div_ceil(COLUMN_BYTES) * 2).next_multiple_of(16), 0);
+            paving.resize((trailer.div_ceil(COLUMN_BYTES) * 4).next_multiple_of(16), 0);
             bytes.extend(paving);
         }
         bytes[28..32].copy_from_slice(&count.to_ne_bytes());
@@ -352,13 +352,14 @@ fn encode(grid: &WeatherGrid, paving: &mut Vec<u8>, base: usize) -> Result<(Vec<
         let s = column.surface;
         let soil = s.soil_mm / m.soil_capacity_mm.max(0.01);
         let canopy = s.intercepted_mm / m.interception_mm.max(0.01);
-        // Two bytes per 64-byte column, including gaps for nested grid
+        // Four bytes per 64-byte column, including gaps for nested grid
         // headers. Quantize depth after taking its square root to preserve
         // the first 0.2 mm of film. Dry fields need no additional upload.
-        if s.paving_mm != [0.; 2] {
-            let at = 2 * ((base + 48) / COLUMN_BYTES + index);
-            paving.resize(at + 2, 0);
-            for (slot, depth) in paving[at..].iter_mut().zip(s.paving_mm) {
+        if s.paving_mm != [0.; 2] || s.paving_ice_mm != [0.; 2] {
+            let at = 4 * ((base + 48) / COLUMN_BYTES + index);
+            paving.resize(at + 4, 0);
+            let depths = s.paving_mm.into_iter().chain(s.paving_ice_mm);
+            for (slot, depth) in paving[at..].iter_mut().zip(depths) {
                 let encoded = (depth / 10.).clamp(0., 1.).sqrt() * 255.;
                 *slot = u8::try_from(genos_math::floor_i32(encoded + 0.5))
                     .map_err(|e| e.to_string())?;

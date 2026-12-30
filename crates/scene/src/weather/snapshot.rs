@@ -1,5 +1,6 @@
 use super::{Climate, Column, WeatherGrid, LAYER_EDGES_M};
 
+const PAVING_ICE: &[u8; 8] = b"GWTHR005";
 const ANVIL: &[u8; 8] = b"GWTHR004";
 const LEGACY: &[u8; 8] = b"GWTHR001";
 const SURFACE: &[u8; 8] = b"GWTHR002";
@@ -77,10 +78,13 @@ fn read(bytes: &mut &[u8]) -> Result<[u8; 8], &'static str> {
 impl WeatherGrid {
     #[must_use]
     pub fn snapshot(&self) -> Vec<u8> {
-        let anvil = self.columns.iter().any(|c| c.anvil_mm > 0.);
+        let ice = self.columns.iter().any(|c| c.surface.paving_ice_mm != [0.; 2]);
+        let anvil = ice || self.columns.iter().any(|c| c.anvil_mm > 0.);
         let paving = anvil || self.columns.iter().any(|c| c.surface.paving_mm != [0.; 2]);
         let surface = paving || self.columns.iter().any(has_surface);
-        let mut bytes = if anvil {
+        let mut bytes = if ice {
+            PAVING_ICE
+        } else if anvil {
             ANVIL
         } else if paving {
             PAVING
@@ -109,6 +113,11 @@ impl WeatherGrid {
             if anvil {
                 bytes.extend(column.anvil_mm.to_le_bytes());
             }
+            if ice {
+                for depth in column.surface.paving_ice_mm {
+                    bytes.extend(depth.to_le_bytes());
+                }
+            }
             if paving {
                 for depth in column.surface.paving_mm {
                     bytes.extend(depth.to_le_bytes());
@@ -127,14 +136,16 @@ impl WeatherGrid {
     /// Rejects incompatible schemas, invalid dimensions, length mismatches and invalid values.
     pub fn restore(mut bytes: &[u8]) -> Result<Self, &'static str> {
         let version = read(&mut bytes)?;
-        let anvil = &version == ANVIL;
+        let ice = &version == PAVING_ICE;
+        let anvil = ice || &version == ANVIL;
         let paving = anvil || &version == PAVING;
         let surface = match &version {
-            ANVIL | PAVING | SURFACE => true,
+            PAVING_ICE | ANVIL | PAVING | SURFACE => true,
             LEGACY => false,
             _ => return Err("unsupported weather snapshot version"),
         };
         let stride = COLUMN_BYTES
+            + usize::from(ice) * 16
             + usize::from(anvil) * 8
             + usize::from(paving) * 16
             + if surface { SURFACE_BYTES } else { 0 };
@@ -163,6 +174,11 @@ impl WeatherGrid {
             });
             if anvil {
                 c.anvil_mm = f64::from_le_bytes(read(&mut bytes)?);
+            }
+            if ice {
+                for depth in &mut c.surface.paving_ice_mm {
+                    *depth = f64::from_le_bytes(read(&mut bytes)?);
+                }
             }
             if paving {
                 for depth in &mut c.surface.paving_mm {
