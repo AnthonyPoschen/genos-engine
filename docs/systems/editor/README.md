@@ -164,6 +164,19 @@ an object without starting an orbit. A double-click on the sun turns the
 camera toward it. Framing an object or starting an orbit ends Walk.
 Releasing orbit returns to Free.
 
+### Capture terrain after a camera jump
+
+For a headless capture with opening `--drive` commands, the editor checks
+the final camera position before counting frames. If the local height
+samples are missing, it waits for the terrain window there. This can add
+startup time. Interactive navigation still streams terrain in the background.
+
+To check a distant site, point `--drive '{"do":"camera","target":[x,y,z],"yaw":0,"pitch":-1.2,"distance":400}'`
+at a ridge beyond the opening terrain window. Replace the coordinates
+with metres in your scene. Compare `--headless --frames 20` with a longer
+capture. Both should show the same ridge. A sea surface in the short
+capture alone indicates a race between terrain loading and capture.
+
 ### Paint grass on terrain
 
 Press B over a terrain viewport or launch with `--grass-brush`. Drag to paint, hold Shift to erase and use Ctrl+Z for the last drag. The wheel changes the radius and Ctrl+wheel changes the length. The [terrain record](../terrain.md#paint-grass-and-place-trees) explains the export path and how to reuse a brush history.

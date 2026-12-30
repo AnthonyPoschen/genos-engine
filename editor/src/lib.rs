@@ -583,6 +583,15 @@ fn start(opts: &Options, play: Option<preview::Play>, saved: Option<&resume::Vie
     place(&mut camera, &editor);
     editor.set_play_available(play.is_some_and(|project| (project.available)(&live)));
     let vehicle = drive_opening(opts, &mut editor, &mut live, &mut camera, &mut tools, renderer)?;
+    // A scripted camera can open beyond the scene's initial terrain window.
+    // Start the capture clock with that window resident, even on slow disks.
+    // Interactive navigation keeps streaming asynchronously.
+    if opts.headless && !opts.drive.is_empty() && live.terrain_cell_m().is_some() && !live.loading() {
+        let eye = editor.camera().eye();
+        if live.terrain_height(eye).is_none() {
+            live.prepare_terrain(eye)?;
+        }
+    }
     // The runtime still has the unedited opening scene. Put the driven
     // scene there before the first reconcile, or that step would take
     // the runtime copy as a change and wipe the drives.
