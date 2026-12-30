@@ -1,4 +1,5 @@
 mod loose;
+mod settled;
 
 use super::Hull;
 use genos_math::{Mat4, Quat, Vec3};
@@ -22,6 +23,8 @@ pub struct Rubble {
     world: World,
     origin: Vec3,
     fragments: BTreeMap<usize, Fragment>,
+    settling: BTreeSet<usize>,
+    fixed: BTreeMap<usize, f32>,
     loose: loose::Loose,
     patches: BTreeSet<(u32, u32)>,
     walls: Vec<usize>,
@@ -37,6 +40,8 @@ impl Default for Rubble {
             world,
             origin: Vec3::ZERO,
             fragments: BTreeMap::new(),
+            settling: BTreeSet::new(),
+            fixed: BTreeMap::new(),
             loose: loose::Loose::default(),
             patches: BTreeSet::new(),
             walls: Vec::new(),
@@ -225,6 +230,7 @@ impl Rubble {
             });
             genos_physics::step(&mut self.world, step);
             self.break_loose();
+            self.fix_sleepers(step,ground);
             if let Some((index, velocity, spin)) = free_motion {
                 let solved = &self.world.bodies[index];
                 linear += solved.velocity - velocity;
@@ -238,7 +244,7 @@ impl Rubble {
     fn add_ground(&mut self, ground: &dyn Fn(Vec3) -> Option<f32>) {
         for fragment in self.fragments.values() {
             let body = &self.world.bodies[fragment.body];
-            if body.sleeping {
+            if body.sleeping || body.inverse_mass == 0. {
                 continue;
             }
             let center = body.position;
@@ -279,6 +285,7 @@ impl Rubble {
         let point = at - self.origin;
         for f in self.fragments.values() {
             let body = &self.world.bodies[f.body];
+            if self.fixed.contains_key(&f.body) { continue; }
             let arm = point - body.position;
             if arm.length_squared() > f.half.length_squared() + 0.01 {
                 continue;
@@ -304,7 +311,7 @@ impl Rubble {
         let local = at - self.origin;
         for fragment in self.fragments.values() {
             let body = &self.world.bodies[fragment.body];
-            if !body.sleeping && (body.normal_impulse <= 0. || body.velocity.y.abs() > 0.4) {
+            if body.inverse_mass > 0. && !body.sleeping && (body.normal_impulse <= 0. || body.velocity.y.abs() > 0.4) {
                 continue;
             }
             let offset = local - body.position;
@@ -347,8 +354,12 @@ impl Rubble {
         for (_, fragment) in self.fragments.range(..loose::FIRST) {
             count += 1;
             let body = &self.world.bodies[fragment.body];
-            mass += body.mass();
-            awake += usize::from(!body.sleeping);
+            if let Some(inverse) = self.fixed.get(&fragment.body) {
+                mass += inverse.recip();
+            } else {
+                mass += body.mass();
+                awake += usize::from(!body.sleeping || self.settling.contains(&fragment.body));
+            }
         }
         (count, awake, mass)
     }

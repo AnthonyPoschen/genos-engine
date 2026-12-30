@@ -553,3 +553,30 @@ impl Obstacles {
         rubble.set_walls(&walls);
     }
 }
+
+impl Obstacles {
+    /// Keep current fragments of the struck panel as static supports after sleep.
+    pub fn retain_fragments(&self, face: usize) {
+        let Some(piece) = self.piece(face) else { return };
+        if let Some(ids) = self.fracture.groups.get(&(piece.structure.clone(), piece.piece.clone())) {
+            self.rubble.write().unwrap_or_else(PoisonError::into_inner).keep_support(ids);
+        }
+    }
+
+    /// Highest settled support within a character's step above its floor.
+    #[must_use]
+    pub fn settled_height(&self, feet: Vec3, step: f32) -> f32 {
+        self.rubble.read().unwrap_or_else(PoisonError::into_inner).fixed_height(feet, step)
+    }
+
+    /// Release static supports inside the radius and return the number moved.
+    pub fn launch_settled(&self, center: Vec3, radius: f32, speed: f32) -> usize {
+        let released = self.rubble.write().unwrap_or_else(PoisonError::into_inner)
+            .launch_fixed(center, radius, speed);
+        // Restart pose updates even if the blast broke no new surfaces.
+        if released > 0 {
+            self.damage.write().unwrap_or_else(PoisonError::into_inner).revision += 1;
+        }
+        released
+    }
+}
