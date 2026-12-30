@@ -23,7 +23,7 @@ uvec4 landscape_lamp_ids(vec3 from, vec3 normal, bool two_sided) {
         if (score <= scores.w) continue;
         // Equal scores keep the grid's scene order.
         uint candidate = id + 1u;
-        for (int k = 0; k < int(CONE_PIXEL_LAMPS); ++k) {
+        [[unroll]] for (int k = 0; k < int(CONE_PIXEL_LAMPS); ++k) {
             if (score > scores[k]) {
                 float other = scores[k];
                 uint prev = ids[k];
