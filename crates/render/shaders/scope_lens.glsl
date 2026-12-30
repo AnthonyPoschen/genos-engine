@@ -353,7 +353,14 @@ const float SCOPE_INCIDENCE_CURVE = 0.51;
 const float SCOPE_RIM_START = 0.35;
 const float SCOPE_FILM_BASE = 0.012;
 const float SCOPE_FILM_RIM = 0.15;
-const float SCOPE_FILM_TILT = 0.23;
+const float SCOPE_FILM_TILT = 0.16;
+const float SCOPE_FROST_START = 0.25;
+const float SCOPE_FROST_WEIGHT = 0.92;
+const float SCOPE_SKY_OFFSET = 0.74;
+const float SCOPE_HORIZON_OFFSET = 0.32;
+const float SCOPE_GROUND_OFFSET = -0.38;
+const float SCOPE_CURVE_TILT = 0.18;
+const float SCOPE_GRAZE_GAIN = 0.42;
 const float SCOPE_ARC_SCALE = 0.64;
 const float SCOPE_ARC_CURVE = 0.25;
 const float SCOPE_OUTER_TILT = 0.28;
@@ -510,6 +517,22 @@ vec3 scope_glass(ScopeLens l, vec3 image, vec2 lens, vec2 tilt, uvec2 dims) {
             float radiance = dot(top, SCOPE_LUMA);
             image += l.coating * radiance / (SCOPE_SPOT_KNEE + radiance) * peak;
         }
+    }
+    // At grazing angles a sharp screen reflection reproduces the weapon
+    // and its silhouette inside its own eyepiece. Gather broad light from
+    // either side of the weapon and bend the horizon across the coating.
+    float grazing = smoothstep(SCOPE_FROST_START, 1.0, dot(tilt, tilt));
+    if (grazing > 0.0 && l.mode == SCOPE_MODE_MAGNIFIED) {
+        vec2 side = vec2(l.base_tan * l.aspect * SCOPE_SKY_OFFSET, 0.0);
+        vec2 above = vec2(0.0, l.base_tan * SCOPE_SKY_OFFSET);
+        vec2 below = vec2(0.0, l.base_tan * SCOPE_GROUND_OFFSET);
+        float across = SCOPE_HALF - SCOPE_HALF * lens.x;
+        vec3 sky = mix(scope_reflection(l, above - side, dims), scope_reflection(l, above + side, dims), across);
+        vec3 ground = mix(scope_reflection(l, below - side, dims), scope_reflection(l, below + side, dims), across);
+        float height = lens.y + SCOPE_HORIZON_OFFSET * lens.x * lens.x + SCOPE_CURVE_TILT * tilt.y;
+        float horizon = smoothstep(-SCOPE_HORIZON_OFFSET, SCOPE_HORIZON_OFFSET, height);
+        vec3 broad = mix(sky, ground, horizon) * (SCOPE_GRAZE_GAIN + rim);
+        reflected = mix(reflected, broad, grazing * SCOPE_FROST_WEIGHT);
     }
     vec3 shine = reflected / (1.0 + SCOPE_SHINE_COMPRESSION * dot(reflected, SCOPE_LUMA));
     return image * (1.0 - gain * film) + gain * film * shine;

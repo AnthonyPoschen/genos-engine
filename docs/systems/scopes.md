@@ -154,7 +154,15 @@ the pupil and both apertures no longer overlap. Keep sending the lens pose.
 The renderer then draws only the coated glass. It closes the portal and
 disables jitter, the reticle and bloom from the scene behind the glass.
 Reflections sample outside the eyepiece so the target cannot reappear
-in a dark part of the lens.
+in a dark part of the lens. At steep viewing angles, the telescope blends
+the sharp reflection into a curved gradient sampled from four points on
+either side of the view. This approximates ambient light on the coating
+and reduces visible reflections of the weapon itself. The samples come
+from the current frame and cannot show objects behind the camera.
+
+In the [Orcair scope footage](https://www.youtube.com/shorts/h8dtM6AvkIs),
+a soft shadow crosses one edge while the centre stays clear. Use this
+as a reference for partial alignment only.
 
 The editor viewer: `viewer_view {"ads": {"sight": "primary" | "offset", "eye": [x_mm, y_mm, z_mm], "chart": metres}}`; `{"ads": null}` leaves ADS.
 
