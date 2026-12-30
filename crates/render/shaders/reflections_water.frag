@@ -305,7 +305,7 @@ float lens_depth(vec3 view) {
     return water.surface.w * water.lens.y - water.lens.w * dot(view, water.lens.xyz);
 }
 
-vec3 sampled_surface(vec2 uv, float depth) {
+vec3 sampled_surface(vec2 uv, float depth, bool below) {
     vec3 incident = normalize(v_pos);
     float range = length(v_pos);
     vec2 slope;
@@ -346,14 +346,37 @@ vec3 sampled_surface(vec2 uv, float depth) {
     vec3 wave_normal = v_normal;
     wave_normal.xz += tilt * v_normal.y;
     vec3 normal = normalize(wave_normal + vec3(slope.x, 0.0, slope.y));
-    bool below = water.lens.w > 0.0 ? lens_depth(v_pos * gl_FragCoord.w) > 0.0
-                                      : water.surface.w > 0.0;
     vec3 horizon = normalize(mix(normal, sea_up, unresolved));
     vec3 facing = below ? -normal : horizon;
-    if (!below) sample_sea_air();
     float ratio = below ? 1.0 / WATER_IOR : WATER_IOR;
     float fresnel = reflection_fresnel(ratio, max(0.0, dot(facing, -incident)));
     vec3 reflected = reflection_mirror_dir(incident, facing);
+    vec3 transmitted;
+    bool refracted = reflection_refract(incident, facing, 1.0 / ratio, transmitted);
+    vec2 bent;
+    float column, path;
+    bool sky_through_surface = false;
+    if (refracted) {
+        float to_opaque = max(0.0, forward_distance(depth) * gl_FragCoord.w - 1.0) * range;
+        column = min(v_albedo.z, abs(incident.y) * to_opaque);
+        path = column / max(COS_T_FLOOR, abs(dot(transmitted, facing)));
+        vec3 hit = v_pos + transmitted * min(REFRACTION_LIMIT, path);
+        vec2 offset = vec2(dot(hit, water.right.xyz) / water.up.w, -dot(hit, water.up.xyz));
+        float ahead = dot(hit, water.forward.xyz);
+        bent = GRADE_HALF + GRADE_HALF * offset / (max(ahead, DEPTH_ALONG_EPS) * water.eye.w);
+        if (v_zoom != 0) {
+            bent = GRADE_HALF + (bent - GRADE_HALF) * water.scope_mask.w + GRADE_HALF * water.scope_offset.xy;
+        }
+        if (ahead <= 0.0 || in_scope(bent) != (v_zoom != 0) || any(lessThan(bent, vec2(0.0))) || any(greaterThan(bent, vec2(1.0)))
+            || texture(scene_depth, bent).r >= gl_FragCoord.z) {
+            bent = uv;
+        }
+        sky_through_surface = below && texture(scene_depth, bent).r <= 0.0;
+    }
+    // Only one leg can see the sky. From below, the reflected leg stays
+    // underwater and only a refracted ray can reach the atmosphere.
+    vec3 sky = vec3(0.0);
+    if (!below || sky_through_surface) sky = sky_reflection(below ? transmitted : reflected);
     // Under total internal reflection the ray turns back into the column.
     // Approximate its return light down to the bed without inventing scenery.
     vec3 environment;
@@ -368,31 +391,14 @@ vec3 sampled_surface(vec2 uv, float depth) {
         float roughness = smoothstep(ripple_filter_near, ripple_filter_far, range);
         vec3 smooth_normal = normalize(mix(horizon, normalize(wave_normal), roughness));
         vec3 scene_ray = reflection_mirror_dir(incident, smooth_normal);
-        environment = reflect_scene(uv, scene_ray, sky_reflection(reflected), range);
+        environment = reflect_scene(uv, scene_ray, sky, range);
     }
     vec3 reflection = nearest_plane(water.eye.xyz + v_pos, reflected, environment);
-    vec3 transmitted;
     vec3 result = reflection;
-    if (reflection_refract(incident, facing, 1.0 / ratio, transmitted)) {
-        float to_opaque = max(0.0, forward_distance(depth) * gl_FragCoord.w - 1.0) * range;
-        float column = min(v_albedo.z, abs(incident.y) * to_opaque);
-        float path = column / max(COS_T_FLOOR, abs(dot(transmitted, facing)));
-        vec3 hit = v_pos + transmitted * min(REFRACTION_LIMIT, path);
-        vec2 offset = vec2(dot(hit, water.right.xyz) / water.up.w, -dot(hit, water.up.xyz));
-        float ahead = dot(hit, water.forward.xyz);
-        vec2 bent = GRADE_HALF + GRADE_HALF * offset / (max(ahead, DEPTH_ALONG_EPS) * water.eye.w);
-        if (v_zoom != 0) {
-            bent = GRADE_HALF + (bent - GRADE_HALF) * water.scope_mask.w + GRADE_HALF * water.scope_offset.xy;
-        }
-        if (ahead <= 0.0 || in_scope(bent) != (v_zoom != 0) || any(lessThan(bent, vec2(0.0))) || any(greaterThan(bent, vec2(1.0)))
-            || texture(scene_depth, bent).r >= gl_FragCoord.z) {
-            bent = uv;
-        }
+    if (refracted) {
         vec3 background = texture(scene_color, bent).rgb;
-        vec3 transmission = background;
-        if (below && texture(scene_depth, bent).r <= 0.0) {
-            transmission = sky_reflection(transmitted);
-        } else if (!below) {
+        vec3 transmission = sky_through_surface ? sky : background;
+        if (!below) {
             vec3 light = water_light(transmitted);
             if (v_river.x <= GRADE_HALF) light += (1.0 - unresolved) * crest_light(incident, normal);
             background = caustic_receiver(background, bent, v_pos.y);
@@ -428,16 +434,29 @@ void main() {
     // The underwater overlay covers both views once. Surface geometry has two projections.
     if (v_shade != 0.0 && in_scope(uv) != (v_zoom != 0)) discard;
     float depth = texture(scene_depth, uv).r;
+    vec3 view;
+    float coverage = 1.0;
+    bool submerged = false;
     if (v_shade == 0.0) {
         vec2 screen = water_ndc(uv) * vec2(water.up.w, 1.0) * water.eye.w;
-        vec3 view = water.forward.xyz + screen.x * water.right.xyz - screen.y * water.up.xyz;
-        float coverage = 1.0;
+        view = water.forward.xyz + screen.x * water.right.xyz - screen.y * water.up.xyz;
         if (water.lens.w > 0.0) {
             float wet = lens_depth(view);
             float edge = NDC_SCALE * water.lens.w * water.eye.w / water.params.w;
             if (wet <= -edge) discard;
             coverage = smoothstep(-edge, edge, wet);
         }
+    } else if (v_shade < 0.0) {
+        // The opaque depth copy is reversed Z. Skip the wave, reflection
+        // and weather rays behind land even when discard delays depth tests.
+        // Keep the hardware test for overlapping water and the scoped view.
+        if (depth > gl_FragCoord.z) discard;
+        submerged = water.lens.w > 0.0 ? lens_depth(v_pos * gl_FragCoord.w) > 0.0
+                                      : water.surface.w > 0.0;
+        if (!submerged) sample_sea_air();
+    }
+    if (v_shade <= 0.0) sample_water_light();
+    if (v_shade == 0.0) {
         float distance = length(view) * forward_distance(depth);
         vec3 ray = normalize(view);
         vec3 background = texture(scene_color, uv).rgb;
@@ -448,11 +467,7 @@ void main() {
         return;
     }
     if (v_shade < 0.0) {
-        // The opaque depth copy is reversed Z. Skip the wave, reflection
-        // and weather rays behind land even when discard delays depth tests.
-        // Keep the hardware test for overlapping water and the scoped view.
-        if (depth > gl_FragCoord.z) discard;
-        out_color = vec4(sampled_surface(uv, depth), 1.0);
+        out_color = vec4(sampled_surface(uv, depth, submerged), 1.0);
         return;
     }
     vec3 eye = water.eye.xyz;

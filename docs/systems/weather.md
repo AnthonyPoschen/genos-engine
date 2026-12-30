@@ -1093,6 +1093,29 @@ cache and check `first scene pipeline lighting compose hdr` in the
 editor log. Repeat with the same cache to separate startup costs from
 steady frame times.
 
+The same test compiles `reflections_water.frag` and limits its expanded
+module to 4 MB. The water surface used to trace sunlight and moonlight
+at each scattering and crest call site. It also traced the sky separately
+for reflection above water and transmission below. Sharing the incident
+light at the surface point and selecting the one ray that can see the sky
+reduced the expanded shader from 7.43 MB to 3.59 MB. Wave normals, the
+directional scattering term and the path to the camera remain separate.
+
+The first scene log reports `regional sky`, `weather shelter`,
+`projected weather shadows` and `water surface` when the scene needs
+those pipelines. Check the cache line for a new cache on the intended
+device. The editor normally reuses `genos-debug/pipeline-cache` across
+output directories. A fresh screenshot directory alone can give a warm
+result. Keep the user's cache intact and mount a private empty directory
+at that path for a cold comparison. The packaged game uses the cache
+under its output directory.
+
+Use the `gate_presented` water, river, foam and caustics tests to check
+the waterline and submerged view. The `froxel_gpu` daylight and cloud
+motion cases cover moving shadows and reflected sky. Keep the solar
+filter and site traversal loops rolled in the projected shadow and
+sky passes. Each filter tap evaluates the vertical particle profiles.
+
 ### Regional sky and sea sampling
 
 With at least 64 KiB of weather columns, a directional light and enough

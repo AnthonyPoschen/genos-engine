@@ -191,7 +191,11 @@ vec4 solar_sample(uint grid, ivec2 size, vec2 p, vec2 heights) {
     vec3 sx = spacing <= 1024.0 ? compact_weights(u.x,width,x) : vec3(1.0);
     vec3 sz = spacing <= 1024.0 ? compact_weights(u.y,width,z) : vec3(1.0);
     vec4 density = vec4(0.0);
+    // Each tap integrates all five profiles. Expanding the footprint
+    // inside the site and column loops duplicates the entire calculation.
+    [[dont_unroll]]
     for (int j=0;j<3;++j) {
+        [[dont_unroll]]
         for (int i=0;i<3;++i) {
             float w = x[i]*z[j];
             if (w > 0.0)
@@ -208,9 +212,7 @@ vec2 nested_particles(uint grid, ivec2 size, vec2 p, vec2 heights, bool solar) {
     float high = 0.0;
     float blend = 0.0;
     uint parent = scene.weather_at;
-#ifndef GENOS_SHADOW_BUILD
     [[dont_unroll]]
-#endif
     for (int pass=0;pass<2;pass++) {
         vec4 v = solar ? solar_sample(grid,size,p,heights) : particle_sample(grid,size,p,heights);
         if (v.z <= 1e-6) break;
@@ -565,9 +567,7 @@ vec4 weather_grid_depth(uint at, vec3 eye, vec3 ray, float limit, bool solar, fl
                     // Midpoint quadrature for [0,120], [120,480] and
                     // [480,1440] metres along the light path.
                     float sun_depth = 0.0;
-#ifndef GENOS_SHADOW_BUILD
                     [[dont_unroll]]
-#endif
                     for (int k=0;k<3;++k) {
                         vec3 probe = point + sun * (k==0 ? 60.0 : k==1 ? 300.0 : 960.0);
                         sun_depth += sun_probe(probe) * (k==0 ? 120.0 : k==1 ? 360.0 : 960.0);

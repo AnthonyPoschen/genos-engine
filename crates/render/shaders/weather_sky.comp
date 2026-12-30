@@ -1,4 +1,5 @@
 #version 450
+#extension GL_EXT_control_flow_attributes : require
 #extension GL_GOOGLE_include_directive : require
 #define GENOS_SHADOW_BUILD
 #include "scene_data.glsl"

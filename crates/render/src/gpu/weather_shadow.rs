@@ -2,6 +2,7 @@
 use super::{Gpu, Pack, WEATHER_SHADOW_SPV, WEATHER_SHELTER_SPV, WEATHER_SKY_SPV};
 use crate::pack::{SCENE_CAPACITY, SCENE_TAIL};
 use std::sync::Arc;
+use std::time::Instant;
 
 // Match SHADOW_SIDE in weather_grid.glsl. Four samples across the
 // 256 m solar filter keep the projection on the same 8 km footprint.
@@ -196,8 +197,10 @@ impl Gpu {
             self.weather_shadow.resident_sky = None;
         }
         if sky.is_some() && self.lighting.weather_sky_pipe.is_null() {
+            let started = Instant::now();
             self.lighting.weather_sky_pipe =
                 self.make_compute_pipe(WEATHER_SKY_SPV, self.lighting.layout, "regional sky")?;
+            self.note_pipeline_time("regional sky", started);
         }
         if sun.is_none() && shelter.is_none() && sky.is_none() {
             self.weather_shadow.resident = None;
@@ -205,18 +208,22 @@ impl Gpu {
             return self.update_resident_scene();
         }
         if shelter.is_some() && self.lighting.weather_shelter_pipe.is_null() {
+            let started = Instant::now();
             self.lighting.weather_shelter_pipe = self.make_compute_pipe(
                 WEATHER_SHELTER_SPV,
                 self.lighting.layout,
                 "weather shelter",
             )?;
+            self.note_pipeline_time("weather shelter", started);
         }
         if sun.is_some() && self.lighting.weather_shadow_pipe.is_null() {
+            let started = Instant::now();
             self.lighting.weather_shadow_pipe = self.make_compute_pipe(
                 WEATHER_SHADOW_SPV,
                 self.lighting.layout,
                 "projected weather shadows",
             )?;
+            self.note_pipeline_time("projected weather shadows", started);
         }
         let start = self.weather_shadow.header_at;
         let mut words = [0u32; 16];

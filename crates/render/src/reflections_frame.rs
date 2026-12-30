@@ -1294,7 +1294,9 @@ impl Gpu {
         self.make_ray_pipeline()?;
         self.make_portal_pipeline()?;
         self.make_composite_pipeline()?;
+        let started = std::time::Instant::now();
         self.make_water_pipeline()?;
+        self.note_pipeline_time("water surface", started);
         self.make_ggx_pipeline()?;
         self.reflection.mesh_pipe = self.make_reflect_raster(
             std::ptr::null_mut(), self.reflection.clear_pass,

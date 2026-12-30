@@ -27,9 +27,13 @@ void sample_sea_air() {
     sea_cached = true;
 }
 
-float water_sun() {
-    if (sea_cached) return sea_sky.w;
-    return cloud_sun(water.clouds, water.eye.xyz + v_pos, water.sun.xyz);
+// These two paths depend on the surface point, not the direction of
+// scattering. Share them across refraction, crests and the submerged view.
+float water_sunlight, water_moonlight;
+void sample_water_light() {
+    vec3 point = water.eye.xyz + v_pos;
+    water_sunlight = sea_cached ? sea_sky.w : cloud_sun(water.clouds, point, water.sun.xyz);
+    water_moonlight = lunar_visibility(point, sea_cached ? sea_sky.w : -1.0);
 }
 
 vec3 water_light(vec3 ray) {
@@ -43,8 +47,7 @@ vec3 water_light(vec3 ray) {
     float forward = pow(max(0.0, dot(ray, water.sun.xyz)), phase_exponent);
     float angle = fill + sky_gain * clamp(ray.y + grazing_fill, 0.0, 1.0);
     float direct = diffuse_sun + up_gain * max(ray.y, 0.0) + forward_gain * forward;
-    float moon = lunar_visibility(water.eye.xyz + v_pos,sea_cached ? sea_sky.w : -1.0);
-    return v_appearance.rgb * (water.ambient.rgb * moon * angle + water.sunlight.rgb * direct * water_sun());
+    return v_appearance.rgb * (water.ambient.rgb * water_moonlight * angle + water.sunlight.rgb * direct * water_sunlight);
 }
 
 // Analytic integral of exp(-extinction*t - downward*depth(t)) along
@@ -103,5 +106,5 @@ vec3 crest_light(vec3 incident, vec3 normal) {
     float alignment = max(0.0, dot(incident.xz, water.sun.xz));
     float side = max(0.0, dot(normal, water.sun.xyz));
     float grazing = mix(1.0, overhead, clamp(dot(normal, -incident), 0.0, 1.0));
-    return v_appearance.rgb * tint * water.sunlight.rgb * water_sun() * crest * grazing * (alignment + wrap * side);
+    return v_appearance.rgb * tint * water.sunlight.rgb * water_sunlight * crest * grazing * (alignment + wrap * side);
 }

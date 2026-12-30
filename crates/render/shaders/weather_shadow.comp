@@ -1,4 +1,5 @@
 #version 450
+#extension GL_EXT_control_flow_attributes : require
 #extension GL_GOOGLE_include_directive : require
 #define GENOS_SHADOW_BUILD
 #include "scene_data.glsl"
@@ -15,6 +16,7 @@ void main() {
     // All receivers on this 128 m vertical span share the same sun path
     // above it. Reject the texel if a lower particle layer would matter.
     float trans = -1.0;
+    [[dont_unroll]]
     for (int pass=0; pass<2; ++pass) {
         float length_m = pass == 0 ? 128.0 / sun.y : 1e30;
         float depth = weather_path(point,sun.xyz,length_m,true).x;
