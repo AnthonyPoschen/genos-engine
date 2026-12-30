@@ -1304,13 +1304,39 @@ or advancing the clouds refreshes it. With `GENOS_SCENE_DELTA=1`,
 cloud contribution, low particle depth and weighted lighting. The
 renderer interpolates transmission before applying the current sky
 colour and celestial discs. If the cloud contributions of the four
-samples span at least 0.22 on Low or 0.08 elsewhere, trace the sky ray
-directly. The wider cells on Low cover more of an ordinary gradient.
-The higher threshold keeps those pixels on the grid. Direct tracing
+samples span at least 0.22, trace the sky ray directly. A trial at
+0.40 on Low left visible rectangular patches above the coastal cloud
+bank. Both grids use the same threshold. Direct tracing
 targets sharp cloud edges that otherwise follow the grid in visible
 steps. The sea keeps its existing interpolation. Other camera origins
 and out-of-view directions keep the direct trace. Set `GENOS_FULL_SKY=1`
 to trace the sky, sea and distant surfaces directly for comparison.
+
+On an RTX 4070, two High runs at Veyra's snowy ridge took 8.38 and
+9.21 ms per frame at the median with the old 0.08 threshold. At 0.22
+they took 6.94 and 7.11 ms. The 95th percentile fell from 12.08 and
+12.24 ms to 8.21 and 8.01 ms. This fixed ground camera looks across
+a shallow cloud band that previously triggered many direct rays.
+Across the 1280 × 720 SDR captures the mean absolute channel change
+was below 0.025 on a 0–255 scale, with a maximum of 13. These figures
+measure the whole GPU frame at this camera. Other views can have
+different costs.
+
+Compared with tracing every ray on the rebuilt pack, High averaged
+0.080 channel levels of error and Low averaged 0.512. The median GPU
+frame took 16.55 ms with direct rays, 7.67 ms on High and 7.86 ms
+on Low while other builds ran. Low still shows a softer horizon and
+some small steps. The wider Low cells can trigger enough direct rays
+to offset the savings of a smaller grid in this view.
+Repeat from the game root with
+
+```sh
+GENOS_HDR_EXPOSURE_MODE=fixed GENOS_HDR_EV100=1 GENOS_HDR_OUTPUT=sdr \
+AE_WEATHER_MANUAL=1 GENOS_GPU_TIMES=1 GENOS_LIGHTING_PRESET=high \
+./editor --view veyra-snow --fixed-camera ground --weather-day 180 \
+  --weather-hour 12 --aa taa --headless --frames 260 \
+  --drive '{"do":"command","id":"play"}'
+```
 
 In a descending survey view, the HDR renderer can also share the integral
 up to opaque geometry. The camera must be at least 1024 m above sea level
