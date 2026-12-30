@@ -286,8 +286,9 @@ vec2 weather_column(uint at, vec4 edges, float ceiling, vec2 heights, float metr
         // integration never jumps across a change of interpolation stencil.
         // At a sloping regional crown the ray can leave dense water
         // within one normal step. Refine the uppermost profile depth.
+        float grid_spacing = uintBitsToFloat(scene.tail[grid+1u].x);
         bool crown = span.y > low.x + 3000.0 && span.y > envelope.y - 2280.0
-                  && uintBitsToFloat(scene.tail[grid+1u].x) > 1024.0;
+                  && grid_spacing > 1024.0;
         bool split = !solar && span.y > low.x + 720.0 && metres * width > (crown ? 80.0 : 350.0);
         vec2 cuts = occupied.yy;
         ivec3 counts = ivec3(0);
@@ -348,7 +349,7 @@ vec2 weather_column(uint at, vec4 edges, float ceiling, vec2 heights, float metr
         // Let light sample the whole depth of translucent wisps. Shift
         // to the visible surface as transmission falls below ten percent.
         float surface = max(smoothstep(2.3,4.6,metres*particles.y),
-                            smoothstep(1024.0,2048.0,uintBitsToFloat(scene.tail[grid+1u].x)));
+                            smoothstep(1024.0,2048.0,grid_spacing));
         centre = mix(mass_centre/max(particles.y,1e-12),centre/max(1.0-remaining,1e-7),surface);
     }
     if (solar) return metres * particles;
@@ -559,10 +560,10 @@ vec4 weather_grid_depth(uint at, vec3 eye, vec3 ray, float limit, bool solar, fl
                 float source = exp(-tau.x) * mix(mixed,layered,vertical);
                 tau.y += source;
                 // Only nearby elevated scatter contributes cosmetic wisps.
-                tau.w += source * (1.0-smoothstep(2000.0,3800.0,mix(start,end,centre)));
+                float distance_m = mix(start,end,centre);
+                tau.w += source * (1.0-smoothstep(2000.0,3800.0,distance_m));
                 float weight = incoming * source;
                 if (weight > 0.001 && scene.clouds.w == -1.0 && scene.weather_at >= 16388u) {
-                    float distance_m = mix(start,end,centre);
                     // A glancing ray can split the same visible surface
                     // over adjacent columns. Recombine nearby contributions
                     // before lighting them. Keep separated banks independent.
@@ -711,6 +712,9 @@ float weather_depth(vec3 eye, vec3 ray, float limit) {
 
 // The two words before the weather field are zero on uncached uploads.
 const uint SHADOW_SIDE = 128u;
+// Camera, coast, downhill and uphill. Project each band from its own
+// lower plane so a steep hillside does not shift the shadow footprint.
+const vec4 SHADOW_SPANS = vec4(128.0,128.0,384.0,384.0);
 // A negative result requests the exact ray, including within a low bank.
 float projected_sun(vec3 origin, vec3 toward) {
     uint head = scene.weather_at - 2u;
@@ -719,21 +723,20 @@ float projected_sun(vec3 origin, vec3 toward) {
     vec4 sun = uintBitsToFloat(scene.tail[head+1u]);
     if (any(greaterThan(abs(sun.xyz - toward),vec3(0.00001)))) return -1.0;
     vec3 base = uintBitsToFloat(config.yzw);
-    // Above the coastal flight cutoff the first channel serves the
-    // aircraft's altitude band. Keep the same ground rays in the second.
-    bool coast = base.y >= 1024.0 && origin.y <= 112.0;
-    if (coast) base.y = -16.0;
-    float rise = origin.y - base.y;
-    if (rise < 0.0 || rise > 128.0) return -1.0;
+    // Inactive bands contain negative taps and fall back to a trace.
+    uint channel = origin.y < base.y ? (origin.y <= 112.0 ? 1u : 2u)
+                                      : (origin.y > base.y+SHADOW_SPANS.x ? 3u : 0u);
+    float rise = origin.y - vec4(base.y,-16.0,base.y-SHADOW_SPANS.z,base.y+SHADOW_SPANS.x)[channel];
     vec2 uv = (origin.xz - base.xz - rise * (sun.xz / sun.y)) / sun.w;
-    if (any(lessThan(uv,vec2(0.0))) || any(greaterThanEqual(uv,vec2(SHADOW_SIDE-1u)))) return -1.0;
+    if (any(lessThan(vec3(uv,rise),vec3(0.0))) || rise > SHADOW_SPANS[channel]
+            || any(greaterThanEqual(uv,vec2(SHADOW_SIDE-1u)))) return -1.0;
     uvec2 p = uvec2(uv);
     uint at = config.x + p.y*SHADOW_SIDE + p.x;
-    uint channel = coast ? 1u : 0u;
     vec4 t = uintBitsToFloat(uvec4(scene.tail[at][channel],scene.tail[at+1u][channel],
                                    scene.tail[at+SHADOW_SIDE][channel],scene.tail[at+SHADOW_SIDE+1u][channel]));
     if (any(lessThan(t,vec4(0.0)))) return -1.0;
     vec2 f = fract(uv);
-    return mix(mix(t.x,t.y,f.x),mix(t.z,t.w,f.x),f.y);
+    vec2 row = mix(t.xz,t.yw,f.x);
+    return mix(row.x,row.y,f.y);
 }
 #endif

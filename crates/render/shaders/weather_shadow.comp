@@ -6,13 +6,13 @@
 #include "weather_grid.glsl"
 layout(local_size_x=8, local_size_y=8) in;
 
-float transmission(vec3 point, vec3 sun) {
-    // All receivers on this 128 m vertical span share the same sun path
+float transmission(vec3 point, vec3 sun, float span) {
+    // All receivers on this vertical span share the same sun path
     // above it. Reject the texel if a lower particle layer would matter.
     float trans = -1.0;
     [[dont_unroll]]
     for (int pass=0; pass<2; ++pass) {
-        float length_m = pass == 0 ? 128.0 / sun.y : 1e30;
+        float length_m = pass == 0 ? span / sun.y : 1e30;
         float depth = weather_path(point,sun,length_m,true).x;
         if (pass == 0 && depth > 0.001) break;
         trans = exp(-depth);
@@ -27,11 +27,13 @@ void main() {
     uvec2 p = gl_GlobalInvocationID.xy;
     vec3 point = uintBitsToFloat(config.yzw);
     point.xz += vec2(p)*sun.w;
-    float primary = transmission(point, sun.xyz);
-    float coast = -1.0;
-    if (point.y >= 1024.0) {
-        point.y = -16.0;
-        coast = transmission(point, sun.xyz);
+    vec4 levels = vec4(point.y,-16.0,point.y-SHADOW_SPANS.z,point.y+SHADOW_SPANS.x);
+    vec4 light = vec4(-1.0);
+    int bands = point.y >= 1024.0 ? 4 : 1;
+    [[dont_unroll]]
+    for (int i=0; i<bands; ++i) {
+        point.y = levels[i];
+        light[i] = transmission(point, sun.xyz, SHADOW_SPANS[i]);
     }
-    scene.tail[config.x + p.y*SHADOW_SIDE + p.x] = uvec4(floatBitsToUint(vec2(primary, coast)),0u,0u);
+    scene.tail[config.x + p.y*SHADOW_SIDE + p.x] = floatBitsToUint(light);
 }

@@ -522,3 +522,46 @@ fn distant_sky_keeps_the_bank_in_a_narrow_view() -> Result<(), String> {
     assert!(signal > 0.01 && error < signal * 0.1);
     Ok(())
 }
+
+#[test]
+fn projected_sunlight_matches_direct_rays_on_both_sides_of_a_ridge() -> Result<(), String> {
+    let mut owner = open(65, 65)?;
+    let mut camera = composed_frame_camera();
+    camera.far = 4000.;
+    let mut scene = super::shadow_receiver();
+    scene.wall_mut(0).base += 1768.;
+    scene.fog.enabled = false;
+    scene.light_mut(0).direction = Vec3::new(-2., -1., -1.).normalize();
+    let mut world = World::from_scene(scene);
+    let dry = Column::new(1768., 12., 4., [0.; 2]);
+    let mut cloud = dry;
+    cloud.layers[3].liquid_g_kg = 0.014;
+    let mut fog = dry;
+    fog.layers[1].liquid_g_kg = 0.02;
+    // The same wall at 1800 m lies in the uphill and downhill bands.
+    // Fog intersects the receiver, so those taps must use the direct ray.
+    for altitude in [1536_f32, 2048.] {
+        let drop = altitude - 1800.;
+        camera.set_pose(Vec3::new(32., altitude, 0.), 0., -drop.atan2(1800.));
+        let mut draw = |air, side: usize| -> Result<f64, String> {
+            let step = if side == 1 { 5120. } else { 512. };
+            let grid = WeatherGrid::new([-2560.; 2], [side; 2], step, vec![air; side * side])?;
+            world.set_weather(Some(&grid))?;
+            PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+            let image = owner.device.read_scene()?;
+            let i = usize::try_from((image.height / 2) * image.width + image.width / 2)
+                .map_err(|e| e.to_string())?;
+            assert!((image.distance_m[i] - f64::from(drop.hypot(1800.))).abs() < 2.);
+            Ok(image.rgb[3 * i])
+        };
+        let lit = draw(dry, 1)?;
+        for air in [cloud, fog] {
+            let traced = draw(air, 1)?;
+            let cached = draw(air, 10)?;
+            eprintln!("ridge {altitude} lit {lit} traced {traced} cached {cached}");
+            assert!(traced > 0. && traced < lit);
+            assert!((cached / traced - 1.).abs() < 0.02);
+        }
+    }
+    Ok(())
+}

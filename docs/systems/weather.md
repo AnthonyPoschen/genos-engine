@@ -1014,17 +1014,25 @@ also uses direct rays.
 
 `weather_shadow.comp` traces toward the sun from a horizontal plane.
 Each receiver projects back to this plane along the same sun direction.
-Bilinear interpolation needs four valid texels. Reject a texel when the
-first 128 vertical metres have particle optical depth above 0.001.
-Inside low fog this preserves the amount of air above the receiver.
-Outside the map, outside its altitude interval or for another sun,
-use the direct trace. From −16 m up to 1024 m camera altitude the map
-covers receivers between −16 and 112 m. Elsewhere the first channel
-covers the camera's 128 m altitude band. At and above 1024 m the second
-channel retains the coastal projection. This adds a second set of rays
-when rebuilding the map in flight. Both channels share the existing
-allocation, lattice and update schedule. Each tests its own lower
-128 m for particles before allowing interpolation.
+Bilinear interpolation needs four valid texels. Each texel checks the full
+vertical span of its band. If particle optical depth along that section
+exceeds 0.001, trace the receiver's ray directly. This preserves the light
+above a slope inside fog. The direct trace also handles receivers outside
+the map or the altitude bands and rays toward another light.
+
+From −16 m to just below 1024 m camera altitude the map covers receivers
+between −16 and 112 m. Elsewhere the first channel covers the camera's
+128 m altitude band. At 1024 m and above, the second channel retains the
+coastal projection. The remaining two channels each cover 384 m, one
+immediately below the camera band and one immediately above. Each starts
+at its own lower plane. This costs extra rays on rebuilds and lets nearby
+slopes reuse the projection without increasing the allocation.
+
+Run `cargo test --locked -p genos-render --test froxel_gpu projected_sunlight_matches -- --nocapture`
+to compare a wall at 1800 m from cameras at 1536 and 2048 m. The small
+grid forces direct tracing. The larger grid allows projection. The test
+requires the two brightness measurements to agree within 2% under an
+elevated cloud and in fog.
 
 The origin moves in 256 m increments and stays on the world lattice.
 A changed origin, sun or weather field replaces the map before the next
