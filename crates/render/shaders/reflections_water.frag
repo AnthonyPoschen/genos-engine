@@ -46,11 +46,12 @@ const float COS_T_FLOOR = 0.05;
 
 #include "water_light.glsl"
 #include "hdr_shoulder.glsl"
+#include "hdr_intensifier.glsl"
 #include "hdr_agx_eval.glsl"
 
 // The opaque pass can see either a seabed or the sky behind this water.
 // Neither supplies the colour of the air between the eye and the waves.
-vec3 weather_over_water(vec3 surface, vec3 ray, float range) {
+vec4 water_air(vec3 ray, float range) {
     vec4 lighting;
     vec4 depth;
     if (sea_cached) { depth = sea_view; lighting = sea_view_light; }
@@ -61,16 +62,35 @@ vec3 weather_over_water(vec3 surface, vec3 ray, float range) {
     float sheet;
     vec3 layer = cloud_integral(water.clouds, water.eye.xyz, ray, range, air,
                                 direct, scene.sky.rgb, sun, sheet);
-    float opacity = 1.0 - exp(-depth.x) * sheet;
-    if (opacity < 1e-6) return surface;
-    // Remove transmitted sky, leaving only in-scattered light. Form the
-    // source colour before weighting it in the display-space composite.
+    float transmission = exp(-depth.x) * sheet;
     vec3 scatter = regional_radiance(depth, lighting, ray, air, layer - air * sheet,
                                       direct, scene.sky.rgb, sun);
-    vec3 c = max(scatter, vec3(0.0)) * (water.display.x / opacity);
-    vec3 formed = water.display.y > 0.5 ? agx_eval(c)
+    return vec4(max(scatter, vec3(0.0)), transmission);
+}
+
+layout(std430, set = 0, binding = 4) readonly buffer WaterBackground {
+    uvec2 pixels[];
+} opaque;
+
+bool linear_water() {
+    return scene.weather_at != 0u && water.display.z > 0.5;
+}
+
+vec3 water_background(vec2 uv) {
+    if (!linear_water()) return textureLod(scene_color, uv, 0.0).rgb;
+    uvec2 dims = uvec2(water.params.zw);
+    uvec2 p = uvec2(clamp(uv * water.params.zw, vec2(0.0), water.params.zw - 1.0));
+    uvec2 packed = opaque.pixels[p.y * dims.x + p.x];
+    return vec3(unpackHalf2x16(packed.x),unpackHalf2x16(packed.y).x);
+}
+
+vec3 display_water(vec3 c) {
+    if (water.display.w > 0.0) {
+        c = intensify(c, water.display.w);
+    }
+    c *= water.display.x;
+    return water.display.y > 0.5 ? agx_eval(c)
         : vec3(tone_channel(c.r), tone_channel(c.g), tone_channel(c.b));
-    return mix(surface, formed, opacity);
 }
 const float FLOW_PERIOD = 3.0;
 const float RIPPLE_NEAR = 9.0;
@@ -394,10 +414,17 @@ vec3 sampled_surface(vec2 uv, float depth, bool below) {
         vec3 scene_ray = reflection_mirror_dir(incident, smooth_normal);
         environment = reflect_scene(uv, scene_ray, sky, range);
     }
+    vec4 air = vec4(0.,0.,0.,1.);
+    if (!below && scene.weather_at != 0u) air = water_air(incident, range);
     vec3 reflection = nearest_plane(water.eye.xyz + v_pos, reflected, environment);
     vec3 result = reflection;
     if (refracted) {
-        vec3 background = texture(scene_color, bent).rgb;
+        vec3 background = below ? texture(scene_color, bent).rgb : water_background(bent);
+        if (!below && linear_water()) {
+            // The opaque seabed already includes the air in front of the
+            // water. Remove that shared segment before water attenuation.
+            background = max(background - air.rgb, vec3(0.0)) / max(air.a, 1e-5);
+        }
         vec3 transmission = sky_through_surface ? sky : background;
         if (!below) {
             vec3 light = water_light(transmitted);
@@ -415,7 +442,13 @@ vec3 sampled_surface(vec2 uv, float depth, bool below) {
     result = mix(result, vec3(1.0), foam);
     // The water surface is composited after opaque geometry. Reflection
     // rays already include their own sky. Integrate the remaining eye leg.
-    if (scene.weather_at != 0u) return weather_over_water(result, incident, range);
+    if (linear_water()) return display_water(result * air.a + air.rgb);
+    if (scene.weather_at != 0u) {
+        // The byte-only pipeline has no scene radiance buffer.
+        float opacity = 1.0 - air.a;
+        if (opacity < 1e-6) return result;
+        return mix(result, display_water(air.rgb / opacity), opacity);
+    }
     if (water.sunlight.w > 0.0) {
         // The background already contains integrated scattering in the
         // framebuffer's display space. Reduce the surface contribution as

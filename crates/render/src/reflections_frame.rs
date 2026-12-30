@@ -326,6 +326,8 @@ impl Gpu {
         if self.reflection.water_on {
             if self.reflection.water.active() {
                 self.copy_water_background();
+                // HDR compose writes before the fragment shader samples it.
+                self.memory_barrier(0x800, 0x80, 0x40, 0x20);
             }
             self.draw_water_surfaces(matrix);
         }
@@ -740,14 +742,25 @@ impl Gpu {
         for value in self.scope_mask.map_or([0.; 8], crate::scope::ScopeMask::lighting_words) {
             push(&mut bytes, &mut at, value);
         }
-        // Water composites into display RGB after the main exposure pass.
+        // Water draws after opaque display formation. Read the radiance
+        // saved by compose so the eye path sees the same exposure.
+        let linear = self.lighting_active()
+            && !self.lighting.hdr.legacy_bytes
+            && !self.lighting.agx_pipe.is_null()
+            && !self.lighting.compose_hdr_pipe.is_null();
+        let gain = (self.scope_lens[7] >> 13) & 7;
         let agx = !self.lighting.hdr.legacy_bytes
             && matches!(self.lighting.hdr.display, genos_scene::DisplayTransform::Agx);
         let scale = self.lighting.exposure_scale;
         push4(
             &mut bytes,
             &mut at,
-            [if scale > 0. { scale } else { 1. }, f32::from(u8::from(agx)), 0., 0.],
+            [
+                if scale > 0. { scale } else { 1. },
+                f32::from(u8::from(agx)),
+                f32::from(u8::from(linear)),
+                gain as f32,
+            ],
         );
         debug_assert_eq!(at + OCEAN_BLOCKS * 16, bytes.len());
         if let Some(grid) = &surface.ocean {
@@ -1220,6 +1233,16 @@ impl Gpu {
         }
     }
 
+    fn bind_water_radiance(&self) {
+        let set = self.reflection.water_set;
+        if !set.is_null() {
+            // A renderer without HDR still needs a valid descriptor.
+            let scene = &self.lighting.scene_lin;
+            let buffer = if scene.buffer.is_null() { &self.reflection.water_buf } else { scene };
+            self.write_storage(set, 4, buffer);
+        }
+    }
+
     fn ensure_reflection_targets(&mut self) -> Result<(), String> {
         if self.reflection.pipe.is_null() {
             self.make_reflection_pipes()?;
@@ -1277,6 +1300,7 @@ impl Gpu {
         self.write_combined(self.reflection.water_set, 2, self.reflection.color.view);
         // Both flights use the same resident scene and weather tail.
         self.write_storage(self.reflection.water_set, 3, &self.frame_scene[0]);
+        self.bind_water_radiance();
         Ok(())
     }
 
@@ -1560,7 +1584,7 @@ impl Gpu {
     }
 
     fn storage_sampler_layout(&self) -> Result<Handle, String> {
-        self.binding_layout(&[(0, 7, 0x11), (1, 1, 0x10), (2, 1, 0x10), (3, 7, 0x10)])
+        self.binding_layout(&[(0, 7, 0x11), (1, 1, 0x10), (2, 1, 0x10), (3, 7, 0x10), (4, 7, 0x10)])
     }
 
     fn binding_layout(&self, bindings: &[(u32, u32, u32)]) -> Result<Handle, String> {
@@ -1848,7 +1872,7 @@ impl Gpu {
             size_count: u32,
             sizes: *const Size,
         }
-        let sizes = [Size { kind: 7, count: 2 }, Size { kind: 1, count: 2 }];
+        let sizes = [Size { kind: 7, count: 3 }, Size { kind: 1, count: 2 }];
         let pool = PoolInfo {
             s_type: 33,
             next: std::ptr::null(),

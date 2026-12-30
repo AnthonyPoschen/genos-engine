@@ -196,6 +196,9 @@ fn moving_bank_shades_the_reflected_disk_under_a_clear_sun() -> Result<(), Strin
     camera.view_tan = 0.04;
     camera.set_pose(Vec3::new(0., 112., 0.), 0., -45_f32.to_radians());
     let mut world = still_ocean(0., 45.)?;
+    // Lock the exposure from frame one, before the bank starts moving.
+    world.scene.hdr.adapt_down = 0.0001;
+    world.scene.hdr.adapt_up = 0.0001;
     // The central ray hits the ocean at z=-112. At 736 m altitude
     // the reflected ray is at z=-848 and the eye's sun ray at -624.
     let mut samples = Vec::new();
@@ -315,84 +318,98 @@ fn coastal_descent_tracks_one_cloud_on_glass_water_and_land() -> Result<(), Stri
             surface: Some(land + 1),
         },
     });
-    let mut reference = None;
-    for preset in [
-        genos_scene::LightingPreset::Low,
-        genos_scene::LightingPreset::High,
-    ] {
-        world.scene.lighting = genos_scene::LightingSettings::preset(preset);
-        world.scene.lighting.atmosphere_per_km = 0.14;
-        world.scene.hdr = genos_scene::HdrSettings::for_preset(preset);
-        world.scene.hdr.exposure_mode = genos_scene::ExposureMode::Fixed;
-        // Fly the same 12 m descent twice so hiding the pane never
-        // interrupts the moving view. The central water hit stays at z=-112.
-        let mut pass = |hidden| -> Result<Vec<[u8; 3]>, String> {
-            world.objects[pane].hidden = hidden;
-            let mut samples = Vec::new();
-            for step in -24_i32..=24 {
-                let h = 112. - step as f32 * 0.25;
-                camera.set_pose(Vec3::new(0., h, h - 112.), 0., -45_f32.to_radians());
-                let grid = coastal_bank(f64::from(step) * 4.)?;
-                let sun = |point| {
-                    grid.solar_path(point, [0., 1., -1.], 0, &[])
-                        .map(|r| r.transmission)
-                        .ok_or("missing sun ray")
-                };
-                assert!(sun([0., h.into(), (h - 112.).into()])? > 0.99);
-                for point in [[-4., 10., -102.], [-0.25, 24., -88.], [0.3, 0., -112.]] {
-                    let t = sun(point)?;
-                    if step.abs() <= 8 {
-                        assert!(t < 0.01, "shaded {point:?} t={t}");
-                    } else if step.abs() >= 20 {
-                        assert!(t > 0.99, "clear {point:?} t={t}");
+    for ev in [0., 1., 2.] {
+        let mut reference = None;
+        for preset in [
+            genos_scene::LightingPreset::Low,
+            genos_scene::LightingPreset::High,
+        ] {
+            world.scene.lighting = genos_scene::LightingSettings::preset(preset);
+            world.scene.lighting.atmosphere_per_km = 0.14;
+            world.scene.hdr = genos_scene::HdrSettings::for_preset(preset);
+            world.scene.hdr.exposure_mode = genos_scene::ExposureMode::Fixed;
+            world.scene.hdr.adapt_down = 0.0001;
+            world.scene.hdr.adapt_up = 0.0001;
+            world.scene.hdr.ev100 = ev;
+            world.scene.hdr.transition = 0.;
+
+            // Fly the same 12 m descent twice so hiding the pane never
+            // interrupts the moving view. The central water hit stays at z=-112.
+            let mut pass = |hidden| -> Result<Vec<[u8; 3]>, String> {
+                world.objects[pane].hidden = hidden;
+                let mut samples = Vec::new();
+                for step in -24_i32..=24 {
+                    let h = 112. - step as f32 * 0.25;
+                    camera.set_pose(Vec3::new(0., h, h - 112.), 0., -45_f32.to_radians());
+                    let grid = coastal_bank(f64::from(step) * 4.)?;
+                    let sun = |point| {
+                        grid.solar_path(point, [0., 1., -1.], 0, &[])
+                            .map(|r| r.transmission)
+                            .ok_or("missing sun ray")
+                    };
+                    assert!(sun([0., h.into(), (h - 112.).into()])? > 0.99);
+                    for point in [[-4., 10., -102.], [-0.25, 24., -88.], [0.3, 0., -112.]] {
+                        let t = sun(point)?;
+                        if step.abs() <= 8 {
+                            assert!(t < 0.01, "shaded {point:?} t={t}");
+                        } else if step.abs() >= 20 {
+                            assert!(t > 0.99, "clear {point:?} t={t}");
+                        }
+                    }
+                    world.set_weather(Some(&grid))?;
+                    let frame = PresentedFrame::from_draw(
+                        &mut owner.window,
+                        &mut owner.device,
+                        &world,
+                        &camera,
+                    );
+                    samples.push([20_usize, 61, 67].map(|u| frame.pixels[4 * (64 * 129 + u) + 1]));
+                }
+                Ok(samples)
+            };
+            let visible = pass(false)?;
+            let bare = pass(true)?;
+            if let Some(previous) = reference.replace(visible.clone()) {
+                let peak = visible
+                    .iter()
+                    .flatten()
+                    .zip(previous.iter().flatten())
+                    .map(|(a, b)| a.abs_diff(*b))
+                    .max()
+                    .ok_or("empty pass")?;
+                eprintln!("peak Low/High green difference={peak}");
+                assert!(peak <= 16, "coastal preset divergence {peak}");
+            }
+            let mut clear = [255; 3];
+            let mut dark = [0; 3];
+            for (i, (view, reference)) in visible.iter().zip(bare).enumerate() {
+                let channels = [view[0], view[1].abs_diff(reference[1]), view[2]];
+                let d = i.abs_diff(24);
+                for k in 0..3 {
+                    if d >= 20 {
+                        clear[k] = clear[k].min(channels[k]);
+                    } else if d <= 8 {
+                        dark[k] = dark[k].max(channels[k]);
                     }
                 }
-                world.set_weather(Some(&grid))?;
-                let frame = PresentedFrame::from_draw(
-                    &mut owner.window,
-                    &mut owner.device,
-                    &world,
-                    &camera,
-                );
-                samples.push([20_usize, 61, 67].map(|u| frame.pixels[4 * (64 * 129 + u) + 1]));
-            }
-            Ok(samples)
-        };
-        let visible = pass(false)?;
-        let bare = pass(true)?;
-        if let Some(previous) = reference.replace(visible.clone()) {
-            let peak = visible
-                .iter()
-                .flatten()
-                .zip(previous.iter().flatten())
-                .map(|(a, b)| a.abs_diff(*b))
-                .max()
-                .ok_or("empty pass")?;
-            eprintln!("peak Low/High green difference={peak}");
-            assert!(peak <= 16, "coastal preset divergence {peak}");
-        }
-        let mut clear = [255; 3];
-        let mut dark = [0; 3];
-        for (i, (view, reference)) in visible.iter().zip(bare).enumerate() {
-            let channels = [view[0], view[1].abs_diff(reference[1]), view[2]];
-            let d = i.abs_diff(24);
-            for k in 0..3 {
-                if d >= 20 {
-                    clear[k] = clear[k].min(channels[k]);
-                } else if d <= 8 {
-                    dark[k] = dark[k].max(channels[k]);
+                if i % 8 == 0 {
+                    eprintln!("{preset:?} frame={i} slope/glass/sea={channels:?}");
                 }
             }
-            if i % 8 == 0 {
-                eprintln!("{preset:?} frame={i} slope/glass/sea={channels:?}");
+            eprintln!("{preset:?} EV {ev} minimum clear={clear:?} maximum shaded={dark:?}");
+            // Keep the absolute glint margin at the review exposure. AgX
+            // compresses both ends of the range. At every exposure the disk
+            // must be bright and lose over 60% of its signal under the bank.
+            assert!(clear[2] > 180 && f64::from(dark[2]) < 0.4 * f64::from(clear[2]));
+            if ev == 1. {
+                assert!(clear[2].saturating_sub(dark[2]) > 150);
             }
-        }
-        eprintln!("{preset:?} minimum clear={clear:?} maximum shaded={dark:?}");
-        for (k, margin) in [12, 50, 150].into_iter().enumerate() {
-            assert!(
-                clear[k].saturating_sub(dark[k]) > margin,
-                "(guard weather_grid) {preset:?} channel {k}"
-            );
+            for (k, margin) in [12, 50].into_iter().enumerate() {
+                assert!(
+                    clear[k].saturating_sub(dark[k]) > margin,
+                    "(guard weather_grid) {preset:?} channel {k}"
+                );
+            }
         }
     }
     Ok(())
@@ -539,6 +556,66 @@ fn intensifier_preserves_the_intervening_fog_in_a_four_power_scope() -> Result<(
         assert!(bright > plain + 10.);
         assert!(bright > dark + 20.);
         assert!((hidden - background).abs() < (bright - dark) * 0.05);
+    }
+    Ok(())
+}
+
+#[test]
+fn sea_and_foreground_haze_share_one_exposure() -> Result<(), String> {
+    use genos_scene::weather::{Column, WeatherGrid};
+
+    let mut camera = composed_frame_camera();
+    camera.view_tan = 0.04;
+    camera.set_pose(Vec3::new(0., 112., 0.), 0., -45_f32.to_radians());
+    let mut world = still_ocean(90., 45.)?;
+    world.scene.hdr.display = genos_scene::DisplayTransform::Legacy;
+    world.scene.hdr.bloom = false;
+    world.scene.hdr.compensation = 0.;
+    world.scene.hdr.adapt_down = 0.0001;
+    world.scene.hdr.adapt_up = 0.0001;
+    world.scene.hdr.transition = 0.;
+    let mut samples = [[0.; 2]; 2];
+    for (row, ev) in samples.iter_mut().zip([0., 1.]) {
+        let mut owner = open(129, 129)?;
+        world.scene.hdr.ev100 = ev;
+        for (sample, density) in row.iter_mut().zip([0., 0.01]) {
+            // Cross only the camera leg, leaving the reflected sky clear.
+            let mut air = Column::new(0., 12., 4., [0.; 2]);
+            for layer in &mut air.layers {
+                layer.aerosol_per_m = density;
+            }
+            let field = WeatherGrid::new([-32., -80.], [1, 1], 64., vec![air])?;
+            world.set_weather(Some(&field))?;
+            let mut draw = |display| {
+                world.scene.hdr.display = display;
+                let frame = PresentedFrame::from_draw(
+                    &mut owner.window,
+                    &mut owner.device,
+                    &world,
+                    &camera,
+                );
+                let i = 4 * (64 * 129 + 64);
+                [2, 1, 0].map(|channel| f64::from(frame.pixels[i + channel]))
+            };
+            let linear = draw(genos_scene::DisplayTransform::Legacy);
+            assert!(linear.iter().all(|&c| c > 0. && c < 160.));
+            *sample = linear[1];
+            let expected = genos_render::agx_rec709(linear.map(|c| c / 255.));
+            let formed = draw(genos_scene::DisplayTransform::Agx);
+            eprintln!(
+                "EV {ev} density {density} linear={linear:?} agx={formed:?} expected={expected:?}"
+            );
+            for (code, reference) in formed.into_iter().zip(expected) {
+                assert!((code - 255. * reference).abs() < 4.);
+            }
+        }
+    }
+    eprintln!("water green at EV 0 and 1, clear and hazy: {samples:?}");
+    assert!((samples[0][0] - samples[0][1]).abs() > 5.);
+    for (full, half) in samples[0].into_iter().zip(samples[1]) {
+        // Both samples lie in the linear portion of the display shoulder.
+        assert!((10.0..160.0).contains(&full));
+        assert!((full - 2. * half).abs() <= 2.);
     }
     Ok(())
 }

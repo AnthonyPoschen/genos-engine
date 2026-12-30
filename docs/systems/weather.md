@@ -1399,11 +1399,11 @@ a display-space approximation. It avoids adding foreground fog twice.
 Run `cargo test --locked -p genos-render --test froxel_gpu moving_bank -- --nocapture`
 to check the solar reflection. A 96 m bank crosses the reflected ray
 in 8 m steps. At 736 m altitude the eye and water rays are 224 m apart.
-The eye keeps over 99% direct sunlight throughout. On an RTX 4070 the
-centre pixel's green channel went from 255 to 19 and back to 255 in
-25 frames. Disabling the weather grid left it at 255. The test checks
-the direction and symmetry of the change in the presented image.
-Use the CPU path for physical transmission through the cloud.
+The eye keeps over 99% direct sunlight throughout. In the fixed EV 0
+Lavapipe test the centre pixel's green channel went from 226 to 77
+and back to 226 in 25 frames. The test checks the direction and symmetry
+of the change in the presented image. Use the CPU path for physical
+transmission through the cloud.
 
 Run `cargo test --locked -p genos-render --test gate_presented passing_cloud -- --nocapture`
 for a vertical pane. The bank stays behind the camera. At the centre of
@@ -1422,26 +1422,46 @@ measure its contribution without interrupting the first pass. The CPU
 checks that sunlight at the eye stays above 99% and transmission at the
 receivers falls below 1% in the middle of the crossing.
 
-The 49 frames use fixed exposure at 129 × 129. On both the RTX 4070 and
-Lavapipe, the largest Low/High difference at the three pixels was six
-green codes. The table gives the lowest clear reading and highest shaded
-reading. The glass column gives the change when the pane is hidden.
+The 49 frames use fixed exposure at 129 × 129. Settle exposure from
+the first frame so an adapting camera cannot bias the moving cloud.
+On Lavapipe the largest Low/High difference was three green codes.
+Each entry gives the lowest clear and highest shaded readings. The
+glass column measures the change when the pane is hidden.
 
-| Preset | Slope | Glass difference | Ocean |
-| --- | ---: | ---: | ---: |
-| Low | 155 → 131 | 101 → 16 | 255 → 19 |
-| High | 152 → 129 | 101 → 13 | 255 → 19 |
+| EV | Preset | Slope | Glass difference | Ocean |
+| ---: | --- | ---: | ---: | ---: |
+| 0 | Low | 151 → 127 | 103 → 13 | 226 → 77 |
+| 0 | High | 153 → 130 | 101 → 13 | 226 → 77 |
+| 1 | Low | 115 → 93 | 139 → 18 | 209 → 55 |
+| 1 | High | 118 → 95 | 137 → 18 | 209 → 55 |
+| 2 | Low | 83 → 66 | 171 → 22 | 186 → 39 |
+| 2 | High | 85 → 68 | 169 → 21 | 186 → 39 |
 
-Disabling `weather_grid` through the knockout feature removes the dip
-on all three receivers. This test measures contrast in the presented
-image. Use the separate direct-light slope check for linear radiance.
+The old water check required a drop over 150 levels while the reflected
+sun clipped at 255. With AgX the drop at EV 0 is 149. Keep the absolute
+check at EV 1, matching the fixed game review. At all three exposures
+require a clear reading over 180 and a drop over 60% of that reading.
 
-With a weather grid, water integrates scattering only as far as the
-surface. The old pass sampled the opaque background as the colour of the
-foreground air. This exposed the edge of submerged terrain in aerial views.
-The water pass applies the frame exposure and display curve to the average
-scattered colour before blending it over the waves. This remains a display-space
-approximation, especially for bright reflections and refracted shallow water.
+### Air between the eye and the water
+
+With regional weather and HDR compose, the water draw reads the
+scene-linear buffer for refraction and screen-space reflections.
+It traces air to the wave surface and removes the shared foreground
+from the opaque seabed before attenuating the refracted light in water.
+This assumes the bent ray crosses the same foreground as the eye ray.
+Refraction near sharp silhouettes can violate that assumption.
+The surface reflection and transmission combine before eye-path
+attenuation and scattering. The intensifier, exposure and display
+transform follow. The byte-only path retains a display-space blend
+because it has no scene radiance buffer.
+
+Run `cargo test --locked -p genos-render --test froxel_gpu sea_and_foreground -- --nocapture`.
+A 64 m wide aerosol bank crosses only the eye ray. At EV 0 and 1 the
+old clear readings were both 29 and haze gave 109 and 61. With the
+updated shader the linear portion of the shoulder gave 24 and 12
+in clear air and 108 and 54 through haze. The test also compares
+the displayed RGB with the CPU AgX transform of each measured input.
+The four Lavapipe samples agreed within two levels per channel.
 
 Run `cargo test --locked -p genos-render --test gate_presented deep_water -- --nocapture`.
 The albedo control changes the uncovered seabed from red to green. With

@@ -60,7 +60,7 @@ vec3 reflect_scene(vec2 uv, vec3 ray, vec3 miss, float range) {
             float weight = smoothstep(0.0, edge_fade, min(border.x, border.y))
                          * (1.0 - smoothstep(last_full, far_limit, hi))
                          * (1.0 - smoothstep(near_field, far_field, range));
-            return mix(miss, textureLod(scene_color, at, 0.0).rgb, weight);
+            return mix(miss, water_background(at), weight);
         }
         lo = t;
         t += near_step + t * step_growth;

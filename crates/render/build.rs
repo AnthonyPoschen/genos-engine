@@ -491,6 +491,7 @@ fn rerun_shader_pieces() {
         "scene_projection.glsl",
         "dither.glsl",
         "hdr_shoulder.glsl",
+        "hdr_intensifier.glsl",
         "hdr_meter.comp",
         "hdr_display.glsl",
         "hdr_agx.comp",

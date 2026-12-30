@@ -1597,6 +1597,8 @@ impl Gpu {
         let chain = crate::hdr_output::post_chain(w, h, &self.lighting.hdr, encode_full);
         self.lighting.scene_lin =
             self.make_buffer(chain.scene_bytes, 0x20 | 0x1 | 0x2, Memory::Device)?;
+        // Changing post settings can replace the buffer without a resize.
+        self.bind_water_radiance();
         // Transfer-dst so the pyramid can write the bloom intensity word.
         // Eight floats: scale, mode, bloom, output, white, peak, format, bloom divisor.
         self.lighting.hdr_params = self.make_buffer(chain.params_bytes, 0x20 | 0x2, Memory::Upload)?;
