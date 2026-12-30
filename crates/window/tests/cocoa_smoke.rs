@@ -33,7 +33,7 @@ fn start_watchdog() -> mpsc::Sender<()> {
             "cocoa smoke: watchdog: stage `{current}` did not finish in {} s",
             WATCHDOG.as_secs()
         );
-        std::process::exit(101);
+        genos_window::exit(101);
     });
     armed
 }

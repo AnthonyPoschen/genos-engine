@@ -59,6 +59,9 @@ pub(super) struct Response {
 }
 
 impl RoadCar {
+    /// # Errors
+    /// Returns an error if the vehicle has no suspension or the impact
+    /// configuration is invalid.
     pub fn enable_impacts(&mut self, config: &Value) -> Result<(), String> {
         self.ride
             .as_ref()

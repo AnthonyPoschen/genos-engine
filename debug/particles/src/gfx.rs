@@ -32,7 +32,7 @@ impl Options {
                     .map(number)
                     .collect::<Result<Vec<_>, _>>()?
                     .try_into()
-                    .map_err(|_| "--wind needs X,Y,Z")?
+                    .map_err(|_| "--wind needs X,Y,Z")?;
             }
             "--seed" => self.wind.seed = parse_u32(flag, value)?,
             "--burst" => self.burst = Some(parse_u32(flag, value)?),

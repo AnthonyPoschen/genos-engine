@@ -7,6 +7,8 @@ pub fn desktop_face() -> OutlineFont {
     desktop_face_at(48.0)
 }
 
+/// # Panics
+/// Panics if the bundled Liberation Sans font cannot be decoded.
 #[must_use]
 pub fn desktop_face_at(px: f32) -> OutlineFont {
     let source = genos_load::MemorySource::new(include_bytes!("../fonts/LiberationSans-Regular.ttf"));

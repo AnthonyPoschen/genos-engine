@@ -16,6 +16,9 @@ pub(super) struct Handling {
 }
 
 impl RoadCar {
+    /// # Errors
+    /// Rejects non-finite inputs, negative time or mass, and positive loads
+    /// on a vehicle without suspension.
     pub fn settle(
         &mut self,
         seconds: f32,

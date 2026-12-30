@@ -2,6 +2,9 @@ use super::road_motion::{RoadCar, Steering, Tuning};
 use genos_json::Value;
 use genos_math::f32_from_f64;
 use genos_scene::Vec3;
+/// # Errors
+/// Returns an error if `field` is missing or does not contain a finite,
+/// positive `f32` value.
 pub fn positive(command: &Value, field: &str) -> Result<f32, String> {
     command
         .get(field)
@@ -10,6 +13,9 @@ pub fn positive(command: &Value, field: &str) -> Result<f32, String> {
         .ok_or_else(|| format!("vehicle requires positive {field}"))
 }
 
+/// # Errors
+/// Returns an error if `key` is missing or its value is not a finite
+/// number in `low..=high`.
 pub fn setting(config: &Value, key: &str, low: f32, high: f32) -> Result<f32, String> {
     config
         .get(key)
@@ -42,6 +48,9 @@ fn tyre_spring(
     TyreSpring::sampled(step, &loads, limit)
 }
 
+/// # Errors
+/// Returns an error for invalid dimensions or vehicle settings, or if
+/// terrain is unavailable at the spawn point or a wheel.
 pub fn configured_car(
     command: &Value,
     eye: Vec3,

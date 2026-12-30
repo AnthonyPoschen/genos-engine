@@ -430,6 +430,9 @@ impl RoadCar {
         self.roll_by(travel);
     }
 
+    /// # Errors
+    /// Returns an error for a non-finite pose, speed or steering input, or if
+    /// the axles or suspension cannot resolve ground support.
     pub fn present(
         &mut self,
         center: Vec3,
@@ -441,6 +444,8 @@ impl RoadCar {
         self.present_pose(center, [yaw, pitch, 0.], speed, steer, Some(ground))
     }
 
+    /// # Errors
+    /// Returns an error if the pose, speed or steering input is non-finite.
     pub fn present_rigid(
         &mut self,
         center: Vec3,

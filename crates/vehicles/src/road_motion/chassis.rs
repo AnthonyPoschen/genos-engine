@@ -29,7 +29,7 @@ impl RoadCar {
 }
 
 impl RoadVehicle {
-    /// Uses the same steering, suspension, tyre and drivetrain settings as PreviewVehicle.
+    /// Uses the same steering, suspension, tyre and drivetrain settings as `PreviewVehicle`.
     /// # Errors
     /// Returns a configuration error or a missing terrain contact.
     pub fn new(
@@ -131,12 +131,18 @@ impl RoadVehicle {
         self.0.set_guard(center, half);
     }
 
+    /// # Errors
+    /// Returns an error if the vehicle has no suspension or the impact
+    /// configuration is invalid.
     pub fn enable_impacts(&mut self, config: &Value) -> Result<(), String> {
         self.0.enable_impacts(config)
     }
 
     pub fn hull(&self) -> Hull {
-        self.0.hull().expect("road vehicle has bounds")
+        let Some(hull) = self.0.hull() else {
+            unreachable!("RoadVehicle::new installs a validated chassis")
+        };
+        hull
     }
 
     pub fn velocity(&self) -> Vec3 {
@@ -148,6 +154,10 @@ impl RoadVehicle {
     }
 
     /// Restore a replicated road pose. Discard stale impulses and partial ticks.
+    ///
+    /// # Errors
+    /// Returns an error for a non-finite pose, speed or steering input, or if
+    /// the axles or suspension cannot resolve ground support.
     pub fn reset(
         &mut self,
         position: Vec3,
@@ -165,6 +175,10 @@ impl RoadVehicle {
 
     /// Restore a rigid snapshot without projecting it onto local terrain.
     /// Angles are yaw, pitch and roll in radians. Velocity is in world space.
+    ///
+    /// # Errors
+    /// Returns an error if the pose, steering input, squared velocity magnitude
+    /// or forward speed is non-finite.
     pub fn reset_rigid(
         &mut self,
         position: Vec3,
@@ -187,7 +201,11 @@ impl RoadVehicle {
 
     /// Correct a prediction at the corresponding tick. Preserve suspension travel,
     /// angular velocity and tyre slip across small position and velocity errors.
-    /// Use reset_rigid for a fresh spawn or a teleport.
+    /// Use `reset_rigid` for a fresh spawn or a teleport.
+    ///
+    /// # Errors
+    /// Returns an error if the corrected pose, squared velocity magnitude,
+    /// forward speed or current steering input is non-finite.
     pub fn correct_rigid(
         &mut self,
         position: Vec3,
@@ -223,7 +241,9 @@ impl RoadVehicle {
         car.tree_hit = None;
         car.missing_ground = false;
         car.foliage.clear();
-        let ride = car.ride.as_mut().expect("suspended chassis");
+        let Some(ride) = &mut car.ride else {
+            unreachable!("RoadVehicle::new requires suspension")
+        };
         for patch in &mut ride.patches {
             patch.spin.omega = car.speed / car.axles.radius;
         }
@@ -249,19 +269,21 @@ impl RoadVehicle {
     pub fn wheels(&self) -> [Mat4; 4] {
         self.0.wheels().map(Mat4::from_cols)
     }
+    fn suspension(&self) -> &super::Suspension {
+        let Some(ride) = &self.0.ride else {
+            unreachable!("RoadVehicle::new requires suspension")
+        };
+        ride
+    }
+
     pub fn wheel_loads_n(&self) -> [f32; 4] {
-        self.0.ride.as_ref().expect("suspended chassis").loads
+        self.suspension().loads
     }
     pub fn mass_kg(&self) -> f32 {
-        self.0
-            .ride
-            .as_ref()
-            .expect("suspended chassis")
-            .tune
-            .mass_kg
+        self.suspension().tune.mass_kg
     }
     pub fn center_of_mass(&self) -> Vec3 {
-        self.0.ride.as_ref().expect("suspended chassis").cg
+        self.suspension().cg
     }
     pub fn readout(&self, key: &str) -> Value {
         self.0.readout(key)

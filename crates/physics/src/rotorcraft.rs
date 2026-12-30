@@ -66,6 +66,9 @@ impl Cyclic {
     }
 
     /// Restore both axes together, leaving the airframe calibration intact.
+    ///
+    /// # Errors
+    /// Returns an error if either axis contains a non-finite value.
     pub fn restore(&mut self, state: [[f32; 5]; 2]) -> Result<(), &'static str> {
         if !state.iter().flatten().all(|v| v.is_finite()) {
             return Err("Non-finite cyclic state");
@@ -210,7 +213,7 @@ pub const HOVER_TRIM: f32 = 0.5;
 fn cyclic_resume_keeps_both_control_sources() {
     let drive = Drive {
         mass_kg: 1250.,
-        shaft_watts: 317000.,
+        shaft_watts: 317_000.,
         rotor_hz: 7.875,
         rotor_radius: 4.17,
     };

@@ -74,6 +74,9 @@ impl Payload {
 }
 
 impl RoadCar {
+    /// # Errors
+    /// Rejects negative time or mass, non-finite values, arithmetic overflow
+    /// and nonempty loads on a vehicle without suspension.
     pub fn set_loads(
         &mut self,
         seconds: f32,
