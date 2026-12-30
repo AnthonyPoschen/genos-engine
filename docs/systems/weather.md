@@ -1284,7 +1284,9 @@ or advancing the clouds refreshes it. With `GENOS_SCENE_DELTA=1`,
 cloud contribution, low particle depth and weighted lighting. The
 renderer interpolates transmission before applying the current sky
 colour and celestial discs. If the cloud contributions of the four
-samples span 0.08 or more, trace the sky ray directly. This threshold
+samples span at least 0.22 on Low or 0.08 elsewhere, trace the sky ray
+directly. The wider cells on Low cover more of an ordinary gradient.
+The higher threshold keeps those pixels on the grid. Direct tracing
 targets sharp cloud edges that otherwise follow the grid in visible
 steps. The sea keeps its existing interpolation. Other camera origins
 and out-of-view directions keep the direct trace. Set `GENOS_FULL_SKY=1`

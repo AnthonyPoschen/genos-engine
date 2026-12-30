@@ -669,7 +669,9 @@ vec4 weather_path(vec3 eye, vec3 ray, float limit, bool solar, vec3 sun, out vec
                 // would expose the coarse sky grid.
                 float contrast;
                 vec4 filtered = sky_filter(a,a+1u,SKY_DIMS.x,p-vec2(cell),lighting,contrast);
-                if (contrast < 0.08) return filtered;
+                // Low spans more sky per cell. Keep ordinary gradients on
+                // the grid so they don't trigger more full-resolution rays.
+                if (contrast < (dims.x == LOW_SKY_DIMS.x ? 0.22 : 0.08)) return filtered;
                 lighting = vec4(0.0);
             }
         }
