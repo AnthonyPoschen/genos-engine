@@ -40,6 +40,7 @@ layout(std140, binding = 0) uniform ClusterCullUniforms {
     uvec4 counts_and_hiz;      // x = clusters_per_mesh (0 = read Candidates), y = hiz_w, z = hiz_h, w = max_requests
     vec4 scale_and_capacities; // x = global_scale, y = scope_ppd, z = max_hw_draws, w = max_sw_clusters
     uvec4 inst_and_residency;  // x = instance_count, y = total_work, z = group_residency_offset, w = flags (bit0=zoomed, bit1=ortho, bit2=curved)
+    uvec4 raster_size;
     vec4 pixel_axes[2];        // projected AABB diameter per unit half extent, pivot allowance
 } u;
 
@@ -148,6 +149,28 @@ void project_sphere(inout vec3 center, inout float radius, vec3 eye) {
         radius += curve_drop(vec2(length(delta) + radius, 0.0)) - drop;
         center.y -= drop;
     }
+}
+
+// Only the software rasterizer samples a known 1/16 pixel grid. Expand
+// the projected cluster for wind, curvature and half a snap interval.
+bool misses_samples(GpuInstanceTransform inst, vec3 center, float radius, vec3 local_center) {
+    vec2 wind = uintBitsToFloat(inst.meta.zw);
+    radius += nanite_inst_scale(inst) * (wind.x * length(local_center - vec3(0.0, 0.5, 0.0)) + wind.y);
+    // Include rounding of wind, world translations and the view transform.
+    radius += 0.000002 * (1.0 + radius + length(center) + length(u.cam_pos_and_near.xyz));
+    project_sphere(center, radius, u.cam_pos_and_near.xyz);
+    vec4 clip = u.view_proj * vec4(center, 1.0);
+    mat4 rows = transpose(u.view_proj);
+    float depth = clip.w - radius * length(rows[3].xyz);
+    if (depth <= u.cam_pos_and_near.w) return false;
+    vec2 ndc = clip.xy / clip.w;
+    vec2 half_size = vec2(u.raster_size.xy) * 0.5;
+    // Bound each perspective divide by subtracting the centre's NDC
+    // first, then dividing by the nearest possible homogeneous depth.
+    vec2 extent = vec2(length(rows[0].xyz - ndc.x * rows[3].xyz),
+                       length(rows[1].xyz - ndc.y * rows[3].xyz)) * (radius / depth) * half_size;
+    vec2 delta = abs(fract((ndc + 1.0) * half_size) - 0.5);
+    return any(greaterThan(delta, extent + 0.04));
 }
 
 bool sphere_in_frustum(vec3 center, float radius) {
@@ -431,7 +454,10 @@ void main() {
             float tri_area_px = (PI * proj_r_px * proj_r_px) / max(float(tri_count), 1.0);
 
             if (!near_clip && tri_area_px <= u.viewport_and_lod.w) {
-                is_sw = 1u;
+                if ((inst_flags & NANITE_INST_FLAG_WIND_BOUNDS) == 0u ||
+                    !misses_samples(inst, center, radius, rec.bounds_center_radius.xyz)) {
+                    is_sw = 1u;
+                }
             } else {
                 is_hw = 1u;
                 index_offset = rec.index_offset;

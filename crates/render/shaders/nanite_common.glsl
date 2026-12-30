@@ -25,6 +25,7 @@ const uint NANITE_INST_FLAG_SKIN_CORRECTIVE = 8u;
 const uint NANITE_INST_FLAG_STAT_TRACKED = 16u;
 const uint NANITE_INST_FLAG_VIEWMODEL = 32u;
 const uint NANITE_INST_FLAG_TERRAIN_BOUNDS = 64u;
+const uint NANITE_INST_FLAG_WIND_BOUNDS = 128u; // meta.zw = rotation and midpoint shift bounds
 const uint NANITE_MAT_TERRAIN = 1u << 24u;
 const float NANITE_SCOPE_PORTAL_EPS = 1.0e-5;
 

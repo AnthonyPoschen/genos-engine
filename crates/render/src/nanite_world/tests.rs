@@ -298,3 +298,27 @@ fn reclaim_unconsumed_frame_preserves_pending_pool_delta() {
         compiler.vertex_alloc.high_water()
     );
 }
+
+#[test]
+fn wind_bound_contains_the_moving_cluster_centres() {
+    use crate::foliage::plants::PlantWind;
+    let wind = PlantWind {
+        strength: 1.,
+        direction: [0.6, 0.8],
+        wave: (0., 1.),
+        ripple: (1., 0.),
+    };
+    let bones = build_wind_bone_palettes(wind);
+    for chain in bones.chunks_exact(WIND_BONES_PER_CHAIN) {
+        let [motion, shift] = wind_bounds(chain).map(f32::from_bits);
+        for p in [[0., 0., 0.], [0.25, 0.8, -0.5], [-0.7, 1.2, 0.1]] {
+            let bound = motion * Vec3::new(p[0], p[1] - 0.5, p[2]).length() + shift;
+            for m in chain {
+                let delta: [f32; 3] = std::array::from_fn(|i| {
+                    m[i] * p[0] + m[i + 4] * p[1] + m[i + 8] * p[2] + m[i + 12] - p[i]
+                });
+                assert!(Vec3::new(delta[0], delta[1], delta[2]).length() <= bound + 1e-6);
+            }
+        }
+    }
+}

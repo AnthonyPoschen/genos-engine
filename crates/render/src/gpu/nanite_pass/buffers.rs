@@ -31,9 +31,10 @@ pub(super) struct ClusterCullUniforms {
     pub(super) counts_and_hiz: [u32; 4],
     pub(super) scale_and_capacities: [f32; 4],
     pub(super) inst_and_residency: [u32; 4],
+    pub(super) raster_size: [u32; 4],
     pub(super) pixel_axes: [[f32; 4]; 2],
 }
-const _: () = assert!(size_of::<ClusterCullUniforms>() == 352);
+const _: () = assert!(size_of::<ClusterCullUniforms>() == 368);
 
 pub(super) fn pixel_axes(vp: &[f32; 16], viewport: [u32; 2]) -> [[f32; 4]; 2] {
     let Some(extent) = crate::pack::PixelExtent::new(vp, viewport) else {

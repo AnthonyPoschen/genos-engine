@@ -601,6 +601,15 @@ of trees changes gradually. Grass bundles and single-cluster crowns keep
 their triangles. The distant grass fans retire between 0.02 and 0.14 pixels
 of projected blade height. Terrain shading preserves the painted ground.
 
+Before software rasterization, the cluster culler skips plants whose
+projected bounds miss every pixel centre. It expands each sphere for
+the current wind palette, world curvature and subpixel rounding. The
+wind bound uses the greatest rotation change and displacement of a
+point halfway up the local stem across the palette. Settled plants use
+zero displacement. The culler uses the current view projection and
+raster dimensions so zooming can recover a sample. Near-plane and
+hardware draws retain their existing paths.
+
 The [canopy index](../../crates/foliage/src/grass/canopy.rs) stores species
 weights and heights for each woody brush and indexes occupied 4 km squares.
 Each view subdivides those squares by projected width down to 16 m. The

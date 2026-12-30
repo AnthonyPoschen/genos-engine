@@ -319,10 +319,11 @@ impl Gpu {
                 u32_to_f32(max_sw_u32),
             ],
             inst_and_residency: [instance_count, total_work, group_residency_offset, 0],
+            raster_size: [viewport[0], viewport[1], 0, 0],
             pixel_axes: buffers::pixel_axes(&view_proj, viewport),
         };
 
-        let ubo_bytes = u64::try_from(size_of::<ClusterCullUniforms>()).unwrap_or(352);
+        let ubo_bytes = u64::try_from(size_of::<ClusterCullUniforms>()).unwrap_or(368);
         let req_bytes = u64::from(MAX_PAGE_REQUESTS)
             * u64::try_from(size_of::<GpuPageRequest>()).unwrap_or(16);
 

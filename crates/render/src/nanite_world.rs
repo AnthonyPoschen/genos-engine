@@ -64,7 +64,7 @@ use crate::budget::FrameMemory;
 use crate::foliage::nanite_foliage::{
     build_foliage_clusters, build_wind_bone_palettes, mul_mat4, plant_model_matrix,
     wind_bucket_base, NANITE_INST_FLAG_TWO_SIDED, NANITE_INST_FLAG_WIND_MAT4,
-    WIND_BONES_PER_CHAIN,
+    WIND_BONES_PER_CHAIN, WIND_PHASE_BUCKETS,
 };
 use crate::nanite_pool::{FreeListSpanAllocator, NanitePoolDelta, PendingPoolWrites, PoolSpan};
 use crate::nanite_scene::{
@@ -88,6 +88,31 @@ const NANITE_INST_FLAG_SKIN_DQS: u32 = 4;
 const NANITE_INST_FLAG_SKIN_CORRECTIVE: u32 = 8;
 const NANITE_INST_FLAG_STAT_TRACKED: u32 = 16;
 const NANITE_INST_FLAG_VIEWMODEL: u32 = 32;
+pub(crate) const NANITE_INST_FLAG_WIND_BOUNDS: u32 = 128;
+
+// Bound displacement about mid-height (0, 0.5, 0), which is invariant
+// under plant yaw. Use the Frobenius norm of R-I for rotation and
+// measure the transformed midpoint for the remaining translation.
+// Any convex blend of the chain's bones stays inside the same bound.
+fn wind_bounds(chain: &[[f32; 16]]) -> [u32; 2] {
+    let mut motion = 0_f32;
+    let mut shift = 0_f32;
+    for m in chain {
+        let mut sum = 0.;
+        for col in 0..3 {
+            for row in 0..3 {
+                let d = m[col * 4 + row] - if col == row { 1. } else { 0. };
+                sum += d * d;
+            }
+        }
+        motion = motion.max(sum);
+        let x = m[4] * 0.5 + m[12];
+        let y = (m[5] - 1.) * 0.5 + m[13];
+        let z = m[6] * 0.5 + m[14];
+        shift = shift.max(x * x + y * y + z * z);
+    }
+    [motion.sqrt().to_bits(), shift.sqrt().to_bits()]
+}
 
 /// True when a `PackedDraw::Shape` with `(material_flags, cutoff)` routes through Nanite
 /// rather than the legacy `gbuffer.frag` specialty path (`MAT_STRAND`, foreground `MAT_REFINED` vertex displacement, `apply_finish`).
@@ -1813,7 +1838,13 @@ impl NaniteWorldCompiler {
             push_slice_candidates(candidates, inst_idx, sub.slice);
         }
 
-        let plant_flags_hi = (NANITE_INST_FLAG_TWO_SIDED | NANITE_INST_FLAG_WIND_MAT4) << 16;
+        let plant_flags_hi = (NANITE_INST_FLAG_TWO_SIDED
+            | NANITE_INST_FLAG_WIND_MAT4
+            | NANITE_INST_FLAG_WIND_BOUNDS) << 16;
+        let mut bounds = [[0; 2]; WIND_PHASE_BUCKETS];
+        for (bound, chain) in bounds.iter_mut().zip(bone_matrices.chunks_exact(WIND_BONES_PER_CHAIN)) {
+            *bound = wind_bounds(chain);
+        }
         let wind_chain_len = u16::try_from(WIND_BONES_PER_CHAIN).unwrap_or(4);
         for sub in &self.frame_plants {
             let Some(meta) = self.foliage_meta_cache.get(&sub.cache_key) else {
@@ -1831,6 +1862,8 @@ impl NaniteWorldCompiler {
                             .with_material(mat_idx, 0);
                     xform.col1[3] =
                         f32::from_bits(plant_flags_hi | (xform.col1[3].to_bits() & 0xFFFF));
+                    let bucket = usize::try_from(p.wind_base).unwrap_or(0) / WIND_BONES_PER_CHAIN;
+                    xform.meta[2..].copy_from_slice(if p.settled { &[0, 0] } else { &bounds[bucket] });
                     instances.push(xform);
                     push_slice_candidates(candidates, inst_idx, meta.tri_slice);
                 }

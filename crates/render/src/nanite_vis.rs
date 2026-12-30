@@ -305,6 +305,7 @@ pub struct GpuInstanceTransform {
     /// `xyz` = world translation in metres, `w` = conservative max axis scale (`> 0`).
     pub col3: [f32; 4],
     /// `[material_base, material_max_local, dyn_sphere_base, skin_cluster_base]`.
+    /// Wind-bounded plants use the last two words for rotation and shift bounds.
     pub meta: [u32; 4],
 }
 
