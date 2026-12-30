@@ -780,6 +780,23 @@ fn a_cloud_along_a_fine_site_keeps_its_gradient_across_parent_faces() -> Result<
 }
 
 #[test]
+fn sparse_cloud_shoulders_fade_smoothly_and_preserve_the_water_path() -> Result<(), &'static str> {
+    let mut cells = vec![clear(); 25];
+    cells[12].layers[4].liquid_g_kg = 0.02;
+    let grid = WeatherGrid::new([0.; 2], [5, 5], 256., cells)?;
+    let centre = [640., 1900., 640.];
+    let depth = |point| grid.optics_between(centre, point, 0, Band::Visible)
+        .map(|ray| ray.depth).ok_or("missing cloud");
+    let peak = grid.visible_extinction_at(centre, 0., 0).ok_or("missing centre")?;
+    // One half of the symmetric cloud integrates to half a cell.
+    assert!((depth([896., 1900., 640.])? - peak * 128.).abs() < 1e-9);
+    // Along a diagonal the integral of (1 - 3t² + 2t³)² is 13/35.
+    let diagonal = 256_f64.hypot(256.) * peak * 13. / 35.;
+    assert!((depth([896., 1900., 896.])? - diagonal).abs() < 1e-9);
+    Ok(())
+}
+
+#[test]
 fn a_small_cloud_fades_into_clear_air_before_its_vertical_limit() -> Result<(), &'static str> {
     let mut cells = vec![clear(); 25];
     cells[12].layers[4].liquid_g_kg = 0.02;

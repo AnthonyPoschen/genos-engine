@@ -1216,6 +1216,25 @@ fn cloud_shadow_tracks_receiver_height_and_matches_the_air_column() -> Result<()
         eprintln!("solar filter x={x} measured={ratio} expected={expected}");
         assert!((ratio - expected).abs() < 0.01, "(guard {WEATHER_SHADOWS})");
     }
+    // A sparse upper cloud has a cubic shoulder. Integrating smoothstep
+    // over the outer half of a cell gives 3/32 on either side.
+    let dry = Column::new(-944., 12., 4., [0.; 2]);
+    let mut wet = dry;
+    wet.layers[4].liquid_g_kg = 0.01;
+    let bank = |x, centre| {
+        WeatherGrid::new([-150. - x, -900.], [3, 1], 100., vec![dry, centre, dry])
+    };
+    let depth = bank(0., wet)?
+        .optics_between([0., 906., -900.], [0., 1005.999, -800.001], 0, Band::Visible)
+        .ok_or("sparse sun ray")?.depth;
+    assert!(depth > 0.5);
+    for (x, weight) in [(-100., 3. / 32.), (0., 13. / 16.), (100., 3. / 32.)] {
+        let clear = draw(6., &bank(x, dry)?)?;
+        let ratio = draw(6., &bank(x, wet)?)? / clear;
+        let expected = (-depth * weight).exp();
+        eprintln!("sparse solar x={x} measured={ratio} expected={expected}");
+        assert!((ratio - expected).abs() < 0.01, "(guard {WEATHER_SHADOWS})");
+    }
     Ok(())
 }
 
@@ -1888,7 +1907,7 @@ fn storm_fringe_matches_aircraft_visibility() -> Result<(), String> {
     let mut white = World::from_scene(scene.clone());
     scene.wall_mut(0).color = [0.; 3];
     let mut black = World::from_scene(scene);
-    let mut draw = |height, liquid, slope: f64| -> Result<(f64, f64), String> {
+    let mut offset_view = |height, liquid, slope: f64, x: f64| -> Result<(f64, f64), String> {
         camera.set_pose(Vec3::new(0., 6., 0.), 0., slope.atan() as f32);
         let tower = height > 3000.;
         let mut air = Column::new(6. + slope * 125. - height, if tower { 30. } else { 10. }, 5., [0.; 2]);
@@ -1898,7 +1917,7 @@ fn storm_fringe_matches_aircraft_visibility() -> Result<(), String> {
         }
         let mut cells = vec![air; 35];
         cells[22].layers[4].liquid_g_kg = liquid;
-        let field = WeatherGrid::new([-250., -575.], [5, 7], 100., cells)?;
+        let field = WeatherGrid::new([-250. - x, -575.], [5, 7], 100., cells)?;
         let ray = field
             .optics_between(
                 [0., 6., 0.],
@@ -1927,7 +1946,14 @@ fn storm_fringe_matches_aircraft_visibility() -> Result<(), String> {
         );
         Ok((uniform, ray.transmission))
     };
-    draw(1900., 0., 0.)?;
+    // At three quarters of a cell the cubic shoulder carries 5/32
+    // of the centre depth. A linear tent would carry 1/4.
+    let clear = offset_view(1900., 0., 0., 75.)?.0;
+    let (contrast, expected) = offset_view(1900., 0.01, 0., 75.)?;
+    let measured = contrast / clear;
+    eprintln!("sparse shoulder measured={measured} expected={expected}");
+    assert!((0.1..0.95).contains(&expected) && (measured - expected).abs() < 0.01);
+    let mut draw = |height, liquid, slope| offset_view(height, liquid, slope, 0.);
     for slope in [0., -0.32, 0.32] {
         let clear = draw(1900., 0., slope)?.0;
         let opaque = draw(1900., 0.45, slope)?.0;

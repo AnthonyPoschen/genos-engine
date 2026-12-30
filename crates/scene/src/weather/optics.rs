@@ -357,6 +357,7 @@ impl WeatherGrid {
             let mut layers = span.to_vec();
             let transition = id != 0 && self.edge_fraction(active, [x, z]) < 1.;
             let mut storm = transition;
+            let mut compact = false;
             let ground = active.columns[column].ground_m;
             // A nearly horizontal ray can graze the sloping crown for
             // only a few metres. Layer heights alone give no cuts at all
@@ -364,13 +365,18 @@ impl WeatherGrid {
             let grids = std::iter::once(active).chain(transition.then_some(self));
             let lateral = delta[0].hypot(delta[2]) * (span[1] - span[0]);
             if lateral > 0. {
+                let high = point(span[0])[1].max(point(span[1])[1]);
+                let low = point(span[0])[1].min(point(span[1])[1]);
                 for grid in grids.clone() {
+                    let sources = grid.climate_at(x, z)?.sources;
                     if grid.spacing_m <= 1024. {
+                        compact |= sources.iter().any(|&(i, w)| {
+                            let ground = grid.columns[i].ground_m;
+                            w > 0. && high > ground + 720. && low < ground + 3000.
+                                && grid.upper_cloud_scale(i) < 7. / 12.
+                        });
                         continue;
                     }
-                    let high = point(span[0])[1].max(point(span[1])[1]);
-                    let low = point(span[0])[1].min(point(span[1])[1]);
-                    let sources = grid.climate_at(x, z)?.sources;
                     let mut margin = false;
                     let tower = sources.iter().any(|&(i, w)| {
                         let c = &grid.columns[i];
@@ -458,7 +464,21 @@ impl WeatherGrid {
                     (0., 8. / 9.),
                     (0.774_596_669_241_483_4, 5. / 9.),
                 ];
-                let samples = if storm { &CUBIC[..] } else { &LINEAR[..] };
+                // The product of three cubic profiles has degree nine.
+                const COMPACT: [(f64, f64); 5] = [
+                    (-0.906_179_845_938_664, 0.236_926_885_056_189_1),
+                    (-0.538_469_310_105_683_1, 0.478_628_670_499_366_5),
+                    (0., 128. / 225.),
+                    (0.538_469_310_105_683_1, 0.478_628_670_499_366_5),
+                    (0.906_179_845_938_664, 0.236_926_885_056_189_1),
+                ];
+                let samples = if compact {
+                    &COMPACT[..]
+                } else if storm {
+                    &CUBIC[..]
+                } else {
+                    &LINEAR[..]
+                };
                 let mut segment = Segment {
                     grid: id,
                     column,

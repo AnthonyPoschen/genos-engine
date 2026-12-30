@@ -391,6 +391,17 @@ from 75% to 100%. Both profiles integrate to 2200 m before compression.
 The GPU integrates the spline over the sampled height interval. The CPU
 uses three Gauss points for a sloping storm ray because the product
 of bilinear horizontal weights and a cubic profile can have degree five.
+On grids up to 1024 m spacing, the sparse blend also changes the
+horizontal weights of upper liquid and ice. Replace each linear weight
+w by w²(3 − 2w) along each axis at full blend. This reduces density
+near clear corners and preserves the area under each tent. Sampling at
+three quarters of a cell gives 5/32 of peak density along that axis.
+The product of three cubic profiles needs five Gauss points on oblique
+rays. Dust, the lower layers and detached outflow retain linear weights.
+The scene test `sparse_cloud_shoulders` checks the horizontal and
+diagonal integrals. The GPU test `storm_fringe` checks wall contrast
+three quarters of a cell from a cloud centre.
+
 Run the scene tests `a_small_cloud` and `a_dense_storm` to check vertical depth and split
 diagonal queries. The render test `storm_fringe` measures the difference
 between a white and black wall to cancel the light added by the cloud.
@@ -815,10 +826,14 @@ At a grid origin of −900 m the sun ray clips the transition. The old hard
 edge gave unit transmission. The new GPU ratio was 0.8210 against 0.8208
 from the CPU. The test fails with `GENOS_KNOCKOUT=weather_shadows` and
 the `knockout` feature.
-For sunlight, average bilinear particle density over a square one cell
+
+For sunlight, average particle density over a square one cell
 wide, capped at 256 m. At each ray sample integrate the triangular
 weights in both horizontal directions. Their product needs at most
-nine column profiles. This smooths the slope where the sample passes
+nine column profiles. For sparse upper clouds, integrate the cubic
+weights over the same footprint with the primitive t³(1 − t/2).
+The corresponding averages across three cell centres are 3/32,
+13/16 and 3/32 for a one-cell footprint. This smooths the slope where the sample passes
 a column centre. The view still uses the unfiltered field. This
 approximates the shadow by averaging density before exponentiation.
 

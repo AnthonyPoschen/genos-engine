@@ -95,7 +95,7 @@ float tower_limit(uint grid, ivec2 size, vec2 p) {
 
 // The third component is live support. Normalize only after filtering
 // so a fine site's masked parent cannot introduce a step at a cell face.
-vec4 particle_at(uint grid, ivec2 size, ivec2 cell, vec2 heights, float limit_m) {
+vec4 particle_at(uint grid, ivec2 size, ivec2 cell, vec2 heights, float limit_m, float shoulder) {
     cell = clamp(cell,ivec2(0),size-1);
     uint at = grid + 3u + 4u*uint(cell.y*size.x+cell.x);
     if (scene.tail[at+2u].y == 0u) return vec4(0.0);
@@ -129,14 +129,16 @@ vec4 particle_at(uint grid, ivec2 size, ivec2 cell, vec2 heights, float limit_m)
         float tower = mix(particle_profile(1,y.x,y.y),core,clamp(stretch-2.0,0.0,1.0));
         upper_weight = mix(tower/stretch,upper_weight,shape.y);
     } else if (profile.y > 0.0 && (shape.x < 191.0 || limit_m < 0.0)) {
-        shape.x = min((shape.x + 64.0) / 255.0,1.0+limit_m/2280.0);
+        shape.x = (shape.x + 64.0) / 255.0;
+        float compact = clamp(3.5 - 6.0*shape.x,0.0,1.0);
+        shape.x = min(shape.x,1.0+limit_m/2280.0);
         vec2 y = 1900.0 + (h - 1900.0) / shape.x;
         float dense = clamp((profile.y*(1.0-shape.y)-0.012)/0.018,0.0,1.0);
         // Match WeatherGrid::storm_fraction at sparsely filled edges.
         float sparse = clamp(3.5 - 6.0*shape.x,0.0,1.0);
         float storm = max(sparse,dense) * min(1.0,4.0*(1.0-shape.x));
         float cloud = mix(particle_profile(1,y.x,y.y),storm_mean((y-1900.0)/1100.0),storm) / shape.x;
-        upper_weight = mix(cloud,upper_weight,shape.y);
+        upper_weight = mix(cloud * mix(1.0,shoulder,compact),upper_weight,shape.y);
     }
     float elevated = spread + profile.x*particle_profile(0,h.x,h.y)+profile.y*upper_weight;
     return vec4(fog+elevated,elevated,1.0,spread+profile.y*upper_weight);
@@ -147,10 +149,14 @@ vec4 particle_sample(uint grid, ivec2 size, vec2 p, vec2 heights) {
     vec2 q = p - 0.5;
     ivec2 lo = ivec2(floor(q));
     vec2 f = fract(q);
-    vec4 a = particle_at(grid,size,lo,heights,limit_m);
-    vec4 b = particle_at(grid,size,lo+ivec2(1,0),heights,limit_m);
-    vec4 c = particle_at(grid,size,lo+ivec2(0,1),heights,limit_m);
-    vec4 d = particle_at(grid,size,lo+ivec2(1,1),heights,limit_m);
+    // Relative to linear weights, smoothstep(w) / w = w*(3-2*w).
+    vec4 w = vec4(1.0-f,f);
+    w *= 3.0-2.0*w;
+    if (uintBitsToFloat(scene.tail[grid+1u].x) > 1024.0) w = vec4(1.0);
+    vec4 a = particle_at(grid,size,lo,heights,limit_m,w.x*w.y);
+    vec4 b = particle_at(grid,size,lo+ivec2(1,0),heights,limit_m,w.z*w.y);
+    vec4 c = particle_at(grid,size,lo+ivec2(0,1),heights,limit_m,w.x*w.w);
+    vec4 d = particle_at(grid,size,lo+ivec2(1,1),heights,limit_m,w.z*w.w);
     vec4 sum = mix(mix(a,b,f.x),mix(c,d,f.x),f.y);
     return sum;
 }
@@ -165,6 +171,14 @@ vec3 shadow_weights(float u, float width) {
     return vec3(max(-u,0.0)+overlap,1.0-abs(u)-2.0*overlap,max(u,0.0)+overlap);
 }
 
+// Integrate the cubic over the same solar footprint as the linear tent.
+vec3 compact_weights(float u, float width, vec3 linear) {
+    vec4 t = max(vec4(-u,u,-u,u)+0.5*width*vec4(1,1,-1,-1),vec4(0.0));
+    vec4 h = t*t*t*(1.0-0.5*t);
+    vec2 side = (h.xy-h.zw)/width;
+    return vec3(side.x,1.0-side.x-side.y,side.y)/max(linear,vec3(1e-8));
+}
+
 vec4 solar_sample(uint grid, ivec2 size, vec2 p, vec2 heights) {
     float spacing = uintBitsToFloat(scene.tail[grid+1u].x);
     // Limit the filter to 256 m on coarse regional grids.
@@ -174,12 +188,14 @@ vec4 solar_sample(uint grid, ivec2 size, vec2 p, vec2 heights) {
     float limit_m = tower_limit(grid,size,p);
     vec3 x = shadow_weights(u.x,width);
     vec3 z = shadow_weights(u.y,width);
+    vec3 sx = spacing <= 1024.0 ? compact_weights(u.x,width,x) : vec3(1.0);
+    vec3 sz = spacing <= 1024.0 ? compact_weights(u.y,width,z) : vec3(1.0);
     vec4 density = vec4(0.0);
     for (int j=0;j<3;++j) {
         for (int i=0;i<3;++i) {
             float w = x[i]*z[j];
             if (w > 0.0)
-                density += w*particle_at(grid,size,centre+ivec2(i-1,j-1),heights,limit_m);
+                density += w*particle_at(grid,size,centre+ivec2(i-1,j-1),heights,limit_m,sx[i]*sz[j]);
         }
     }
     return density;

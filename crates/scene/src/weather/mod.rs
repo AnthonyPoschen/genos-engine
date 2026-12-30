@@ -482,7 +482,16 @@ impl WeatherGrid {
         }
         let sources = self.optical_sources(x, z, masked)?;
         let limit = self.tower_limit(sources);
-        for (source_index, weight) in sources {
+        // The two weights on each axis are the centre and its neighbour.
+        // Multiply the linear tent by smoothstep(w)/w on sparse shoulders.
+        let shoulder = if self.spacing_m <= 1024. {
+            let f = self.coordinate(x, z)?.1.map(|u| (u - 0.5).abs());
+            let [a, b, c, d] = [1. - f[0], f[0], 1. - f[1], f[1]].map(|w| w * (3. - 2. * w));
+            [a * c, b * c, a * d, b * d]
+        } else {
+            [1.; 4]
+        };
+        for ((source_index, weight), horizontal) in sources.into_iter().zip(shoulder) {
             if weight == 0. {
                 continue;
             }
@@ -535,7 +544,9 @@ impl WeatherGrid {
                 } else {
                     core
                 };
-                (deck + self.storm_fraction(source_index, extent) * (core - deck)) / extent
+                let sparse = (3.5 - 6. * extent).clamp(0., 1.);
+                let profile = deck + self.storm_fraction(source_index, extent) * (core - deck);
+                profile * (1. + sparse * (horizontal - 1.)) / extent
             };
             for (offset, vertical) in [base[0], upper].into_iter().enumerate() {
                 if vertical == 0. && base[offset] == 0. {
