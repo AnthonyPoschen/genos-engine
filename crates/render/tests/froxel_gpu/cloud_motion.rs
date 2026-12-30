@@ -327,6 +327,7 @@ fn regional_sky_preserves_the_direct_view_as_the_camera_turns() -> Result<(), St
     let mut owner = open(129, 97)?;
     let mut scene = wall_scene(5.);
     scene.fog.enabled = false;
+    scene.lighting = genos_scene::LightingSettings::preset(genos_scene::LightingPreset::High);
     scene.lighting.clouds[3] = 0.;
     scene.sky = Some(Sky { color: [0.4; 3] });
     scene.lighting.atmosphere_per_km = 0.12;
@@ -361,6 +362,28 @@ fn regional_sky_preserves_the_direct_view_as_the_camera_turns() -> Result<(), St
         assert_eq!(owner.device.weather_sky_age(), Some(0));
         PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
         assert_eq!(owner.device.weather_sky_age(), Some(1));
+        // A quality change must invalidate the old sampling layout even
+        // when neither the camera nor the underlying weather moved.
+        let original = owner.device.lighting_settings();
+        assert_eq!(owner.device.weather_sky_samples(), Some([176, 104]));
+        for (preset, dims) in [
+            (genos_scene::LightingPreset::Low, [96, 56]),
+            (genos_scene::LightingPreset::High, [176, 104]),
+        ] {
+            let mut settings = genos_scene::LightingSettings::preset(preset);
+            settings.clouds = original.clouds;
+            settings.atmosphere_per_km = original.atmosphere_per_km;
+            owner.device.set_lighting_settings(settings);
+            PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+            assert_eq!(owner.device.lighting_settings().preset, preset);
+            assert_eq!(owner.device.weather_sky_samples(), Some(dims));
+            assert_eq!(owner.device.weather_sky_age(), Some(0));
+            let image = owner.device.read_scene()?.rgb;
+            let error = image.iter().zip(&reference).map(|(a, b)| (a - b).abs()).sum::<f64>()
+                / image.len() as f64;
+            eprintln!("regional sky {preset:?} yaw={yaw} error={error}");
+            assert!(error < 0.01);
+        }
         world.set_cloud_phase(2, 0.5);
         PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
         assert_eq!(owner.device.weather_sky_age(), Some(0));

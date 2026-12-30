@@ -16,16 +16,17 @@ void main() {
     vec3 ray;
     float limit = 1e30;
     uint dest = config.x & SKY_INDEX_MASK;
-    bool ocean = p.y >= SKY_DIMS.y;
+    uvec2 dims = (config.x & SKY_LOW) != 0u ? LOW_SKY_DIMS : SKY_DIMS;
+    bool ocean = p.y >= dims.y;
     uint leg = 0u;
     if (!ocean) {
-        vec2 uv = (vec2(p)/vec2(SKY_DIMS-1u)*2.0-1.0)*sky_scale();
+        vec2 uv = (vec2(p)/vec2(dims-1u)*2.0-1.0)*sky_scale();
         ray = normalize(sky_forward()+uv.x*scene.view_right.xyz+uv.y*scene.view_up.xyz);
         dest += p.y*SKY_DIMS.x+p.x;
     } else {
         // A logarithmic grid keeps the shoreline dense. Trace the incoming
         // and reflected segments from the same mean sea surface.
-        p.y -= SKY_DIMS.y;
+        p.y -= dims.y;
         if (p.x >= SEA_DIMS.x) return;
         leg = p.y/SEA_DIMS.y;
         dest += SKY_DIMS.x*SKY_DIMS.y + p.y*SEA_DIMS.x+p.x;

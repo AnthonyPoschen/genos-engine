@@ -1269,10 +1269,17 @@ sky passes. Each filter tap evaluates the vertical particle profiles.
 ### Regional sky and sea sampling
 
 With at least 64 KiB of weather columns, a directional light and enough
-free space in the resident scene, Genos traces a 176 × 104 grid across
-the perspective view. An unchanged view, light, sea mode, weather field
+free space in the resident scene, Genos traces a 96 × 56 grid across
+the perspective view on Low and 176 × 104 on other presets. Low traces
+5,376 sky samples per refresh instead of 18,304. It retains the full
+row stride and allocation so the sea and surface grids keep their
+addresses. Sun projections and weather simulation use the same inputs
+on every preset. Switching grid sizes invalidates the cached sky.
+
+An unchanged view, light, sea mode, grid size, weather field
 and cloud phase reuse that grid across TAA jitter. Moving the camera
 or advancing the clouds refreshes it. With `GENOS_SCENE_DELTA=1`,
+`weather_sky_grid samples=96x56` reports the Low grid and
 `weather_sky age_frames=0` marks a refresh. Each sample stores transmission,
 cloud contribution, low particle depth and weighted lighting. The
 renderer interpolates transmission before applying the current sky

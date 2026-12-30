@@ -6,7 +6,7 @@
 // Keep the full trace on silhouettes, near objects and cloud boundaries.
 bool surface_air(uvec2 pixel, float metres, out vec4 depth, out vec4 lighting) {
     uint base = scene.tail[scene.weather_at-4u].x;
-    if (base <= SKY_INDEX_MASK || metres < 1000.0 ||
+    if ((base & 0x80000000u) == 0u || metres < 1000.0 ||
         scene.monitor_eye.w > 0.0 || scene.scope_mask.w > 1.0) return false;
     uint stride = air_stride(pc.dims.xy);
     uvec2 cell = min(pixel/stride,AIR_DIMS-2u);

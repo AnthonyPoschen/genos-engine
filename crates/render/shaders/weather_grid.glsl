@@ -271,16 +271,14 @@ vec2 weather_column(uint at, vec4 edges, float ceiling, vec2 heights, float metr
         float width = occupied.y - occupied.x;
         // Keep two samples across a sloping cell even if the remaining
         // occupied span is short. The vertical ramps integrate analytically.
-        int steps = dot(delta,delta) > 0.25 ? 2 : 1;
-        // On a steep view through low layers the horizontal weight can
-        // change appreciably across a single fog shoulder. Refine these
-        // intervals without increasing the cost of horizontal or solar rays.
-        if (!solar && span.x < low.x + 220.0 && abs(rise)*width > 32.0
-                && dot(delta,delta)*width*width > 0.01) steps = 4;
-        // Across a sloping storm fringe the horizontal weight and cloud
-        // density can both change rapidly even within a short cell.
-        if (!solar && span.y > low.x + 720.0 && abs(rise)*width > 4.0
-                && dot(delta,delta)*width*width > 0.01) steps = 4;
+        float extent2 = dot(delta,delta);
+        int steps = extent2 > 0.25 ? 2 : 1;
+        // Refine the fog shoulder and the thinner storm fringe only on
+        // sloping view rays with appreciable horizontal travel.
+        float vertical = abs(rise)*width;
+        if (!solar && extent2*width*width > 0.01 &&
+            ((span.x < low.x + 220.0 && vertical > 32.0) ||
+             (span.y > low.x + 720.0 && vertical > 4.0))) steps = 4;
         // On a long ray through a regional cloud, a contributor can
         // occupy just one corner. Split at both cell centre lines so the
         // integration never jumps across a change of interpolation stencil.
@@ -604,8 +602,10 @@ vec4 weather_grid_depth(uint at, vec3 eye, vec3 ray, float limit, bool solar, fl
     return tau;
 }
 
-// The sky pointer also signals a current depth grid for distant surfaces.
-const uint SKY_INDEX_MASK = 0x7fffffffu;
+// Bits 31 and 30 mark the surface grid and reduced sky respectively.
+// Keep the same row stride, angular bounds and sea offsets on both presets.
+const uint SKY_LOW = 0x40000000u;
+const uint SKY_INDEX_MASK = 0x3fffffffu;
 #if defined(GENOS_HDR_COMPOSE) || defined(GENOS_AIR_BUILD)
 const uvec2 AIR_DIMS = uvec2(328,184);
 uint air_stride(uvec2 dims) {
@@ -614,6 +614,7 @@ uint air_stride(uvec2 dims) {
     return max(4u,max(stride.x,stride.y));
 }
 #endif
+const uvec2 LOW_SKY_DIMS = uvec2(96,56);
 const uvec2 SKY_DIMS = uvec2(176,104);
 const uvec2 SEA_DIMS = uvec2(96,56);
 // The raster forward vector contains subpixel jitter. Keep the grid
@@ -654,13 +655,15 @@ vec4 weather_path(vec3 eye, vec3 ray, float limit, bool solar, vec3 sun, out vec
     uint at = scene.weather_at;
 #ifndef GENOS_SHADOW_BUILD
     if (!solar && limit > 1e25 && all(equal(eye,scene.eye.xyz))) {
-        uint base = scene.tail[at-4u].x & SKY_INDEX_MASK;
+        uint base = scene.tail[at-4u].x;
+        uvec2 dims = (base & SKY_LOW) != 0u ? LOW_SKY_DIMS : SKY_DIMS;
+        base &= SKY_INDEX_MASK;
         float z = dot(ray,sky_forward());
         if (base != 0u && z > 0.0) {
             vec2 ndc = vec2(dot(ray,scene.view_right.xyz),dot(ray,scene.view_up.xyz))/(z*sky_scale());
             if (all(lessThanEqual(abs(ndc),vec2(1.0)))) {
-                vec2 p = (ndc*0.5+0.5)*vec2(SKY_DIMS-1u);
-                uvec2 cell = min(uvec2(p),SKY_DIMS-2u);
+                vec2 p = (ndc*0.5+0.5)*vec2(dims-1u);
+                uvec2 cell = min(uvec2(p),dims-2u);
                 uint a = base + cell.y*SKY_DIMS.x + cell.x;
                 // Trace only sharp cloud silhouettes where bilinear sampling
                 // would expose the coarse sky grid.

@@ -16,6 +16,9 @@ const SHELTER_START: usize = START - (SHELTER_SIDE * SHELTER_SIDE) as usize * 16
 
 // Match the projection dimensions in weather_grid.glsl.
 const SKY: [u32; 2] = [176, 104];
+// Low traces fewer view rays. Keep the full allocation so water and air
+// retain the same addresses when switching presets.
+const LOW_SKY: [u32; 2] = [96, 56];
 const SEA: [u32; 2] = [96, 56];
 const AIR: [u32; 2] = [328, 184];
 const AIR_START: usize = SKY_START - (AIR[0] * AIR[1]) as usize * 16;
@@ -70,6 +73,7 @@ struct Sky {
     clouds: [f32; 4],
     curved: bool,
     scoped: bool,
+    dims: [u32; 2],
     sea: bool,
     field: Arc<[u8]>,
 }
@@ -117,7 +121,9 @@ impl Cache {
         {
             // Looking across a ridge, most sight lines end nearby or in the sky.
             // Reserve the extra grid for elevated views looking down at terrain.
-            self.air = bytes <= AIR_START && pack.eye[1] >= 1024. && pack.view_forward[1] < -0.25
+            self.air = bytes <= AIR_START
+                && pack.eye[1] >= 1024.
+                && pack.view_forward[1] < -0.25
                 && !pack.scope_mask.is_some_and(|s| s.zoom > 1.);
             let flow = pack.cloud_flow.filter(|_| pack.clouds[3] == 0.);
             self.sky = Some(Sky {
@@ -133,6 +139,7 @@ impl Cache {
                 clouds: flow.map_or(pack.clouds, |[x, z, t]| [x, z, t, -1.]),
                 curved: pack.terrain_horizon_m > 0.,
                 scoped: pack.scope_mask.is_some_and(|s| s.zoom > 1.),
+                dims: SKY,
                 sea: false,
                 field: field.clone(),
             });
@@ -171,6 +178,16 @@ impl super::Renderer {
         cache.resident_sky.as_ref().map(|_| cache.sky_age)
     }
 
+    /// Active regional sky samples, excluding the separate sea grids.
+    #[must_use]
+    pub fn weather_sky_samples(&self) -> Option<[u32; 2]> {
+        self.gpu
+            .weather_shadow
+            .resident_sky
+            .as_ref()
+            .map(|sky| sky.dims)
+    }
+
     /// Frames since the last projected sunlight update. None means the
     /// renderer traces every weather shadow directly.
     #[must_use]
@@ -201,13 +218,18 @@ impl Gpu {
         let mut sky = self.weather_shadow.sky.clone().filter(|_| active);
         if let Some(next) = &mut sky {
             next.sea = self.reflection.water_on;
+            if self.lighting.settings.preset == genos_scene::LightingPreset::Low {
+                next.dims = LOW_SKY;
+            }
         } else {
             self.weather_shadow.resident_sky = None;
         }
         self.weather_shadow.air &= sky.is_some();
         if self.weather_shadow.air && self.lighting.weather_air_pipe.is_null() {
             self.lighting.weather_air_pipe = self.make_compute_pipe(
-                super::WEATHER_AIR_SPV, self.lighting.layout, "surface air",
+                super::WEATHER_AIR_SPV,
+                self.lighting.layout,
+                "surface air",
             )?;
         }
         if sky.is_some() && self.lighting.weather_sky_pipe.is_null() {
@@ -248,8 +270,9 @@ impl Gpu {
         let mut words = [0u32; 16];
         if let Some(light) = &sky {
             words[0] = u32::try_from((SKY_START - SCENE_TAIL) / 16).unwrap_or(0);
-            // The scene is 8 MiB. Its tail indices leave the high bit free.
+            // The scene is 8 MiB. Its tail indices leave both high bits free.
             words[0] |= u32::from(self.weather_shadow.air) << 31;
+            words[0] |= u32::from(light.dims == LOW_SKY) << 30;
             words[1..4].copy_from_slice(&light.sun.map(f32::to_bits));
         }
         let header = &mut words[4..];
@@ -271,6 +294,7 @@ impl Gpu {
         upload?;
         self.frame_stamp(slot, super::FrameStamp::WeatherStart);
         if let Some(next) = sky {
+            let [w, h] = next.dims;
             if self.weather_shadow.resident_sky.as_ref() == Some(&next) {
                 self.weather_shadow.sky_age = self.weather_shadow.sky_age.saturating_add(1);
             } else {
@@ -279,12 +303,15 @@ impl Gpu {
                     slot,
                     self.lighting.weather_sky_pipe,
                     SKY_START,
-                    [SKY[0], SKY[1] + rows],
+                    [w, h + rows],
                 );
                 self.weather_shadow.resident_sky = Some(next);
                 self.weather_shadow.sky_age = 0;
             }
             if crate::scene_delta_trace() {
+                if self.weather_shadow.sky_age == 0 {
+                    eprintln!("weather_sky_grid samples={w}x{h}");
+                }
                 eprintln!("weather_sky age_frames={}", self.weather_shadow.sky_age);
             }
         }
@@ -334,7 +361,12 @@ impl Gpu {
         // SAFETY: the first four push words are the lighting extent and probe counts.
         unsafe {
             (self.fns.cmd_push)(
-                self.cmd, self.lighting.layout, 0x20, 0, 16, self.lighting.dims.as_ptr().cast(),
+                self.cmd,
+                self.lighting.layout,
+                0x20,
+                0,
+                16,
+                self.lighting.dims.as_ptr().cast(),
             );
         }
         self.project_weather(slot, self.lighting.weather_air_pipe, AIR_START, AIR);
