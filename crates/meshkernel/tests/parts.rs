@@ -483,3 +483,43 @@ fn render_view_filters_by_part_and_hide_slots_without_mutating_the_document() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_repeated_assembly_moves_independently_with_its_children() -> Result<(), String> {
+    let mut docs = Documents::new();
+    docs.open("fan", genos_meshkernel::Mesh::new())?;
+    run(&mut docs, "fan", r#"[
+        {"command":"add_primitive","part":"arm","primitive":{"kind":"cuboid","size":[1,2,0.2]},"at":[0,3,0]},
+        {"command":"add_primitive","part":"nut","primitive":{"kind":"cylinder","radius":0.2,"height":0.2,"segments":6},"at":[0,3,0.2]},
+        {"command":"set_part_parent","name":"nut","parent":"arm"},
+        {"command":"set_part_material","name":"nut","material":"steel"},
+        {"command":"select","by":"none"}
+    ]"#)?;
+    let source = docs.value("fan")?.clone();
+    let repeat = r#"{"command":"select_array","part":"arm","axis":[0,0,1],"pivot":[0,0,0],"count":5}"#;
+    run(&mut docs, "fan", repeat)?;
+    let repeated = docs.value("fan")?.clone();
+    assert_eq!(repeated.parts.len(), 12);
+    assert_eq!(repeated.model.faces.len(), source.model.faces.len() * 6);
+    assert_eq!(source.parts["arm"], repeated.parts["arm"]);
+    assert_eq!(source.parts["nut"], repeated.parts["nut"]);
+    assert_eq!(repeated.parts["nut_4"].parent.as_deref(), Some("arm_4"));
+    assert_eq!(repeated.parts["nut_4"].material, source.parts["nut"].material);
+    let station = repeated.part_vertices("arm_4", true)?;
+    assert_eq!(station.len(), source.model.vertices.len());
+    assert!(station.iter().all(|id| repeated.model.vertices[id][1] < -1.9));
+    assert!(run(&mut docs, "fan", repeat).is_err());
+    assert_eq!(docs.value("fan")?, &repeated);
+    run(&mut docs, "fan", r#"[{"command":"select","by":"part","mode":"vertex","name":"arm_4"},{"command":"select_move","delta":[0,0,1]}]"#)?;
+    for (id, point) in &docs.value("fan")?.model.vertices {
+        let mut expected = repeated.model.vertices[id];
+        if station.contains(id) {
+            expected[2] += 1.0;
+        }
+        assert_eq!(point, &expected);
+    }
+    docs.undo("fan", "agent")?;
+    docs.undo("fan", "agent")?;
+    assert_eq!(docs.value("fan")?, &source);
+    Ok(())
+}

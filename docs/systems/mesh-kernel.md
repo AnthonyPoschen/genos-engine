@@ -11,6 +11,7 @@ This is stage 7 of the native mesh authoring plan. A `Mesh` is the checks' `Mode
 | `primitives::cuboid`, `cylinder`, `uv_sphere` | Closed meshes, wound counter-clockwise from outside. |
 | `primitives::grid` | A flat open grid facing +y. |
 | `primitives::lathe` | A solid of revolution about y from a `profile` of `[radius, height]` points and `segments` steps. A radius of 0 is a pole; an open profile is capped at each end off the axis; `closed: true` joins the last point to the first (a ring, or a tube with its bore). Barrels, muzzle devices, scope tubes, castle nuts. |
+| `primitives::tube` | A capped round sweep through centers and forward tangents. See [the section controls](#place-sections-then-join-them). |
 | `primitives::strip` | Extrude an open band of paired XY rails by a positive `depth` centered on z = 0. Give at least two `sections` of `[ax, ay, bx, by]`. With `bevel` omitted or zero, each interval adds four quads and each end adds one. A positive bevel cuts the four longitudinal corners along the section and z by the supplied distance. It must be less than half the depth and half every row width. Each interval then adds eight quads and each flat end adds three. The default depth is 1. The kernel checks adjacent cells for consistent winding and convexity, so inspect distant rows for overlap. See the [command example](../../skills/mesh-editing/TOOLS.md). |
 | `primitives::loft` | Join horizontal ellipses with quad strips and cap both ends. Each row of `sections` gives `[height, center_x, center_z, radius_x, radius_z]` in local space. Use at least 2 finite rows in strictly increasing y order with positive radii. `segments` defaults to 24 and must be at least 3. The first vertex lies on the +x side of each ellipse. |
 | `primitives::prism` | A polygon `outline` (`[x, y]` points, either winding) extruded `depth` along z. A concave outline is capped with ear-clipped triangles. `bevel` (a width under half the depth) rounds the cap edges in `segments` steps by insetting the outline (mitred corners). Receivers, grips, stocks, sight bases, magazines from a side photograph. |
@@ -55,6 +56,28 @@ Use `mesh.doc_open` with `native.primitive` for a new shape. Use `add_primitive`
 With default caps a loft adds `(rows - 1) × segments + 2` faces. The kernel checks the remaining `max_faces` budget before building the rings. The default ceiling applies on open. Bad rows report their index. A refusal leaves the document unchanged. Check the result with `describe` and `junk_report` on the named part. Uneven spacing can leave slivers even when the mesh is closed.
 
 The [mesh debug binary](../../debug/mesh-kernel/README.md#test-a-native-loft) accepts a primitive object in a file ending in `.primitive.json` through `--master PATH`. This exercises subdivision, selection, mirror and undo on the same primitive as the document commands.
+
+### Space a cage before adding support loops
+
+`select_space` redistributes selected edge chains by sampled cubic arc length. The optional `factor` is greater than zero and at most 1 (default 1). An open chain keeps both ends. A closed chain pins the lowest vertex ID. Branches fail. On a loft with aligned stations use `axis` x, y or z to omit in-plane edges and reconcile shared station heights. Compare `ratio_before`, `ratio_after` and `max_move`. A free pass warped a previously planar section by 5.2 mm. Check section shape separately. Run `cargo test -p genos-meshkernel --test curve_smooth`.
+
+### Place sections, then join them
+
+Use [tube](../../skills/mesh-editing/ASSEMBLIES.md#bend-a-round-rail-or-cable) with `add_primitive` or a starting primitive. Give a positive `radius`, `segments` around the circumference (default 16), `sections` of [x,y,z,tx,ty,tz] and `cuts` per span. The tangent indicates forward direction. A span with zero cuts directly joins its end rings. The capped solid sweep checks local geometry. Distant spans can still intersect. Compare the end normal and chord. Run `cargo test -p genos-meshkernel --test tube`.
+
+A `lathe` accepts `flats` and `flat_radius` together. See [the profile limits](../../skills/mesh-editing/TOOLS.md#turn-flats-and-a-round-bore) and [the replay batch](../../skills/mesh-editing/flange.json). A doubled profile row on a 96-segment plug previously created 96 degenerate faces. Duplicate consecutive rows now fail, including the join on closed profiles. Run `cargo test -p genos-meshkernel --test flats` for this fault and the hex-to-circle transition.
+
+### Repeat selected faces or a part tree
+
+`select_array` accepts `count` additional copies (1–256). Use `offset` for linear steps. For equal angles around a circle give both `axis` and `pivot` as three numbers each. The axis must have length. The pivot is a world point. Mixing both modes fails before duplication. Each copy rotates directly from the source. The copies form the new selection. One undo removes the array.
+
+Without `part`, copies retain UVs and vertex memberships. With `part`, the named root and its descendants supply the faces. Give the root of a complete assembly. Each new tree has unique parts with suffixes `_2`, `_3` and so on. Existing target names fail. The reply lists the new roots in `copies`. Each new root shares the source parent. Children follow their own new root. Colors, materials and part texture paths carry over. Reused UVs can overlap. No later edit propagates across copies.
+
+Run `cargo test -p genos-meshkernel --test documents a_radial` for an off-center hub, invalid requests and undo. Run `cargo test -p genos-meshkernel --test parts a_repeated` for independent movement. See [the array example](../../skills/mesh-editing/TOOLS.md#repeat-a-station).
+
+### Orient a graphic
+
+`project_uvs` accepts `flip_v` (default false). It replaces V with 1 − V on projected faces. Check the [sampled graphic](../../skills/pbr-materials/SKILL.md#upright-graphics-on-a-panel) after projection. UV bounds alone missed an inverted dial. Run `cargo test -p genos-meshkernel --test project_uvs` to verify the coordinate change and scope.
 
 ## The gate
 

@@ -19,7 +19,7 @@ When to use each command, when not to, and how overlapping tools differ, is in [
   batch an edit. Use the mesh revision for `expect_revision`. Save
   before disconnecting. If the tool list is stale, reconnect the bridge.
 - For standalone workbench sessions or live placement, run the server headless: `genos-mesh --headless --mcp-port PORT --out DIR`. Call `initialize` and send its `Mcp-Session-Id` header on every later call. A restart gives a new session id and loses open documents, because documents live in memory.
-- `mesh.doc_open` with `native.primitive` (cuboid, cylinder, uv_sphere, grid, lathe, loft, prism) or `native.import`. Start with the resolution you will need. A 24 by 16 sphere has three or four vertices across a nose. Sculpting needs 64 by 48 or a subdivided level.
+- `mesh.doc_open` with `native.primitive` (cuboid, cylinder, uv_sphere, grid, lathe, loft, tube, strip, prism) or `native.import`. Start with the resolution you will need. A 24 by 16 sphere has three or four vertices across a nose. Sculpting needs 64 by 48 or a subdivided level.
 - Check the document kind first. `mesh_commands` describes the workbench. For native edits, read the `mesh.doc_command` description and [TOOLS.md](TOOLS.md). For example, select a native part with `{"command":"select","by":"part","name":"coat"}`.
 
 ## The loop: define groups, edit within them, check
@@ -87,6 +87,10 @@ On moving skin replay the extremes and transitions. Check edge length
 ratios and adjacent face turns together. A low sliver count cannot
 establish either result. Use the pose option only on identical topology.
 
+## Check an assembly before adding detail
+
+For uneven loops on an open cage, see [select_space and its limits](ASSEMBLIES.md#clean-up-a-sparse-cage). For a shell, fitted parts or repeated details, use [the assembly checks](ASSEMBLIES.md). Check the shape, then the contact, then the pattern. Save each accepted stage. If a check fails, repair the earliest part that controls the fault before adding anything that depends on it.
+
 ## Structure first, surface last
 
 Head round 9's retro (`docs/systems/mesh-kernel.md` and the r9 root-cause list) found that tool calls diverged from intent mostly because structure was sculpted rather than modelled. The rules:
@@ -126,7 +130,7 @@ Head round 9's retro (`docs/systems/mesh-kernel.md` and the r9 root-cause list) 
 | Long protrusion (lobe, horn, toe, branch) | `select_extrude` with `segments` and `taper`, `select_move` with `proportional` | snake hook, skin, curve to mesh |
 | Gross form of a feature against its reference (too narrow, thin, wide) | lasso the feature (`select` `by: outline`), `outline_fit` (overlap and ratios against the traced outline, `png` overlay), then `select_scale` / `select_move` with `proportional` (and `follow` on single-layer skin) | surface-aware spread that ignores inner layers | Don't fit faces you lassoed with the same outline: the number is true by construction, and the reply says `circular` with a `warning` (`strict: true` refuses). Fit a `part` instead, with `visible: true` to count only what shows, or faces picked another way.
 | Irregular region (a lip, a wrinkle, a panel) | `select` `by: outline` (lasso in the view: facing the camera and first hit, so walls behind an opening stay out) | |
-| Crease or shelf after a scale on a curve | `follow` on the transform; or `select_shrinkwrap` / a depth move with falloff, then `select_smooth` `relax`; smooth last. See the recipes below. | Offset edge loop cut; Surface Smooth |
+| Crease or shelf after a scale on a curve | `follow` on the transform; or `select_shrinkwrap` / a depth move with falloff, then `select_smooth` `relax`; smooth last. See the recipes below. | Surface Smooth |
 | Pinching at a corner or pole | move the pole onto a flatter area with `select_slide`, or recut the patch so loops circle the feature; then `select_smooth` `relax` | |
 | Mass and proportion | `select_move` / `select_scale` / `select_rotate` with `proportional`, `select_shrinkwrap` | lattice / cage deform |
 | Detail smaller than the faces (philtrum, rivet, pore) | check `focus`'s `mean_edge`, then `select_subdivide` the region | dyntopo, stamp / alpha |
@@ -134,8 +138,8 @@ Head round 9's retro (`docs/systems/mesh-kernel.md` and the r9 root-cause list) 
 | Folds, spikes or slivers from many local edits (a zipper of notches along a seam) | `region_remesh` on the selected faces: splits, collapses, flips toward valence six and relaxes toward one edge `length` (0 = the region's mean); the region's border never moves; `protect` names saved selections (eye and mouth loops) whose faces stay out; `project: false` also smooths spikes out, the default keeps the surface; refuses a result with flat triangles; triangles out, `select_tris_to_quads` after | |
 | Joining two parts (neck to jaw, ear to head, a lump into a rim corner) | `loop_bridge` (two boundary chains, open or closed, any counts: the shorter is split so pairs sit at the same place along both; `segments` rows; refuses chains that would twist; selection becomes the strip for `select_smooth`) | boolean union, merge by distance on a selection |
 | Panel seam, rivet row, greeble | `select_knife` (`depth`, `width`) for the seam; stopgap `select_array` for rivets | rivets along a path, array along a curve, greeble scatter |
-| Hard-surface edges | `select_bevel`; or two `select_loop_cut`s + `select_slide` as support loops (closer = sharper) | select sharp edges, Offset edge loop cut, weighted normals, bevel vertices |
-| Round part from a profile (hub, wheel, barrel) | primitives + `select_loop_cuts` | spin / screw |
+| Hard-surface edges | `select_bevel` or `select_loop_cut` with `offset` or `distance` for paired support loops | select sharp edges, weighted normals, bevel vertices |
+| Round part from a profile (hub, wheel, barrel) | `add_primitive` with `kind: lathe` | spin / screw |
 
 ## How experts use these tools
 
@@ -146,7 +150,7 @@ The catalogue lists operators. This section is how expert modelers describe *whe
 Experts don't use every tool at every stage. The usual order, for a face, a hatch, a branch or a rivet row alike:
 
 1. **Block-out.** Primitives, extrude, inset, loop cut, proportional move / scale / rotate (with `follow` on a curve), shrinkwrap, symmetrize, to-sphere / to-cylinder. Brushes are not for structure.
-2. **Topology.** Loop cut, offset edge loops (`select_offset_loop_cut` on one edge: a support loop each side, `offset` a fraction or `distance` in world units; quad rings only), knife, knife project (`select_knife_project`: an outline from a view or a region's reference, cast onto the surface along the view and cut; `spacing` defaults to four edges, so the cut follows the curve in straight steps longer than a face), bridge, grid fill, dissolve, rip, slide, merge, inset, bevel. Loops follow the form; poles sit on flatter areas.
+2. **Topology.** Loop cut, offset edge loops (`select_loop_cut` on one edge: a support loop each side, `offset` a fraction or `distance` in world units; quad rings only), knife, knife project (`select_knife_project`: an outline from a view or a region's reference, cast onto the surface along the view and cut; `spacing` defaults to four edges, so the cut follows the curve in straight steps longer than a face), bridge, grid fill, dissolve, rip, slide, merge, inset, bevel. Loops follow the form; poles sit on flatter areas.
 3. **Sculpt.** Clay or clay strips to build mass, grab / snake hook for large pulls, crease or draw sharp for lines, pinch to tighten, scrape / fill or flatten to plane off lumps.
 4. **Smooth and polish, last.** Relax or Surface Smooth to even spacing or the surface *without flattening the form*. Laplacian smooth is only for small noise, and it shrinks volume. Never start a crease, shelf, pinch or lump fix with a wide smooth.
 
@@ -168,9 +172,9 @@ Experts don't use every tool at every stage. The usual order, for a face, a hatc
 
 **Lumpy surfaces.** From stacked draw strokes or many small proportional moves. Plane the lumps off with `brush_stroke` `flatten` (experts use scrape / fill, which we lack), then `select_smooth` `taubin` with `scale` set to the lump wavelength and `fade`. If the lumps are leftover strip ridges, stroke across them, not along them. Compare with the checkpoint; revert if the form flattens.
 
-**Hard-surface bevels and support loops.** Nothing real is infinitely sharp. `select_bevel` the hard edges, or add support loops close to an edge so subdivision keeps it crisp (closer = sharper). Experts add a pair of loops on both sides of the edge in one step (Offset Edge Slide, which we lack): the workaround is two `select_loop_cut`s and `select_slide`. Keep those loops from running out across a curved body — isolate them with `select_knife`. Don't put a pole on the bevelled corner. Select-sharp-by-angle and weighted normals (both missing) are how experts bevel a whole hard-surface part and keep the faces shading flat.
+**Hard-surface bevels and support loops.** Use `select_bevel` for a visible chamfer. For subdivision, select one edge on a quad ring. Use `select_loop_cut` with `offset` for a fraction or `distance` for world units. Closer loops hold a sharper edge. Inspect both sides at borders. Keep poles away from rounded corners.
 
-**Panel seams.** Inset the panel (`select_inset` with `region: true`) then cut a groove with `select_knife` (`depth`, `width`), or `outline_patch` `parting`. The inset ring is the support loop that stops subdivision softening the edge. For a 2D panel outline, experts Knife Project a curve from the view (we lack it): trace with `outline_trace` and cut with `select_knife` or `outline_patch`. Rip / edge split (missing) opens a real gap; a groove is the stand-in. Rivet rows want array-along-curve (missing).
+**Panel seams.** For a panel on a curved shell, project its outline with `select_knife_project` and `closed: true`. Isolate the shell first. Each sample hits the first surface along the view. The tool skips misses, so inspect the entire cut from an oblique view. For a groove, specify `depth` and `width`. For a separate pane, select the enclosed faces and use `select_separate`. Check the rim for gaps. A cut alone leaves the faces in place.
 
 ### Experts use it for
 
@@ -207,10 +211,9 @@ One line per operator, mapped to our commands. Stage is block-out, topology, scu
 - `select_inset` — a border ring inside a patch, for a panel, a window, or a rim to extrude. `region: true` insets the patch as a whole; without it, every face is inset on its own (a grid of holes if you then delete). Depth on an inset recesses the panel in one step (we inset, then extrude or knife).
 - `select_bevel` — chamfer a sharp edge so it looks real and holds under subdivision. Pitfall: overlapping bevels on tight corners; too many segments.
 - Bevel vertices (missing) — round one corner without bevelling its edges.
-- `select_loop_cut`, `select_loop_cuts` — add a loop around a quad ring, for resolution, deformation, or a support loop. Stops at tris, n-gons and boundaries. Add smoothness so the new loop follows the curve rather than cutting a chord.
-- Offset edge loop cut (missing) — add a *pair* of support loops, one on each side of an edge, in one step. Workaround: two loop cuts and `select_slide`.
+- `select_loop_cut` — use `position` for one cut or `cuts` for evenly spaced cuts. For paired support loops, see [Hard-surface bevels and support loops](#recipes-for-common-defects).
 - `select_knife` (`points`, `depth`, `width`) — a freeform cut or a groove that doesn't need existing loops (a seam, a parting, damage). Pitfall: tris and n-gons; clean up after.
-- Knife project (missing) — project a 2D curve or outline onto the mesh from the view (a panel, a decal, an opening). Workaround: `outline_trace` + `select_knife` or `outline_patch`.
+- `select_knife_project` — project a 2D outline from a view or reference. See [Panel seams](#recipes-for-common-defects) for curved surfaces.
 - `loop_bridge` — join two open loops or chains (a neck to a jaw, an eye opening's inner and outer rims).
 - `select_fill` with `grid: true` `{span?, offset?, smooth?}`: close one selected boundary loop with an `a × b` quad grid (Coons patch over the rim; `a + b` = half the rim). Without `offset` it tries every rotation and keeps the one with no folded quads and the squarest worst corner. An odd rim is refused: split one rim edge first. `part` (here and on a plain `select_fill`) puts what the fill makes into that part. `part_add_verts {name, vertices?}` adds vertices (default: the selection) to an existing part. A plain `select_fill` still makes one n-gon, which subdivides into a star point and a zigzag rim.
 - Part seams: `seam_add {name, a, b?, ring?}` records one ring of vertex ids that part `a` and part `b` (default `root`, the mesh outside parts) both hold. The ring defaults to the selected vertices and must be one closed edge loop. An edit through either side moves the one ring. `seam_select {name}` selects the ring, `seam_check` lists every seam with its faults (an open seam is one summary line) (`broken`: a part or ring vertex gone, or no longer an edge loop; `mismatched`: a side dropped ring vertices, or a ring edge's faces are not one from each side; `open`: a ring edge with a face on one side only). `check` fails on a broken or mismatched seam; an `open` one (other side not built yet) is listed but passes. Seams save with the document and follow part renames and welds.
@@ -235,7 +238,7 @@ One line per operator, mapped to our commands. Stage is block-out, topology, scu
 - `loop_report` — the rim-smoothness gate that `junk_report` and ripple miss (a rim free of folds can still render jagged, with a lumpy roll beside it). Select one opening's rim (boundary ∩ a sphere) or one edge loop, then `rings` (default 2), `exclude_parts` (the eyeballs), `jag_limit` (default 20°), `band_limit` (default 25°), `top`. Along the loop: each vertex's signed turn and its jag (how far that turn is from the mean of its neighbours' turns: an even curve, however tight, is near 0; a zigzag about twice its turn), as `turn_mean_deg`, `jag_p95_deg`, `jag_max_deg` and the `worst` vertices. Across it: per ring out, the mean bend between the two faces of each edge a vertex holds (`rings[].p95_deg`, `max_deg`). `smooth` is true when both are within their limits. A deliberate hairpin in the rim (a caruncle strip's ends) reads as a high jag at its two vertices: check `worst` before chasing it. To clean a rim: `select_smooth_curve` on the rim (factor 0.5, a few repeats), then `select_smooth` `taubin` with `scale` about 4–6 mm and `fade` on the rim grown by a few rings, eyeballs subtracted.
 - `select_subdivide` — add resolution only where the next detail needs it, then fade-smooth the edge.
 - Poke faces (missing) — a centre vertex in a face, to raise a stud or a spike.
-- Spin / screw (missing) — lathe a profile into a hub, a wheel, a barrel, a thread.
+- Use a `lathe` for a hub or wheel. A closed profile with a positive inner radius leaves a bore. A helical thread needs a different operation.
 - `symmetrize` — copy one side across the mid-plane; block-out and cleanup.
 - `select_shrink_fatten` — move along the normals, the same distance, to thicken or thin (Alt+S, not scale). Use this for thickness and projection; use scale for width and height in the surface's plane (add `follow` only on plain skin with no relief or opening). Enable even offset in spirit: uneven normals at a corner flare. Give it `proportional: {radius, falloff}` (as on `select_move`) when the feature sits in a surface: the neighbours follow along their own normals and fade out, so no hard step forms at the selection edge (a ring pushed in 1.5 mm with no falloff made a ridge that tripled the roughness).
 - `select_smooth` — polish or even a surface. `relax` evens spacing and keeps volume (use this after a scale, for stretch and after a retopo). `taubin` with `scale` removes waves of a given length and keeps the form. Plain Laplacian rounds and shrinks volume — last resort for tiny noise, never the first move on a shelf, a pinch or a lump. Always give `fade` so the selection edge doesn't leave a seam.
@@ -249,7 +252,7 @@ One line per operator, mapped to our commands. Stage is block-out, topology, scu
 **Modifiers as operators**
 
 - `symmetrize`, `mirror` — keep or copy symmetry.
-- `select_array` — repeat a part in a straight line (a row of vents or treads). Array along a curve or radially (missing) is what experts use for rivets on a curved seam and for fan blades.
+- `select_array` — use `offset` for a row or `axis` and `pivot` for a circle. See [the array example](TOOLS.md#repeat-a-station).
 - Boolean (missing) — cut a vent, a socket or a window, or fuse two parts; retopo or remesh afterwards, because the cut is messy.
 - `select_solidify` — give a sheet a thickness and a rim (an ear, a fender, a panel). `inflate_part` only puffs a closed part along its normals; it is not a shell.
 - `multires_add` (partial: no creases) — subdivision / sculpt levels. Creases that hold a sharp edge under subdivision are missing.
@@ -260,7 +263,7 @@ One line per operator, mapped to our commands. Stage is block-out, topology, scu
 - `select_shrinkwrap` — project verts onto another surface (retopo, a feature onto a head, clothes, a spread back onto a curve). Use a small offset and falloff at the edges; nearest-point can sink in tight concavities, project along normals when that happens.
 - Displace (missing) — fine pattern from a texture: pores, bark, plating noise.
 - Weighted normals (missing) — hard-surface faces shade flat, bevels shade round, even when the topology is messy.
-- Skin, curve-to-mesh (missing) — grow a tube from a stick skeleton, or lay a cable / pipe / branch along a path.
+- Use [a tube](ASSEMBLIES.md#bend-a-round-rail-or-cable) for a round cable or bent pipe. Branching skin from a skeleton remains unsupported.
 - Bend / twist / taper (missing) — simple deform of a whole part (a blade, a horn, a branch).
 
 **Sculpt**

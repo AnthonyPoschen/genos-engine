@@ -110,3 +110,60 @@ fn carry_moves_the_skin_beside_the_rim_by_a_share_of_its_move() {
     assert_eq!(none.model.vertices[&ids[5]], q, "no carry, no skin move");
     assert!(m.smooth_curve_along(0.5, 2, true, -1.0).is_err());
 }
+
+use genos_meshkernel::document::Documents;
+use genos_json::{parse, Value};
+
+fn edit(docs: &mut Documents, command: &str) -> Result<Value, String> {
+    docs.execute("shell", "agent", &parse(command)?, None)
+}
+
+#[test]
+fn space_runs_parallel_rows_independently_and_pins_their_ends() -> Result<(), String> {
+    let mut mesh = primitives::grid(4.0, 2.0, 2, 1)?;
+    for point in mesh.model.vertices.values_mut() {
+        if point[0] == 0.0 {
+            point[0] = 1.5;
+        }
+    }
+    let mut docs = Documents::new();
+    docs.open("shell", mesh)?;
+    edit(&mut docs, r#"{"command":"select","by":"ids","mode":"edge","edges":[[1,3],[3,5],[2,4],[4,6]]}"#)?;
+    let before = docs.value("shell")?.clone();
+    let report = edit(&mut docs, r#"{"command":"select_space"}"#)?;
+    assert_eq!(report.get("chains").and_then(Value::as_u64), Some(2));
+    assert_eq!(report.get("ratio_before").and_then(Value::as_f64), Some(7.0));
+    let after = docs.value("shell")?;
+    assert_eq!(after.model.faces, before.model.faces);
+    for (id, point) in &after.model.vertices {
+        if *id == 3 || *id == 4 {
+            assert!(point[0].abs() < 1e-12);
+            assert_eq!(point[1..], before.model.vertices[id][1..]);
+        } else {
+            assert_eq!(point, &before.model.vertices[id]);
+        }
+    }
+    docs.undo("shell", "agent")?;
+    assert_eq!(docs.value("shell")?, &before);
+    edit(&mut docs, r#"{"command":"select","by":"ids","mode":"edge","edges":[[1,3],[3,5],[3,4]]}"#)?;
+    let branch = docs.value("shell")?.clone();
+    assert!(edit(&mut docs, r#"{"command":"select_space"}"#).is_err());
+    assert_eq!(docs.value("shell")?, &branch);
+    Ok(())
+}
+
+#[test]
+fn spacing_a_whole_loft_keeps_unequal_meridians_in_shared_planes() -> Result<(), String> {
+    let mut docs = Documents::new();
+    docs.open("shell", genos_meshkernel::Mesh::new())?;
+    edit(&mut docs, r#"{"command":"add_primitive","primitive":{"kind":"loft","segments":8,"sections":[[0,0,0,1,1],[0.1,0,0,1.1,1],[1,0,0,1.3,1]]}}"#)?;
+    edit(&mut docs, r#"{"command":"select","by":"all","mode":"edge"}"#)?;
+    let report = edit(&mut docs, r#"{"command":"select_space","axis":"y"}"#)?;
+    assert_eq!(report.get("chains").and_then(Value::as_u64), Some(8));
+    let model = &docs.value("shell")?.model;
+    let heights: Vec<_> = model.vertices.values().map(|p| p[1]).filter(|y| *y > 0.0 && *y < 1.0).collect();
+    assert_eq!(heights.len(), 8);
+    assert!((0.45..0.55).contains(&heights[0]));
+    assert!(heights.iter().all(|y| (y - heights[0]).abs() < 1e-12));
+    Ok(())
+}

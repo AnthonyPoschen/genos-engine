@@ -53,3 +53,11 @@ pub(crate) fn dot(a: V3, b: V3) -> f64 {
 pub(crate) fn cross(a: V3, b: V3) -> V3 {
     [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
+
+pub(crate) fn hermite_offset(chord: V3, start_velocity: V3, end_velocity: V3, t: f64) -> V3 {
+    let u = 1.0 - t;
+    add(
+        scale(chord, t * t * (3.0 - 2.0 * t)),
+        scale(sub(scale(start_velocity, u), scale(end_velocity, t)), t * u),
+    )
+}

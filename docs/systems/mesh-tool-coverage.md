@@ -58,12 +58,12 @@ The `mesh-editing` skill uses this catalogue as its map from detail type to tool
 | Triangulate / tris to quads | done | `select_triangulate, select_tris_to_quads` | M | M | M | M | M | M | M | M |  |
 | Subdivide selection (local) | done | `select_subdivide` | H | H | H | H | M | H | H | H |  |
 | Poke faces | missing |  | L | L | L | L | L | L | L | M |  |
-| Spin / screw (lathe) | missing |  | M | L | L | M | M | L | H | M | fan hub, wheels, barrels |
+| Lathe | done | `add_primitive` with `kind: lathe` | M | L | L | M | M | L | H | M | fan hub, wheels, barrels |
 | Symmetrize | done | `symmetrize` | H | H | H | H | L | H | M | H |  |
 | Shrink / fatten | done | `select_shrink_fatten` (distance, proportional radius and falloff) | M | M | M | M | M | M | M | M | along normals, for thickness; falloff blends the edge; not a substitute for scale-in-plane |
 | Smooth vertices (laplacian, taubin, relax, to a scale, with fade) | done | `select_smooth` | H | H | H | H | H | H | H | H | relax evens spacing and keeps volume; Laplacian shrinks |
 | Surface Smooth (volume-preserving polish) | partial | `select_smooth` `taubin` | H | H | H | M | M | H | M | M | stand-in for Blender's Surface deform / Mesh Filter Surface Smooth |
-| Curve smooth an edge chain / round an outline | done | `select_smooth_curve, round_outline` | H | M | H | H | M | H | H | H |  |
+| Curve smooth an edge chain / round an outline | done | `select_smooth_curve, select_space, round_outline` | H | M | H | H | M | H | H | H |  |
 | Variable rim profile around a loop | done | `select_loop_profile (relative)` | H | M | H | H | M | H | H | H | helix, arch lip, leaf edge |
 | Recalculate normals / flip | done | `recalculate_normals, flip_faces` | M | M | M | M | M | M | M | M |  |
 | Mark seams / unwrap / pack | done | `mark_seams, unwrap_uvs, pack_uvs, project_uvs` | M | M | M | M | M | M | M | M |  |
@@ -74,8 +74,8 @@ The `mesh-editing` skill uses this catalogue as its map from detail type to tool
 | Operator | Status | Command | Marine | Body | Face | Car | Tree | Gecko | Fan | Ship | Note |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | Mirror | done | `symmetrize, mirror` | H | H | H | H | L | H | M | H |  |
-| Array (linear) | done | `select_array` | H | L | L | M | M | L | H | H | rivets, vents, treads |
-| Array along a curve / radial | missing |  | H | L | L | M | M | L | H | H | rivet rows on curved seams, fan blades |
+| Array (linear and radial) | done | `select_array` | H | L | L | M | M | L | H | H | rivets, vents, treads, fan blades |
+| Array along a curve | missing |  | H | L | L | M | M | L | H | H | rivet rows on curved seams |
 | Boolean (union, difference, intersect) | missing |  | H | L | L | H | L | L | H | H | hard-surface cuts, vents, sockets |
 | Solidify (thickness) | done | `select_solidify` | H | L | L | H | M | L | H | H | selected faces; back copy plus rim |
 | Subdivision surface (with creases) | partial | `multires_add (no creases)` | H | H | H | H | M | H | H | H |  |
@@ -87,7 +87,7 @@ The `mesh-editing` skill uses this catalogue as its map from detail type to tool
 | Displace (by texture / noise) | missing |  | M | M | M | L | H | M | L | M | bark, skin pores, hull plating noise |
 | Weighted normals (hard-surface shading) | missing |  | M | L | L | H | L | L | H | H |  |
 | Skin (from a skeleton) | missing |  | M | M | L | L | H | H | L | L | branches, limbs |
-| Curve to mesh / tube along a path | missing |  | M | L | L | M | H | M | M | M | cables, branches, pipes |
+| Circular tube along a path | done | `add_primitive` with `kind: tube` | M | L | L | M | H | M | M | M | unbranched cables, rails, pipes |
 | Bend / twist / taper (simple deform) | missing |  | M | L | L | M | H | M | H | M | fan blades, branches |
 
 ## Sculpt brushes and tools
@@ -168,12 +168,12 @@ For each tool we lack or only half have: the modelling problem a human solves wi
 - **Merge (at centre) / weld by distance** (partial): join a seam of near-coincident vertices in one region after a bridge or mirror. *Our struggle:* ear join seam needed a whole-mesh weld.
 - **Rip / split edges (edge split)** (missing): open a gap along an edge: a panel gap, a lip parting, a clothing hem. *Our struggle:* lip line: closing the mouth needed a parting edge, not a hole.
 - **Poke faces** (missing): add a centre vertex to raise a stud, rivet head or spike from one face.
-- **Spin / screw (lathe)** (missing): make anything round from one profile: a fan hub, wheel, barrel, bolt thread.
+- **Helical sweep** (missing) for a bolt thread. A lathe already handles a hub, wheel or barrel.
 - **Mark sharp / crease edges** (partial): keep chosen edges hard while the rest of the surface stays smooth under subdivision. *Our struggle:* faceting under the nose: smoothing could not keep the nostril rim sharp and the cheek soft.
 
 ### Modifiers as operators
 
-- **Array along a curve / radial** (missing): repeat a part along a curve or around an axis: rivets on a curved seam, fan blades, teeth.
+- **Array along a curve** (missing): repeat a part along a curve: rivets on an irregular seam.
 - **Boolean (union, difference, intersect)** (missing): cut a vent, socket or window into a part, or fuse two parts into one surface. *Our struggle:* neck: the neck stayed a separate flared collar instead of fusing under the jaw.
 - **Solidify (thickness)** (partial): give a sheet a thickness with a rim: an ear, a fender, a leaf, a cloth panel. *Our struggle:* ears: thickening needed a whole part; the ear rim had to be built by hand.
 - **Subdivision surface (with creases)** (partial): smooth a low-poly cage while keeping chosen edges crisp. *Our struggle:* faceting under the nose from the subdivided patches.
@@ -183,7 +183,6 @@ For each tool we lack or only half have: the modelling problem a human solves wi
 - **Displace (by texture / noise)** (missing): add fine surface detail from a pattern: pores, bark, hull plating noise.
 - **Weighted normals (hard-surface shading)** (missing): make bevelled hard-surface parts shade flat on their faces and round on their bevels.
 - **Skin (from a skeleton)** (missing): grow a tube body from a stick skeleton: branches, limbs, tails.
-- **Curve to mesh / tube along a path** (missing): lay a cable, pipe, branch or hose along a curve.
 - **Bend / twist / taper (simple deform)** (missing): bend, twist or taper a whole part in one move: fan blades, branches, horns.
 
 ### Sculpt brushes and tools
@@ -217,7 +216,7 @@ For each tool we lack or only half have: the modelling problem a human solves wi
 | All operators | 72 | 13 | 31 | 116 |
 | Marine priority H | 60 | 9 | 12 | 81 |
 
-The biggest missing groups for the Marine and the spaceship are boolean, remesh, sharp-edge selection, Offset edge loop cut, Knife project, shading creases, weighted normals, and rivet rows along a path. For organic subjects they are clay and clay strips, scrape / fill, dyntopo and voxel remesh, snake hook, and a true Surface Smooth / topology-slide-along-surface.
+The biggest missing groups for the Marine and the spaceship are boolean, remesh, sharp-edge selection, shading creases, weighted normals, and rivet rows along a path. For organic subjects they are clay and clay strips, scrape / fill, dyntopo and voxel remesh, snake hook, and a true Surface Smooth / topology-slide-along-surface.
 
 ## Expert-recommended tools we still lack
 
@@ -238,5 +237,5 @@ High leverage on the current work (organic features on a curved surface, and har
 - **Weighted normals** — hard-surface shading after messy bevels or booleans.
 - **Array along a curve** — rivet rows on a curved seam.
 - **Limited dissolve** and **merge by distance on a selection** — cleanup after cuts and bridges.
-- **Spin / screw** — anything round from a profile.
+- **Helical sweep** for threads.
 - **Snake hook, dyntopo, voxel remesh** — long pulls and mid-sculpt topology.

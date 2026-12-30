@@ -416,7 +416,7 @@ fn primitive_mesh(spec: &Value, face_budget: usize) -> Result<Mesh, String> {
     let kind = spec
         .get("kind")
         .and_then(Value::as_str)
-        .ok_or("a primitive needs kind: cuboid, cylinder, uv_sphere, grid, lathe, loft, strip or prism")?;
+        .ok_or("a primitive needs kind: cuboid, cylinder, uv_sphere, grid, lathe, loft, tube, strip or prism")?;
     let refinement = refinement_limits(spec, face_budget)?;
     let built = match kind {
         "cuboid" => {
@@ -449,13 +449,22 @@ fn primitive_mesh(spec: &Value, face_budget: usize) -> Result<Mesh, String> {
             )
         }
         "lathe" => {
-            only(spec, &["kind", "profile", "segments", "closed", "caps", "min_angle_deg", "triangle_budget"])?;
+            only(spec, &["kind", "profile", "segments", "closed", "caps", "flats", "flat_radius", "min_angle_deg", "triangle_budget"])?;
             let closed = match spec.get("closed") {
                 None | Some(Value::Null) => false,
                 Some(v) => v.as_bool().ok_or("closed is true or false")?,
             };
             let segments = count(spec, "segments", 24)?;
             let mut profile = points2(spec, "profile")?;
+            if spec.get("flats").is_some() || spec.get("flat_radius").is_some() {
+                if grid_caps(spec)? || refinement.is_some() {
+                    return Err("lathe flats need standard caps and an unrefined profile".into());
+                }
+                return primitives::lathe_flats(
+                    &profile, segments, closed, count(spec, "flats", 0)?,
+                    number(spec, "flat_radius", 0.0)?, face_budget,
+                );
+            }
             if let Some((angle, budget)) = refinement {
                 profile = primitives::space_rings(&profile, segments, closed, angle, budget)?;
             }
@@ -465,6 +474,16 @@ fn primitive_mesh(spec: &Value, face_budget: usize) -> Result<Mesh, String> {
             only(spec, &["kind", "sections", "segments", "caps"])?;
             let rows = sections(spec, "loft", "height, center_x, center_z, radius_x, radius_z")?;
             primitives::loft_caps(&rows, count(spec, "segments", 24)?, grid_caps(spec)?, face_budget)
+        }
+        "tube" => {
+            only(spec, &["kind", "sections", "cuts", "radius", "segments"])?;
+            let rows = sections(spec, "tube", "x, y, z, tx, ty, tz")?;
+            let cuts = spec.get("cuts").and_then(Value::as_array).ok_or("tube needs cuts")?
+                .iter().enumerate().map(|(i, v)| {
+                    v.as_u64().and_then(|n| u32::try_from(n).ok())
+                        .ok_or_else(|| format!("tube cuts[{i}] needs a nonnegative whole number"))
+                }).collect::<Result<Vec<_>, _>>()?;
+            primitives::tube(&rows, &cuts, number(spec, "radius", 0.0)?, count(spec, "segments", 16)?, face_budget)
         }
         "strip" => {
             only(spec, &["kind", "sections", "depth", "bevel"])?;
@@ -486,7 +505,7 @@ fn primitive_mesh(spec: &Value, face_budget: usize) -> Result<Mesh, String> {
             primitives::prism(&outline, number(spec, "depth", 1.0)?, bevel, segments)
         }
         other => Err(format!(
-            "{other} is not a primitive; use cuboid, cylinder, uv_sphere, grid, lathe, loft, strip or prism"
+            "{other} is not a primitive; use cuboid, cylinder, uv_sphere, grid, lathe, loft, tube, strip or prism"
         )),
     }?;
     match refinement {
@@ -754,7 +773,11 @@ fn run_surface(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Va
             evaluate_command(mesh, command)?
         }
         "project_uvs" => {
-            only(command, &["command", "faces", "part", "projection", "axis", "size"])?;
+            only(command, &["command", "faces", "part", "projection", "axis", "size", "flip_v"])?;
+            let flip_v = match command.get("flip_v") {
+                None => false,
+                Some(v) => v.as_bool().ok_or("flip_v is true or false")?,
+            };
             let faces = if command.get("faces").is_some() {
                 ids(command, "faces")?
             } else if let Some(part) = command.get("part").filter(|v| !v.is_null()) {
@@ -780,7 +803,7 @@ fn run_surface(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Va
                 }
                 _ => return Err("projection is box or planar".into()),
             };
-            mesh.project_uvs(&faces, projection, number(command, "size", 1.0)?)?;
+            mesh.project_uvs_with_flip(&faces, projection, number(command, "size", 1.0)?, flip_v)?;
             object([(
                 "faces",
                 size(if faces.is_empty() {

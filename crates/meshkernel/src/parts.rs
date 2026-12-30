@@ -780,3 +780,53 @@ fn uv_islands(mesh: &Mesh, faces: &[u64]) -> usize {
     }
     roots.len()
 }
+
+impl Mesh {
+    pub(crate) fn array_source(&mut self, root: &str, copies: u32) -> Result<Vec<String>, String> {
+        let faces = self.part_faces(root)?;
+        if faces.is_empty() {
+            return Err(format!("{root} has no complete faces"));
+        }
+        let names: Vec<_> = self.parts.keys().filter(|name| self.part_is_within(name, root)).cloned().collect();
+        for name in &names {
+            for index in 2..=copies + 1 {
+                let target = format!("{name}_{index}");
+                if self.parts.contains_key(&target) {
+                    return Err(format!("{target} is already a part"));
+                }
+            }
+        }
+        self.set_selected_faces(faces.into_iter().collect());
+        if self.part_vertices(root, true)? != self.selection.vertices {
+            return Err(format!("{root} contains vertices outside its complete faces"));
+        }
+        Ok(names)
+    }
+
+    pub(crate) fn split_array_parts(&mut self, root: &str, names: &[String], copies: usize, vertices: &[u64]) {
+        // Duplication appends one block per copy and inherits source membership.
+        // Move each block out of the source tree before assigning new names.
+        for (i, block) in vertices.chunks_exact(vertices.len() / copies).enumerate() {
+            let suffix = i + 2;
+            for name in names {
+                let Some(source) = self.parts.get_mut(name) else { continue };
+                let part = Part {
+                    name: format!("{name}_{suffix}"),
+                    parent: if name == root {
+                        source.parent.clone()
+                    } else {
+                        source.parent.as_ref().map(|p| format!("{p}_{suffix}"))
+                    },
+                    vertices: block.iter().copied().filter(|id| source.vertices.remove(id)).collect(),
+                    relation: Relation::Unique,
+                    color: source.color,
+                    material: source.material.clone(),
+                };
+                if let Some(path) = self.part_textures.get(name) {
+                    self.part_textures.insert(part.name.clone(), path.clone());
+                }
+                self.parts.insert(part.name.clone(), part);
+            }
+        }
+    }
+}

@@ -42,6 +42,15 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
 
 ## 4. Check this list of faults seen before
 
+### Fitted assemblies
+
+Use [the assembly checks](../mesh-editing/ASSEMBLIES.md) before repeating a unit.
+
+- A rail passed topology with one vertex 22.5 mm out of its ring plane. Measure the radius and axial error of **every** ring vertex. Check the last chord separately.
+- A fairing had more even edges but a formerly flat row warped by 5.2 mm. Compare fixed-height sections and report the maximum profile change.
+- A clean stud hid slivers on the plate. Run `{"command":"junk_report","all":true,"by_part":true}`. Inspect the far side of each joint. A positive clearance can be a floating mount.
+- An upright UV check needs an asymmetric image. [Invert one dial](../pbr-materials/SKILL.md#upright-graphics-on-a-panel) to prove the picture check can see it. Mapped face counts stayed green in both versions.
+
 ### Display
 
 - **A dry river or blank mirror in an HDR capture.** Compare the window

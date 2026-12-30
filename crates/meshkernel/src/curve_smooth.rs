@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::vec3::{add, lerp, scale, sub};
+use crate::vec3::{add, dot, hermite_offset, length, lerp, newell, scale, sub, unit, V3};
 use crate::Mesh;
 
 impl Mesh {
@@ -249,4 +249,178 @@ impl Mesh {
         }
         Ok(chain.len())
     }
+}
+
+
+pub(crate) struct Spacing {
+    pub chains: usize,
+    pub moved: usize,
+    pub max_move: f64,
+    pub ratio_before: f64,
+    pub ratio_after: f64,
+}
+
+impl Mesh {
+    pub(crate) fn space_edges(&mut self, factor: f64, axis: Option<usize>) -> Result<Spacing, String> {
+        if !(factor > 0.0 && factor <= 1.0) {
+            return Err("factor must be above 0 and at most 1".into());
+        }
+        let mut links = BTreeMap::<u64, Vec<u64>>::new();
+        for &[a, b] in &self.selection.edges {
+            if let Some(k) = axis {
+                if (self.position(a)?[k] - self.position(b)?[k]).abs() <= 1e-12 {
+                    continue;
+                }
+            }
+            links.entry(a).or_default().push(b);
+            links.entry(b).or_default().push(a);
+        }
+        if links.is_empty() {
+            return Err("select edge chains to space".into());
+        }
+        if let Some((id, _)) = links.iter().find(|(_, row)| row.len() > 2) {
+            return Err(format!("the selection branches at {id}, select rows in one direction only"));
+        }
+        let starts = links.iter().filter(|(_, row)| row.len() == 1).map(|(&id, _)| id);
+        let mut done = Spacing { chains: 0, moved: 0, max_move: 0.0, ratio_before: 1.0, ratio_after: 1.0 };
+        let mut seen = BTreeSet::new();
+        let mut paths = Vec::new();
+        for first in starts.chain(links.keys().copied()) {
+            if !seen.insert(first) {
+                continue;
+            }
+            let mut ids = vec![first];
+            let mut at = first;
+            while let Some(&next) = links[&at].iter().find(|v| !seen.contains(*v)) {
+                seen.insert(next);
+                ids.push(next);
+                at = next;
+            }
+            if ids.len() < 3 {
+                return Err("each chain needs at least two edges".into());
+            }
+            let closed = links[&first].len() == 2;
+            if closed {
+                ids.push(first);
+            }
+            if let Some(k) = axis {
+                if self.position(first)?[k] > self.position(at)?[k] {
+                    ids.reverse();
+                }
+            }
+            let points: Vec<_> = ids.iter().map(|id| self.position(*id)).collect::<Result<_, _>>()?;
+            done.chains += 1;
+            done.ratio_before = done.ratio_before.max(edge_ratio(&points)?);
+            let targets = spaced_points(&points, closed)?;
+            paths.push((ids, points, targets));
+        }
+        if let Some(k) = axis {
+            align_stations(&mut paths, k)?;
+        }
+        let mut moves = BTreeMap::new();
+        for (ids, mut points, targets) in paths {
+            for ((id, point), target) in ids.iter().zip(&mut points).zip(targets) {
+                let next = lerp(*point, target, factor);
+                let distance = length(sub(next, *point));
+                if distance > 1e-12 {
+                    done.max_move = done.max_move.max(distance);
+                    moves.insert(*id, next);
+                    *point = next;
+                }
+            }
+            done.ratio_after = done.ratio_after.max(edge_ratio(&points)?);
+        }
+        for (id, face) in &self.model.faces {
+            if !face.iter().any(|v| moves.contains_key(v)) {
+                continue;
+            }
+            let before: Vec<_> = face.iter().map(|v| self.model.vertices[v]).collect();
+            let after: Vec<_> = face.iter().map(|v| *moves.get(v).unwrap_or(&self.model.vertices[v])).collect();
+            if dot(newell(&before), newell(&after)) <= 0.0 {
+                return Err(format!("spacing would collapse or reverse face {id}, reduce factor or select adjacent rows"));
+            }
+        }
+        done.moved = moves.len();
+        self.model.vertices.extend(moves);
+        Ok(done)
+    }
+}
+
+type SpacedPath = (Vec<u64>, Vec<V3>, Vec<V3>);
+
+fn align_stations(paths: &mut [SpacedPath], axis: usize) -> Result<(), String> {
+    let source = &paths[0].1;
+    for (_, points, _) in paths.iter() {
+        if points.len() != source.len()
+            || points.windows(2).any(|w| w[0][axis] >= w[1][axis])
+            || points.iter().zip(source).any(|(a, b)| (a[axis] - b[axis]).abs() > 1e-12)
+        {
+            return Err("axis needs parallel rows through the same ordered planes".into());
+        }
+    }
+    let count = f64::from(u32::try_from(paths.len()).map_err(|_| "too many chains")?);
+    for i in 1..source.len() - 1 {
+        let height = paths.iter().map(|(_, _, target)| target[i][axis]).sum::<f64>() / count;
+        for (_, _, target) in paths.iter_mut() {
+            target[i][axis] = height;
+        }
+    }
+    Ok(())
+}
+
+fn edge_ratio(points: &[V3]) -> Result<f64, String> {
+    let mut shortest = f64::INFINITY;
+    let mut longest = 0.0_f64;
+    for pair in points.windows(2) {
+        let d = length(sub(pair[1], pair[0]));
+        if !d.is_finite() || d <= 1e-12 {
+            return Err("the chain has a collapsed or invalid edge".into());
+        }
+        shortest = shortest.min(d);
+        longest = longest.max(d);
+    }
+    Ok(longest / shortest)
+}
+
+fn spaced_points(points: &[V3], closed: bool) -> Result<Vec<V3>, String> {
+    let n = points.len() - 1;
+    let directions: Vec<_> = points.windows(2).map(|p| unit(sub(p[1], p[0])).ok_or("collapsed edge")).collect::<Result<_, _>>()?;
+    let tangent = |i: usize| {
+        if !closed && i == 0 {
+            return Ok(directions[0]);
+        }
+        if !closed && i == n {
+            return Ok(directions[n - 1]);
+        }
+        unit(add(directions[(i + n - 1) % n], directions[i % n])).ok_or("split the chain at a reversal")
+    };
+    let mut samples = vec![(0.0, points[0])];
+    let mut distance = 0.0;
+    let mut previous = points[0];
+    for (i, pair) in points.windows(2).enumerate() {
+        let chord = sub(pair[1], pair[0]);
+        let start = scale(tangent(i)?, length(chord));
+        let end = scale(tangent(i + 1)?, length(chord));
+        for step in 1..=16 {
+            let t = f64::from(step) / 16.0;
+            let point = add(pair[0], hermite_offset(chord, start, end, t));
+            distance += length(sub(point, previous));
+            samples.push((distance, point));
+            previous = point;
+        }
+    }
+    let mut out = vec![points[0]];
+    let mut j = 1;
+    let count = u32::try_from(n).map_err(|_| "too many edges")?;
+    for i in 1..count {
+        let goal = distance * f64::from(i) / f64::from(count);
+        while samples[j].0 < goal {
+            j += 1;
+        }
+        let (lo, start) = samples[j - 1];
+        let (hi, end) = samples[j];
+        out.push(lerp(start, end, (goal - lo) / (hi - lo)));
+    }
+    out.push(points[n]);
+    Ok(out)
 }

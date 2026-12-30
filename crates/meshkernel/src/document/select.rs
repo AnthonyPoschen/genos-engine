@@ -254,6 +254,22 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
             })?;
             object([("moved", size(moved)), ("span", float(span))])
         }
+        "select_space" => {
+            only(command, &["command", "factor", "axis"])?;
+            let axis = match command.get("axis") {
+                None => None,
+                Some(Value::String(_)) => Some(axis_of(command)?),
+                Some(_) => return Err("axis is x, y or z".into()),
+            };
+            let done = mesh.space_edges(number(command, "factor", 1.0)?, axis)?;
+            object([
+                ("chains", size(done.chains)),
+                ("moved", size(done.moved)),
+                ("max_move", float(done.max_move)),
+                ("ratio_before", float(done.ratio_before)),
+                ("ratio_after", float(done.ratio_after)),
+            ])
+        }
         "select_smooth_curve" => {
             only(command, &["command", "factor", "repeat", "boundary", "carry"])?;
             let repeat = count(command, "repeat", 10)?;
@@ -1140,12 +1156,40 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
             with_selection(mesh, &none)
         }
         "select_array" => {
-            only(command, &["command", "count", "offset"])?;
-            let change = mesh.array_selection(
-                count(command, "count", 1)?,
-                vec3(command, "offset", [0.0; 3])?,
-            )?;
-            with_selection(mesh, &change)
+            only(command, &["command", "count", "offset", "axis", "pivot", "part"])?;
+            let copies = count(command, "count", 1)?;
+            if !(1..=256).contains(&copies) {
+                return Err("count is 1 to 256".into());
+            }
+            let source = if command.get("part").is_some() {
+                let root = text(command, "part")?;
+                Some((root, mesh.array_source(root, copies)?))
+            } else {
+                None
+            };
+            let n = usize::try_from(copies).map_err(|_| "too many copies")?;
+            let remaining = mesh.settings.max_faces.saturating_sub(mesh.model.faces.len());
+            if mesh.selection.faces.len() > remaining / n {
+                return Err(format!("the array exceeds max_faces, only {remaining} faces remain"));
+            }
+            let change = match (command.get("axis"), command.get("pivot"), command.get("offset")) {
+                (None, None, _) => mesh.array_selection(copies, vec3(command, "offset", [0.0; 3])?)?,
+                (Some(_), Some(_), None) => {
+                    mesh.radial_array(copies, vec3(command, "axis", [0.0; 3])?, vec3(command, "pivot", [0.0; 3])?)?
+                }
+                _ => return Err("use offset for a row or both axis and pivot for a full circle".into()),
+            };
+            if let Some((root, names)) = source {
+                mesh.split_array_parts(root, &names, n, &change.added_vertices);
+                let mut reply = with_selection(mesh, &change);
+                if let Value::Object(fields) = &mut reply {
+                    let roots = (2..=copies + 1).map(|i| string(format!("{root}_{i}"))).collect();
+                    fields.push(("copies".into(), Value::Array(roots)));
+                }
+                reply
+            } else {
+                with_selection(mesh, &change)
+            }
         }
         "surface_quality" => surface_quality_command(mesh, command)?,
         "mask_selection" | "mask_invert" | "mask_blur" | "mask_clear"

@@ -285,3 +285,26 @@ without the roughness sibling. Verify the loaded material in the viewer.
 For Pinkett, Genos found `colour_roughness.png` beside `colour.png`.
 Blender's standalone `roughness.png` left bright lid and lip edges in
 Genos. Inspect nearby skin and eye reflections as well as the line.
+
+## Upright graphics on a panel
+
+Keep gauge markings on a separate front face inside a modeled rim. Put different readings in distinct regions of one licensed or original sheet. Pack generic surfaces first. Then project the graphic faces into their intended regions. A later pack can move them off the artwork.
+
+Use `project_uvs` with the front `faces`, `projection: planar`, the face-normal `axis` and a common `size`. Check the resulting UV bounds against the sheet. If the sampled image is upside down, set `flip_v: true` on that projection. It changes V to 1 − V around the sheet midpoint. Recheck the region on a sheet with multiple rows. Leave unrelated faces alone.
+
+Use a different asymmetric mark on each dial. Verify top, left and right in the textured view. Test the check with one inverted dial. Native clay, mapped face counts and zero out-of-range UVs can all pass with upside-down text. Check mirrored faces individually. Inspect wear separately from markings. Compare a clean finish and a worn finish under the same light. Protect the quiet areas between seams.
+
+## Check where edge wear lands
+
+Bake the same single object in the same atlas position at a fixed size. Change only wear. Compare the clean, candidate and excessive settings. For example, run the following in an engine checkout.
+
+```sh
+for wear in 0 0.5 1
+do
+  cargo run -q -p genos-meshkernel --example material_swatches -- \
+    --shape object --size 1024 --out "./genos-debug/material-bake/wear-$wear" \
+    --param anodized_aluminium.dirt=0 --param "anodized_aluminium.wear=$wear" anodized_aluminium
+done
+```
+
+Check corresponding texels on the lip, bevel, wall, cap and underside. Inspect color and roughness together. In the turned knob test, 0.5 brightened three bevels and left the middle of both sidewalls unchanged. At 1, even the underside brightened. Metallic stayed constant throughout. Treat those values as controls for this swatch. Retest on the real part at its own scale and in the lit viewer.

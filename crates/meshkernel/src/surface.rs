@@ -51,6 +51,16 @@ impl Mesh {
     /// # Errors
     /// A face does not exist, `size` is not above zero, or the axis is not 0 to 2.
     pub fn project_uvs(&mut self, faces: &[u64], projection: Projection, size: f64) -> Result<(), String> {
+        self.project_uvs_with_flip(faces, projection, size, false)
+    }
+
+    pub(crate) fn project_uvs_with_flip(
+        &mut self,
+        faces: &[u64],
+        projection: Projection,
+        size: f64,
+        flip_v: bool,
+    ) -> Result<(), String> {
         if size.is_nan() || size <= 0.0 {
             return Err("the UV size is above zero".into());
         }
@@ -74,6 +84,11 @@ impl Mesh {
             if flipped {
                 for pair in &mut uv {
                     pair[0] = -pair[0];
+                }
+            }
+            if flip_v {
+                for pair in &mut uv {
+                    pair[1] = 1.0 - pair[1];
                 }
             }
             facing.insert(id, (axis, flipped));

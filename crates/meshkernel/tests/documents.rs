@@ -401,3 +401,37 @@ fn the_face_ceiling_is_a_setting_the_refusal_names() {
     assert!(run(&mut docs, "c", r#"{"command":"multires_add","levels":2}"#).is_ok());
     assert_eq!(faces(&mut docs, "c"), 96);
 }
+
+#[test]
+fn a_radial_array_turns_the_source_about_the_hub_in_one_undo_step() -> Result<(), String> {
+    let mut docs = Documents::new();
+    open(&mut docs, "a", CUBE);
+    run(&mut docs, "a", r#"{"command":"select","by":"all","mode":"face"}"#)?;
+    let before = run(&mut docs, "a", r#"{"command":"read"}"#)?;
+    for args in [
+        r#""axis":[0,0,0],"pivot":[3,0,0]"#,
+        r#""axis":[0,0,1]"#,
+        r#""pivot":[3,0,0]"#,
+        r#""axis":[0,0,1],"pivot":[3,0,0],"offset":[1,0,0]"#,
+    ] {
+        assert!(run(&mut docs, "a", &format!(r#"{{"command":"select_array","count":3,{args}}}"#)).is_err());
+        assert_eq!(run(&mut docs, "a", r#"{"command":"read"}"#)?, before);
+    }
+    run(&mut docs, "a", r#"{"command":"select_array","count":3,"axis":[0,0,2],"pivot":[3,0,0]}"#)?;
+    assert_eq!(faces(&mut docs, "a"), 24);
+    let read = run(&mut docs, "a", r#"{"command":"read"}"#)?;
+    let Some(Value::Object(vertices)) = read.get("vertices") else { return Err("missing vertices".into()) };
+    for (x, y) in [(0.0, 0.0), (3.0, -3.0), (6.0, 0.0), (3.0, 3.0)] {
+        let mut corners = 0;
+        for (_, point) in vertices {
+            let xyz = point.as_array().ok_or("missing coordinates")?;
+            if (xyz[0].as_f64().ok_or("x")? - x).abs() < 1.01 && (xyz[1].as_f64().ok_or("y")? - y).abs() < 1.01 {
+                corners += 1;
+            }
+        }
+        assert_eq!(corners, 8, "station at {x}, {y}");
+    }
+    docs.undo("a", "agent")?;
+    assert_eq!(run(&mut docs, "a", r#"{"command":"read"}"#)?, before);
+    Ok(())
+}

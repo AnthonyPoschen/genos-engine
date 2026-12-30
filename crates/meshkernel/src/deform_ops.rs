@@ -502,6 +502,22 @@ impl Mesh {
     /// # Errors
     /// No faces, or a count outside 1 to 256.
     pub fn array_selection(&mut self, count: u32, offset: V3) -> Result<Change, String> {
+        self.repeat_faces(count, |mesh, step, ids| mesh.translate_vertices(ids, scale(offset, step)))
+    }
+
+    pub(crate) fn radial_array(&mut self, count: u32, axis: V3, pivot: V3) -> Result<Change, String> {
+        unit(axis).ok_or("the rotation axis has no length")?;
+        let degrees = 360.0 / (f64::from(count) + 1.0);
+        self.repeat_faces(count, |mesh, step, _| {
+            mesh.rotate_selection(axis, degrees * step, crate::select::Pivot::Point(pivot), None)
+        })
+    }
+
+    fn repeat_faces(
+        &mut self,
+        count: u32,
+        place: impl Fn(&mut Self, f64, &[u64]) -> Result<(), String>,
+    ) -> Result<Change, String> {
         if count == 0 || count > 256 {
             return Err("count is 1 to 256".into());
         }
@@ -520,8 +536,7 @@ impl Mesh {
                 original.clone(),
             );
             let c = self.duplicate_selection()?;
-            let moved: Vec<u64> = c.added_vertices.clone();
-            self.translate_vertices(&moved, scale(offset, f64::from(k)))?;
+            place(self, f64::from(k), &c.added_vertices)?;
             all.extend(c.added_faces.iter().copied());
             total.added_vertices.extend(c.added_vertices);
             total.added_faces.extend(c.added_faces);

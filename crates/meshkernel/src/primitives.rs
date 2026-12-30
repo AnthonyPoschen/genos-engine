@@ -6,6 +6,8 @@ use crate::Mesh;
 
 mod refine;
 mod strip;
+mod tube;
+pub use tube::tube;
 pub use strip::{beveled_strip, strip};
 pub(crate) use refine::{refined, space_rings};
 
@@ -185,6 +187,9 @@ pub(crate) fn lathe_caps(profile: &[[f64; 2]], segments: u32, closed: bool, grid
     }
     let n = profile.len();
     let links = if closed { n } else { n - 1 };
+    if profile.iter().zip(profile.iter().cycle().skip(1)).take(links).any(|(a, b)| (a[0] - b[0]).abs() <= f64::EPSILON && (a[1] - b[1]).abs() <= f64::EPSILON) {
+        return Err("repeated lathe point would create a ring of zero-area faces".into());
+    }
     if (0..links).any(|k| profile[k][0] == 0.0 && profile[(k + 1) % n][0] == 0.0) {
         return Err("two lathe points in a row lie on the axis; the face between them would have no area".into());
     }
@@ -195,6 +200,38 @@ pub(crate) fn lathe_caps(profile: &[[f64; 2]], segments: u32, closed: bool, grid
         check_grid(n, segments, budget)?;
     }
     Ok(ring_mesh(profile.iter().map(|&[r, h]| [h, 0.0, 0.0, r, r]), segments, closed, grid))
+}
+
+/// Limit the outer rings to a regular polygon. Corners point along +X
+/// and its rotations. Smaller rings (such as a bore) remain circular.
+pub(crate) fn lathe_flats(
+    profile: &[[f64; 2]], segments: u32, closed: bool, flats: u32, radius: f64, budget: usize,
+) -> Result<Mesh, String> {
+    if flats < 3 || !segments.is_multiple_of(flats) || segments / flats < 3 || !radius.is_finite() || radius <= 0.0 {
+        return Err("use flats >= 3, positive flat_radius and at least 3 equal segments per flat".into());
+    }
+    let links = profile.len().saturating_sub(usize::from(!closed));
+    let faces = links.saturating_mul(usize::try_from(segments).unwrap_or(usize::MAX)).saturating_add(if closed { 0 } else { 2 });
+    if faces > budget {
+        return Err(format!("lathe with flats needs up to {faces} faces, only {budget} remain under max_faces"));
+    }
+    let mut mesh = lathe_caps(profile, segments, closed, false, budget)?;
+    let sector = 2.0 * PI / fraction(flats);
+    let limit = radius / if (segments / flats).is_multiple_of(2) { 1.0 } else { (PI / fraction(segments)).cos() };
+    for (a, b) in profile.iter().zip(profile.iter().cycle().skip(1)).take(links) {
+        if (a[1] - b[1]).abs() <= f64::EPSILON && a[0].min(b[0]) >= limit {
+            return Err("flat_radius collapses two rings at the same height".into());
+        }
+    }
+    for [x, _, z] in mesh.model.vertices.values_mut() {
+        let angle = z.atan2(*x).rem_euclid(sector) - sector * 0.5;
+        let distance = x.hypot(*z) * angle.cos();
+        if distance > radius {
+            *x *= radius / distance;
+            *z *= radius / distance;
+        }
+    }
+    Ok(mesh)
 }
 
 /// Join horizontal ellipses `[height, center_x, center_z, radius_x, radius_z]`
@@ -255,6 +292,10 @@ fn ring_mesh(sections: impl Iterator<Item = [f64; 5]>, segments: u32, closed: bo
             }
         })
         .collect();
+    join_rings(mesh, &rings, segments, closed, grid)
+}
+
+fn join_rings(mut mesh: Mesh, rings: &[Vec<u64>], segments: u32, closed: bool, grid: bool) -> Mesh {
     let n = rings.len();
     let links = if closed { n } else { n - 1 };
     let seg = usize::try_from(segments).unwrap_or(0);
