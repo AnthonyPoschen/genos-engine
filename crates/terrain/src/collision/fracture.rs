@@ -1,3 +1,5 @@
+mod snapshot;
+
 use super::{Hull, Mat4, Obstacles, Piece, Triangle, Vec3};
 use std::{
     collections::{BTreeMap, BTreeSet},

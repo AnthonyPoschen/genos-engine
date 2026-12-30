@@ -519,6 +519,16 @@ determine which cells detach. Successive impacts and sustained pressure
 accumulate per piece. Losing a third of a support by weight counts it
 once. At the game's threshold, the rest of that structure falls.
 
+To replay permanent openings, collect `Obstacles::broken_faces()`. Each
+entry identifies the first triangle of one disabled draw in scene order.
+Use the same assets, placements, cuts and support threshold on both sides.
+Call `apply_broken_face(face, collapse_after)` for each entry. Repeated
+entries have no effect. Support collapse releases the remaining structure.
+Replay panes separately if they have their own state. This restores
+collision and starts detached fragments at rest. It omits impact history,
+fatigue and moving debris transforms. Use `reset_damage` before restoring
+an older snapshot. Run `cargo test -p genos-terrain fracture::snapshot`.
+
 A door made from one box detaches as a slab. Timber releases the original
 posts and rails separately. Use `loose.STRUCTURE.NAME.wood` for free
 furniture. Each assembly starts as a sleeping rigid body and separates
