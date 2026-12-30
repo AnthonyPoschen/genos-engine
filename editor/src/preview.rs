@@ -65,6 +65,8 @@ pub fn key_label(key: InputCode) -> String {
         "right_bracket" => "]".into(),
         "semicolon" => ";".into(),
         "space" => "Space".into(),
+        "page_up" => "PgUp".into(),
+        "page_down" => "PgDn".into(),
         "comma" => ",".into(),
         "period" => ".".into(),
         "slash" => "/".into(),

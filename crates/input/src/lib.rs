@@ -125,6 +125,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn linux_page_keys_have_independent_press_and_release_edges() {
+        let mut input = InputSystem::new();
+        for (code, key) in [(104, InputCode::key_page_up), (109, InputCode::key_page_down)] {
+            let mut keys = [0; 256];
+            keys[code] = 1;
+            input.begin_frame();
+            input.apply_evdev_keys(&keys);
+            assert!(input.keyboard.pressed(key));
+            input.begin_frame();
+            input.apply_evdev_keys(&keys);
+            assert!(!input.keyboard.pressed(key));
+            input.begin_frame();
+            input.apply_evdev_keys(&[0; 256]);
+            assert!(input.keyboard.released(key));
+        }
+    }
+
+    #[test]
     fn codes_match_input_zig_names_and_values() {
         assert_eq!(InputCode::key_w as u16, 87);
         assert_eq!(InputCode::key_escape as u16, 27);

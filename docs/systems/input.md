@@ -12,6 +12,8 @@ The model is a pull. Each frame calls `begin_frame`, then writes fresh device st
 
 `InputCode` names and numeric values match `input-zig`. The names stay snake case. That enum is the one allowed `non_camel_case_types` exception. `key_grave` is the key left of `1` (`~). Its value is 192, the Windows OEM 3 virtual key, and Linux evdev code 41. `key_left_bracket` is `[` (219, evdev 26). `key_right_bracket` is `]` (221, evdev 27).
 
+Linux maps Page Up (evdev 104) and Page Down (109) to `key_page_up` and `key_page_down`. Run `cargo test -p genos-input linux_page_keys` to check press, hold and release through the physical key map. Injecting logical keys directly skips this map.
+
 One keyboard, one mouse, and stable gamepad slots stay. A disconnected pad keeps its slot.
 
 The stick deadzone is per axis. The default is `DEFAULT_STICK_DEADZONE` (`0.08`). A value inside the deadzone becomes zero. A larger tilt stays unchanged. A full tilt still reaches `1`. `InputSystem::set_stick_deadzone` sets every slot. `GamepadDevice::set_stick_deadzone` sets one stick. The connected pad rests near `0.07` on an axis, so `0.06` still let that rest through.
