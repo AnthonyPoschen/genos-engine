@@ -35,6 +35,7 @@ tests=(
   "material_stream:a_material_beyond_the_device_limit_keeps_its_colour:atlas_strips"
   "gate_presented:projectors_follow_the_light_and_clear_when_removed:projectors"
   "gate_presented:a_mesh_mirror_follows_its_pose_and_respects_depth:mesh_mirror"
+  "gate_presented:monitor_keeps_the_sensor_horizon_in_fog:weather_grid"
   "gate_presented:a_fog_bank_in_front_of_glass_hides_the_pane_but_a_bank_behind_does_not:weather_grid"
   "gate_presented:passing_cloud_dims_the_sun_reflected_by_glass:weather_grid"
   "gate_presented:terrain_visibility::cloud_shadow_follows_a_slope:weather_shadows"

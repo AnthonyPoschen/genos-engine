@@ -255,3 +255,101 @@ fn passing_cloud_dims_the_sun_reflected_by_glass() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn monitor_keeps_the_sensor_horizon_in_fog() {
+    use genos_render::monitor::{MonitorView, Screen};
+    use genos_scene::{
+        HdrSettings, Light, LightingPreset, Sky, Vec3, Wall,
+        weather::{Column, WeatherGrid},
+    };
+    let (_gpu, mut owner) = open_size(161, 161);
+    // The top of the dark wall meets the horizon at the sensor's height.
+    // The pilot is outside both the wall and the fog bank.
+    let mut scene = genos_render::composed_frame_scene(false).replace_parts(
+        vec![Wall {
+            position: Vec3::new(0., 0., -200.1),
+            half_x: 80.,
+            half_z: 0.1,
+            height: 42.,
+            base: -40.,
+            color: [0.05; 3],
+            absorption: 0.,
+            reflectance: -1.,
+            color_mix: -1.,
+        }],
+        vec![],
+        vec![Light {
+            position: Vec3::ZERO,
+            color: [1.; 3],
+            direction: Vec3::new(-1., -0.1, -0.25).normalize(),
+        }],
+    );
+    scene.sky = Some(Sky { color: [0.4; 3] });
+    scene.hdr = HdrSettings::for_preset(LightingPreset::High);
+    scene.hdr.exposure_mode = genos_scene::ExposureMode::Fixed;
+    scene.hdr.ev100 = 0.;
+    scene.hdr.bloom = false;
+    scene.hdr.output = genos_scene::OutputMode::Sdr;
+    scene.lighting.compose_reuse = false;
+    let mut world = World::from_scene(scene);
+    let mut sensor = genos_render::composed_frame_camera();
+    sensor.view_tan = 0.4;
+    sensor.far = 2000.;
+    let mut pilot = sensor.clone();
+    pilot.position.x = 600.;
+    pilot.view_tan = 0.8;
+    let (right, up, forward) = pilot.basis();
+    let screen = Screen {
+        center: pilot.position + forward,
+        right: right * 0.4,
+        up: up * 0.4,
+    };
+    let mut draw = |liquid, remote, zoom| {
+        let mut column = Column::new(0., 24., 8., [0.; 2]);
+        column.layers[0].liquid_g_kg = liquid;
+        let grid = WeatherGrid::new([-512.; 2], [4, 4], 256., vec![column; 16]).expect("bank");
+        world.set_nested_weather(&grid, []).expect("weather");
+        let mut camera = sensor.clone();
+        camera.view_tan /= zoom;
+        owner.device.set_monitor(if remote {
+            Some(MonitorView {
+                camera: camera.clone(),
+                screens: [Some(screen), None],
+            })
+        } else {
+            None
+        });
+        if remote {
+            camera = pilot.clone();
+        }
+        let frame =
+            PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+        let luma = frame.luma();
+        // The monitor is half the frame height. Compare equal angular offsets.
+        let offset = if remote { 3 } else { 6 };
+        let width = usize::try_from(owner.device.width()).expect("width");
+        let height = usize::try_from(owner.device.height()).expect("height");
+        let centre = height / 2 * width + width / 2;
+        [luma[centre - width * offset], luma[centre + width * offset]]
+    };
+    for zoom in [1., 4.] {
+        // Sky minus wall in presented SDR levels for clear air, mist and fog.
+        for (liquid, expected) in [(0., 140.0..190.0), (0.006, 80.0..135.0), (0.2, 0.0..10.0)] {
+            let direct = draw(liquid, false, zoom);
+            let feed = draw(liquid, true, zoom);
+            eprintln!("monitor {zoom}x liquid={liquid} direct={direct:?} feed={feed:?}");
+            let contrast = (feed[0] - feed[1]).abs();
+            assert!(
+                expected.contains(&contrast),
+                "monitor contrast {contrast} (guard weather_grid)"
+            );
+            for (a, b) in direct.into_iter().zip(feed) {
+                assert!(
+                    (a - b).abs() < 5.,
+                    "monitor luma {b}, sensor {a} (guard weather_grid)"
+                );
+            }
+        }
+    }
+}

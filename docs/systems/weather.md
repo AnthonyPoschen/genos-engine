@@ -219,6 +219,22 @@ The black wall at 2, 5, 10 and 30 m measured 4.8%, 17.9%, 42.3% and
 90.8% of the 90 m green channel in linear light. These are brightness
 measurements. For direct transmission run the `visible_weather` test.
 
+### Remote camera in fog
+
+Run `cargo test --locked -p genos-render --test gate_presented monitor_keeps -- --nocapture`.
+The remote camera is inside the bank, looking at a dark wall 200 m away
+whose top meets the horizon. The observer viewing its display is outside
+the bank. The test compares the display with the remote camera drawn
+directly at fixed exposure. It samples equal angles above and below
+the horizon at 1× and 4×.
+
+On the RTX 4070 and Lavapipe, contrast on the display fell from 163–165
+SDR levels in clear air to 114–116 in mist and below 4 in dense fog.
+The largest difference between corresponding samples was under 1.1
+levels. Disabling `weather_grid` left 143 levels of contrast in the mist
+case and failed the check. The comparison excludes cockpit glass,
+automatic exposure and differences in sensor pose.
+
 ### Ray traversal
 
 For horizontal and rising view rays, stop once the ray clears the highest
