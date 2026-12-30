@@ -322,3 +322,66 @@ fn wind_bound_contains_the_moving_cluster_centres() {
         }
     }
 }
+
+#[test]
+fn changing_effect_mesh_recycles_geometry_after_flights_retire() {
+    let (mut world, index, _) = terrain_world();
+    let mut compiler = NaniteWorldCompiler::default();
+    let source = ShapeSource::MeshRef { object_index: index, shade: 1.0 };
+    let mut recycle = None;
+    let mut slots = Vec::new();
+    for step in 0..102_u16 {
+        let transient = step < 100;
+        let id = step.min(100);
+        let x = f32::from(id) / 100.;
+        world.objects[index].kind = DrawKind::Mesh {
+            vertices: vec![[x, 0., -5.], [x + 1., 0., -5.], [x, 1., -5.]].into(),
+            colors: vec![[1.; 3]; 3].into(),
+            normals: Default::default(),
+            texcoords: Default::default(),
+            color: [1.; 3],
+            pose: identity_pose(),
+            emission: [0.; 3],
+            surface: None,
+        };
+        if transient {
+            world.mark_transient_mesh(index);
+        }
+        compiler.begin_frame();
+        compiler.push_rigid_shape(&world, &NaniteRigidInput {
+            key: u64::from(id),
+            model: identity_pose(),
+            object_id: 1,
+            color: [1.; 3],
+            emission: [0.; 3],
+            color_rect: [0.; 4],
+            normal_rect: [0.; 4],
+            cutoff: 0.,
+            roughness: 1.,
+            metallic: 0.,
+            material_flags: 0,
+            two_sided: true,
+            tracked: false,
+            grass_cover: 0,
+            obj_index: Some(index),
+            source: &source,
+        });
+        let slice = compiler.frame_shapes[0].slice;
+        assert_eq!(slice.cluster_count, 1);
+        let frame = compiler.finish_frame(&world, [0.; 3], 0., 0., [0., 0., -1.], recycle);
+        if step <= 100 {
+            let delta = frame.pool_delta.as_ref().expect("fresh geometry");
+            assert_eq!(delta.clusters.len(), 1);
+            assert!(!slots.iter().rev().take(2).any(|&prior| prior == slice.cluster_base));
+            slots.push(slice.cluster_base);
+        } else {
+            // A persistent replacement in the same object slot remains cached.
+            assert!(frame.pool_delta.is_none());
+        }
+        recycle = Some(frame);
+    }
+    assert_eq!(compiler.pool_map.len(), 1);
+    assert!(compiler.cluster_alloc.high_water() <= 3);
+    assert!(compiler.vertex_alloc.high_water() <= 9);
+    assert!(compiler.index_alloc.high_water() <= 9);
+}

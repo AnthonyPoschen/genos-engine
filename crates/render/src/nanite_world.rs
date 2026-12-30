@@ -1068,7 +1068,7 @@ impl NaniteWorldCompiler {
                 }
             }
             let object = &world.objects[index];
-            if object.hidden {
+            if object.hidden || world.transient_mesh(index) {
                 continue;
             }
             if shape_keys
@@ -1482,17 +1482,22 @@ impl NaniteWorldCompiler {
                 &built.indices,
                 false,
             );
-            self.pool_map.insert(
-                pool_key,
-                PoolEntry {
-                    slice: alloc.slice,
-                    vertex_span: alloc.vertex_span,
-                    index_span: alloc.index_span,
-                    bytes,
-                    last_used_frame: self.frame_seq,
-                    pinned: false,
-                },
-            );
+            let entry = PoolEntry {
+                slice: alloc.slice,
+                vertex_span: alloc.vertex_span,
+                index_span: alloc.index_span,
+                bytes,
+                last_used_frame: self.frame_seq,
+                pinned: false,
+            };
+            if input.obj_index.is_some_and(|i| world.transient_mesh(i)) {
+                // This frame owns the slice until the in-flight draws retire.
+                // A moving effect can otherwise leave a new shape in the LRU
+                // every frame, even when only one version is ever visible.
+                self.free_entry_spans(entry);
+            } else {
+                self.pool_map.insert(pool_key, entry);
+            }
             alloc.slice
         };
         if slice.cluster_count == 0 {

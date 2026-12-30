@@ -826,7 +826,8 @@ pub struct SurfaceMark {
 }
 
 impl World {
-    /// Exclude the current mesh geometry from temporal colour history.
+    /// Exclude the current mesh geometry from temporal colour history and
+    /// retire newly built runtime geometry after its in-flight draws finish.
     /// Call after replacing an effect's vertices. Ordinary meshes that later
     /// occupy this slot resume normal filtering.
     pub fn mark_transient_mesh(&mut self, index: usize) {

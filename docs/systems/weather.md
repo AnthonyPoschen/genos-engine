@@ -875,6 +875,18 @@ the last background for one frame, so moving flakes uncover the same dim
 surface without restarting the dither. Longer coverage or camera motion
 discards the obscured sample. Two unused bits above RGB10 carry the flags.
 
+The marker also keeps short-lived meshes out of speculative geometry
+uploads. A new runtime shape still uses the normal cluster, vertex and
+index buffers for drawing. Its spans enter the deferred free list on
+submission and become reusable three frames later. An existing persistent
+entry with the same content remains cached. Replacing the effect with
+an ordinary mesh restores normal caching in the same slot.
+
+For a stationary snowfall check, compare `pool_cl` and `pool_mb` on
+`NANITE_MS` rows once background streaming settles. A moving camera also
+loads terrain and can increase both counters. Use `peak_live_bytes` from
+the shutdown record to include short-lived buffer copies between samples.
+
 Changing the packed weather field resets temporal accumulation on the next
 frame. Identical uploads keep the previous samples. A failed submission
 leaves the last presented field as the reference. Camera cuts and changes
@@ -885,6 +897,7 @@ Run these tests from the engine root.
 
 ```sh
 cargo test --locked -p genos-render --test gate_presented transient_snow -- --nocapture
+cargo test --locked -p genos-render --lib changing_effect_mesh
 cargo test --locked -p genos-render --test froxel_gpu temporal_history -- --nocapture
 ```
 
