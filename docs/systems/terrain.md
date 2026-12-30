@@ -535,6 +535,16 @@ and `damage.STRUCTURE.pile.rubble` for the visible change.
 `cargo test -p genos-terrain collision` for support loss, pressure,
 timber, furniture, rubble and reset checks.
 
+For **ordered surface contacts**, call `Obstacles::ray_faces(from, to)`.
+It returns distance in meters, triangle ID and winding normal for each
+enabled solid face along the segment. Equal distances sort by triangle ID.
+Adjacent triangles can both report a shared edge. The caller decides
+which contacts describe one surface. `solid_group(id)` identifies a
+placed primitive by its first triangle when its material has a name.
+A group alone does not guarantee a closed volume. Run
+`cargo test -p genos-terrain --test ray_faces` to check shared edges,
+instance identity, paging and destroyed pieces.
+
 For **non-structural hits**, `Obstacles::trace` accepts a finite segment
 and a game callback giving a `Passage` per piece. The read-only probe
 `genos-terrain-view trace MODEL.glb RULES.json CLASS X Y Z END_X END_Y END_Z`
