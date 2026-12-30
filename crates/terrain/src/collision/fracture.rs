@@ -383,10 +383,31 @@ impl Obstacles {
     /// without fracture geometry retains its single break threshold.
     #[must_use]
     pub fn fracture(&self, triangle: usize, strike: Strike) -> Option<Fracture> {
-        self.resolve_fracture(triangle, strike, false)
+        self.resolve_fracture(triangle, strike, false, 0.)
     }
 
-    fn resolve_fracture(&self, triangle: usize, strike: Strike, local: bool) -> Option<Fracture> {
+    /// Suppress rigid debris for released cells within the contact core.
+    /// The caller owns the radius and any transient particle effects.
+    #[must_use]
+    pub fn fracture_with_dust(&self, triangle: usize, strike: Strike, radius: f32) -> Option<Fracture> {
+        self.resolve_fracture(triangle, strike, false, radius)
+    }
+
+    #[must_use]
+    pub fn pulverized(&self, id: usize) -> bool {
+        self.read_damage().pulverized.contains(&id)
+    }
+
+    /// First collision face and original centre for each pulverized cell.
+    #[must_use]
+    pub fn dust_cells(&self) -> Vec<(usize, Vec3)> {
+        self.read_damage().pulverized.iter().map(|&id| {
+            let cell = &self.fracture.cells[id];
+            (cell.triangles.start, cell.hull.center)
+        }).collect()
+    }
+
+    fn resolve_fracture(&self, triangle: usize, strike: Strike, local: bool, radius: f32) -> Option<Fracture> {
         let part = self.piece(triangle)?;
         let key = (part.structure.clone(), part.piece.clone());
         let cost = strike.resistance_kj;
@@ -465,6 +486,10 @@ impl Obstacles {
             state.disabled[cell.triangles.clone()].fill(true);
             state.detached.insert(i);
             let dir = cell.hull.center - strike.point;
+            if radius > 0. && dir.length_squared() <= radius * radius && group.contains(&i) {
+                state.pulverized.insert(i);
+                continue;
+            }
             // Loss of support releases the remaining mass to gravity.
             let velocity = if group.contains(&i) {
                 // A single worn cell must clear its neighbours before it can tumble.

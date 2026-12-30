@@ -25,7 +25,8 @@ struct Fragment {
 impl Fragment {
     fn update(&self, object: &mut Object, obstacles: &Obstacles, changed: bool) {
         if changed && !self.structure.is_empty() {
-            object.hidden = !obstacles.split_panel(&self.structure, &self.panel);
+            object.hidden = !obstacles.split_panel(&self.structure, &self.panel)
+                || obstacles.pulverized(self.id);
         }
         if object.hidden {
             return;

@@ -18,6 +18,11 @@ impl Obstacles {
     /// supplies the original support threshold and replays panes separately.
     /// Returns false for a duplicate, invalid face or zero threshold.
     pub fn apply_broken_face(&self, triangle: usize, collapse_after: usize) -> bool {
+        self.replay_fracture(triangle, collapse_after, false)
+    }
+
+    /// Restore the debris disposition as part of the same loss as the hole.
+    pub fn replay_fracture(&self, triangle: usize, collapse_after: usize, dust: bool) -> bool {
         if collapse_after == 0 {
             return false;
         }
@@ -75,6 +80,10 @@ impl Obstacles {
                 let cell = &cells[id];
                 state.disabled[cell.triangles.clone()].fill(true);
                 state.detached.insert(id);
+                if dust && cell.triangles.start == triangle {
+                    state.pulverized.insert(id);
+                    continue;
+                }
                 let joinery = self
                     .piece(cell.triangles.start)
                     .is_some_and(|part| matches!(part.role.as_str(), "timber" | "door"));

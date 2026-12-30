@@ -76,6 +76,20 @@ fn contact(half: f32) -> Strike {
 }
 
 #[test]
+fn dust_removes_collision_without_spawning_a_body() -> Result<(), String> {
+    let walls = panel(&[block(0., 0.), block(1., 0.)])?;
+    let hit = walls.fracture_with_dust(0, contact(3.), 0.5).ok_or("no fracture")?;
+    assert_eq!(hit.released, 2);
+    assert!(walls.pulverized(0));
+    assert!(walls.fragment_pose(0).is_none());
+    assert!(walls.fragment_pose(1).is_some());
+    assert_eq!(walls.rubble_stats().0, 1);
+    walls.reset_damage();
+    assert!(walls.dust_cells().is_empty());
+    Ok(())
+}
+
+#[test]
 fn stress_crosses_a_shared_face_and_stops_at_a_small_gap() -> Result<(), String> {
     let walls = panel(&[block(0., 0.), block(1., 0.), block(2.005, 0.)])?;
     let hit = walls.fracture(0, contact(3.)).ok_or("no fracture")?;

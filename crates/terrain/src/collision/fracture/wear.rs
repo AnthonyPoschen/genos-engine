@@ -55,7 +55,7 @@ impl Obstacles {
         drop(state);
         if fraction >= 1. {
             strike.load = None;
-            self.resolve_fracture(triangle, strike, true)?;
+            self.resolve_fracture(triangle, strike, true, 0.)?;
         }
         Some(fraction)
     }

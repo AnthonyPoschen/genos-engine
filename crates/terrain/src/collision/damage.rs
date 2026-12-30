@@ -52,6 +52,7 @@ pub(super) struct Damage {
     pub(super) structures: BTreeMap<String, Losses>,
     pub(super) disabled: Vec<bool>,
     pub(super) revision: u64,
+    pub(super) pulverized: BTreeSet<usize>,
     pub(super) detached: BTreeSet<usize>,
 }
 
@@ -202,6 +203,7 @@ impl Obstacles {
         {
             state.structures.clear();
             state.detached.clear();
+            state.pulverized.clear();
             state.wear.clear();
             state.cuts.clear();
             state.patches.clear();
