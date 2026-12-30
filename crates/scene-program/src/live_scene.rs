@@ -378,7 +378,14 @@ impl LiveScene {
     /// The eye or vehicle height selects the active floor and reachable decks.
     #[must_use]
     pub fn terrain_height(&self, eye: genos_scene::Vec3) -> Option<f32> {
-        self.app.terrain.as_ref()?.ground.height([eye.x, eye.y, eye.z])
+        self.terrain_height_sampler()(eye)
+    }
+
+    /// Borrow only the resident ground for concurrent height queries.
+    /// Scoped workers finish before the scene can stream the next tiles.
+    pub fn terrain_height_sampler(&self) -> impl Fn(Vec3) -> Option<f32> + Sync + '_ {
+        let ground = self.app.terrain.as_ref().map(|terrain| &terrain.ground);
+        move |eye| ground?.height([eye.x, eye.y, eye.z])
     }
 
     /// Regional pack origins and sizes in cells, independent of streamed tiles.
