@@ -78,6 +78,22 @@ pub struct CloudOutflow {
     pub diverted: f64,
 }
 
+impl CloudOutflow {
+    /// Lowest and highest occupied altitudes in metres above sea level.
+    #[must_use]
+    pub fn altitude_bounds(&self) -> Option<(f64, f64)> {
+        let mut low = f64::INFINITY;
+        let mut high = f64::NEG_INFINITY;
+        for ((centre, half, _), sigma) in BANDS.into_iter().zip(self.extinction) {
+            if sigma > 0. {
+                low = low.min(centre - half);
+                high = high.max(centre + half);
+            }
+        }
+        (low < high).then_some((low, high))
+    }
+}
+
 // Derived solely from this grid's columns. Reading optics must not change
 // equality, snapshot identity, or the weather transport cost of unseen sites.
 #[derive(Clone, Debug, Default)]

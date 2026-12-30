@@ -349,6 +349,16 @@ room around a storm in a review site. The CPU test
 the summed vertical optical depth, a clear gap below the anvil and
 invalidation when the storm disappears.
 
+When packing the weather grid, take the altitude limits of occupied
+outflow bands in metres above sea level. A column with only the highest
+band spans 9400–11600 m, even over raised terrain. Include the ordinary
+deck only when its packed particle fraction is nonzero. Expand the
+interval across neighbouring columns, overlapping grids and motion
+endpoints before skipping empty ray segments. A single interval can
+still include clear air between two occupied layers. Check the packed
+intervals with `cargo test --locked -p genos-render --lib detached_ice`
+and the view through a moving anvil with `storm_fringe` in `froxel_gpu`.
+
 ### Shallow cloud edges
 
 At a cloud edge, thin the upper droplet and ice profile around 1900 m

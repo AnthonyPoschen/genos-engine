@@ -253,27 +253,19 @@ fn encode(grid: &WeatherGrid, paving: &mut Vec<u8>, base: usize) -> Result<(Vec<
             .map_err(|e| e.to_string())?;
         let scale = grid.upper_cloud_scale(index);
         let cloud_top = top + (scale - 1.).max(0.) * 2280.;
-        let extra = outflow.extinction.iter().any(|&v| v > 0.);
-        let upper_top = if extra {
-            cloud_top.max(11600. - column.ground_m)
-        } else {
-            cloud_top
-        };
-        // The shelf is anchored to sea level even over elevated terrain.
-        let upper_bottom = if extra {
-            (d - 80.).min(2700. - column.ground_m)
-        } else {
-            d - 80.
-        };
+        let shelf = outflow.altitude_bounds();
         let profiles = [
             (bottom, a + 2.),
             (a - 2., b + width),
             (b - width, c + 20.),
             (c, d + 80.),
-            (upper_bottom, upper_top),
+            (d - 80., cloud_top),
         ];
         push(&mut bytes, column.ground_m)?;
-        highest_profile = highest_profile.max(f32_from_f64(column.ground_m + upper_top));
+        highest_profile = highest_profile.max(f32_from_f64(column.ground_m + cloud_top));
+        if let Some((_, hi)) = shelf {
+            highest_profile = highest_profile.max(f32_from_f64(hi));
+        }
         for layer in column.layers {
             let extinction = layer.visible_extinction_per_m();
             if extinction < 0.0 {
@@ -295,11 +287,18 @@ fn encode(grid: &WeatherGrid, paving: &mut Vec<u8>, base: usize) -> Result<(Vec<
                 .map_err(|e| e.to_string())?;
             // particle_at reconstructs its profile from this exact u16.
             bytes.extend_from_slice(&part.to_le_bytes());
-            if part == 0 && !(layer == 4 && extra) {
-                continue;
-            }
+            // A detached ice band has no ground-relative particle profile.
+            // Include the deck only when its packed fraction is nonzero.
+            let base = column.ground_m + bottom;
+            let ceiling = column.ground_m + top;
+            let (lower, upper) = match (part, layer, shelf) {
+                (0, 4, Some(bounds)) => bounds,
+                (0, _, _) => continue,
+                (_, 4, Some((lo, hi))) => (base.min(lo), ceiling.max(hi)),
+                _ => (base, ceiling),
+            };
             if shadows {
-                shadow_top = shadow_top.max(f32_from_f64(column.ground_m + top));
+                shadow_top = shadow_top.max(f32_from_f64(upper));
             }
             // A conservative 3x3 union covers every four-centre stencil.
             let x = index % size[0];
@@ -311,9 +310,9 @@ fn encode(grid: &WeatherGrid, paving: &mut Vec<u8>, base: usize) -> Result<(Vec<
                     *lo = if layer == 0 {
                         -32768.
                     } else {
-                        lo.min(column.ground_m + bottom)
+                        lo.min(lower)
                     };
-                    *hi = hi.max(column.ground_m + top);
+                    *hi = hi.max(upper);
                 }
             }
         }
@@ -416,5 +415,29 @@ fn push(bytes: &mut Vec<u8>, value: f64) -> Result<(), String> {
         return Err(format!("weather value {value} outside renderer range"));
     }
     bytes.extend_from_slice(&v.to_ne_bytes());
+    Ok(())
+}
+
+#[test]
+fn detached_ice_skips_clear_air_but_keeps_neighbouring_decks() -> Result<(), String> {
+    use genos_scene::weather::Column;
+
+    let dry = Column::new(200., 20., 5., [0.; 2]);
+    let mut cells = vec![dry; 9];
+    cells[4].anvil_mm = 0.002;
+    for deck in [false, true] {
+        if deck {
+            cells[0].layers[4].liquid_g_kg = 0.02;
+        }
+        let grid = WeatherGrid::new([0.; 2], [3, 3], 256., cells.clone())?;
+        let (bytes, top) = encode(&grid, &mut Vec::new(), 0)?;
+        assert_eq!(top, 11601.);
+        for (i, column) in bytes[48..].chunks_exact(COLUMN_BYTES).enumerate() {
+            let bounds = u32::from_ne_bytes(column[36..40].try_into().unwrap());
+            let base = if deck && i % 3 < 2 && i / 3 < 2 { 920 } else { 9400 };
+            assert_eq!(bounds & 65535, 32768 + base, "column {i}");
+            assert_eq!(bounds >> 16, 32768 + 11600);
+        }
+    }
     Ok(())
 }
