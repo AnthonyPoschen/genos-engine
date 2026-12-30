@@ -219,6 +219,19 @@ The black wall at 2, 5, 10 and 30 m measured 4.8%, 17.9%, 42.3% and
 90.8% of the 90 m green channel in linear light. These are brightness
 measurements. For direct transmission run the `visible_weather` test.
 
+### Night vision through fog
+
+Run `cargo test --locked -p genos-render --test froxel_gpu intensifier_preserves -- --nocapture`.
+The 250 m target alternates between black and white. A 100 m bank
+separates it from the eye. At fixed exposure the intensifier adds four
+stops after the air and lens have attenuated the image. Measure the
+green channel in a 5 × 5 patch inside the lens, away from the reticle.
+
+On Lavapipe the plain white target measured 31.04 out of 255. With
+night vision its contrast against black fell from 99.16 in clear air
+to 3.36 in fog. With the native 4× scope it fell from 97.32 to 0.96.
+The check requires less than 5% residual contrast in both views.
+
 ### Remote camera in fog
 
 Run `cargo test --locked -p genos-render --test gate_presented monitor_keeps -- --nocapture`.

@@ -478,3 +478,67 @@ fn cloud_height_keeps_neighbouring_sightlines_continuous() -> Result<(), String>
     }
     Ok(())
 }
+
+#[test]
+fn intensifier_preserves_the_intervening_fog_in_a_four_power_scope() -> Result<(), String> {
+    use super::scope_fixture;
+    use genos_scene::weather::{Column, WeatherGrid};
+
+    let mut owner = open(320, 240)?;
+    let mut camera = composed_frame_camera();
+    camera.view_tan = scope_fixture::BASE_TAN;
+    camera.far = 1000.;
+    camera.set_pose(Vec3::new(0., 6., 0.), 0., 0.);
+    let mut scene = wall_scene(250.);
+    scene.fog.enabled = false;
+    scene.hdr.exposure_mode = genos_scene::ExposureMode::Fixed;
+    scene.hdr.ev100 = 0.;
+    scene.sky = Some(Sky { color: [0.002; 3] });
+    scene.light_mut(0).direction = Vec3::new(-1., -0.1, -1.).normalize();
+    scene.light_mut(0).color = [0.03; 3];
+    let clear = Column::new(0., 10., 5., [0.; 2]);
+    let mut fog = clear;
+    fog.layers[0].liquid_g_kg = 1.;
+    let mut world = World::from_scene(scene);
+    for scoped in [false, true] {
+        if scoped {
+            owner.device.set_native_scope(true);
+            owner.device.set_scope(Some(scope_fixture::acog_view(
+                [0.; 3],
+                scope_fixture::measure_settings(),
+            )));
+        }
+        let mut draw = |gain, middle, white| -> Result<f64, String> {
+            let field = WeatherGrid::new([-50., -275.], [1, 3], 100., vec![clear, middle, clear])?;
+            world.set_weather(Some(&field))?;
+            world.image_intensifier = gain;
+            world.scene.wall_mut(0).color = [if white { 1. } else { 0. }; 3];
+            let frame =
+                PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+            assert_eq!(owner.device.native_scope_active(), scoped);
+            let linear = owner.device.read_scene()?;
+            // Average a small area inside the lens, clear of the reticle.
+            let mut green = 0.;
+            for y in 110..115 {
+                for x in 166..171 {
+                    let i = y * 320 + x;
+                    assert!((linear.distance_m[i] - 250.).abs() < 2.);
+                    green += f64::from(frame.pixels[4 * i + 1]);
+                }
+            }
+            Ok(green / 25.)
+        };
+        let plain = draw(0, clear, true)?;
+        let bright = draw(4, clear, true)?;
+        let dark = draw(4, clear, false)?;
+        let hidden = draw(4, fog, true)?;
+        let background = draw(4, fog, false)?;
+        eprintln!(
+            "scope={scoped} plain={plain} intensified={bright}/{dark} fog={hidden}/{background}"
+        );
+        assert!(bright > plain + 10.);
+        assert!(bright > dark + 20.);
+        assert!((hidden - background).abs() < (bright - dark) * 0.05);
+    }
+    Ok(())
+}
