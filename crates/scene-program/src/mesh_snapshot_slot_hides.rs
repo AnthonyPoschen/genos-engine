@@ -14,7 +14,6 @@
 //!   stayed hidden.
 //! - With every clothing slot off, the viewer draws every body face.
 
-#![expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
 
 use std::collections::{BTreeMap, BTreeSet};
 

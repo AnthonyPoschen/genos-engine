@@ -502,7 +502,6 @@ pub(super) fn label_at(bone: &genos_scene::SnapshotBone, picture: &Picture, area
 }
 
 #[cfg(test)]
-#[expect(clippy::unwrap_used, reason = "a test fixture has a known octahedron")]
 mod tests {
     use super::*;
     use genos_scene::{MeshSnapshot, SnapshotBone};

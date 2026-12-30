@@ -1,7 +1,6 @@
 //! The reflections-check binary: known-good passes, broken input fails, live does not fake a pass.
 
 #![expect(clippy::panic, reason = "a failed process aborts the test")]
-#![expect(clippy::unwrap_used, reason = "a failed process aborts the test")]
 
 use std::process::Command;
 

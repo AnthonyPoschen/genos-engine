@@ -5,7 +5,6 @@
 //! goes through `set_scale` and stays on the local transform. The gizmo crate
 //! is a dev-dependency: the scene does not depend on the editor.
 
-#![expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
 
 use genos_gizmo::{front_picture, scene_pose_write, Mode, Picture, Session, Subject};
 use genos_math::Quat;

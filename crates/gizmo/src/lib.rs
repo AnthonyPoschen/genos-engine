@@ -19,14 +19,6 @@
 //! - Headless server: a gameplay server does not draw gizmos and does not
 //!   bind these commands. `debug/gizmos --check` is the headless editor check.
 
-#![cfg_attr(
-    test,
-    expect(clippy::unwrap_used, reason = "a test aborts when a fixture fails")
-)]
-#![cfg_attr(
-    test,
-    expect(clippy::expect_used, reason = "a test aborts when a fixture fails")
-)]
 
 mod interact;
 mod model;

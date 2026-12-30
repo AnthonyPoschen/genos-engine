@@ -1,7 +1,6 @@
 //! Oracles for one tile. The grid checks are independent of the bake.
 
 #![expect(clippy::unwrap_used, reason = "a test aborts when a fixture fails")]
-#![expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
 
 use genos_nav::{
     AgentProfile, BakeInput, Millimetre, NavTile, SolidBox, TileSlot, CELLS_PER_EDGE, CELL_MM,

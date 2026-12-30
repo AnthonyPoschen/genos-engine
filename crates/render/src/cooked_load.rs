@@ -477,7 +477,6 @@ fn place_kind(
 }
 
 #[cfg(test)]
-#[expect(clippy::unwrap_used, reason = "a test aborts when a fixture fails")]
 mod skin_fallback {
     use std::path::PathBuf;
 

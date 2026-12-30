@@ -19,10 +19,6 @@
         reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
     )
 )]
-#![cfg_attr(
-    test,
-    expect(clippy::expect_used, reason = "a test aborts when a fixture fails")
-)]
 
 //! Calls the public `genos-load` API from a second package.
 //!

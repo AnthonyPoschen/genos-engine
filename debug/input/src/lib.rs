@@ -4,10 +4,6 @@
 //! backend writes. `genos-input` prints one text view per `frame` line and
 //! serves `get_input`, `set_input`, and `get_glyphs` over MCP.
 
-#![cfg_attr(
-    test,
-    expect(clippy::unwrap_used, reason = "a test aborts when a fixture fails")
-)]
 
 use genos_input::{Axis2d, InputCode, InputSettings, InputSystem, TouchPhase, TouchPoint};
 

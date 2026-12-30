@@ -1,8 +1,3 @@
-#![cfg_attr(
-    test,
-    expect(clippy::panic, reason = "a test aborts when the stream fails to start")
-)]
-
 //! Held device, command ring, and the quantum callback.
 
 use std::time::{Duration, Instant};

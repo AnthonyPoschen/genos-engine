@@ -1,5 +1,3 @@
-#![cfg_attr(test, expect(clippy::expect_used, reason = "a test aborts when a fixture fails"))]
-
 //! A tooltip opens after a hover delay and is not a press target.
 
 use genos_ui::{frame, Node, Place, Pointer, Sizing, Space, State, PANEL_ID};

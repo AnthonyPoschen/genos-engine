@@ -1,6 +1,5 @@
 //! One-field writes. A write reports whether the bits changed, and a dead generation writes nothing.
 
-#![expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
 
 use genos_scene::{EditError, Floor, Scene, SceneHandle, Shape, Solid, Vec3};
 

@@ -1,5 +1,3 @@
-#![expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
-
 use std::time::Duration;
 
 use genos_mcp::command;

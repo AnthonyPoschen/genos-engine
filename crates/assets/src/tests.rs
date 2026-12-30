@@ -1,5 +1,3 @@
-#![expect(clippy::expect_used, reason = "tests fail by panicking")]
-
 use std::path::{Path, PathBuf};
 
 use super::*;

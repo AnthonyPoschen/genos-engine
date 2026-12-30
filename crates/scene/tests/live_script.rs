@@ -1,6 +1,5 @@
 //! Live scripts address a handle. Replay does not run them.
 
-#![expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
 
 use genos_physics::{step, World};
 use genos_scene::{eval, set_parent, Floor, HierarchyError, Scene, Shape, Solid, Vec3};

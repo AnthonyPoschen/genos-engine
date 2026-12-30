@@ -1,12 +1,3 @@
-#![cfg_attr(
-    test,
-    expect(clippy::panic, reason = "a test aborts when the stream fails to start")
-)]
-#![cfg_attr(
-    test,
-    expect(clippy::unwrap_used, reason = "a test aborts when the cook fails")
-)]
-
 //! `mix_into` does not allocate. The output buffer is the caller's.
 
 use std::alloc::{GlobalAlloc, Layout, System};

@@ -20,7 +20,6 @@
 //! The A7 aim bent the neck up to 45 degrees to the side to keep the head
 //! level over a canted stock, and the A6 carry turned the left clavicle 55
 //! degrees forward to bend the left elbow: every older gate passed both.
-#![expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
 
 use std::collections::{BTreeMap, BTreeSet};
 

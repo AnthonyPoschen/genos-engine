@@ -11,10 +11,6 @@
 //! prediction, and rollback stay with the scene and the future replication
 //! layer. This crate only orders the work.
 
-#![cfg_attr(
-    test,
-    expect(clippy::unwrap_used, reason = "a test aborts when a fixture fails")
-)]
 
 mod deque;
 mod pool;

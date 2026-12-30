@@ -1,6 +1,5 @@
 //! Argument parsing for the editor debug binary.
 
-#![expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
 
 use genos_editor_debug::{apply_mirror, execute, parse_args, Options};
 

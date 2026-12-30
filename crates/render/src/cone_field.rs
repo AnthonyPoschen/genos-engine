@@ -1462,7 +1462,6 @@ pub fn half_to_f32(h: u16) -> f32 {
 }
 
 #[cfg(test)]
-#[expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
 mod tests {
     use super::*;
 

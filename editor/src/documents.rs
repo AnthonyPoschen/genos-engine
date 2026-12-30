@@ -232,7 +232,6 @@ fn select(editor: &mut Editor, mut value: Value) -> Result<Value, String> {
 
 #[cfg(test)]
 mod tests {
-    #![expect(clippy::expect_used, reason = "a test aborts when its fixture fails")]
 
     use super::*;
 

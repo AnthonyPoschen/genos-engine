@@ -38,7 +38,6 @@
 //! The carry's left wrist is gated on the held M4 (`held_weapon_gates`): the
 //! production clips put the hand on its fitted vertical grip, not on the test
 //! rifle's foregrip.
-#![expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

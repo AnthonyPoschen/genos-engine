@@ -41,7 +41,6 @@
 //! reach ramps cut to one tick; the carrier's travel cut; the side rifle with
 //! the hand's turn off; the empty change with no `drop` marker; no pouch;
 //! the ejection socket missing; a remote that drops the hand action.
-#![expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
 
 use std::collections::BTreeMap;
 

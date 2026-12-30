@@ -26,14 +26,6 @@
     clippy::disallowed_methods,
     reason = "TODO(lint-2026-10-14): publish intent with the CLI argument, not set_var. docs/LINT_RULES.md"
 )]
-#![cfg_attr(
-    test,
-    expect(clippy::expect_used, reason = "a test aborts when a fixture fails")
-)]
-#![cfg_attr(
-    test,
-    expect(clippy::panic, reason = "a test aborts when a fixture fails")
-)]
 #![expect(
     clippy::large_enum_variant,
     reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"

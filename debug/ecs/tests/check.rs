@@ -1,6 +1,5 @@
 //! Argument parsing and the planted-bug checks.
 
-#![expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
 
 use std::path::PathBuf;
 

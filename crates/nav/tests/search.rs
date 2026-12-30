@@ -1,7 +1,6 @@
 //! A* across tiles, the funnel, and a grid reachability oracle.
 
 #![expect(clippy::unwrap_used, reason = "a fixture that fails aborts the test")]
-#![expect(clippy::panic, reason = "a fixture that fails aborts the test")]
 
 use genos_nav::{
     edge_cost_mm, AStarFunnel, AgentProfile, BakeInput, Budget, Millimetre, NavGraph, NavMesh,

@@ -1,8 +1,3 @@
-#![cfg_attr(
-    test,
-    expect(clippy::unwrap_used, reason = "a test aborts when a fixture fails")
-)]
-
 //! s7 noise gate. Settles a lamp grid, then grades still flicker, a frozen
 //! pattern, pan pops, and the path-traced direct error of the random lamp
 //! path against the exact sum inside the same reuse shade.

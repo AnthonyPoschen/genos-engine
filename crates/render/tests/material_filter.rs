@@ -1,11 +1,3 @@
-#![cfg_attr(
-    test,
-    expect(
-        clippy::expect_used,
-        reason = "a test aborts when the window or the draw fails"
-    )
-)]
-
 //! The material atlas is filtered: magnified, a red texel next to a blue one
 //! shades a blend between them, not two hard squares.
 //!

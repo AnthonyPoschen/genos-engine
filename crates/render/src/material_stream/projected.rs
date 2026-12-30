@@ -513,7 +513,6 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::expect_used, reason = "visible charts must produce derivatives")]
     fn unadmitted_placements_track_scale_and_local_edits() {
         let (mut world, first) = two_charts();
         let camera = Camera::new(0., 0., 0.);
@@ -564,7 +563,6 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::expect_used, reason = "the fixture requires a valid group and projected derivatives")]
     fn grouped_materials_share_projection_keep_distinct_uv_scales_and_respond_to_zoom() {
         let (mut world, first) = two_charts();
         world.set_texture_group(first..first + 2, first).expect("valid texture group");

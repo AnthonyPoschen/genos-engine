@@ -412,7 +412,6 @@ fn apply_studio_lights(scene: &mut Scene, orbit: OrbitCamera) {
 
 #[cfg(test)]
 mod tests {
-    #![expect(clippy::expect_used, clippy::panic, reason = "a test aborts when a fixture fails")]
 
     use super::*;
 

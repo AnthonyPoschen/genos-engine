@@ -1,6 +1,5 @@
 //! Headless stage-1 checks: selection, debug rows, tabs, and menu labels.
 
-#![expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
 
 use genos_editor_dock::{
     check_key, check_label, f_key_only, fit_tab, prove, tab_keeps_words, Editor,

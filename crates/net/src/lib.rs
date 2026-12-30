@@ -14,10 +14,6 @@
 //! - [`predict`] and [`interp`]: owned-body replay and remote interpolation.
 //! - [`session`]: one server and N clients in one process.
 
-#![cfg_attr(
-    test,
-    expect(clippy::unwrap_used, reason = "a test aborts when a fixture fails")
-)]
 
 pub mod bits;
 pub mod body;

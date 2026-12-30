@@ -18,10 +18,6 @@
     clippy::doc_markdown,
     reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
 )]
-#![cfg_attr(
-    test,
-    expect(clippy::expect_used, reason = "a test aborts when a fixture fails")
-)]
 #![expect(
     clippy::float_cmp,
     reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
@@ -37,10 +33,6 @@
 #![expect(
     clippy::too_many_lines,
     reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
-)]
-#![cfg_attr(
-    test,
-    expect(clippy::unwrap_used, reason = "a test aborts when a fixture fails")
 )]
 
 //! The stress building: one 25 m section tiled into a grid, its moving boxes, its lamp

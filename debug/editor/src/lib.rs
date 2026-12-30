@@ -446,7 +446,6 @@ pub fn execute(options: &Options) -> Result<String, String> {
 }
 
 #[cfg(test)]
-#[expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
 mod tests {
     use super::{execute, Options};
     use genos_json::Value;

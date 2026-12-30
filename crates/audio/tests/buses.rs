@@ -1,9 +1,5 @@
 //! Buses. Unity gains match the pre-bus mix. A silent music bus leaves the world source.
 
-#![cfg_attr(
-    test,
-    expect(clippy::panic, reason = "a test aborts when the stream fails to start")
-)]
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};

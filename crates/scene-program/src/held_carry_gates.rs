@@ -32,7 +32,6 @@
 //! the shared idle, walk and run: the right wrist within 1 cm of `grip_r`,
 //! the muzzle at least 55 degrees down, the index finger indexed, the right
 //! arm out of the kit (the left arm is the shared cycle's).
-#![expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
 
 use std::collections::BTreeMap;
 

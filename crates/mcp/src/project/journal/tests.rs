@@ -1,5 +1,3 @@
-#![expect(clippy::unwrap_used, reason = "a failed fixture stops the test")]
-
 use super::{Journal, OpenMode, Record};
 use crate::json::{self, Value};
 use std::fs;

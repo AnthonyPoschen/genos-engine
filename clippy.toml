@@ -15,3 +15,8 @@ disallowed-types = [
     { path = "ash::Instance", reason = "ADR 0007: the renderer loads libvulkan itself. ash is only the offline ray-query reference in genos-gpuref." },
     { path = "ash::Device", reason = "ADR 0007: the renderer loads libvulkan itself. ash is only the offline ray-query reference in genos-gpuref." },
 ]
+
+# Test fixture setup can abort the current case. Keep production paths fallible.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true

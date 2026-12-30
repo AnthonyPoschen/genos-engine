@@ -3,7 +3,6 @@
 //! The hierarchy world matrix is the product of those local matrices. A yaw-only
 //! room is the same product with scale `(1, 1, 1)` and a turn about +Y.
 
-#![expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
 
 use genos_jobs::Order;
 use genos_math::{Mat4, Quat, Vec3};

@@ -39,7 +39,6 @@
 //! turn at most 15 degrees forward and 10 up. The steep rows use the body:
 //! aimed 45 down the torso leans at most 25 degrees forward (the knees
 //! bend), aimed 45 up at most 10 back.
-#![expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
 
 use std::collections::BTreeMap;
 

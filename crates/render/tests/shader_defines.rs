@@ -1,11 +1,3 @@
-#![cfg_attr(
-    test,
-    expect(
-        clippy::panic,
-        reason = "a test aborts when a production shader define fails to compile"
-    )
-)]
-
 //! Every define combination `crates/render/build.rs` ships, plus
 //! `GENOS_COMPOSE_NO_WALK` on `texel_detail_prod.comp`.
 //!

@@ -1,8 +1,4 @@
 #![cfg(not(any(target_os = "windows", target_os = "macos")))]
-#![expect(
-    clippy::expect_used,
-    reason = "the Xvfb smoke aborts when the X11 window or the backend id is wrong"
-)]
 
 //! Headless X11 smoke. Run it under Xvfb with `WAYLAND_DISPLAY` unset.
 //!

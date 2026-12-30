@@ -6720,10 +6720,6 @@ mod sun_step {
     /// and the specialization-constant default are the same number. Changing
     /// one arm and not the others desyncs compose from the buffer.
     #[test]
-    #[expect(
-        clippy::expect_used,
-        reason = "a test aborts when the slot count does not fit in a SPIR-V word"
-    )]
     fn compose_slot_literal_matches_the_host() {
         let src = include_str!("../shaders/lighting_cache_slots.glsl");
         let literals = slot_literals(src);

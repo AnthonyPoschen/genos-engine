@@ -38,10 +38,6 @@
     clippy::missing_errors_doc,
     reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
 )]
-#![cfg_attr(
-    test,
-    expect(clippy::panic, reason = "a test aborts when a fixture fails")
-)]
 #![expect(
     clippy::too_many_lines,
     reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
@@ -53,10 +49,6 @@
 #![expect(
     clippy::unreadable_literal,
     reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
-)]
-#![cfg_attr(
-    test,
-    expect(clippy::unwrap_used, reason = "a test aborts when a fixture fails")
 )]
 
 //! Place a glTF scene in the world as mesh draws.
