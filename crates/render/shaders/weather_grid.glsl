@@ -694,6 +694,7 @@ float weather_depth(vec3 eye, vec3 ray, float limit) {
 }
 
 // The two words before the weather field are zero on uncached uploads.
+const uint SHADOW_SIDE = 128u;
 // A negative result requests the exact ray, including within a low bank.
 float projected_sun(vec3 origin, vec3 toward) {
     uint head = scene.weather_at - 2u;
@@ -705,11 +706,11 @@ float projected_sun(vec3 origin, vec3 toward) {
     float rise = origin.y - base.y;
     if (rise < 0.0 || rise > 128.0) return -1.0;
     vec2 uv = (origin.xz - base.xz - rise * (sun.xz / sun.y)) / sun.w;
-    if (any(lessThan(uv,vec2(0.0))) || any(greaterThanEqual(uv,vec2(255.0)))) return -1.0;
+    if (any(lessThan(uv,vec2(0.0))) || any(greaterThanEqual(uv,vec2(SHADOW_SIDE-1u)))) return -1.0;
     uvec2 p = uvec2(uv);
-    uint at = config.x + p.y*256u + p.x;
+    uint at = config.x + p.y*SHADOW_SIDE + p.x;
     vec4 t = uintBitsToFloat(uvec4(scene.tail[at].x,scene.tail[at+1u].x,
-                                   scene.tail[at+256u].x,scene.tail[at+257u].x));
+                                   scene.tail[at+SHADOW_SIDE].x,scene.tail[at+SHADOW_SIDE+1u].x));
     if (any(lessThan(t,vec4(0.0)))) return -1.0;
     vec2 f = fract(uv);
     return mix(mix(t.x,t.y,f.x),mix(t.z,t.w,f.x),f.y);

@@ -870,8 +870,8 @@ against 0.88898, 0.49357 and 0.88898.
 
 ### Reuse projected sunlight
 
-The resident scene stores 256 × 256 filtered transmissions on a 32 m
-lattice. Each cell uses one 16-byte word in the last MiB of the existing
+The resident scene stores 128 × 128 filtered transmissions on a 64 m
+lattice. Each cell uses one 16-byte word in the last 256 KiB of the existing
 scene allocation. Only the graphics upload sets the two header words
 before the weather field. Async lighting and offline scene copies keep
 them zero and trace directly. A scene that needs the space for its own
@@ -899,14 +899,26 @@ The tiled and direct wall measurements must agree within 2% across a
 camera shift, sun change, bank replacement and two heights in and
 above fog. Check the frame ages alongside the readings.
 
-The same test moves a straight cloud front across the receiver in 33 steps
-of 16 m, half the spacing of the shadow map. The wet fraction follows the
+The same test sweeps a straight cloud front through 33 positions at
+16 m intervals. It checks a receiver on a lattice line and another
+32 m east, halfway between lines. The wet fraction follows the
 area under a linear density ramp within a 256 m footprint. Raise the
 fully shaded transmission to that fraction to predict each reading.
 Transmission must fall monotonically within 0.001 and stay within 0.02
-of the prediction. On Lavapipe the largest absolute error was 0.00150.
+of the prediction. On Lavapipe and the RTX 4070 the largest absolute
+error across the two sweeps was 0.01695.
 Disabling `weather_shadows` removes the initial contrast between clear
 and shaded. This checks one flat deck and a fixed sun angle.
+
+The four projection checks use a 192 m wide wall at 1,800 m for
+their daytime readings. Its height still covers the 500 m receiver.
+Building the lighting field for the previous 1,440 m wide wall during
+cold shader compilation exceeded a 14 GiB process limit. Run the
+`projected_sunlight_reuses`, `projected_cloud_centroid`,
+`cloud_shadow_tracks` and `projected_sunlight_follow` filters separately
+to release the Vulkan device between tests. With two CPU cores and
+the narrower wall, the RTX 4070 test run peaked at 9.8 GiB of host
+memory. This measures the test process group, including compilation.
 
 Run `cargo test --locked -p genos-render --test froxel_gpu projected_cloud_centroid -- --nocapture`
 for the projected position. The sheet begins 1 km above the receiver.

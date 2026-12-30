@@ -10,7 +10,7 @@ use genos_scene::{
 fn sky_and_projected_sunlight_follow_cloud_phase() -> Result<(), String> {
     let mut owner = open(65, 65)?;
     for moon in [false, true] {
-        let mut scene = wall_scene(if moon { 5. } else { 1800. });
+        let mut scene = if moon { wall_scene(5.) } else { super::shadow_receiver() };
         scene.fog.enabled = false;
         scene.lighting.clouds[3] = 0.;
         let mut camera = composed_frame_camera();

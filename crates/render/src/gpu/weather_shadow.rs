@@ -3,12 +3,15 @@ use super::{Gpu, Pack, WEATHER_SHADOW_SPV, WEATHER_SHELTER_SPV, WEATHER_SKY_SPV}
 use crate::pack::{SCENE_CAPACITY, SCENE_TAIL};
 use std::sync::Arc;
 
-const SIDE: u32 = 256;
-const SPACING: f32 = 32.;
+// Match SHADOW_SIDE in weather_grid.glsl. Four samples across the
+// 256 m solar filter keep the projection on the same 8 km footprint.
+const SIDE: u32 = 128;
+const SPACING: f32 = 64.;
+const SHELTER_SIDE: u32 = 256;
 // Use only slack in the resident allocation. Never evict scene data for this map.
-const START: usize = SCENE_CAPACITY - 256 * 256 * 16;
+const START: usize = SCENE_CAPACITY - (SIDE * SIDE) as usize * 16;
 
-const SHELTER_START: usize = START - 256 * 256 * 16;
+const SHELTER_START: usize = START - (SHELTER_SIDE * SHELTER_SIDE) as usize * 16;
 
 // Match SKY_DIMS and SEA_DIMS in weather_grid.glsl.
 const SKY: [u32; 2] = [176, 104];
@@ -261,10 +264,10 @@ impl Gpu {
                 slot,
                 self.lighting.weather_shelter_pipe,
                 SHELTER_START,
-                [SIDE; 2],
+                [SHELTER_SIDE; 2],
             );
             if crate::scene_delta_trace() {
-                eprintln!("weather_shelter rebuilt side={SIDE}");
+                eprintln!("weather_shelter rebuilt side={SHELTER_SIDE}");
             }
         }
         self.weather_shadow.shelter = shelter;

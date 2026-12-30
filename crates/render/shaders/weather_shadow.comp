@@ -21,5 +21,5 @@ void main() {
         if (pass == 0 && depth > 0.001) break;
         trans = exp(-depth);
     }
-    scene.tail[config.x + p.y*256u + p.x] = uvec4(floatBitsToUint(trans),0u,0u,0u);
+    scene.tail[config.x + p.y*SHADOW_SIDE + p.x] = uvec4(floatBitsToUint(trans),0u,0u,0u);
 }

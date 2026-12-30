@@ -517,6 +517,15 @@ fn wall_scene(distance: f32) -> genos_scene::Scene {
     wall_target(distance, distance * 0.4)
 }
 
+// These rays land at x = 0 or 32 m, up to 500 m above the ground.
+// Leave margin for the centre pixel without voxelizing a 1.44 km wide
+// facade in the background cone field during a cold pipeline build.
+fn shadow_receiver() -> genos_scene::Scene {
+    let mut scene = wall_scene(1800.);
+    scene.wall_mut(0).half_x = 96.;
+    scene
+}
+
 fn wall_target(distance: f32, half: f32) -> genos_scene::Scene {
     use genos_scene::{AmbientMode, HdrSettings, Light, LightingPreset, Vec3, Wall};
     let mut scene = composed_frame_scene(true).replace_parts(
@@ -1101,7 +1110,7 @@ fn cloud_shadow_tracks_receiver_height_and_matches_the_air_column() -> Result<()
     let mut owner = open(65, 65)?;
     let mut camera = composed_frame_camera();
     camera.far = 3000.;
-    let mut scene = wall_scene(1800.);
+    let mut scene = shadow_receiver();
     scene.fog.enabled = false;
     scene.light_mut(0).direction = Vec3::new(0., -1., -1.).normalize();
     let mut world = World::from_scene(scene);
@@ -1380,7 +1389,7 @@ fn projected_cloud_centroid_stays_fixed_when_the_camera_moves() -> Result<(), St
     let mut owner = open(65, 65)?;
     let mut camera = composed_frame_camera();
     camera.far = 3000.;
-    let mut scene = wall_scene(1800.);
+    let mut scene = shadow_receiver();
     scene.fog.enabled = false;
     scene.light_mut(0).direction = Vec3::new(0., -1., -1.).normalize();
     let mut world = World::from_scene(scene);
@@ -1453,16 +1462,17 @@ fn projected_sunlight_reuses_only_matching_world_rays() -> Result<(), String> {
     let mut owner = open(65, 65)?;
     let mut camera = composed_frame_camera();
     camera.far = 3000.;
-    let mut scene = wall_scene(1800.);
+    let mut scene = shadow_receiver();
     scene.fog.enabled = false;
     let mut world = World::from_scene(scene);
-    let mut draw = |eye_z: f32,
+    let mut draw = |eye_x: f32,
+                    eye_z: f32,
                     height: f32,
                     slope: f32,
                     grid: &WeatherGrid,
                     age: Option<u64>|
      -> Result<f64, String> {
-        camera.set_pose(Vec3::new(0., height, eye_z), 0., 0.);
+        camera.set_pose(Vec3::new(eye_x, height, eye_z), 0., 0.);
         world.scene.light_mut(0).direction = Vec3::new(0., -1., -slope).normalize();
         world.set_weather(Some(grid))?;
         PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
@@ -1487,17 +1497,17 @@ fn projected_sunlight_reuses_only_matching_world_rays() -> Result<(), String> {
     let direct = WeatherGrid::new([-2560.; 2], [1, 1], 5120., vec![wet])?;
     let cloud = tiled(wet)?;
     let clear = tiled(dry)?;
-    let reference = draw(0., 6., 1., &direct, None)?;
-    let lit = draw(0., 6., 1., &clear, Some(0))?;
+    let reference = draw(0., 0., 6., 1., &direct, None)?;
+    let lit = draw(0., 0., 6., 1., &clear, Some(0))?;
     assert!(lit > reference * 1.5, "(guard weather_shadows)");
     for (z, age) in [(0., 0), (125., 1), (256., 0), (257., 1)] {
-        let shaded = draw(z, 6., 1., &cloud, Some(age))?;
+        let shaded = draw(0., z, 6., 1., &cloud, Some(age))?;
         assert!((shaded / reference - 1.).abs() < 0.02);
     }
-    let steep = draw(257., 6., 0.5, &cloud, Some(0))?;
-    let high = draw(257., 500., 0.5, &cloud, Some(1))?;
+    let steep = draw(0., 257., 6., 0.5, &cloud, Some(0))?;
+    let high = draw(0., 257., 500., 0.5, &cloud, Some(1))?;
     for (height, level) in [(6., steep), (500., high)] {
-        let traced = draw(257., height, 0.5, &direct, None)?;
+        let traced = draw(0., 257., height, 0.5, &direct, None)?;
         assert!((level / traced - 1.).abs() < 0.02);
     }
     // A bank between the projection plane and the receiver must never
@@ -1507,8 +1517,8 @@ fn projected_sunlight_reuses_only_matching_world_rays() -> Result<(), String> {
     let mist = tiled(fog)?;
     let fog_ray = WeatherGrid::new([-2560.; 2], [1, 1], 5120., vec![fog])?;
     for height in [30., 90.] {
-        let traced = draw(0., height, 1., &fog_ray, None)?;
-        let measured = draw(0., height, 1., &mist, Some(0))?;
+        let traced = draw(0., 0., height, 1., &fog_ray, None)?;
+        let measured = draw(0., 0., height, 1., &mist, Some(0))?;
         assert!(traced > 0. && (measured / traced - 1.).abs() < 0.02);
         if height > 60. {
             assert!((measured / lit - 1.).abs() < 0.02);
@@ -1516,28 +1526,32 @@ fn projected_sunlight_reuses_only_matching_world_rays() -> Result<(), String> {
             assert!(measured < 0.95 * lit);
         }
     }
-    // Sweep a straight cloud front over the wall in half-texel steps.
+    // Sweep a straight cloud front over the wall in 16 m steps.
     // Across a 256 m cell the linear density ramp convolved with the
     // 256 m solar footprint is the CDF of two uniform intervals.
-    let mut previous = 1.;
     let mut worst = 0_f64;
-    for step in -16..=16 {
-        let x = f64::from(step) * 16.;
-        let grid = WeatherGrid::new(
-            [-1536. - x, -2560.],
-            [12, 12],
-            256.,
-            (0..144)
-                .map(|i| if i % 12 < 6 { dry } else { wet })
-                .collect(),
-        )?;
-        let ratio = draw(0., 6., 1., &grid, Some(0))? / lit;
-        let tail = 0.5 * (1. - x.abs() / 256.).powi(2);
-        let weight = if x < 0. { tail } else { 1. - tail };
-        let expected = (reference / lit).powf(weight);
-        worst = worst.max((ratio - expected).abs());
-        assert!(ratio <= previous + 0.001, "front brightened at {x} m");
-        previous = ratio;
+    // Include the midpoint between adjacent rays, where interpolation
+    // has its largest error. Keep the front relative to the receiver.
+    for receiver in [0., 32.] {
+        let mut previous = 1.;
+        for step in -16..=16 {
+            let x = f64::from(step) * 16.;
+            let grid = WeatherGrid::new(
+                [f64::from(receiver) - 1536. - x, -2560.],
+                [12, 12],
+                256.,
+                (0..144)
+                    .map(|i| if i % 12 < 6 { dry } else { wet })
+                    .collect(),
+            )?;
+            let ratio = draw(receiver, 0., 6., 1., &grid, Some(0))? / lit;
+            let tail = 0.5 * (1. - x.abs() / 256.).powi(2);
+            let weight = if x < 0. { tail } else { 1. - tail };
+            let expected = (reference / lit).powf(weight);
+            worst = worst.max((ratio - expected).abs());
+            assert!(ratio <= previous + 0.001, "front brightened at {x} m");
+            previous = ratio;
+        }
     }
     eprintln!("moving cloud front peak transmission error {worst}");
     assert!(worst < 0.02, "(guard weather_shadows)");
