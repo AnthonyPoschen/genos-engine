@@ -4,7 +4,7 @@ Date of this catalog: 2026-10-14.
 
 Rules live in config, not in review comments. `./scripts/lint.sh` runs all of them. The `lint` job runs on every pull request. Which other CI jobs a pull request runs (an art-only change runs lint only) is in [docs/ci/affected.md](ci/affected.md). A new crate opts in with `[lints] workspace = true`, which every crate in this workspace already does.
 
-Counts below are unique source locations from `cargo clippy --workspace --all-targets` on 2026-10-14 (a lib and its unit tests are not counted twice). The tree still contains those sites. Each site sits under a `#[expect]` or `#[cfg_attr(test, expect)]` with a `reason`, so the check is on and new files are not covered by the old expects. Removing an expect is the cleanup. Do not add a new expect to silence a new site.
+Counts below are unique source locations from `cargo clippy --workspace --all-targets` on 2026-10-14 (a lib and its unit tests are not counted twice). Many of these sites have since changed. The original exceptions used a `#[expect]` or `#[cfg_attr(test, expect)]` with a `reason`, so the check is on and new files are not covered by the old expects. Removing an expect is the cleanup. Do not add a new expect to silence a new site.
 
 `crates/render/src/lighting_gpu.rs`, `lighting_dispatch.rs`, and `aa_gpu.rs` are `include!`d into `gpu.rs`. Their expects are on `gpu.rs`, because an inner attribute in an included file is not at the top of the module.
 
@@ -18,7 +18,22 @@ Rust command launches. It cannot follow paths that a program constructs at runti
 
 ## Workspace clippy
 
-`Cargo.toml` sets `[workspace.lints.clippy]`. `pedantic` is `warn` at priority `-1`, so an explicit deny on one of its lints wins. `[workspace.lints.rust] warnings = "deny"` makes that warning fail `cargo clippy`. The lint script also passes `-- -D warnings`.
+`Cargo.toml` sets `[workspace.lints.clippy]`. `pedantic` is `warn` at priority `-1`, so an explicit deny on one of its lints wins. `[workspace.lints.rust] warnings = "deny"` makes that warning fail `cargo clippy`. The push check runs `cargo run -q -p genos-tools --bin lint-clippy --` with warnings denied.
+The wrapper reports the review suggestions listed in `ADVICE` in
+`scripts/rust-tools/src/bin/lint-clippy.rs` as counts by rule. Run `cargo clippy` on the package to see locations.
+Direct Clippy runs still apply the workspace severity. Compiler warnings, unsafe blocks without safety notes,
+disallowed calls, unchecked conversions and unhandled errors remain blocking in the push check.
+
+Review suggestions cover naming, default type inference, function and type size, signatures,
+statement placement, how to check for empty collections, chunks and exact float comparisons.
+For example, exact comparisons preserve sentinel values in weather and matrix data.
+A tolerance would change the result for nearby values. Check each comparison against the data it represents.
+
+`clippy.toml` lets a test fail immediately with `unwrap`, `expect` or `panic!`.
+Clippy still checks ordinary library code. Shared helpers outside test contexts must propagate
+errors or state the invariant they check. Run `cargo run -q -p genos-tools --bin lint-clippy-fixture --`
+to check both failing and passing fixture crates.
+
 
 | Rule | Level | Sites | Files | Added | Why |
 |---|---|---|---|---|---|
@@ -360,7 +375,7 @@ The 82 `kind = "todo"` rows are the list. The cluster called out in `docs/lighti
 | `genos-no-home-path` | 2026-10-14 | Debug output stays in the working directory. Do not hard-code `/home`, `$HOME`, or `~/`, and do not read `HOME` to choose an output path. | `lint/fail/home_path.rs` | `crates/ui/src/omarchy.rs` reads `HOME` for XDG theme and UI configuration paths. Use `genos_ui::user_config_dir()` to locate user settings. `crates/scene/src/debug_settings.rs` uses a home-shaped string to prove `--out` wins. |
 | `genos-debug-output-dir` | 2026-10-14 | Screenshots, dumps, and logs default to `./genos-debug/<kind>/`. `--out` overrides that. | `lint/fail/debug_output.rs` (`"lighting-dump"`) | 3 sites: `crates/render/src/lighting_gpu.rs` (`lighting-dump`), `crates/debug/src/tools.rs` (`target/reference-cache`), `crates/debug/src/reference.rs` (`target/reference-known`). |
 | `genos-gpu-len-cast` | 2026-10-14 | `len() as u32` and `len() as u64` truncate a buffer length. Use `TryFrom`. This is the buffer case of `as_conversions`. | `lint/fail/gpu_len_cast.rs` | 82 sites in the 27 files on the rule's `paths.exclude`. New files are checked. |
-| `genos-no-gi-v1-term` | 2026-10-14 | GI v1 names stay in the glossary Historical section. The term “irradiance field” is valid. Do not put radiance cascade, radiance field, lightmap, light probe, product "GI v2", `archive-v1.md`, ADR 0008, or `gi_v2_floor` back into Rust or shader code. | `lint/fail/gi_v1_term.rs` | 0. Extended 2026-10-14 for leftover product labels and deleted paths. |
+| `genos-no-gi-v1-term` | 2026-10-14 | Keep historical lighting names in the glossary. Match whole words so that “irradiance field” stays valid. | `lint/fail/gi_v1_term.rs`, `lint/pass/irradiance.glsl` | 0 |
 | `genos-no-hardcoded-display` | 2026-10-14 | HDMI-A-1 is the proof display and DP-1 is the main display. Only `--proof` selects a proof window, and it must not hard-code either connector. | `lint/fail/hardcoded_display.rs` | 0. |
 | `genos-no-hyprctl` | 2026-10-14 | A proof run does not resize or focus unrelated windows. Shipping code does not spawn `hyprctl`. | `lint/fail/hyprctl.rs` | 6 call sites, all in the pointer-lock test in `crates/window/src/lib.rs`. |
 | `genos-no-process-exit` | 2026-10-26 | The process leaves through `genos_window::exit`, after the app lifecycle has unmapped the window. That function flushes and terminates without driver detach (`_exit` on Unix, `TerminateProcess` on Windows). `std::process::exit` skips the lifecycle and runs the driver atexit handler. | `lint/fail/process_exit.rs` | 0. The one exit is `crates/window/src/lifecycle.rs`. |

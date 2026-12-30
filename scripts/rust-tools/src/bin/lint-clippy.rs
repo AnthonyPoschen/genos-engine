@@ -6,6 +6,24 @@ use std::{
     path::Path,
     process::{Command, Stdio},
 };
+// Keep design and readability suggestions visible without making them release gates.
+const ADVICE: &[&str] = &[
+    "clippy::default_trait_access",
+    "clippy::assert_is_empty",
+    "clippy::too_many_lines",
+    "clippy::many_single_char_names",
+    "clippy::similar_names",
+    "clippy::must_use_candidate",
+    "clippy::float_cmp",
+    "clippy::chunks_exact_to_as_chunks",
+    "clippy::items_after_statements",
+    "clippy::struct_excessive_bools",
+    "clippy::too_many_arguments",
+    "clippy::type_complexity",
+    "clippy::unnecessary_wraps",
+    "clippy::needless_pass_by_value",
+    "clippy::case_sensitive_file_extension_comparisons",
+];
 const CASTS: [&str; 3] = [
     "clippy::cast_possible_truncation",
     "clippy::cast_possible_wrap",
@@ -90,10 +108,11 @@ fn main() -> Result<()> {
         "-D",
         "warnings",
     ]);
-    for cast in CASTS {
-        command.args(["--force-warn", cast]);
+    for lint in CASTS.iter().chain(ADVICE) {
+        command.args(["--force-warn", lint]);
     }
     let mut child = command.stdout(Stdio::piped()).spawn()?;
+    let mut suggestions = BTreeSet::new();
     let mut sites = BTreeSet::new();
     let mut bad = false;
     for line in BufReader::new(child.stdout.take().ok_or("missing pipe")?).lines() {
@@ -107,9 +126,8 @@ fn main() -> Result<()> {
         if event["reason"] != "compiler-message" || !matches!(level, Some("warning" | "error")) {
             continue;
         }
-        if level == Some("warning")
-            && CASTS.contains(&m["code"]["code"].as_str().unwrap_or_default())
-        {
+        let code = m["code"]["code"].as_str().unwrap_or_default();
+        if level == Some("warning") && (CASTS.contains(&code) || ADVICE.contains(&code)) {
             if let Some(span) = m["spans"]
                 .as_array()
                 .and_then(|a| a.iter().find(|s| s["is_primary"] == true))
@@ -117,10 +135,12 @@ fn main() -> Result<()> {
                 let file = Path::new(span["file_name"].as_str().ok_or("missing file")?);
                 let file = file.strip_prefix(root()).unwrap_or(file).to_string_lossy();
                 if include(&file) {
-                    sites.insert((
-                        file.into_owned(),
-                        span["line_start"].as_u64().ok_or("missing line")?,
-                    ));
+                    let line = span["line_start"].as_u64().ok_or("missing line")?;
+                    if CASTS.contains(&code) {
+                        sites.insert((file.into_owned(), line));
+                    } else {
+                        suggestions.insert((code.to_owned(), file.into_owned(), line));
+                    }
                 }
             }
         } else {
@@ -129,6 +149,13 @@ fn main() -> Result<()> {
         }
     }
     let ok = child.wait()?.success();
+    let mut advice = Counts::new();
+    for (code, _, _) in suggestions {
+        *advice.entry(code).or_default() += 1;
+    }
+    for (code, n) in advice {
+        println!("{code}: {n} suggestions (cargo clippy for details)");
+    }
     let mut counts = Counts::new();
     for (file, _) in sites {
         *counts.entry(file).or_default() += 1;
