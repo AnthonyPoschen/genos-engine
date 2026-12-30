@@ -4993,6 +4993,7 @@ impl Gpu {
             // Rain shelter samples the current landscape instance tree.
             self.update_resident_fields()?;
             self.upload_weather_scene(slot)?;
+            self.frame_stamp(slot, FrameStamp::WeatherShadow);
             self.cone.view_proj = *matrix;
             self.diagnostics.pass(self.cmd, "field_upload");
             self.cone_upload()?;
@@ -5315,9 +5316,9 @@ impl Gpu {
         if let Some(profile) = &mut self.profile {
             use std::fmt::Write;
             let _ = writeln!(profile,
-                "GPU_MS collected_at={} slot={slot} frame={:.3} setup={:.3} gbuffer={:.3} lighting={:.3} reflections={:.3} glass={:.3} aa({antialias:?})={:.3} overlay={:.3} copy={:.3} froxel={:.3}",
+                "GPU_MS collected_at={} slot={slot} frame={:.3} setup={:.3} gbuffer={:.3} lighting={:.3} reflections={:.3} glass={:.3} aa({antialias:?})={:.3} overlay={:.3} copy={:.3} froxel={:.3} weather_sky={:.3} weather_shelter={:.3} weather_shadow={:.3}",
                 self.presented, p.frame, p.setup, p.gbuffer, p.lighting, p.reflections,
-                p.glass, p.aa, p.overlay, p.copy, p.froxel);
+                p.glass, p.aa, p.overlay, p.copy, p.froxel, p.weather_sky, p.weather_shelter, p.weather_shadow);
         }
         if times.print {
             for (sum, ms) in times.frame.iter_mut().zip(spans) {
@@ -5490,7 +5491,7 @@ impl Gpu {
         let f = times.frame.map(|v| v / n);
         let passes = pass_times(&f);
         eprintln!(
-            "GPU_MS frames={} size={}x{} present={} setup={:.3} gbuffer={:.3} aa({:?})={:.3} overlay={:.3} copy={:.3} nonlight={:.3} lighting={:.3} frame={:.3} hdr={:.3} reflections={:.3} glass={:.3} froxel={:.3} | fps={:.0}",
+            "GPU_MS frames={} size={}x{} present={} setup={:.3} gbuffer={:.3} aa({:?})={:.3} overlay={:.3} copy={:.3} nonlight={:.3} lighting={:.3} frame={:.3} hdr={:.3} reflections={:.3} glass={:.3} froxel={:.3} weather_sky={:.3} weather_shelter={:.3} weather_shadow={:.3} | fps={:.0}",
             times.frames,
             self.extent_w,
             self.extent_h,
@@ -5508,6 +5509,9 @@ impl Gpu {
             passes.reflections,
             passes.glass,
             passes.froxel,
+            passes.weather_sky,
+            passes.weather_shelter,
+            passes.weather_shadow,
             n / seconds,
         );
         if let Some(line) = nanite_line {

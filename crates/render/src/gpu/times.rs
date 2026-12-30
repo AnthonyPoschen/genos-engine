@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use super::{GiSample, Handle};
 
 /// Frame timestamps per flight slot for `GENOS_GPU_TIMES`.
-pub(super) const FRAME_STAMPS: u32 = 11;
+pub(super) const FRAME_STAMPS: u32 = 15;
 /// Intervals between [`FRAME_STAMPS`] (one fewer than the stamps).
 const FRAME_SPANS: usize = FRAME_STAMPS as usize - 1;
 /// Frames averaged per `GENOS_GPU_TIMES` line unless it gives a number.
@@ -158,16 +158,23 @@ pub(super) enum FrameStamp {
     Overlay = 8,
     Copy = 9,
     Froxel = 10,
+    WeatherStart = 11,
+    WeatherSky = 12,
+    WeatherShelter = 13,
+    WeatherShadow = 14,
 }
 
 impl FrameStamp {
-    /// Keep diagnostic checkpoint IDs stable. Only the timestamp pool splits lighting.
+    /// Keep diagnostic checkpoint IDs stable. Only the timestamp pool splits setup and lighting.
     pub(super) const fn query_index(self) -> u32 {
         match self {
-            Self::Start | Self::Setup | Self::Gbuffer => self as u32,
-            Self::Froxel => Self::Gbuffer as u32 + 1,
+            Self::Start => 0,
+            Self::WeatherStart | Self::WeatherSky | Self::WeatherShelter | Self::WeatherShadow =>
+                self as u32 - Self::WeatherStart as u32 + 1,
+            Self::Setup | Self::Gbuffer => self as u32 + 4,
+            Self::Froxel => Self::Gbuffer as u32 + 5,
             Self::Lighting | Self::Reflections | Self::Glass | Self::EarlyOverlay
-            | Self::Resolve | Self::Overlay | Self::Copy => self as u32 + 1,
+            | Self::Resolve | Self::Overlay | Self::Copy => self as u32 + 5,
         }
     }
 }
@@ -175,6 +182,10 @@ impl FrameStamp {
 /// `GPU_MS` buckets. `nonlight` is every pass except the lighting span.
 pub(super) struct PassTimes {
     pub(super) setup: f64,
+    // Subintervals of setup, excluding the shared scene upload.
+    pub(super) weather_sky: f64,
+    pub(super) weather_shelter: f64,
+    pub(super) weather_shadow: f64,
     pub(super) gbuffer: f64,
     pub(super) aa: f64,
     pub(super) reflections: f64,
@@ -198,12 +209,17 @@ pub(super) const fn present_name(mode: i32) -> &'static str {
 
 /// Split one frame's stamp intervals into the `GPU_MS` line.
 pub(super) fn pass_times(span: &[f64; FRAME_SPANS]) -> PassTimes {
-    let [setup, gbuffer, froxel, remaining_light, reflections, glass, early, aa, late, copy] = *span;
+    let [upload, weather_sky, weather_shelter, weather_shadow, rest, gbuffer, froxel,
+        remaining_light, reflections, glass, early, aa, late, copy] = *span;
+    let setup = upload + weather_sky + weather_shelter + weather_shadow + rest;
     let lighting = froxel + remaining_light;
     let overlay = early + late;
     let nonlight = setup + gbuffer + reflections + glass + aa + overlay + copy;
     PassTimes {
         setup,
+        weather_sky,
+        weather_shelter,
+        weather_shadow,
         gbuffer,
         reflections,
         glass,
@@ -350,7 +366,7 @@ impl Default for GpuTimes {
 impl super::Gpu {
     /// A frame timestamp for `GENOS_GPU_TIMES`, at the end of everything recorded so far.
     pub(super) fn frame_stamp(&self, slot: usize, stamp: FrameStamp) {
-        if stamp != FrameStamp::Froxel {
+        if (stamp as u32) <= FrameStamp::Copy as u32 {
             self.diagnostics.frame(self.cmd, stamp);
         }
         let Some(times) = self.gpu_times.as_ref() else {
@@ -405,13 +421,13 @@ mod pass_time_tests {
     #[test]
     fn froxel_splits_the_interval_between_gbuffer_and_lighting() {
         use FrameStamp::*;
-        let stamps = [Start, Setup, Gbuffer, Froxel, Lighting, Reflections, Glass, EarlyOverlay, Resolve, Overlay, Copy];
+        let stamps = [Start, WeatherStart, WeatherSky, WeatherShelter, WeatherShadow, Setup, Gbuffer, Froxel, Lighting, Reflections, Glass, EarlyOverlay, Resolve, Overlay, Copy];
         assert!(stamps.iter().map(|s| s.query_index()).eq(0..super::FRAME_STAMPS));
     }
 
     #[test]
     fn nonlight_leaves_out_the_lighting_span() {
-        let span = [0.20, 1.50, 0.75, 7.25, 2.00, 0.40, 0.05, 0.30, 0.10, 0.15];
+        let span = [0.01, 0.09, 0.02, 0.05, 0.03, 1.50, 0.75, 7.25, 2.00, 0.40, 0.05, 0.30, 0.10, 0.15];
         let times = pass_times(&span);
         assert!((times.froxel - 0.75).abs() < 1e-9);
         assert!((times.lighting - 8.0).abs() < 1e-9);
@@ -421,6 +437,9 @@ mod pass_time_tests {
         assert!((times.gbuffer - 1.50).abs() < 1e-9);
         assert!((times.aa - 0.30).abs() < 1e-9);
         assert!((times.copy - 0.15).abs() < 1e-9);
+        assert_eq!(times.weather_sky, 0.09);
+        assert_eq!(times.weather_shelter, 0.02);
+        assert_eq!(times.weather_shadow, 0.05);
         assert!((times.setup - 0.20).abs() < 1e-9);
         let nonlight = 0.20 + 1.50 + 2.00 + 0.40 + 0.30 + 0.15 + 0.15;
         assert!((times.nonlight - nonlight).abs() < 1e-9);

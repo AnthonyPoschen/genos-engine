@@ -926,6 +926,25 @@ centres a box average gives 1/8, 3/4 and 1/8 of the central optical
 depth. The measured transmissions were 0.88930, 0.49262 and 0.88930
 against 0.88898, 0.49357 and 0.88898.
 
+### Measure the cost of weather projections
+
+Set `GENOS_GPU_TIMES=1` for per-frame results. Each `GPU_MS` row includes
+three intervals within `setup`, in milliseconds. The performance profile
+records the same fields. Match results to submissions two frames earlier.
+
+| Field | GPU work |
+| --- | --- |
+| `weather_sky` | Regional sky and, when enabled, both legs of the sea reflection |
+| `weather_shelter` | Rain shelter above the camera neighbourhood |
+| `weather_shadow` | Sun transmission for ground and elevated receivers |
+
+Sum these fields per frame before computing percentiles. Adding them to
+`setup` or `frame` would count them twice. Shared scene uploads precede
+these intervals. Other work such as tracing fog in the lighting pass and
+drawing drops still contributes to the frame. Cached or absent maps have
+back-to-back timestamps and can report a small nonzero interval.
+Use `GENOS_SCENE_DELTA=1` to check map ages and shelter rebuilds.
+
 ### Reuse projected sunlight
 
 The resident scene stores 128 × 128 filtered transmissions on a 64 m

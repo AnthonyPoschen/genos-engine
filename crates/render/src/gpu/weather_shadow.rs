@@ -205,7 +205,12 @@ impl Gpu {
         if sun.is_none() && shelter.is_none() && sky.is_none() {
             self.weather_shadow.resident = None;
             self.weather_shadow.shelter = None;
-            return self.update_resident_scene();
+            self.update_resident_scene()?;
+            // Every submitted frame must fill all timestamp slots.
+            self.frame_stamp(slot, super::FrameStamp::WeatherStart);
+            self.frame_stamp(slot, super::FrameStamp::WeatherSky);
+            self.frame_stamp(slot, super::FrameStamp::WeatherShelter);
+            return Ok(());
         }
         if shelter.is_some() && self.lighting.weather_shelter_pipe.is_null() {
             let started = Instant::now();
@@ -248,6 +253,7 @@ impl Gpu {
         let upload = self.update_resident_scene();
         self.frame_bytes[start..start + 64].fill(0);
         upload?;
+        self.frame_stamp(slot, super::FrameStamp::WeatherStart);
         if let Some(next) = sky {
             if self.weather_shadow.resident_sky.as_ref() == Some(&next) {
                 self.weather_shadow.sky_age = self.weather_shadow.sky_age.saturating_add(1);
@@ -266,6 +272,7 @@ impl Gpu {
                 eprintln!("weather_sky age_frames={}", self.weather_shadow.sky_age);
             }
         }
+        self.frame_stamp(slot, super::FrameStamp::WeatherSky);
         if shelter.is_some() && self.weather_shadow.shelter != shelter {
             self.project_weather(
                 slot,
@@ -277,6 +284,7 @@ impl Gpu {
                 eprintln!("weather_shelter rebuilt side={SHELTER_SIDE}");
             }
         }
+        self.frame_stamp(slot, super::FrameStamp::WeatherShelter);
         self.weather_shadow.shelter = shelter;
         let Some(next) = sun else {
             self.weather_shadow.resident = None;
