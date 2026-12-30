@@ -107,11 +107,12 @@ Set `GENOS_KNOCKOUT=particle_transport` with `--features knockout` to verify tha
 
 ### Emitter assets
 
-Parse a UTF-8 `.gfx` file as an `Emitter` with Rust's `str::parse`. Each line has one field name and space-separated numbers.
+Parse a UTF-8 `.gfx` file as an `Emitter` with Rust's `str::parse`. Each line has one field name followed by its values.
 A hash starts a comment. Missing fields use `Emitter::default()`. Empty files, duplicates, unknown names and nonfinite values return an error.
 
 | Fields | Values |
 |---|---|
+| `shape` | `smooth` (default), `billow` or `shard` |
 | `origin`, `spawn_radius` | World x y z in meters and horizontal disk radius in meters |
 | `velocity`, `spread` | World x y z in m/s and maximum random deviation per axis |
 | `gravity`, `drag`, `bounce` | Downward acceleration in m/s², response rate in 1/s and restitution from 0 to 1 |
@@ -119,6 +120,21 @@ A hash starts a comment. Missing fields use `Emitter::default()`. Empty files, d
 | `radius`, `opacity` | Start, midpoint and end values in meters or opacity from 0 to 1 |
 | `color`, `end_color` | Linear RGB at birth and death |
 | `density`, `emission` | Optical thickness scale and added light multiplier |
+
+Choose `shape billow` with positive density for smoke. A rotating,
+age-dependent noise field folds the projected contours and varies the
+light scattered along the clipped ray. Small projections skip the finest
+octaves. Choose `shape shard` for angular, two-tone flecks. Give them
+spin and a nonzero radius. Both shapes use the existing depth test,
+wind, slot budget and lighting. These are GPU appearances. The CPU
+reference and readback report the underlying particle motion and curves.
+Static particle lists keep the smooth appearance.
+
+A dense cloud could pass the opacity checks while looking flat. Run
+`cargo test -p genos-render --test gate_presented billows_resolve -- --nocapture`
+to compare fine and broad contrast on the presented edge. The same test
+with `--features knockout` and `GENOS_KNOCKOUT=billows` must fail.
+Compare a full burst as well, since overlapping particles soften the detail.
 
 The caller provides the seed and burst count or rate. See the [debug example](../../debug/particles/README.md#world-space-effects).
 Run `cargo test --locked -p genos-render --test effects` for drift, pressure, terrain, lifetime, budget, seed and asset checks.

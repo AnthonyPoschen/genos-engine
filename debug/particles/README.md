@@ -21,6 +21,8 @@ Scenes: `burst` (default), `capped`, `frozen`, `idle`.
 Save this example as `puff.gfx`. The [particle record](../../docs/systems/particles.md#world-space-effects) lists the fields and units.
 
 ```text
+shape billow
+spin 0.6
 origin 0 0.1 0
 velocity 0 1.4 0
 spread 0.7 0.3 0.7
@@ -48,4 +50,4 @@ The ground plane is at y = 0. The camera faces the emission site from 3 m away.
 
 The `--gfx` path uses an offscreen Vulkan renderer even without a screenshot. It reads back the final GPU frame.
 The output includes live and visible counts, rejected births, bounds of live centers and wind parameters.
-Use the same seed and steps to compare two runs. The MCP server, checkpoint and replay commands cover the stage-1 mirror only.
+The debug readout includes `fx.shape`, `fx.density` and `fx.spin`. Compare `shape smooth`, `shape billow` and `shape shard` with the same seed and steps. The MCP server, checkpoint and replay commands cover the stage-1 mirror only.

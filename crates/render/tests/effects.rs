@@ -90,6 +90,8 @@ fn local_pressure_moves_only_particles_in_range() {
 #[test]
 fn a_gfx_asset_controls_growth_tint_and_fade() -> Result<(), String> {
     let mut effects = Effects::new(1);
+    assert_eq!("shape billow".parse::<Emitter>()?.shape, genos_render::effects::Shape::Billow);
+    assert_eq!("shape shard".parse::<Emitter>()?.shape, genos_render::effects::Shape::Shard);
     let asset = "life 2\nradius 0.1 0.35 0.8\nopacity 1 0.2 0\ncolor 1 0 0\nend_color 0 1 0";
     effects.burst(asset.parse()?, 1, 0);
     effects.step(1., |_| None);
@@ -97,6 +99,8 @@ fn a_gfx_asset_controls_growth_tint_and_fade() -> Result<(), String> {
     assert!((p.radius - 0.35).abs() < 0.001 && (p.opacity - 0.2).abs() < 0.001);
     assert!((p.color[0] - 0.5).abs() < 0.001 && (p.color[1] - 0.5).abs() < 0.001);
     for bad in [
+        "shape unknown",
+        "shape billow extra",
         "life NaN",
         "drag -1",
         "opacity 0 0",

@@ -9,6 +9,11 @@ pub const PARTICLE_BOUNCE: &str = "particle_bounce";
 pub const PARTICLE_SORT: &str = "particle_sort";
 pub const PARTICLE_TRANSPORT: &str = "particle_transport";
 
+/// Allow the billowing density field in world-space emitters.
+pub(crate) fn billows() -> bool {
+    guard("billows")
+}
+
 /// Reset the temporal resolve when the atmospheric field changes.
 pub const WEATHER_HISTORY: &str = "weather_history";
 
@@ -330,6 +335,7 @@ mod tests {
         assert!(super::guard(super::TEMPORAL_AA));
         assert!(super::guard(super::TRANSIENT_HISTORY));
         assert!(super::guard(super::STREAKS));
+        assert!(super::billows());
         assert!(super::guard(super::WEATHER_HISTORY));
         assert!(super::guard(super::DEFOCUS));
         assert!(super::guard(super::DIRECT_IN_COMPOSE));

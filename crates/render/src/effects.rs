@@ -33,10 +33,22 @@ pub struct Particle {
     pub emission: f32,
 }
 
+/// GPU appearance. Smooth keeps the original soft density profile.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Shape {
+    #[default]
+    Smooth,
+    /// Rolling, eroding smoke with internal relief.
+    Billow,
+    /// Irregular tumbling solid fragments.
+    Shard,
+}
+
 /// Curves sample the start, midpoint and end of life. Spread gives the
 /// maximum velocity deviation along each world axis. Gravity is positive down.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Emitter {
+    pub shape: Shape,
     pub origin: [f32; 3],
     pub velocity: [f32; 3],
     pub spread: [f32; 3],
@@ -57,6 +69,7 @@ pub struct Emitter {
 impl Default for Emitter {
     fn default() -> Self {
         Self {
+            shape: Shape::Smooth,
             origin: [0.; 3],
             velocity: [0.; 3],
             spread: [0.; 3],

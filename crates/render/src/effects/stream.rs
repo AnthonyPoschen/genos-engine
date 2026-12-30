@@ -136,7 +136,12 @@ impl Stream {
                 push(e.opacity, e.spin);
                 push(e.color, e.density);
                 push(e.end_color.unwrap_or(e.color), e.emission);
-                push([e.bounce, number(b.count), f32::from_bits(b.seed)], 0.);
+                let shape = match e.shape {
+                    super::Shape::Billow if crate::gate::billows() => 1.,
+                    super::Shape::Shard => 2.,
+                    _ => 0.,
+                };
+                push([e.bounce, number(b.count), f32::from_bits(b.seed)], shape);
             }
             for f in fields {
                 push(f.center, f.radius);

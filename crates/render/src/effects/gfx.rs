@@ -36,6 +36,14 @@ impl FromStr for Emitter {
                 vector().and_then(|v| v.iter().all(|x| *x >= 0.).then_some(v).ok_or_else(invalid))
             };
             match name {
+                "shape" => {
+                    e.shape = match (fields.next(), fields.next()) {
+                        (Some("smooth"), None) => super::Shape::Smooth,
+                        (Some("billow"), None) => super::Shape::Billow,
+                        (Some("shard"), None) => super::Shape::Shard,
+                        _ => return Err(invalid()),
+                    };
+                }
                 "origin" => e.origin = vector()?,
                 "velocity" => e.velocity = vector()?,
                 "spread" => e.spread = positive()?,

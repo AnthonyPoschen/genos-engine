@@ -81,6 +81,7 @@ tests=(
   "gate_presented:landscape_walls_stop_sun_and_sky_bounce_when_closed:landscape_visibility"
   "gate_presented:hangar::dense_landscape_keeps_the_near_walls_closed:landscape_visibility"
   "gate_presented:a_near_lamp_survives_a_crowded_landscape_and_still_casts_shadows:landscape_sun"
+  "gate_presented:billows::billows_resolve_finer_edges_than_smooth_clouds:billows"
   "gate_presented:translucent_streaks_obey_depth_and_share_the_particle_pass:streaks"
   "gate_presented:transient_snow_releases_the_background_in_one_frame:transient_history"
   "gate_presented:temporal_aa_stabilises_a_pan_across_thin_ribs:temporal_aa"

@@ -12,6 +12,8 @@
 #[path = "common/card.rs"]
 mod card;
 mod common;
+#[path = "gate_presented/billows.rs"]
+mod billows;
 #[path = "gate_presented/filtering.rs"]
 mod filtering;
 #[path = "gate_presented/hangar.rs"]

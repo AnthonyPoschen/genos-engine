@@ -80,7 +80,9 @@ void emitParticle(uint id) {
         vec3 p = origin.xyz + vec3(cos(angle), 0., sin(angle)) * (sqrt(randomUnit(seed)) * origin.w);
         vec3 jitter;
         for (int axis = 0; axis < 3; ++axis) jitter[axis] = 2. * randomUnit(seed) - 1.;
-        float rotation = randomUnit(seed) * TAU;
+        // Initial rotation is in [0, 2pi). Keep the shape in the spare
+        // whole turns of this slot, without changing the readback ABI.
+        float rotation = randomUnit(seed) * TAU + source.w * 8.;
         vec4 velocity = param(offset + 1u);
         vec4 spread = param(offset + 2u);
         vec4 radius = param(offset + 3u);
@@ -187,7 +189,8 @@ void projectParticle(uint id) {
     float radius = curve(s.radius_rotation.xyz, t);
     float opacity = curve(s.opacity_seed.xyz, t);
     vec3 color = mix(s.color_density.xyz, s.end_emission.xyz, t);
-    float angle = s.radius_rotation.w + age * s.dynamics.w;
+    float shape = floor(s.radius_rotation.w / 8.);
+    float angle = s.radius_rotation.w - shape*8. + age * s.dynamics.w;
     Card card = Card(vec4(s.position_age.xyz, radius),
         vec4(angle, s.opacity_seed.w, s.color_density.w, s.end_emission.w), vec4(color, opacity));
     particles[atomicAdd(stats.x, 1u)] = card;
@@ -198,6 +201,9 @@ void projectParticle(uint id) {
         abs(v.y) > (v.z + radius) * param(5).w + radius) return;
     card.center_radius.xyz = v;
     card.material.y = float(floatBitsToUint(s.opacity_seed.w) >> 16u);
+    // Smooth cards keep the original 16-bit seed. Detailed cards use
+    // eight seed bits and a continuous life phase in the same channel.
+    if (shape > 0.) card.material.y = 65536.*shape + floor(card.material.y/256.)*256. + t*255.;
     cards[atomicAdd(draw.y, 1u)] = card;
 }
 

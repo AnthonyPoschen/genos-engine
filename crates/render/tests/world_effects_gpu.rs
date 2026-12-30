@@ -43,6 +43,7 @@ fn compute_matches_the_wind_and_terrain_reference_across_draws() -> Result<(), S
     let ground = |p: [f32; 3]| Some(0.25 + 0.08 * p[0]);
     gpu.set_ground([0.; 3], 0.5, 33, ground);
     let e = Emitter {
+        shape: genos_render::effects::Shape::Billow,
         origin: [0., 0.6, 0.],
         spawn_radius: 0.3,
         velocity: [0., 1., 0.],

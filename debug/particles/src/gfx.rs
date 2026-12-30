@@ -120,6 +120,7 @@ pub(super) fn run(
         format!("{min:?}..{max:?}")
     };
     println!("fx.alive={} fx.dropped={} fx.visible={} fx.bounds={bounds} fx.wind={:?} fx.burst={burst} fx.rate={} fx.seed={} fx.gust={} fx.turbulence={}",stats.alive,stats.dropped,stats.visible,gfx.wind.velocity,gfx.rate,gfx.wind.seed,gfx.wind.gust,gfx.wind.turbulence);
+    println!("fx.shape={:?} fx.density={} fx.spin={}", emitter.shape, emitter.density, emitter.spin);
     println!("fx.particle_quality={}", gfx.quality.name());
     if opts.screenshot {
         let path = std::path::PathBuf::from(&opts.out).join("particles/effect.png");

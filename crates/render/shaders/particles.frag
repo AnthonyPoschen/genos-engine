@@ -39,7 +39,30 @@ vec3 sample_light(vec3 local) {
     return light.rgb;
 }
 
-vec4 cloud() {
+// A rotating curl field folds the density contours instead of sliding
+// a fixed pattern over the sphere. Filter fine octaves on small cards.
+vec2 billow(vec2 p, float seed, float age, float pixels) {
+    vec2 offset = vec2(mod(seed,17.),floor(seed/17.));
+    float phase = age*2.4;
+    vec2 q = p*1.75 + offset;
+    vec2 curl = vec2(noise(q+phase), noise(q.yx-vec2(phase,7.))) - .5;
+    vec2 uv = q + .89*curl + .23*vec2(-p.y,p.x)*phase;
+    mat2 turn = mat2(.8,.6,-.6,.8);
+    float n = noise(uv);
+    uv = turn*uv*2.17 + vec2(phase,1.);
+    n += .55*(noise(uv)-.5);
+    uv = turn*uv*2.17 - phase;
+    n += .32*(noise(uv)-.5)*smoothstep(5.,14.,pixels);
+    if (pixels > 10.) {
+        uv = turn*uv*2.17 + phase;
+        n += .20*(noise(uv)-.5)*smoothstep(10.,24.,pixels);
+        n += .11*(noise(turn*uv*2.17)-.5)*smoothstep(20.,48.,pixels);
+    }
+    // Raised folds scatter more light on their exposed crests.
+    return vec2(smoothstep(.23,.75,n), n);
+}
+
+vec4 cloud(float pixels) {
     vec3 dir = normalize(vec3(ray,1.));
     float t = dot(sphere.xyz,dir);
     vec3 local = (dir*t-sphere.xyz)/sphere.w;
@@ -53,15 +76,36 @@ vec4 cloud() {
         end = min(end,abs(unpackHalf2x16(scene.px[index].y).y));
     }
     if (end <= start) return vec4(0.);
+    if (material.y >= 131072.) {
+        float c = cos(material.x), s = sin(material.x);
+        vec2 p = mat2(c,s,-s,c)*local.xy;
+        float seed = floor((material.y-131072.)/256.);
+        float width = .22 + .32*fract(seed*.73);
+        float edge = max(abs(p.y+.18*p.x)-width*(1.-.48*p.x), abs(p.x-.21*p.y)-.79);
+        float a = v_shade*(1.-smoothstep(-.03,.05+.36/max(1.,pixels),edge));
+        return vec4(a*sample_light(local)*(p.y > .13*p.x ? 1.3 : .62),a);
+    }
     if (material.z <= 0.) {
         float a = v_shade*smoothstep(0.,.2,chord);
         return vec4(a*sample_light(local),a);
     }
     float c = cos(material.x), s = sin(material.x);
-    vec2 uv = mat2(c,s,-s,c)*local.xy + vec2(mod(material.y,113.), mod(material.y,79.));
-    float billow = .56*noise(uv*3.)+.28*noise(uv*7.)+.16*noise(uv*17.);
+    vec2 uv = mat2(c,s,-s,c)*local.xy;
+    float density;
+    float relief = 1.;
+    if (material.y >= 65536.) {
+        float packed = material.y-65536.;
+        float age = mod(packed,256.)/255.;
+        vec2 fold = billow(uv, floor(packed/256.), age, pixels);
+        float edge = smoothstep(.05,.56,chord+.51*(fold.y-.5)-.2*age);
+        density = edge*(.055+1.41*fold.x);
+        relief = (.38+.92*smoothstep(.28,.93,fold.y))*(1.+.38*local.y);
+    } else {
+        uv += vec2(mod(material.y,113.), mod(material.y,79.));
+        density = .56*noise(uv*3.)+.28*noise(uv*7.)+.16*noise(uv*17.);
+    }
     float step_m = (end-start)*.25;
-    float optical = material.z*v_shade*step_m/sphere.w*billow*2.7;
+    float optical = material.z*v_shade*step_m/sphere.w*density*2.7;
     float through = 1.;
     vec3 scatter = vec3(0.);
     for (int i=0;i<4;i++) {
@@ -71,7 +115,7 @@ vec4 cloud() {
         scatter += through*absorbed*sample_light(p);
         through *= 1.-absorbed;
     }
-    return vec4(scatter, 1.-through);
+    return vec4(scatter*relief, 1.-through);
 }
 
 void main() {
@@ -89,7 +133,8 @@ void main() {
         out_color = vec4(v_albedo*a,a);
         return;
     }
-    out_color = cloud();
+    float pixels = sphere.w/max(1.e-6,abs(sphere.z)*abs(dFdx(ray.x)));
+    out_color = cloud(pixels);
     if (material.w < 0. && out_color.a > .0001) {
         vec3 linear = out_color.rgb/out_color.a;
         out_color.rgb = pow(linear/(1.+linear),vec3(1./2.2))*out_color.a;
