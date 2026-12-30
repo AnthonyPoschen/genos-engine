@@ -242,7 +242,7 @@ vec2 nested_particles(uint grid, ivec2 size, vec2 p, vec2 heights, bool solar) {
 // layers' condensate and dust. The latter changes the source of scattered
 // light without attenuating a second time.
 vec2 weather_column(uint at, vec4 edges, float ceiling, vec2 heights, float metres, bool solar, out float low_depth, out float centre,
-                    uint grid, ivec2 size, vec2 start, vec2 delta) {
+                    uint grid, ivec2 size, vec2 start, vec2 delta, float distance_m) {
     low_depth = 0.0;
     centre = 0.0;
     if (scene.tail[at+2u].y == 0u) return vec2(0.0);
@@ -301,7 +301,14 @@ vec2 weather_column(uint at, vec4 edges, float ceiling, vec2 heights, float metr
             // Size each piece independently so a glancing face crossing
             // cannot change the sampling rate over the entire column.
             vec3 lengths = max(vec3(cuts,occupied.y) - vec3(occupied.x,cuts),vec3(0.0));
-            counts = ivec3(clamp(ceil(lengths*(metres/(crown ? 80.0 : 224.0))),
+            float spacing = crown ? 80.0 : 224.0;
+#ifdef GENOS_SKY_BUILD
+            // Distant sky samples subtend a larger footprint. Keep at least
+            // two samples per interpolation piece and integrate the whole
+            // vertical interval even when the ray grazes a thin bank.
+            spacing = max(spacing, min(1024.0, distance_m * 0.016));
+#endif
+            counts = ivec3(clamp(ceil(lengths*(metres/spacing)),
                                  vec3(2.0),vec3(crown ? 32.0 : 12.0)));
             counts = mix(ivec3(0),counts,greaterThan(lengths,vec3(0.0)));
             steps = counts.x + counts.y + counts.z;
@@ -537,7 +544,7 @@ vec4 weather_grid_depth(uint at, vec3 eye, vec3 ray, float limit, bool solar, fl
             vec2 step_xz = ray.xz / shape.x;
             float low_depth, centre;
             vec2 segment = weather_column(column, edges, 3000.0, y, end - start, solar, low_depth, centre,
-                                  at, size, p + step_xz*start, step_xz*(end-start));
+                                  at, size, p + step_xz*start, step_xz*(end-start), start);
             // Integrate the elevated source front to back. A distant bank
             // cannot change the colour of an opaque foreground cloud.
             if (!solar && segment.y > 0.0) {

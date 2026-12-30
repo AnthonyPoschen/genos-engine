@@ -1212,6 +1212,20 @@ colour and celestial discs. Finite rays to opaque geometry, other
 camera origins and out-of-view directions keep the direct trace.
 Set `GENOS_FULL_SKY=1` to trace the sky and sea directly for comparison.
 
+Only the cached sky and sea views widen the sampling interval in distant
+clouds. The target spacing grows with distance along each ray segment
+at 16 m per kilometre, capped at 1,024 m. It exceeds the usual 224 m
+spacing beyond 14 km and the 80 m crown spacing beyond 5 km. The ray
+still splits at every change of interpolation neighbours, takes at least
+two samples per occupied piece and integrates the whole vertical span.
+Direct visibility rays and solar shadows keep their prior sampling.
+
+Run `cargo test --locked -p genos-render --test froxel_gpu distant_sky_keeps -- --nocapture`
+to compare a bank centred 61.44 km away under a narrow field of view.
+The test expands the grid sideways to activate the cache without
+changing the columns in view. It requires the mean absolute RGB error
+to stay below a tenth of the visible change from clear air to cloud.
+
 Distant sea uses 96 azimuths and 56 logarithmic radii from 128 m to
 131,072 m around the observer. At each point the renderer separately
 integrates the air in front of the water, the sky reflected by a

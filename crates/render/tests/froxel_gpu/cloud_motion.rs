@@ -472,3 +472,53 @@ fn projected_sunlight_keeps_the_coastal_shadow_during_a_climb() -> Result<(), St
     }
     Ok(())
 }
+
+#[test]
+fn distant_sky_keeps_the_bank_in_a_narrow_view() -> Result<(), String> {
+    let mut owner = open(129, 97)?;
+    let mut scene = wall_scene(5.);
+    scene.fog.enabled = false;
+    scene.lighting.clouds[3] = 0.;
+    scene.sky = Some(Sky { color: [0.4; 3] });
+    scene.lighting.atmosphere_per_km = 0.003;
+    scene.light_mut(0).direction = Vec3::new(0.1, -1., -0.7).normalize();
+    let mut world = World::from_scene(scene);
+    let mut camera = composed_frame_camera();
+    camera.view_tan = 0.025;
+    camera.set_pose(Vec3::new(0., 2000., 0.), 0., 0.);
+    // A wider empty margin selects the projected path while leaving all
+    // columns along the camera rays unchanged. The bank straddles 61 km.
+    let mut draw = |width: usize, water: f64| -> Result<Vec<f64>, String> {
+        let mut cells = vec![Column::new(0., 25., 7., [0.; 2]); width * 20];
+        for row in cells.chunks_exact_mut(width).skip(7).take(2) {
+            row[width / 2].layers[4].liquid_g_kg = water;
+        }
+        let grid = WeatherGrid::new(
+            [-(width as f64) * 2560., -102400.],
+            [width, 20],
+            5120.,
+            cells,
+        )?;
+        world.set_nested_weather(&grid, [])?;
+        world.set_cloud_phase(2, 0.);
+        PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+        assert_eq!(owner.device.weather_sky_age().is_some(), width == 64);
+        Ok(owner.device.read_scene()?.rgb)
+    };
+    let dry = draw(8, 0.)?;
+    let direct = draw(8, 0.008)?;
+    let projected = draw(64, 0.008)?;
+    let difference = |image: &[f64]| {
+        direct
+            .iter()
+            .zip(image)
+            .map(|(x, y)| (x - y).abs())
+            .sum::<f64>()
+            / direct.len() as f64
+    };
+    let signal = difference(&dry);
+    let error = difference(&projected);
+    eprintln!("distant bank mean change {signal}, projection error {error}");
+    assert!(signal > 0.01 && error < signal * 0.1);
+    Ok(())
+}

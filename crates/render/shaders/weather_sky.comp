@@ -2,6 +2,7 @@
 #extension GL_EXT_control_flow_attributes : require
 #extension GL_GOOGLE_include_directive : require
 #define GENOS_SHADOW_BUILD
+#define GENOS_SKY_BUILD
 #include "scene_data.glsl"
 #include "weather_grid.glsl"
 #include "curvature.glsl"
