@@ -1123,6 +1123,20 @@ light. The moonless floor and point lamps remain independent. Once the
 sun falls below twilight, the same projection cache can serve the moon.
 Low angles and points outside the cache use the weather ray directly.
 
+Every terminal cone probe traces toward the moon from its lifted origin.
+The chain pass runs on all cascades, including zero, after the GPU has
+compacted the active probes. It computes visibility after selecting the
+probe's start and stores the float in word 21. Each bin and each of the
+four terrain directions reads the same value. The weight pass can reuse
+the word after tracing. Directional cone occlusion and the ground and sky
+colours remain separate per ray. This shares work within a probe and adds
+no cross-frame history.
+
+For a timing comparison, use a night view over high terrain where receivers
+lie outside the projected shadow band. Check `CONE_MS chain` and `trace0`
+together, then compare the full `GPU_MS frame` interval. The chain now
+includes the shared weather rays.
+
 Run `cargo test --locked -p genos-render --test gate_presented cloud_shadows_only -- --nocapture`
 to move a cloud across a full moon and repeat with a new moon.
 

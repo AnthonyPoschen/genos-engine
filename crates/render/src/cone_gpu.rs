@@ -1789,7 +1789,8 @@ impl Gpu {
             compute_ind(self);
         }
         self.cone_stamp(5);
-        for c in 1..count {
+        // The chain pass also evaluates moonlight once per terminal probe.
+        for c in 0..count {
             self.cone_dispatch_indirect(2, push(c), CONE_IND_PROBES_AT + u64::from(c) * 3);
         }
         self.cone_stamp(6);
