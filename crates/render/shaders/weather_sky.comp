@@ -23,6 +23,25 @@ void main() {
         vec2 uv = (vec2(p)/vec2(dims-1u)*2.0-1.0)*sky_scale();
         ray = normalize(sky_forward()+uv.x*scene.view_right.xyz+uv.y*scene.view_up.xyz);
         dest += p.y*SKY_DIMS.x+p.x;
+    } else if (sea_in_view_space() && p.y < dims.y+SEA_DIMS.y) {
+        // On descent, sample the eye leg in view space so distant cloud
+        // silhouettes line up with land. Keep the reflected leg polar.
+        p.y -= dims.y;
+        if (p.x >= SEA_DIMS.x) return;
+        dest += SKY_DIMS.x*SKY_DIMS.y + p.y*SEA_DIMS.x+p.x;
+        vec2 uv = (vec2(p)/vec2(SEA_DIMS-1u)*2.0-1.0)*sky_scale();
+        ray = normalize(sky_forward()+uv.x*scene.view_right.xyz+uv.y*scene.view_up.xyz);
+        // Intersect mean sea level. For taps above the horizon, keep
+        // tracing to the far limit so a neighbouring wave can filter them.
+        float h = eye.y;
+        limit = h/max(-ray.y,1e-6);
+        if (scene.eye.w > 0.0) {
+            float b = -ray.y*(PLANET_RADIUS_M+h);
+            float c = h*(2.0*PLANET_RADIUS_M+h);
+            if (b*b >= c && b > 0.0) limit = c/(b+sqrt(b*b-c));
+            else limit = 131072.0;
+        }
+        limit = min(limit,131072.0);
     } else {
         // A logarithmic grid keeps the shoreline dense. Trace the incoming
         // and reflected segments from the same mean sea surface.

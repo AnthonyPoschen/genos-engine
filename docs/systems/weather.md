@@ -1343,11 +1343,22 @@ The test expands the grid sideways to activate the cache without
 changing the columns in view. It requires the mean absolute RGB error
 to stay below a tenth of the visible change from clear air to cloud.
 
-Distant sea uses 96 azimuths and 56 logarithmic radii from 128 m to
-131,072 m around the observer. At each point the renderer separately
-integrates the air in front of the water, the sky reflected by a
-level surface and transmission toward the sun or moon. The two angular
-neighbours wrap at the azimuth seam. Wave normals still determine
+Distant sea uses two 96 × 56 grids. The reflection grid samples 96
+azimuths and 56 logarithmic radii from 128 m to 131,072 m around the
+observer. It stores sky reflected by a level surface and transmission
+toward the sun or moon. Angular neighbours wrap at the azimuth seam.
+
+The camera-to-water grid normally uses the same coordinates. From
+1,024 m ASL with the camera pointing down (forward Y below −0.25)
+and no magnified scope, it spreads those samples across the view.
+Each ray stops at mean sea level, accounting for planetary curvature
+when enabled. Rays that miss the sea stop at 131,072 m so the last
+visible waves can still interpolate across the horizon. This keeps the
+air along the coast from spreading across large radial intervals.
+The number of grid entries stays fixed. A moving camera can trace more
+rays because the view grid includes the full screen.
+
+Wave normals still determine
 the Fresnel term, celestial highlights and screen-space reflection
 direction at each pixel. The reflected sun and moon discs retain their
 direct rays so a narrow bank can block a bright glint. A sharp bank

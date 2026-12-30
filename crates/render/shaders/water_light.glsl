@@ -23,7 +23,18 @@ void sample_sea_air() {
     uint a = row+cell.x, b = row+(cell.x+1u)%SEA_DIMS.x;
     uint offset = SEA_DIMS.x*SEA_DIMS.y;
     float unused;
-    sea_view = sky_filter(a,b,SEA_DIMS.x,p-vec2(cell),sea_view_light,unused);
+    if (sea_in_view_space()) {
+        float z = dot(v_pos,sky_forward());
+        if (z <= 0.0) return;
+        vec2 uv = vec2(dot(v_pos,scene.view_right.xyz),dot(v_pos,scene.view_up.xyz))/(z*sky_scale());
+        if (any(greaterThan(abs(uv),vec2(1.0)))) return;
+        vec2 q = (uv*0.5+0.5)*vec2(SEA_DIMS-1u);
+        uvec2 c = min(uvec2(q),SEA_DIMS-2u);
+        uint start = base + SKY_DIMS.x*SKY_DIMS.y + c.y*SEA_DIMS.x+c.x;
+        sea_view = sky_filter(start,start+1u,SEA_DIMS.x,q-vec2(c),sea_view_light,unused);
+    } else {
+        sea_view = sky_filter(a,b,SEA_DIMS.x,p-vec2(cell),sea_view_light,unused);
+    }
     sea_sky = sky_filter(a+offset,b+offset,SEA_DIMS.x,p-vec2(cell),sea_sky_light,unused);
     sea_cached = true;
 }

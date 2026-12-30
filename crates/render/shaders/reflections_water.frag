@@ -17,6 +17,7 @@ layout(location = 0) out vec4 out_color;
 #include "water_data.glsl"
 #define GENOS_SCENE_BINDING 3
 #include "scene_data.glsl"
+#define GENOS_WATER_VIEW
 #include "weather_grid.glsl"
 
 layout(set = 0, binding = 1) uniform sampler2D scene_depth;

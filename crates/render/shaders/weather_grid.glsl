@@ -623,6 +623,13 @@ const uvec2 SEA_DIMS = uvec2(96,56);
 vec3 sky_forward() {
     return normalize(cross(scene.view_up.xyz,scene.view_right.xyz));
 }
+#if defined(GENOS_SKY_BUILD) || defined(GENOS_WATER_VIEW)
+// Only use inputs in the resident sky key. Available space for the
+// terrain air grid can change independently of the sea projection.
+bool sea_in_view_space() {
+    return scene.eye.y >= 1024.0 && scene.scope_mask.w <= 1.0 && sky_forward().y < -0.25;
+}
+#endif
 vec2 sky_scale() {
     // Half a grid interval of padding on each side covers jitter at the edges.
     return vec2(scene.view_forward.w,1.0) * scene.view_right.w *
