@@ -118,5 +118,30 @@ fn production_shader_defines_compile() {
             variant.src,
             String::from_utf8_lossy(&output.stderr)
         );
+        if variant.label == "compose hdr" {
+            // The driver can inline the weather traversal once per call site.
+            // Counting the original module hid a 9.1 MB expanded shader.
+            let expanded = out_dir.join("compose-hdr-inline.spv");
+            let status = Command::new("spirv-opt")
+                .args([
+                    "--merge-return",
+                    "--inline-entry-points-exhaustive",
+                    "--eliminate-dead-functions",
+                ])
+                .arg(&dest)
+                .arg("-o")
+                .arg(&expanded)
+                .status()
+                .unwrap_or_else(|err| panic!("failed to run spirv-opt on HDR compose: {err}"));
+            assert!(status.success());
+            let bytes = expanded
+                .metadata()
+                .unwrap_or_else(|err| panic!("missing expanded HDR compose: {err}"))
+                .len();
+            assert!(
+                bytes < 2_000_000,
+                "expanded HDR compose is {bytes} bytes, check for repeated weather traversals"
+            );
+        }
     }
 }

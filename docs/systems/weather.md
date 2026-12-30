@@ -1045,6 +1045,25 @@ to move a cloud across a full moon and repeat with a new moon.
 Run `cargo test --locked -p genos-render --test froxel_gpu moon -- --test-threads=1 --nocapture`
 to check sky visibility through weather, lunar phase and floor lighting.
 
+### Check shader expansion on cold starts
+
+HDR composition shares one atmospheric trace between sky and terrain,
+including frames where cone lighting has already resolved the surface.
+Local fog still goes in front of the sky. For terrain, apply local fog
+before the distance haze. Without a directional light, regional weather
+uses only optical depth and skips the lamp lookup.
+
+Run `cargo test --locked -p genos-render --test shader_defines` with
+SPIR-V Tools installed. The test inlines calls in a temporary copy of
+the HDR shader and checks the expanded size. Repeated calls to
+`outdoor_radiance` and `weather_path` grew that copy to 9.1 MB even
+though the compiled module passed the normal size check. Sharing the
+trace reduced it to 1.2 MB. The test guards against duplication.
+Measure actual compilation on the target driver with a fresh pipeline
+cache and check `first scene pipeline lighting compose hdr` in the
+editor log. Repeat with the same cache to separate startup costs from
+steady frame times.
+
 ### Regional sky and sea sampling
 
 With at least 64 KiB of weather columns, a directional light and enough
