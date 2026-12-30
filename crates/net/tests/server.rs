@@ -336,3 +336,79 @@ fn a_crowded_join_delivers_the_owners_kit_first_and_catches_up_without_disconnec
     assert_eq!(host.stats.disconnected, 0);
     Ok(())
 }
+
+#[test]
+fn transient_visuals_share_a_snapshot_without_queueing_retries() -> Result<(), String> {
+    let mut host = Server::new(NetSettings::default(), std::io::sink())?;
+    host.insert(id(1), at(0.))?;
+    host.insert(id(2), at(1.))?;
+    let a = host.connect(id(1))?;
+    let b = host.connect(id(2))?;
+    assert_eq!(host.owners().collect::<Vec<_>>(), [id(1), id(2)]);
+    assert!(host.publish_transient(id(3), 4, vec![]).is_err());
+    assert!(host.publish_transient(id(2), 4, vec![0; 513]).is_err());
+    let mut peers = [(a, Client::new(a)), (b, Client::new(b))];
+    host.publish_transient(id(1), 11, vec![1; 200])?;
+    assert!(!host.snapshot_due());
+    assert_eq!(host.step()?, []);
+    assert!(host.snapshot_due());
+    host.publish_transient(id(1), 12, vec![2; 312])?;
+    host.publish_transient(id(1), 13, vec![3])?;
+    for (conn, parts) in host.step()? {
+        assert_eq!(parts.len(), 1);
+        let client = &mut peers[usize::from(conn == b)].1;
+        for _ in 0..2 {
+            client.receive(host.now_us(), &parts[0])?;
+        }
+        assert_eq!(client.view().ok_or("missing snapshot")?.0, 2);
+    }
+    let actions = peers[0].1.take_actions();
+    assert_eq!(actions.len(), 2);
+    assert_eq!((actions[0].tick, actions[0].kind), (1, 11));
+    assert_eq!(actions[0].data, vec![1; 200]);
+    assert_eq!((actions[1].tick, actions[1].kind), (2, 12));
+    assert_eq!(actions[1].data, vec![2; 312]);
+    assert_eq!(peers[1].1.take_actions(), []);
+
+    // Lose the snapshot carrying both types. Only the reliable event retries.
+    host.publish_transient(id(1), 14, vec![4])?;
+    host.publish(id(1), Scope::Owner, 15, vec![5])?;
+    host.step()?;
+    let lost = host.step()?;
+    for _ in 0..SIM_HZ {
+        deliver(&mut host, &mut peers)?;
+    }
+    let actions = peers[0].1.take_actions();
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions[0].kind, 15);
+    for (conn, parts) in lost {
+        let client = &mut peers[usize::from(conn == b)].1;
+        for part in parts {
+            client.receive(host.now_us(), &part)?;
+        }
+        assert_eq!(client.take_actions(), []);
+    }
+    assert_eq!(host.stats.disconnected, 0);
+    Ok(())
+}
+
+#[test]
+fn transient_fallback_does_not_hold_up_a_full_snapshot() -> Result<(), String> {
+    let mut host = Server::new(NetSettings::default(), std::io::sink())?;
+    host.insert(id(1), at(0.))?;
+    let conn = host.connect(id(1))?;
+    let mut client = Client::new(conn);
+    host.publish(id(1), Scope::Owner, 7, vec![7; 512])?;
+    host.publish(id(1), Scope::Owner, 9, vec![9; 128])?;
+    host.publish_transient(id(1), 8, vec![8; 512])?;
+    host.step()?;
+    let (_, parts) = host.step()?.pop().ok_or("missing delivery")?;
+    assert_eq!(parts.len(), 2);
+    assert!(parts.iter().all(|part| part.len() <= genos_net::MTU_BYTES));
+    client.receive(host.now_us(), &parts[0])?;
+    assert_eq!(client.view().ok_or("missing snapshot")?.0, 2);
+    assert_eq!(client.take_actions()[0].kind, 7);
+    client.receive(host.now_us(), &parts[1])?;
+    assert_eq!(client.take_actions()[0].kind, 8);
+    Ok(())
+}

@@ -132,6 +132,7 @@ pub(crate) fn split(
     now_us: u64,
     tick: u32,
     payload: &[u8],
+    mut prefix: &[u8],
 ) -> (Vec<Vec<u8>>, usize) {
     let parts: Vec<&[u8]> = payload.chunks(PART_BYTES).collect();
     let count = u8::try_from(parts.len()).unwrap_or(u8::MAX);
@@ -145,7 +146,19 @@ pub(crate) fn split(
         let len = u16::try_from(part.len()).unwrap_or(u16::MAX);
         block.extend_from_slice(&len.to_le_bytes());
         block.extend_from_slice(part);
-        let d = endpoint.build(now_us, &block);
+        let mut d = endpoint.build(now_us, &block);
+        // Give reliable notices and snapshot parts first claim on the MTU.
+        // Insert a best-effort prefix after the channel's notice block.
+        if !prefix.is_empty() && d.len() + prefix.len() <= MTU_BYTES {
+            let start = d.len() - block.len();
+            d.splice(start..start, prefix.iter().copied());
+            prefix = &[];
+        }
+        wire += d.len() + UDP_IP_OVERHEAD;
+        datagrams.push(d);
+    }
+    if !prefix.is_empty() {
+        let d = endpoint.build(now_us, prefix);
         wire += d.len() + UDP_IP_OVERHEAD;
         datagrams.push(d);
     }

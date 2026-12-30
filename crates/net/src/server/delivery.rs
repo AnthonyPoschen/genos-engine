@@ -123,8 +123,26 @@ impl Pass<'_> {
             while peer.sent.len() > SNAPSHOT_HISTORY {
                 peer.sent.pop_front();
             }
+            let mut prefix = Vec::new();
+            if !peer.transient.is_empty() {
+                prefix.push(super::BLOCK_TRANSIENT);
+                prefix.push(
+                    u8::try_from(peer.transient.len())
+                        .map_err(|_| "transient count exceeds limit")?,
+                );
+                prefix.extend(self.tick.to_le_bytes());
+                for action in peer.transient.drain(..) {
+                    let bytes = encode_action(&action);
+                    prefix.extend(
+                        u16::try_from(bytes.len())
+                            .map_err(|_| "transient exceeds length field")?
+                            .to_le_bytes(),
+                    );
+                    prefix.extend(bytes);
+                }
+            }
             let (mut parts, _) =
-                crate::session::split(&mut peer.endpoint, self.now, self.tick, &payload);
+                crate::session::split(&mut peer.endpoint, self.now, self.tick, &payload, &prefix);
             if peer.endpoint.unacked(self.now).0 > 0 {
                 for _ in 0..4 {
                     let extra = peer.endpoint.build(self.now, &[]);
