@@ -134,7 +134,9 @@ impl Cell {
                 hi = hi.max(c);
             }
             hull.center += *axis * f32::midpoint(lo, hi);
-            *axis = *axis * (0.5 * (hi - lo)).max(0.025);
+            // Oversized hulls on thin strips overlap their fixed neighbours
+            // and eject the body sideways during contact correction.
+            *axis = *axis * (0.5 * (hi - lo)).max(0.005);
         }
         Some(Self {
             triangles,
@@ -180,6 +182,15 @@ impl Obstacles {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .pose(id)
+    }
+
+    /// Fragment id, first collision face and centre before detachment.
+    #[must_use]
+    pub fn detached_fragments(&self) -> Vec<(usize, usize, Vec3)> {
+        self.read_damage().detached.iter().map(|&id| {
+            let cell = &self.fracture.cells[id];
+            (id, cell.triangles.start, cell.hull.center)
+        }).collect()
     }
 
     #[must_use]
@@ -456,7 +467,8 @@ impl Obstacles {
             let dir = cell.hull.center - strike.point;
             // Loss of support releases the remaining mass to gravity.
             let velocity = if group.contains(&i) {
-                let spread = if joinery { 0.25 } else { 1.5 };
+                // A single worn cell must clear its neighbours before it can tumble.
+                let spread = if local { 0.12 } else if joinery { 0.25 } else { 1.5 };
                 (-strike.normal + dir.normalize() * spread).normalize() * launch
             } else {
                 Vec3::ZERO
