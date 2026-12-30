@@ -35,10 +35,17 @@ pub(super) fn point_positions(world: &World) -> u64 {
 #[derive(Default)]
 pub(super) struct SunStep {
     previous: Option<BounceSun>,
-    pub(super) small: bool,
+    pub(super) small: Option<Increment>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Increment {
+    SolarTurn,
+    CloudDrift,
 }
 
 struct BounceSun {
+    phase: u32,
     inputs: u64,
     direction: genos_scene::Vec3,
 }
@@ -93,7 +100,7 @@ pub(super) fn cone_light_key(
     (world.terrain_horizon_m > 0.0).hash(&mut h);
     settings.ambient.ground.map(f32::to_bits).hash(&mut h);
     world.weather_light_key.hash(&mut h);
-    world.cloud_bounce_step().hash(&mut h);
+    let phase = world.cloud_bounce_step();
     settings.clouds.map(f32::to_bits).hash(&mut h);
     settings.atmosphere_per_km.to_bits().hash(&mut h);
     settings.sky_ambient_scale().map(f32::to_bits).hash(&mut h);
@@ -104,17 +111,29 @@ pub(super) fn cone_light_key(
         settings.cone.bounce,
     ]
     .hash(&mut h);
-    step.small = false;
+    step.small = None;
     if let Some(direction) = sun {
         let inputs = h.finish();
-        // Only spread a small solar turn with otherwise identical
-        // lighting. Changing cloud, lamp or sky inputs takes effect now.
+        // Only spread one incremental change. A new weather grid,
+        // lamp or sky colour must take effect immediately.
         if let Some(old) = &step.previous {
             let distance = (old.direction - direction).length_squared();
-            step.small =
-                inputs == old.inputs && distance > 0. && distance < 0.12_f32.to_radians().powi(2);
+            if inputs == old.inputs {
+                if distance == 0. && phase == old.phase + 1 {
+                    step.small = Some(Increment::CloudDrift);
+                } else if phase == old.phase
+                    && distance > 0.
+                    && distance < 0.12_f32.to_radians().powi(2)
+                {
+                    step.small = Some(Increment::SolarTurn);
+                }
+            }
         }
-        step.previous = Some(BounceSun { inputs, direction });
+        step.previous = Some(BounceSun {
+            phase,
+            inputs,
+            direction,
+        });
         [
             direction.x.to_bits(),
             direction.y.to_bits(),
@@ -124,6 +143,7 @@ pub(super) fn cone_light_key(
     } else {
         step.previous = None;
     }
+    phase.hash(&mut h);
     h.finish()
 }
 
@@ -194,6 +214,25 @@ fn weather_changes_bounce_but_preserves_shadow_geometry() -> Result<(), String> 
     assert_eq!(initial.1, geometry(&world));
     world.set_weather(None)?;
     assert_eq!(initial.0, key(&world));
+    let mut step = SunStep::default();
+    let mut sample = |w: &World| {
+        let key = cone_light_key(w, &w.scene.lighting, &mut step);
+        (key, step.small)
+    };
+    world.set_weather(Some(&grid))?;
+    world.set_cloud_phase(0, 0.);
+    sample(&world);
+    let bank = WeatherGrid::new([0.; 2], [1, 1], 512., vec![cloud])?;
+    world.set_weather(Some(&bank))?;
+    world.set_cloud_phase(1, 0.);
+    let (start, change) = sample(&world);
+    assert_eq!(change, None);
+    world.set_cloud_phase(1, 1. / 32.);
+    let (moved, change) = sample(&world);
+    assert_ne!(start, moved);
+    assert_eq!(change, Some(Increment::CloudDrift));
+    world.set_cloud_phase(1, 3. / 32.);
+    assert_eq!(sample(&world).1, None);
     Ok(())
 }
 
@@ -220,7 +259,7 @@ fn spread_only_small_solar_turns_in_stable_weather() -> Result<(), String> {
     let mut sample = |w: &mut World, elevation| {
         w.scene.light_mut(0).direction = sun_direction(225., elevation, 1.);
         let _ = cone_light_key(w, &w.scene.lighting, &mut step);
-        step.small
+        step.small == Some(Increment::SolarTurn)
     };
     assert!(!sample(&mut world, 30.));
     assert!(!sample(&mut world, 30.025));

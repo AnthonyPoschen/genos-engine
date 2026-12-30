@@ -845,7 +845,9 @@ Run these checks with `cargo test --locked -p genos-render` and the arguments be
 
 - `--lib transported_cloud_moves` checks the centre of the cloud at 60 Hz over two 64 m advances.
 - `--test froxel_gpu cloud_motion` compares the moon and a sunlit wall with five independent static fields.
-- `--test gate_presented cloud_over_the_floor` checks reflected light at 17 positions with the sun fixed.
+- `--test gate_presented cloud_over_the_floor` checks reflected light at
+  17 positions with the sun fixed. It then advances by half that distance
+  and checks all four frames at each of 33 positions against the full solves.
 
 ### Light inside a simulated bank
 
@@ -1134,9 +1136,25 @@ For a weather-driven sun above 11.54° elevation at both samples, a turn
 under 0.12° with otherwise unchanged lighting can run one stage per
 submitted frame. Direct shadows follow the new direction immediately.
 The landscape keeps the previous reflected light until the tenth frame
-publishes the final filter. A further change during the solve forces
-all stages to run together. Low sun, changed cloud or lamp inputs,
-incomplete visibility and field replacement also bypass this schedule.
+publishes the final filter.
+
+With the same sun elevation constraint and a fixed direction, advancing
+one cloud interval (1/32 of a tick) splits the direct rays for reflected
+light across four frames. Each frame samples the current cloud over its
+share of the surfaces. The fourth frame runs all seven exchanges and both
+filters. Until then the viewer sees the previous filtered result. Direct
+shadows on visible surfaces continue to follow the cloud every frame.
+
+Moving blockers invalidate the stored lamp sum. Each affected batch
+traces its own lamp rays and leaves the sum invalid until a complete
+direct pass. The Daran test case updates more than 120 moving casters
+every frame. Requiring valid lamp sums for the entire cloud update
+forced all the work into one frame there. Splitting only the exchanges
+also left the expensive direct rays together.
+
+Low sun, a skipped cloud interval, a new weather field, changed lamps,
+incomplete visibility and field replacement bypass the schedule. Another
+lighting update during a solve runs all stages with the new inputs.
 
 In the same wall check, turn sunlight on and off with a dim point lamp,
 then move the lamp behind the wall and return it. The RTX 4070 gave

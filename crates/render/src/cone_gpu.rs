@@ -1651,7 +1651,8 @@ impl Gpu {
         let stages = self.cone.resident_relight.passes(
             relight,
             self.cone.sun_step.small,
-            reuse_points && !fresh,
+            !fresh && cone.bounce && start == LANDSCAPE_PAIRS,
+            reuse_points,
         );
         let relight = !stages.is_empty();
         // A visibility batch adds links, never direct irradiance. The seven
@@ -1663,7 +1664,7 @@ impl Gpu {
         } else {
             &LANDSCAPE_STAGES[..]
         };
-        if cone.bounce && start == LANDSCAPE_PAIRS && relight {
+        if cone.bounce && start == LANDSCAPE_PAIRS && relight && self.cone.resident_relight.cloud_batch.is_none() {
             self.cone.landscape_points = points;
         }
         let distant = &self.cone.dispatch.distant;
@@ -1687,10 +1688,7 @@ impl Gpu {
             }
             pass[10] = ground;
             pass[11] = self.cone.visibility_pairs;
-            for &stage in stages {
-                let stage = if stage == 1 && reuse_points { LANDSCAPE_SUN_ONLY } else { stage };
-                self.solve_landscape(pass, samples, stage);
-            }
+            self.solve_resident_landscape(pass, samples, stages, reuse_points);
         }
         self.cone_dispatch(9, light_push, cone_line(light_voxels));
         self.memory_barrier(0x800, 0x800, 0x40, 0x20 | 0x40);

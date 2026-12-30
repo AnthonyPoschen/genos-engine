@@ -1298,6 +1298,21 @@ fn cloud_over_the_floor_dims_reflected_sun_and_releases_it() -> Result<(), Strin
     eprintln!("cloud bounce during interpolation {phases:?}");
     assert!(phases[0] > phases[16] + 20);
     assert!(phases.windows(2).all(|w| w[1] <= w[0] + 2 && w[0] <= w[1] + 8));
+    // Replay the same path one bounce interval at a time. While the
+    // exchanges run, the wall must never show an unfinished filter.
+    for step in 0_usize..=32 {
+        world.set_cloud_phase(1, step as f32 / 32.);
+        let previous = phases[step.saturating_sub(1) / 2];
+        let target = phases[(step + 1) / 2];
+        for frame in 1..=4 {
+            let view = PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+            let red = wall_rgb(&view)[0];
+            assert!(red <= previous + 3 && red + 3 >= target, "phase {step} frame {frame}: {red}");
+            if frame == 4 && step % 2 == 0 {
+                assert!(red.abs_diff(target) <= 2, "phase {step}: {red} vs {target}");
+            }
+        }
+    }
     Ok(())
 }
 
