@@ -604,6 +604,16 @@ vec4 weather_grid_depth(uint at, vec3 eye, vec3 ray, float limit, bool solar, fl
     return tau;
 }
 
+// The sky pointer also signals a current depth grid for distant surfaces.
+const uint SKY_INDEX_MASK = 0x7fffffffu;
+#if defined(GENOS_HDR_COMPOSE) || defined(GENOS_AIR_BUILD)
+const uvec2 AIR_DIMS = uvec2(328,184);
+uint air_stride(uvec2 dims) {
+    uvec2 intervals = AIR_DIMS-1u;
+    uvec2 stride = (dims-1u+intervals-1u)/intervals;
+    return max(4u,max(stride.x,stride.y));
+}
+#endif
 const uvec2 SKY_DIMS = uvec2(176,104);
 const uvec2 SEA_DIMS = uvec2(96,56);
 // The raster forward vector contains subpixel jitter. Keep the grid
@@ -644,7 +654,7 @@ vec4 weather_path(vec3 eye, vec3 ray, float limit, bool solar, vec3 sun, out vec
     uint at = scene.weather_at;
 #ifndef GENOS_SHADOW_BUILD
     if (!solar && limit > 1e25 && all(equal(eye,scene.eye.xyz))) {
-        uint base = scene.tail[at-4u].x;
+        uint base = scene.tail[at-4u].x & SKY_INDEX_MASK;
         float z = dot(ray,sky_forward());
         if (base != 0u && z > 0.0) {
             vec2 ndc = vec2(dot(ray,scene.view_right.xyz),dot(ray,scene.view_up.xyz))/(z*sky_scale());

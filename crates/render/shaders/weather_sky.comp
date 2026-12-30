@@ -15,7 +15,7 @@ void main() {
     vec3 eye = scene.eye.xyz;
     vec3 ray;
     float limit = 1e30;
-    uint dest = config.x;
+    uint dest = config.x & SKY_INDEX_MASK;
     bool ocean = p.y >= SKY_DIMS.y;
     uint leg = 0u;
     if (!ocean) {

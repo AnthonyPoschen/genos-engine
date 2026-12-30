@@ -502,6 +502,7 @@ pub(crate) struct Lighting {
     sun_pipe: Handle,
     weather_shadow_pipe: Handle,
     weather_sky_pipe: Handle,
+    weather_air_pipe: Handle,
     weather_shelter_pipe: Handle,
     /// Display pass (AgX or the shoulder). Built the first HDR frame.
     agx_pipe: Handle,
@@ -901,6 +902,7 @@ impl Default for Lighting {
             sun_pipe: std::ptr::null_mut(),
             weather_shadow_pipe: std::ptr::null_mut(),
             weather_sky_pipe: std::ptr::null_mut(),
+            weather_air_pipe: std::ptr::null_mut(),
             weather_shelter_pipe: std::ptr::null_mut(),
             agx_pipe: std::ptr::null_mut(),
             bloom_pipe: std::ptr::null_mut(),
@@ -4206,6 +4208,7 @@ impl Gpu {
         self.cone.volume_push = None;
         self.lighting.hdr_query[slot] = u32::MAX;
         self.write_hdr_exposure();
+        self.project_surface_air(slot);
         let [w, h, cols, rows] = self.lighting.dims;
         let probes = cols * rows;
         let probe_rays = probes * self.lighting.settings.probe_rays();
@@ -5586,37 +5589,36 @@ impl Gpu {
         self.destroy_buffer(&mut cache);
         self.destroy_buffer(&mut compose_host);
         unsafe {
-            for pipe in self
-                .lighting
-                .pipes
-                .iter_mut()
-                .chain(std::iter::once(&mut self.lighting.atrous_plain))
-                .chain(std::iter::once(&mut self.lighting.restir_pipe))
-                .chain(std::iter::once(&mut self.lighting.restir_spatial_pipe))
-                .chain(std::iter::once(&mut self.lighting.restir_spatial_wide))
-                .chain(std::iter::once(&mut self.lighting.restir_direct))
-                .chain(std::iter::once(&mut self.lighting.screen_pipe))
-                .chain(std::iter::once(&mut self.lighting.reach_pipe))
-                .chain(std::iter::once(&mut self.lighting.gbuffer_pipe))
-                .chain(std::iter::once(&mut self.lighting.sun_pipe))
-                .chain(std::iter::once(&mut self.lighting.weather_shadow_pipe))
-                .chain(std::iter::once(&mut self.lighting.weather_sky_pipe))
-                .chain(std::iter::once(&mut self.lighting.weather_shelter_pipe))
-                .chain(std::iter::once(&mut self.lighting.agx_pipe))
-                .chain(std::iter::once(&mut self.lighting.bloom_pipe))
-                .chain(std::iter::once(&mut self.lighting.meter_pipe))
-                .chain(std::iter::once(&mut self.lighting.compose_hdr_pipe))
-                .chain(std::iter::once(&mut self.lighting.compose_maint_pipe))
-                .chain(std::iter::once(&mut self.lighting.sh_drain_pipe))
-                .chain(std::iter::once(&mut self.lighting.cascade_pub_pipe))
-                .chain(std::iter::once(&mut self.lighting.cascade_l0_trace_pipe))
-                .chain(std::iter::once(&mut self.lighting.cascade_l0_shade_pipe))
-                .chain(std::iter::once(&mut self.lighting.cascade_upper_claim_pipe))
-                .chain(std::iter::once(&mut self.lighting.cascade_upper_pick_pipe))
-                .chain(std::iter::once(&mut self.lighting.cascade_upper_trace_pipe))
-                .chain(std::iter::once(&mut self.lighting.cascade_upper_shade_pipe))
-                .chain(std::iter::once(&mut self.lighting.sun_hdr_pipe))
-            {
+            let pipes = &mut self.lighting;
+            for pipe in pipes.pipes.iter_mut().chain([
+                &mut pipes.atrous_plain,
+                &mut pipes.restir_pipe,
+                &mut pipes.restir_spatial_pipe,
+                &mut pipes.restir_spatial_wide,
+                &mut pipes.restir_direct,
+                &mut pipes.screen_pipe,
+                &mut pipes.reach_pipe,
+                &mut pipes.gbuffer_pipe,
+                &mut pipes.sun_pipe,
+                &mut pipes.weather_shadow_pipe,
+                &mut pipes.weather_air_pipe,
+                &mut pipes.weather_sky_pipe,
+                &mut pipes.weather_shelter_pipe,
+                &mut pipes.agx_pipe,
+                &mut pipes.bloom_pipe,
+                &mut pipes.meter_pipe,
+                &mut pipes.compose_hdr_pipe,
+                &mut pipes.compose_maint_pipe,
+                &mut pipes.sh_drain_pipe,
+                &mut pipes.cascade_pub_pipe,
+                &mut pipes.cascade_l0_trace_pipe,
+                &mut pipes.cascade_l0_shade_pipe,
+                &mut pipes.cascade_upper_claim_pipe,
+                &mut pipes.cascade_upper_pick_pipe,
+                &mut pipes.cascade_upper_trace_pipe,
+                &mut pipes.cascade_upper_shade_pipe,
+                &mut pipes.sun_hdr_pipe,
+            ]) {
                 if !pipe.is_null() {
                     (self.fns.destroy_pipeline)(self.device, *pipe, std::ptr::null());
                     *pipe = std::ptr::null_mut();

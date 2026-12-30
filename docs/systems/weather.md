@@ -1279,9 +1279,30 @@ renderer interpolates transmission before applying the current sky
 colour and celestial discs. If the cloud contributions of the four
 samples span 0.08 or more, trace the sky ray directly. This threshold
 targets sharp cloud edges that otherwise follow the grid in visible
-steps. The sea keeps its existing interpolation. Finite rays to opaque geometry, other
-camera origins and out-of-view directions keep the direct trace.
-Set `GENOS_FULL_SKY=1` to trace the sky and sea directly for comparison.
+steps. The sea keeps its existing interpolation. Other camera origins
+and out-of-view directions keep the direct trace. Set `GENOS_FULL_SKY=1`
+to trace the sky, sea and distant surfaces directly for comparison.
+
+In a descending survey view, the HDR renderer can also share the integral
+up to opaque geometry. The camera must be at least 1024 m above sea level
+with a forward Y component below −0.25. Scopes and monitor views keep
+direct rays. The 328 × 184 grid uses 965,632 bytes of spare scene space.
+Without that space the renderer keeps the sky cache and traces surfaces
+directly. The high bit of the sky pointer marks the extra grid.
+
+The renderer samples current depth after rasterisation on every frame.
+Samples are at least four pixels apart. Each stores transmission,
+scattering, lighting and range in units of 16 m. Half precision retains sub-metre
+steps at short range. A pixel within 1 km, beside a depth discontinuity
+or on a sharp cloud edge traces its own ray. Interpolation requires
+all four ranges within 5% and the filtered range within 0.2% of the
+pixel depth. The clear sky, surface shading and gameplay queries still
+use their original directions.
+
+Run `cargo test --locked -p genos-render --test froxel_gpu descending_view_preserves -- --nocapture`
+to compare a narrow wall in a bank with direct integration. The 131 × 99
+view exercises partial intervals at the edge. Check the maximum red channel
+difference across the wall, including the last pixels before the sky.
 
 In daylight the sky shader adds small windblown wisps where the view
 ray crosses nearby elevated cloud. Each segment contributes its visible

@@ -565,3 +565,51 @@ fn projected_sunlight_matches_direct_rays_on_both_sides_of_a_ridge() -> Result<(
     }
     Ok(())
 }
+
+#[test]
+fn descending_view_preserves_haze_to_the_edge_of_a_distant_wall() -> Result<(), String> {
+    // Both right and bottom edges end inside a partial projection interval.
+    let mut owner = open(131, 99)?;
+    let mut camera = composed_frame_camera();
+    camera.far = 5000.;
+    camera.view_tan = 0.08;
+    camera.set_pose(Vec3::new(0., 1800., 0.), 0., -0.5_f32.atan());
+    let mut scene = super::shadow_receiver();
+    scene.wall_mut(0).base += 899.;
+    scene.wall_mut(0).color = [0.; 3];
+    scene.fog.enabled = false;
+    scene.sky = Some(Sky { color: [0.4; 3] });
+    scene.lighting.atmosphere_per_km = 0.003;
+    let mut world = World::from_scene(scene);
+    let mut draw = |width: usize, water: f64| -> Result<_, String> {
+        let mut column = Column::new(0., 25., 7., [0.; 2]);
+        column.layers[4].liquid_g_kg = water;
+        let grid = WeatherGrid::new(
+            [-(width as f64) * 256., -5120.],
+            [width, 20],
+            512.,
+            vec![column; width * 20],
+        )?;
+        world.set_nested_weather(&grid, [])?;
+        PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+        assert_eq!(owner.device.weather_sky_age().is_some(), width == 64);
+        owner.device.read_scene()
+    };
+    let dry = draw(8, 0.)?;
+    let direct = draw(8, 0.001)?;
+    let cached = draw(64, 0.001)?;
+    let mut hits = 0;
+    let mut signal = 0_f64;
+    let mut error = 0_f64;
+    for (i, &metres) in direct.distance_m.iter().enumerate() {
+        if (1800.0..2300.0).contains(&metres) {
+            hits += 1;
+            signal = signal.max((direct.rgb[3 * i] - dry.rgb[3 * i]).abs());
+            error = error.max((direct.rgb[3 * i] - cached.rgb[3 * i]).abs());
+        }
+    }
+    eprintln!("descending wall pixels {hits} signal {signal} error {error}");
+    assert!(hits > 1000 && hits < direct.distance_m.len() / 2);
+    assert!(signal > 0.01 && error < 0.005);
+    Ok(())
+}

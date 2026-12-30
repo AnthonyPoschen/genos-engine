@@ -14,9 +14,11 @@ const START: usize = SCENE_CAPACITY - (SIDE * SIDE) as usize * 16;
 
 const SHELTER_START: usize = START - (SHELTER_SIDE * SHELTER_SIDE) as usize * 16;
 
-// Match SKY_DIMS and SEA_DIMS in weather_grid.glsl.
+// Match the projection dimensions in weather_grid.glsl.
 const SKY: [u32; 2] = [176, 104];
 const SEA: [u32; 2] = [96, 56];
+const AIR: [u32; 2] = [328, 184];
+const AIR_START: usize = SKY_START - (AIR[0] * AIR[1]) as usize * 16;
 const SKY_START: usize = SHELTER_START - (SKY[0] * SKY[1] + 2 * SEA[0] * SEA[1]) as usize * 16;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -75,6 +77,7 @@ struct Sky {
 #[derive(Default)]
 pub(super) struct Cache {
     sky: Option<Sky>,
+    air: bool,
     resident_sky: Option<Sky>,
     sky_age: u64,
     header_at: usize,
@@ -89,6 +92,7 @@ impl Cache {
     pub(super) fn prepare(&mut self, pack: &Pack, bytes: usize) {
         self.pending = None;
         self.sky = None;
+        self.air = false;
         self.pending_shelter = None;
         let Some(field) = pack.weather.as_ref().filter(|f| !f.is_empty()) else {
             return;
@@ -111,6 +115,10 @@ impl Cache {
             && field.len() >= 65536
             && std::env::var_os("GENOS_FULL_SKY").is_none()
         {
+            // Looking across a ridge, most sight lines end nearby or in the sky.
+            // Reserve the extra grid for elevated views looking down at terrain.
+            self.air = bytes <= AIR_START && pack.eye[1] >= 1024. && pack.view_forward[1] < -0.25
+                && !pack.scope_mask.is_some_and(|s| s.zoom > 1.);
             let flow = pack.cloud_flow.filter(|_| pack.clouds[3] == 0.);
             self.sky = Some(Sky {
                 eye: pack.eye,
@@ -196,6 +204,12 @@ impl Gpu {
         } else {
             self.weather_shadow.resident_sky = None;
         }
+        self.weather_shadow.air &= sky.is_some();
+        if self.weather_shadow.air && self.lighting.weather_air_pipe.is_null() {
+            self.lighting.weather_air_pipe = self.make_compute_pipe(
+                super::WEATHER_AIR_SPV, self.lighting.layout, "surface air",
+            )?;
+        }
         if sky.is_some() && self.lighting.weather_sky_pipe.is_null() {
             let started = Instant::now();
             self.lighting.weather_sky_pipe =
@@ -234,6 +248,8 @@ impl Gpu {
         let mut words = [0u32; 16];
         if let Some(light) = &sky {
             words[0] = u32::try_from((SKY_START - SCENE_TAIL) / 16).unwrap_or(0);
+            // The scene is 8 MiB. Its tail indices leave the high bit free.
+            words[0] |= u32::from(self.weather_shadow.air) << 31;
             words[1..4].copy_from_slice(&light.sun.map(f32::to_bits));
         }
         let header = &mut words[4..];
@@ -309,6 +325,19 @@ impl Gpu {
             );
         }
         Ok(())
+    }
+
+    pub(super) fn project_surface_air(&mut self, slot: usize) {
+        if !self.weather_shadow.air {
+            return;
+        }
+        // SAFETY: the first four push words are the lighting extent and probe counts.
+        unsafe {
+            (self.fns.cmd_push)(
+                self.cmd, self.lighting.layout, 0x20, 0, 16, self.lighting.dims.as_ptr().cast(),
+            );
+        }
+        self.project_weather(slot, self.lighting.weather_air_pipe, AIR_START, AIR);
     }
 
     fn project_weather(&mut self, slot: usize, pipe: super::Handle, start: usize, dims: [u32; 2]) {

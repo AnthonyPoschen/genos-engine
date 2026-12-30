@@ -11,7 +11,7 @@ bool sea_cached = false;
 vec4 sea_view, sea_view_light, sea_sky, sea_sky_light;
 void sample_sea_air() {
     if (scene.weather_at == 0u || water.eye.y < 0.0 || water.clouds.w > 0.0) return;
-    uint base = scene.tail[scene.weather_at-4u].x;
+    uint base = scene.tail[scene.weather_at-4u].x & SKY_INDEX_MASK;
     if (base == 0u) return;
     float radius = length(v_pos.xz);
     float level = water.eye.y + v_pos.y + water.sun.w*curve_drop(v_pos.xz);

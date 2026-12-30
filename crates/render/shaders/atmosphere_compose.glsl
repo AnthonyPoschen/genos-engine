@@ -1,6 +1,30 @@
 #include "atmosphere.glsl"
 #include "weather_grid.glsl"
 
+#ifdef GENOS_HDR_COMPOSE
+// Sample only distant surfaces with continuous depth and transmission.
+// Keep the full trace on silhouettes, near objects and cloud boundaries.
+bool surface_air(uvec2 pixel, float metres, out vec4 depth, out vec4 lighting) {
+    uint base = scene.tail[scene.weather_at-4u].x;
+    if (base <= SKY_INDEX_MASK || metres < 1000.0 ||
+        scene.monitor_eye.w > 0.0 || scene.scope_mask.w > 1.0) return false;
+    uint stride = air_stride(pc.dims.xy);
+    uvec2 cell = min(pixel/stride,AIR_DIMS-2u);
+    uint a = (base & SKY_INDEX_MASK) - (AIR_DIMS.y-cell.y)*AIR_DIMS.x + cell.x;
+    uvec2 span = min(uvec2(stride),pc.dims.xy-1u-cell*stride);
+    vec2 f = vec2(pixel-cell*stride)/vec2(max(span,uvec2(1)));
+    float contrast;
+    depth = sky_filter(a,a+1u,AIR_DIMS.x,f,lighting,contrast);
+    if (contrast >= 0.04 || abs(depth.w*16.0-metres) > 0.002*metres) return false;
+    for (uint i=0u; i<4u; ++i) {
+        uvec4 v = scene.tail[a+(i&1u)+(i>>1u)*AIR_DIMS.x];
+        if (abs(unpackHalf2x16(v.y).y*16.0-metres) > metres*0.05 ||
+            abs(unpackHalf2x16(v.x).x-exp(-depth.x)) > 0.025) return false;
+    }
+    return true;
+}
+#endif
+
 vec3 outdoor_radiance(uvec2 pixel, vec3 surface, float metres, bool background) {
     float extinction = scene.fire_color.w;
     bool regional = scene.weather_at != 0u;
@@ -23,7 +47,10 @@ vec3 outdoor_radiance(uvec2 pixel, vec3 surface, float metres, bool background) 
     vec4 lighting;
     vec4 depth;
     if (regional) {
-        depth = weather_path(eye, ray, limit, false, toward, lighting);
+#ifdef GENOS_HDR_COMPOSE
+        if (background || !surface_air(pixel, metres, depth, lighting))
+#endif
+            depth = weather_path(eye, ray, limit, false, toward, lighting);
         if (!lit) return mix(scene.sky.rgb, surface, exp(-depth.x));
     }
 
