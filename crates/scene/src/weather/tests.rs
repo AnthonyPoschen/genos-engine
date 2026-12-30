@@ -81,6 +81,44 @@ fn saturation_table_at_sea_level() {
 }
 
 #[test]
+fn liquid_saturation_and_dew_point_across_the_column() {
+    // Independent liquid-water pressures from Murphy & Koop (2005) Eq. 10
+    // through 50 C and IAPWS saturation pressure above it. Convert Pa to
+    // specific humidity with q = 622 e / (p - 0.378 e). See UCAR's table
+    // https://www.eol.ucar.edu/data-software/conventions-and-standards/water-vapor-pressure-formulations
+    // The compact model is less accurate at the extremes. Relative error
+    // matters here because the coldest air holds less than 1 mg/kg.
+    for (temperature, pressure, humidity) in [
+        (-90., 30_000., 0.000410679),
+        (-80., 30_000., 0.00219565),
+        (-70., 30_000., 0.00992840),
+        (-60., 30_000., 0.0386389),
+        (-50., 55_000., 0.0714401),
+        (-40., 55_000., 0.213907),
+        (-30., 55_000., 0.576237),
+        (-20., 55_000., 1.42056),
+        (-10., 55_000., 3.24591),
+        (0., 85_000., 4.48483),
+        (10., 85_000., 9.03732),
+        (20., 85_000., 17.2989),
+        (30., 85_000., 31.6749),
+        (40., 85_000., 55.8704),
+        (50., 85_000., 95.6410),
+        (60., 85_000., 160.177),
+        (70., 85_000., 265.113),
+        (80., 85_000., 439.684),
+    ] {
+        let error = saturation_g_kg(temperature, pressure) / humidity - 1.;
+        assert!(error.abs() < 0.025, "{temperature} C: {error}");
+        let mut air = clear().layers[0];
+        air.pressure_pa = pressure;
+        air.humidity_g_kg = humidity;
+        let dew = air.dew_point_c().unwrap();
+        assert!((dew - temperature).abs() < 0.5, "{temperature} C: {dew}");
+    }
+}
+
+#[test]
 fn fog_forms_then_clears_without_water_loss() {
     for humidity in [5., 13.] {
         let mut c = Column::new(0., 20., humidity, [0.; 2]);
