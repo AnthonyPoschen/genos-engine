@@ -1,3 +1,4 @@
+mod cuts;
 use std::collections::BTreeMap;
 
 use genos_render::{DrawKind, Object, World};
@@ -5,6 +6,7 @@ use genos_terrain::collision::{Obstacles, Piece};
 
 #[derive(Default)]
 pub(super) struct Damage {
+    cuts: cuts::Cuts,
     structures: BTreeMap<String, Structure>,
     revision: u64,
     moving: bool,
@@ -208,11 +210,34 @@ impl Damage {
         self.revision = revision;
         self.moving = active || obstacles.rubble_stats().1 > 0;
         for fragment in &self.fragments {
+            if changed
+                && !fragment.structure.is_empty()
+                && obstacles.split_panel(&fragment.structure, &fragment.panel)
+            {
+                self.cuts.apply(
+                    fragment.index,
+                    &mut scenery[fragment.index].kind,
+                    obstacles,
+                    &fragment.structure,
+                    &fragment.panel,
+                );
+            }
             fragment.update(&mut scenery[fragment.index], obstacles, changed);
         }
         for (name, group) in &mut self.structures {
             if changed {
                 group.refresh(name, obstacles, scenery);
+                for draw in &group.draws {
+                    if let Stage::Intact(id) = &draw.stage {
+                        self.cuts.apply(
+                            draw.index,
+                            &mut scenery[draw.index].kind,
+                            obstacles,
+                            name,
+                            id,
+                        );
+                    }
+                }
             }
             self.moving |= group.advance(scenery, dt);
         }
@@ -275,11 +300,15 @@ impl Structure {
 impl super::Stream {
     pub(crate) fn piece_draws(&self, structure: &str) -> Vec<(&str, usize)> {
         let first = self.base - self.models;
-        self.damage.structures.get(structure).into_iter()
+        self.damage
+            .structures
+            .get(structure)
+            .into_iter()
             .flat_map(|group| &group.draws)
             .filter_map(|draw| match &draw.stage {
                 Stage::Intact(name) => Some((name.as_str(), first + draw.index)),
                 _ => None,
-            }).collect()
+            })
+            .collect()
     }
 }

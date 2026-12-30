@@ -1,4 +1,5 @@
 //! A scene shares one record of broken pieces across movement and rendering.
+mod perforation;
 use super::Obstacles;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{PoisonError, RwLockReadGuard};
@@ -44,6 +45,7 @@ pub(super) struct Losses {
 
 #[derive(Debug, Default)]
 pub(super) struct Damage {
+    cuts: BTreeMap<(String, String), perforation::Sheet>,
     pub(super) wear: BTreeMap<usize, f32>,
     pub(super) fatigue: BTreeMap<(String, String), super::Fatigue>,
     pub(super) structures: BTreeMap<String, Losses>,
@@ -187,6 +189,7 @@ impl Obstacles {
     pub fn reset_damage(&self) {
         let mut state = self.damage.write().unwrap_or_else(PoisonError::into_inner);
         if !state.structures.is_empty()
+            || !state.cuts.is_empty()
             || !state.wear.is_empty()
             || !state.fatigue.is_empty()
             || self
@@ -198,6 +201,7 @@ impl Obstacles {
             state.structures.clear();
             state.detached.clear();
             state.wear.clear();
+            state.cuts.clear();
             state.fatigue.clear();
             self.rubble
                 .write()
