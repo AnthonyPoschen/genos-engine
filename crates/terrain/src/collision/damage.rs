@@ -48,6 +48,7 @@ pub(super) struct Damage {
     patches: BTreeMap<(String, String), BTreeMap<[i32; 3], f32>>,
     cuts: BTreeMap<(String, String), perforation::Sheet>,
     pub(super) wear: BTreeMap<usize, f32>,
+    pub(super) chips: BTreeMap<usize, super::Hit>,
     pub(super) fatigue: BTreeMap<(String, String), super::Fatigue>,
     pub(super) structures: BTreeMap<String, Losses>,
     pub(super) disabled: Vec<bool>,
@@ -205,6 +206,7 @@ impl Obstacles {
             state.detached.clear();
             state.pulverized.clear();
             state.wear.clear();
+            state.chips.clear();
             state.cuts.clear();
             state.patches.clear();
             state.fatigue.clear();

@@ -147,3 +147,28 @@ fn local_wear_follows_cell_boundaries_and_releases_an_island() -> Result<(), Str
     assert!(walls.broken_faces().is_empty());
     Ok(())
 }
+
+#[test]
+fn chips_follow_the_cut_radius_and_side_until_reset() -> Result<(), String> {
+    let walls = panel(&[block(0., 0.), block(1., 0.)])?;
+    let right = walls.fracture.cells[1].triangles.start;
+    let at = |x| {
+        let mut hit = contact(3.);
+        hit.point.x = x;
+        hit.hull.center = hit.point;
+        hit
+    };
+    walls.wear_chip(0, 0.4, at(0.5));
+    let nearest = |x| walls.nearest_fracture_chip(right, at(x)).map(|h| h.point.x);
+    assert_eq!(nearest(1.25), Some(0.5));
+    assert_eq!(nearest(1.35), None);
+    walls.wear_chip(right, 0.4, at(1.4));
+    assert_eq!(nearest(1.25), Some(1.4));
+    let mut back = at(1.25);
+    back.normal = Vec3::Z;
+    back.point.z = 0.25;
+    assert!(walls.nearest_fracture_chip(right, back).is_none());
+    walls.reset_damage();
+    assert_eq!(nearest(1.25), None);
+    Ok(())
+}

@@ -522,6 +522,13 @@ turn to dust. Successive impacts and sustained pressure
 accumulate per piece. Losing a third of a support by weight counts it
 once. At the game's threshold, the rest of that structure falls.
 
+Use `wear_chip` to record a contact that later strikes can deepen.
+`nearest_fracture_chip` looks for the nearest contact on the same panel
+face in the predicted cut. The search radius equals the radius of a
+circle with the same area as the cut. The calculation excludes sections
+that fall from loss of support. Ordinary `wear_cell` calls add damage
+without creating a chip. Resetting damage clears the contacts.
+
 When a wall cell disappears, nearby rubble wakes even if it had
 settled into a static support. Fragments on a vehicle roof stay
 dynamic so they can fall when the vehicle moves away.

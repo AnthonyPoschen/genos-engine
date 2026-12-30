@@ -1,4 +1,5 @@
 //! Incremental material loss at a single prepared cell.
+use super::super::Hit;
 use super::{Obstacles, PoisonError, Strike};
 
 impl Obstacles {
@@ -31,9 +32,65 @@ impl Obstacles {
             .unwrap_or_default()
     }
 
+    /// Find the closest chip within the predicted cut on this side of the panel.
+    /// Use the radius of a circle with the same area as the directly broken cells.
+    #[must_use]
+    pub fn nearest_fracture_chip(&self, triangle: usize, strike: Strike) -> Option<Hit> {
+        let state = self.read_damage();
+        if state.chips.is_empty() || state.disabled(triangle) {
+            return None;
+        }
+        let piece = self.piece(triangle)?;
+        let group = self
+            .fracture
+            .groups
+            .get(&(piece.structure.clone(), piece.piece.clone()))?;
+        let cells = &self.fracture.cells;
+        let id = *group
+            .iter()
+            .find(|&&i| cells[i].triangles.contains(&triangle))?;
+        let cut = self.fracture.break_cells(id, &strike, &state.detached);
+        let mut area = 0.;
+        let mut nearest = None;
+        let mut best = f32::INFINITY;
+        for i in cut {
+            let cell = &cells[i];
+            area += cell.volume / (2. * cell.hull.radius(strike.normal));
+            let Some(&chip) = state.chips.get(&cell.triangles.start) else {
+                continue;
+            };
+            let delta = chip.point - strike.point;
+            let distance = delta.length_squared();
+            if distance < best
+                && chip.normal.dot(strike.normal) > 0.99
+                && delta.dot(strike.normal).abs() < 0.005
+                && !state.disabled(cell.triangles.start)
+            {
+                best = distance;
+                nearest = Some(chip);
+            }
+        }
+        nearest.filter(|_| best <= area / std::f32::consts::PI)
+    }
+
+    /// Keep the first contact as a chip for subsequent fracture queries.
+    pub fn wear_chip(&self, triangle: usize, loss: f32, strike: Strike) -> Option<f32> {
+        self.apply_wear(triangle, loss, strike, true)
+    }
+
     /// Accumulate a normalized loss on the struck cell. At full wear, release
     /// only that cell and unsupported islands. Return None for unprepared faces.
-    pub fn wear_cell(&self, triangle: usize, loss: f32, mut strike: Strike) -> Option<f32> {
+    pub fn wear_cell(&self, triangle: usize, loss: f32, strike: Strike) -> Option<f32> {
+        self.apply_wear(triangle, loss, strike, false)
+    }
+
+    fn apply_wear(
+        &self,
+        triangle: usize,
+        loss: f32,
+        mut strike: Strike,
+        chip: bool,
+    ) -> Option<f32> {
         let start = self.cell_start(triangle)?;
         if !loss.is_finite()
             || loss <= 0.
@@ -48,6 +105,14 @@ impl Obstacles {
         let mut state = self.damage.write().unwrap_or_else(PoisonError::into_inner);
         if state.disabled(start) {
             return None;
+        }
+        if chip {
+            state.chips.entry(start).or_insert(Hit {
+                triangle: Some(triangle),
+                point: strike.point,
+                normal: strike.normal,
+                time: 0.,
+            });
         }
         let wear = state.wear.entry(start).or_default();
         *wear = (*wear + loss).min(1.);
