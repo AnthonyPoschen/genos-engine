@@ -149,6 +149,18 @@ impl WeatherGrid {
                 } else {
                     [1250., 1400., 1450.][band]
                 };
+                // A lobe narrower than one cell becomes an opaque shelf at a
+                // fixed altitude. Keep its liquid in the sloping core until
+                // the grid resolves the radius with two samples. Stored
+                // anvil water must always spread, even on coarse grids.
+                let resolved = if anvil {
+                    1.
+                } else {
+                    (radius / self.spacing_m - 1.).clamp(0., 1.)
+                };
+                if resolved == 0. {
+                    continue;
+                }
                 let drift = if anvil { 340. } else { [64., 132., 245.][band] };
                 // A smooth, bounded crosswind offset breaks up the sides
                 // without tying their shape to a camera or a random frame.
@@ -168,7 +180,7 @@ impl WeatherGrid {
                 let release = if anvil {
                     1.
                 } else {
-                    0.6 + 0.4 * (phase * 1.7).cos()
+                    resolved * (0.6 + 0.4 * (phase * 1.7).cos())
                 };
                 // Strong wind stretches the high outflow along the shear.
                 // In still air there is no preferred horizontal axis.
@@ -340,4 +352,29 @@ fn upper_air_supplies_cloud_without_rain_or_a_tower() {
     let dry = c.advance(240., Forcing::default());
     assert!((c.anvil_mm + dry.cloud_out_mm - expected).abs() < 1e-12);
     assert!(dry.cloud_out_mm > 0.);
+}
+
+#[test]
+fn regional_flight_clears_the_shoulder_but_still_sees_the_anvil() -> Result<(), &'static str> {
+    let clear = Column::new(0., 30., 10., [8., 0.]);
+    let mut columns = vec![clear; 49];
+    let air = &mut columns[24].layers[4];
+    air.liquid_g_kg = 3.;
+    air.humidity_g_kg = super::saturation_g_kg(air.temperature_c, air.pressure_pa);
+    let grid = WeatherGrid::new([-8960.; 2], [7, 7], 2560., columns)?;
+    // Here the sloping crown is below 5 km. A fixed 5.9 km shelf
+    // would still obscure the view across the narrow end of the cell.
+    let flight = |height| {
+        grid.optics_between(
+            [2100., height, -250.],
+            [2100., height, 250.],
+            0,
+            super::Band::Visible,
+        )
+        .map(|ray| ray.transmission)
+        .ok_or("flight")
+    };
+    assert!(flight(5900.)? > 0.999, "{}", flight(5900.)?);
+    assert!(flight(10500.)? < 0.99);
+    Ok(())
 }

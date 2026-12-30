@@ -345,13 +345,26 @@ by that thickness and distribute it with normalised horizontal weights.
 The highest band spreads farther downwind and has a common 11.6 km top.
 The storm core can rise above it. As wind increases, the anvil grows
 longer downwind and narrower across the wind. The upwind lip extends
-less far. Each lower band releases between 20% and 100% of its listed
-share at full growth. The release varies smoothly with position, so
+less far. On a fine grid each lower band releases between 20% and 100%
+of its listed share at full growth. The release varies smoothly with position, so
 neighbouring updrafts fill in the spaces between tall columns without
 all developing identical shoulders. The highest resolved
 wind provides the direction. The elevations and drift distances are
 calibrated approximations. The model has no upper wind sounding,
 prognostic ice transport or measured tropopause.
+
+The lower lobes have radii of 1,250, 1,400 and 1,450 m. When a radius
+fits inside one grid interval, projecting the lobe onto the grid can
+create a flat shelf beyond the sloping storm core. Keep that liquid in
+the core. Increase the released fraction linearly from zero to the full
+amount as the radius spans one to two intervals. The wider anvil keeps
+its own water store and spreads at every resolution.
+
+Run `cargo test --locked -p genos-scene --lib regional_flight` to check
+the view through the downwind edge on a 2,560 m grid. Before this change
+a horizontal 500 m ray at 5,900 m passed only 8.6% of the light. The test
+requires over 99.9% transmission there and checks that the anvil still
+attenuates light along the same track at 10,500 m.
 
 The highest band also stores suspended water in `Column::anvil_mm`.
 A deep tower transfers liquid from its highest resolved layer toward
