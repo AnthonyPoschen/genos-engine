@@ -268,3 +268,24 @@ fn cooked_only_zip_replaces_models_and_their_buffers() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+#[cfg(all(target_arch = "x86_64", any(target_os = "windows", target_os = "linux")))]
+fn a_dlaa_package_rejects_an_unrecognized_runtime() -> Result<()> {
+    let dir = project()?;
+    let root = dir.path();
+    let (bridge, runtime) = if cfg!(windows) {
+        ("genos_dlaa.dll", "nvngx_dlss.dll")
+    } else {
+        ("libgenos_dlaa.so", "libnvidia-ngx-dlss.so.310.9.16")
+    };
+    fs::create_dir(root.join("aa"))?;
+    for file in [bridge, runtime, "NVIDIA-RTX-SDKs-LICENSE.txt"] {
+        fs::write(root.join("aa").join(file), "invalid")?;
+    }
+    let out = package(root, &["--dlaa-dir", "aa"])?;
+    let stderr = String::from_utf8(out.stderr)?;
+    assert!(!out.status.success() && stderr.contains("release runtime"), "{stderr}");
+    assert_eq!(fs::read_dir(root.join("dist"))?.count(), 0);
+    Ok(())
+}

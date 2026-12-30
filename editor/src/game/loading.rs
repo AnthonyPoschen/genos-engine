@@ -111,5 +111,8 @@ fn overlay(title: &str, width: u32, height: u32, elapsed: Duration) -> Vec<Scree
     };
     label(&title.to_uppercase(), cy - 85., 3., [0.90, 0.93, 0.94]);
     label("LOADING", cy + 53., 2., [0.58, 0.68, 0.72]);
+    if genos_render::Antialias::Dlaa.installed() {
+        label("NVIDIA RTX - DLSS SDK", h - 38., 1., [0.58, 0.68, 0.72]);
+    }
     rects
 }

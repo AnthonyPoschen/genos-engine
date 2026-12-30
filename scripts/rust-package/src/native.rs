@@ -9,7 +9,11 @@ pub fn stage(
     root: &Path,
     binary: &Path,
     runtime_dir: Option<&Path>,
+    dlaa_dir: Option<&Path>,
 ) -> Result<(), String> {
+    if let Some(dir) = dlaa_dir {
+        stage_dlaa(target, dir, root)?;
+    }
     if target.contains("-windows-") {
         copy(binary, &root.join(format!("{name}.exe")))?;
         if let Some(dir) = runtime_dir {
@@ -35,6 +39,32 @@ fn copy(from: &Path, to: &Path) -> Result<(), String> {
         ));
     }
     fs::copy(from, to).map_err(|e| format!("copy {} to {}: {e}", from.display(), to.display()))?;
+    Ok(())
+}
+
+fn stage_dlaa(target: &str, dir: &Path, root: &Path) -> Result<(), String> {
+    let (adapter, runtime, digest) = match target {
+        "x86_64-unknown-linux-gnu" => (
+            "libgenos_dlaa.so",
+            "libnvidia-ngx-dlss.so.310.9.16",
+            "30982c937afed85c96b8d313323de9a650a2eec6de1bb0f714b21750f4ce98f6",
+        ),
+        "x86_64-pc-windows-msvc" | "x86_64-pc-windows-gnu" => (
+            "genos_dlaa.dll",
+            "nvngx_dlss.dll",
+            "d00b5b0ab29c3ca101b70c3a5ecb3a01b7ef33766a3383a28a18623083e6123e",
+        ),
+        _ => return Ok(()),
+    };
+    for file in [adapter, runtime, "NVIDIA-RTX-SDKs-LICENSE.txt"] {
+        copy(&dir.join(file), &root.join(file)).map_err(|e| {
+            format!("DLAA for {target}: {e}. Prepare --dlaa-dir with tools/native-aa/dlaa.")
+        })?;
+    }
+    let bytes = fs::read(root.join(runtime)).map_err(|e| e.to_string())?;
+    if genos_load::hex(&genos_load::sha256(&bytes)) != digest {
+        return Err(format!("expected the NVIDIA DLSS v310.9.16 release runtime for {target}"));
+    }
     Ok(())
 }
 

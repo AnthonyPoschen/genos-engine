@@ -21,6 +21,7 @@ const HELP: &str = "genos-package --bin NAME [options]
   --cook-geometry       Update selected model sidecars before building any targets
   --cooked-only         With --cook-geometry, ship sidecars without source models or buffers
   --cook-only           Prepare geometry and stop before compiling the game
+  --dlaa-dir DIR        Include the prepared NVIDIA DLAA adapter and runtime on x64 Linux and Windows
   --runtime-dir DIR     Linux libraries, Windows DLLs or libMoltenVK.dylib
   --out DIR             Release directory (genos-debug/packages)
   --steam APP DEPOT     Write a SteamPipe build script for one target (numeric IDs)
@@ -46,6 +47,7 @@ struct Options {
     geometry: Option<Geometry>,
     cook_only: bool,
     runtime: Option<PathBuf>,
+    dlaa: Option<PathBuf>,
     out: PathBuf,
     steam: Option<(std::num::NonZeroU32, std::num::NonZeroU32)>,
 }
@@ -90,6 +92,7 @@ impl Options {
                 "--cook-geometry" => cook = true,
                 "--cooked-only" => cooked_only = true,
                 "--cook-only" => opts.cook_only = true,
+                "--dlaa-dir" => opts.dlaa = Some(value()?.into()),
                 "--runtime-dir" => opts.runtime = Some(value()?.into()),
                 "--steam" => opts.steam = Some((value()?.parse()?, value()?.parse()?)),
                 _ => return Err(format!("unknown option {arg}\n{HELP}").into()),
@@ -244,6 +247,7 @@ impl Options {
             &content,
             &binary,
             self.runtime.as_deref(),
+            self.dlaa.as_deref(),
         )?;
         let archive = format!("{label}.zip");
         files::archive(&content, &self.name, &stage.join(&archive))?;

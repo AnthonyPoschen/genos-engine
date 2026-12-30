@@ -808,6 +808,9 @@ the [DLAA adapter](../../tools/native-aa/README.md#nvidia-dlaa), an NVIDIA
 device with the required Vulkan extensions, a packed display format and
 a successful NGX capability query. The renderer caches the query per device.
 The first temporal draw still creates the feature and its image resources.
+The x64 Linux and Windows [packages](packaging.md#package-nvidia-dlaa)
+keep the adapter and NVIDIA runtime beside the executable. The standalone
+loading screen credits the SDK when the adapter is installed.
 
 Use `--aa taa` in the editor or `Renderer::set_antialias(Antialias::Taa)`.
 TAA uses

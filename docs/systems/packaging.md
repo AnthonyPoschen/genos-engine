@@ -27,6 +27,7 @@ Keep personal files outside that directory.
 | `--cook-only` | Prepare geometry and stop before compiling or packaging the game. |
 | `--require-gcook` | Check existing sidecars without repairing them when used alone. |
 | `--target TRIPLE` | Select a Rust target. Repeat for multiple targets. Defaults to the host. |
+| `--dlaa-dir DIR` | Include the prepared DLAA adapter, NVIDIA release runtime and license for x64 Linux GNU and Windows. Other targets skip this option. |
 | `--runtime-dir DIR` | Supply Linux libraries, Windows DLLs or the directory containing `libMoltenVK.dylib`. |
 | `--steam APP DEPOT` | Supply two positive numeric IDs for one target. |
 | `--out DIR` | Select the parent directory. Defaults to `./genos-debug/packages`. |
@@ -49,6 +50,17 @@ The ZIP adds one game directory and preserves Unix permissions.
 The tool generates `app_build.vdf.in` with placeholders. With `--steam`,
 it writes `app_build.vdf` for that depot instead. Packaging never contacts Steam.
 The build script maps only `content/`. Keep it beside that directory.
+
+## Package NVIDIA DLAA
+
+Prepare the [DLAA files](../../tools/native-aa/README.md#nvidia-dlaa) on
+each build platform. You can collect both sets in one directory for cross
+builds. Keep it separate from `--runtime-dir`. The packager copies only the
+matching adapter, runtime and license to the executable directory. It checks
+the runtime against the SHA-256 digest of the v310.9.16 release library
+before it creates the ZIP. A missing file or wrong runtime fails the build
+and leaves the previous release in place. Check the game on NVIDIA hardware
+after extraction to verify the adapter and driver.
 
 ## Requirements and checks
 

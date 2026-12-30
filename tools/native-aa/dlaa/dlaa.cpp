@@ -1,4 +1,4 @@
-// Optional local Linux NGX bridge. The renderer owns the command buffer and
+// NGX bridge for Linux and Windows. The renderer owns the command buffer and
 // images, and retires both flights before destroying this context or its views.
 #include <vulkan/vulkan.h>
 #include <nvsdk_ngx_helpers_vk.h>
@@ -7,7 +7,6 @@
 
 namespace {
 constexpr const char *project = "7081824c-3b64-4366-972d-7b9009881610";
-constexpr const wchar_t *path = NGX_PATH;
 constexpr VkFormat formats[] = {VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R32_SFLOAT,
     VK_FORMAT_R16G16_SFLOAT, VK_FORMAT_R16G16B16A16_SFLOAT};
 constexpr VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
@@ -61,7 +60,6 @@ extern "C" int genos_dlaa_create(void **out, VkInstance instance, VkPhysicalDevi
     *out = nullptr;
     auto *ctx = new (std::nothrow) Context{device, width, height};
     if (!ctx) return -1;
-    ctx->info.PathListInfo = {&path, 1};
     auto status = NVSDK_NGX_VULKAN_Init_with_ProjectID(project, NVSDK_NGX_ENGINE_TYPE_CUSTOM,
         "1.0", L".", instance, physical, device, vkGetInstanceProcAddr, vkGetDeviceProcAddr, &ctx->info);
     if (NVSDK_NGX_FAILED(status)) {

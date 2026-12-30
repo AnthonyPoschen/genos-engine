@@ -1,12 +1,13 @@
 // Optional SDK bridges live beside the executable. Never resolve a relative
 // path from a game or scene directory.
 pub(crate) fn native_library(mode: Antialias) -> Option<std::path::PathBuf> {
-    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-        return None;
-    }
-    let path = std::env::current_exe()
-        .ok()?
-        .with_file_name(format!("libgenos_{}.so", mode.name()));
+    let file = match (std::env::consts::ARCH, std::env::consts::OS, mode) {
+        ("x86_64", "linux", Antialias::Dlaa) => "libgenos_dlaa.so",
+        ("x86_64", "linux", Antialias::Fsr) => "libgenos_fsr.so",
+        ("x86_64", "windows", Antialias::Dlaa) => "genos_dlaa.dll",
+        _ => return None,
+    };
+    let path = std::env::current_exe().ok()?.with_file_name(file);
     path.is_file().then_some(path)
 }
 
@@ -29,7 +30,7 @@ type NativeEval = unsafe extern "C" fn(
 type NativeDestroy = unsafe extern "C" fn(Handle);
 
 struct NativeAa {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     library: Handle,
     context: Handle,
     create: NativeCreate,
@@ -45,6 +46,13 @@ extern "C" {
     fn dlclose(handle: Handle) -> i32;
 }
 
+#[cfg(target_os = "windows")]
+#[link(name = "kernel32")]
+extern "system" {
+    fn LoadLibraryW(name: *const u16) -> Handle;
+    fn FreeLibrary(module: Handle) -> i32;
+}
+
 impl Drop for NativeAa {
     fn drop(&mut self) {
         // SAFETY: each context was created by this library and all work
@@ -55,31 +63,48 @@ impl Drop for NativeAa {
             }
             #[cfg(target_os = "linux")]
             dlclose(self.library);
+            #[cfg(target_os = "windows")]
+            FreeLibrary(self.library);
         }
     }
 }
 
 impl NativeAa {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     fn open(mode: Antialias) -> Result<Self, String> {
+        #[cfg(target_os = "linux")]
         use std::os::unix::ffi::OsStrExt;
+        #[cfg(target_os = "windows")]
+        use std::os::windows::ffi::OsStrExt;
         let path = native_library(mode)
-            .ok_or_else(|| format!("missing libgenos_{}.so beside executable", mode.name()))?;
+            .ok_or_else(|| format!("missing {} adapter beside executable", mode.name()))?;
+        #[cfg(target_os = "windows")]
+        let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        #[cfg(target_os = "linux")]
         let name =
             std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
         // SAFETY: only the engine's installed bridge is loaded. Its ABI is
         // defined by tools/native-aa. Keep the handle until context teardown.
         unsafe {
+            #[cfg(target_os = "windows")]
+            let library = LoadLibraryW(name.as_ptr());
+            #[cfg(target_os = "linux")]
             let library = dlopen(name.as_ptr(), 2);
             if library.is_null() {
                 return Err(format!("cannot load {}", path.display()));
             }
             let symbol = |suffix| {
                 let key = format!("genos_{}_{suffix}\0", mode.name());
+                #[cfg(target_os = "windows")]
+                return GetProcAddress(library, key.as_ptr());
+                #[cfg(target_os = "linux")]
                 dlsym(library, key.as_ptr().cast())
             };
             let (create, eval, destroy) = (symbol("create"), symbol("eval"), symbol("destroy"));
             if create.is_null() || eval.is_null() || destroy.is_null() {
+                #[cfg(target_os = "windows")]
+                FreeLibrary(library);
+                #[cfg(target_os = "linux")]
                 dlclose(library);
                 return Err(format!(
                     "missing native AA entry point in {}",
@@ -99,9 +124,9 @@ impl NativeAa {
         }
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     fn open(_: Antialias) -> Result<Self, String> {
-        Err("native AA bridges require Linux x86_64".into())
+        Err("native AA bridges require Linux or Windows x86_64".into())
     }
 }
 
