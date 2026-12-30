@@ -1,4 +1,5 @@
 mod snapshot;
+mod wear;
 
 use super::{Hull, Mat4, Obstacles, Piece, Triangle, Vec3};
 use std::{
@@ -324,6 +325,11 @@ impl Panels {
             broken.insert(id);
             stack.extend(cell.edges.iter().map(|&(next, _)| next));
         }
+        self.release_islands(group, detached, broken)
+    }
+
+    fn release_islands(&self, group: &[usize], detached: &BTreeSet<usize>, mut broken: BTreeSet<usize>) -> BTreeSet<usize> {
+        let mut stack = Vec::new();
         // A connected remainder can hang from the lintel or bear on its
         // footing. A loose island inside the opening has neither load path.
         let extent = |id: usize, sign: f32| {
@@ -366,6 +372,10 @@ impl Obstacles {
     /// without fracture geometry retains its single break threshold.
     #[must_use]
     pub fn fracture(&self, triangle: usize, strike: Strike) -> Option<Fracture> {
+        self.resolve_fracture(triangle, strike, false)
+    }
+
+    fn resolve_fracture(&self, triangle: usize, strike: Strike, local: bool) -> Option<Fracture> {
         let part = self.piece(triangle)?;
         let key = (part.structure.clone(), part.piece.clone());
         let cost = strike.resistance_kj;
@@ -391,11 +401,13 @@ impl Obstacles {
         }
         let total = group.iter().map(|&i| cells[i].weight()).sum::<f32>();
         let first = cells[id].weight() / total;
-        if !fatigued && strike.energy_kj < cost * first * cells[id].strength(&state.detached) {
+        if !local && !fatigued && strike.energy_kj < cost * first * cells[id].strength(&state.detached) {
             return None;
         }
         let joinery = matches!(part.role.as_str(), "timber" | "door");
-        let mut broken = if joinery {
+        let mut broken = if local {
+            self.fracture.release_islands(group, &state.detached, BTreeSet::from([id]))
+        } else if joinery {
             group
                 .iter()
                 .copied()

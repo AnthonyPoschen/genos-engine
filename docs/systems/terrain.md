@@ -529,6 +529,14 @@ collision and starts detached fragments at rest. It omits impact history,
 fatigue and moving debris transforms. Use `reset_damage` before restoring
 an older snapshot. Run `cargo test -p genos-terrain fracture::snapshot`.
 
+For gradual local loss, call `wear_cell(triangle, loss, strike)` on a
+prepared fracture cell. All triangles in one cell share a normalized
+`cell_wear` value. At 1 the cell releases along with any disconnected
+islands. The surrounding material receives no pressure impulse from this
+operation. Use `fracture` for a spreading load. Reset clears partial wear.
+Snapshots carry openings only. Verify with
+`cargo test -p genos-terrain local_wear`.
+
 A door made from one box detaches as a slab. Timber releases the original
 posts and rails separately. Use `loose.STRUCTURE.NAME.wood` for free
 furniture. Each assembly starts as a sleeping rigid body and separates

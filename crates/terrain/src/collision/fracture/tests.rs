@@ -96,3 +96,26 @@ fn edge_contact_cannot_hold_a_fragment_after_its_footing_breaks() -> Result<(), 
     assert!(walls.fragment_pose(2).is_none());
     Ok(())
 }
+
+#[test]
+fn local_wear_follows_cell_boundaries_and_releases_an_island() -> Result<(), String> {
+    let cells = (0..9)
+        .map(|i| block((i % 3) as f32, (i / 3) as f32))
+        .collect::<Vec<_>>();
+    let walls = panel(&cells)?;
+    let face = |i: usize| walls.fracture.cells[i].triangles.start;
+    assert_eq!(walls.wear_cell(face(1), 0.5, contact(3.)), Some(0.5));
+    assert_eq!(walls.cell_wear(face(1) + 1), 0.5);
+    assert_eq!(walls.cell_wear(face(0)), 0.);
+    walls.reset_damage();
+    assert_eq!(walls.cell_wear(face(1)), 0.);
+    for i in [1, 3, 5, 7] {
+        assert!(walls.fragment_pose(4).is_none());
+        assert_eq!(walls.wear_cell(face(i), 1., contact(3.)), Some(1.));
+    }
+    assert!(walls.fragment_pose(4).is_some());
+    assert_eq!(walls.broken_faces().len(), 5);
+    walls.reset_damage();
+    assert!(walls.broken_faces().is_empty());
+    Ok(())
+}

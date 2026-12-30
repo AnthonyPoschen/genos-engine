@@ -44,6 +44,7 @@ pub(super) struct Losses {
 
 #[derive(Debug, Default)]
 pub(super) struct Damage {
+    pub(super) wear: BTreeMap<usize, f32>,
     pub(super) fatigue: BTreeMap<(String, String), super::Fatigue>,
     pub(super) structures: BTreeMap<String, Losses>,
     pub(super) disabled: Vec<bool>,
@@ -186,6 +187,7 @@ impl Obstacles {
     pub fn reset_damage(&self) {
         let mut state = self.damage.write().unwrap_or_else(PoisonError::into_inner);
         if !state.structures.is_empty()
+            || !state.wear.is_empty()
             || !state.fatigue.is_empty()
             || self
                 .rubble
@@ -195,6 +197,7 @@ impl Obstacles {
         {
             state.structures.clear();
             state.detached.clear();
+            state.wear.clear();
             state.fatigue.clear();
             self.rubble
                 .write()
