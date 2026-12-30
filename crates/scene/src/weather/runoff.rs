@@ -26,11 +26,12 @@ impl RunoffPatch {
         mut sample: impl FnMut(f32, f32) -> Option<Catchment>,
     ) -> Self {
         const N: usize = RunoffPatch::SIDE;
+        let offset = |i: usize| f32::from(u16::try_from(i).unwrap_or_default());
         let mut cells: Vec<_> = (0..N * N)
             .map(|i| {
                 sample(
-                    origin[0] + (i % N) as f32 + 0.5,
-                    origin[1] + (i / N) as f32 + 0.5,
+                    origin[0] + offset(i % N) + 0.5,
+                    origin[1] + offset(i / N) + 0.5,
                 )
             })
             .collect();
@@ -39,8 +40,8 @@ impl RunoffPatch {
             delta.fill(0.);
             for (i, cell) in cells.iter().enumerate() {
                 let Some(c) = cell else { continue };
-                let free = c.water_mm - Surface::FILM_MM as f32;
-                if free <= 0. || i < N || i >= N * (N - 1) || i % N == 0 || i % N == N - 1 {
+                let free = c.water_mm - genos_math::f32_from_f64(Surface::FILM_MM);
+                if free <= 0. || !(N..N * (N - 1)).contains(&i) || i % N == 0 || i % N == N - 1 {
                     continue;
                 }
                 // Move a fraction of the hydraulic head difference. Limit
@@ -98,8 +99,8 @@ fn steeper_grades_feed_the_actual_hollow_faster() {
 
 #[test]
 fn recentering_keeps_the_same_water_in_a_road_hollow() {
-    let depth = |origin: [f32; 2]| {
-        let patch = RunoffPatch::resolve(origin, |x, z| {
+    let depth = |origin: [i16; 2]| {
+        let patch = RunoffPatch::resolve(origin.map(f32::from), |x, z| {
             let distance = (x - 40.5).hypot(z - 40.5);
             Some(Catchment {
                 height_m: 0.005 * distance,
@@ -107,10 +108,10 @@ fn recentering_keeps_the_same_water_in_a_road_hollow() {
                 sealed: true,
             })
         });
-        let [x, z] = origin.map(|v| (40. - v) as usize);
+        let [x, z] = origin.map(|v| usize::try_from(40 - v).unwrap_or_default());
         patch.cells[z * RunoffPatch::SIDE + x].unwrap().water_mm
     };
-    let centre = depth([0., 0.]);
+    let centre = depth([0, 0]);
     assert!(centre > 1.);
-    assert_eq!(centre, depth([16., -16.]));
+    assert_eq!(centre, depth([16, -16]));
 }

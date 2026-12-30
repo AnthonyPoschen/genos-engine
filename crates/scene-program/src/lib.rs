@@ -430,7 +430,7 @@ mod mesh_view;
 #[cfg(feature = "mesh")]
 pub use mesh_view::{read_catalogue, set_out_dir as set_mesh_out_dir, CommandDoc, MeshView};
 
-pub use live_scene::{LiveScene, ModelLayer, PanelModel};
+pub use live_scene::{game_scenes_dir, LiveScene, ModelLayer, PanelModel};
 #[cfg(feature = "mesh")]
 pub use mesh_documents::tools::ProjectMeshes;
 pub use mesh_documents::{JournalEntry, MeshDocuments, OpenMeshDocuments};

@@ -21,6 +21,12 @@ fn mid(a: Point, b: Point) -> Point {
 fn pos(p: Point) -> [f32; 2] {
     p.map(|v| v as f32 / SCALE as f32)
 }
+fn grid_index(v: f32) -> u16 {
+    u16::try_from(genos_math::floor_i32(f64::from(v)).max(0)).unwrap_or(u16::MAX)
+}
+fn cell_index(v: f32) -> u16 {
+    grid_index(v).min(CELL_M - 1)
+}
 fn corners(x: u16, z: u16) -> [[Point; 3]; 2] {
     let [u, v] = [x, z].map(|n| u32::from(n) * SCALE);
     let b = [u, v + SCALE];
@@ -80,8 +86,7 @@ impl Builder<'_> {
         Ok(())
     }
     fn grid_color(&self, x: f32, z: f32) -> [f32; 3] {
-        let i = (x as u16).min(CELL_M - 1);
-        let j = (z as u16).min(CELL_M - 1);
+        let [i, j] = [x, z].map(cell_index);
         let (u, v) = (x - f32::from(i), z - f32::from(j));
         let at = |x, z| {
             self.grid
@@ -160,7 +165,7 @@ impl Grading {
             }
             let range = |i: usize| {
                 let at = |v: f32| ((v - origin[i]) / spacing).clamp(-10., f32::from(CELL_M) + 10.);
-                ((at(lo[i]).floor() - 4.) as u16)..(((at(hi[i]).ceil() + 4.) as u16).min(CELL_M))
+                grid_index(at(lo[i]).floor() - 4.)..grid_index(at(hi[i]).ceil() + 4.).min(CELL_M)
             };
             let (x, z) = (range(0), range(1));
             if !x.is_empty() && !z.is_empty() {
@@ -205,7 +210,7 @@ impl Grading {
         if self.samples.is_empty() {
             return None;
         }
-        let [i, j] = [x, z].map(|v| (v as u16).min(CELL_M - 1));
+        let [i, j] = [x, z].map(cell_index);
         let second = (x - f32::from(i)) + (z - f32::from(j)) > 1.;
         let [mut a, mut b, mut c] = corners(i, j)[usize::from(second)];
         let mut u = x - f32::from(i);
@@ -322,7 +327,7 @@ impl Grading {
                     extra.len() - 1
                 });
                 extra[id].3 += n;
-                indices.push((vertices.len() + id) as u32);
+                indices.push(u32::try_from(vertices.len() + id).unwrap_or(u32::MAX));
             }
         });
         for (p, rgb, uv, n) in extra {

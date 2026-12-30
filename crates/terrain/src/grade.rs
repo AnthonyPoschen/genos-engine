@@ -43,7 +43,7 @@ impl Default for Modifier {
 
 fn number(v: &Value) -> Result<f32, String> {
     v.as_f64()
-        .map(|n| n as f32)
+        .map(genos_math::f32_from_f64)
         .filter(|n| n.is_finite())
         .ok_or_else(|| "expected finite number".into())
 }
@@ -55,6 +55,9 @@ fn pair(v: &Value) -> Result<[f32; 2], String> {
 }
 
 impl Modifier {
+    /// # Errors
+    /// Returns an error if a required field is missing, a field has the wrong
+    /// type or value, or the modifier fails validation.
     pub fn from_json(v: &Value) -> Result<Self, String> {
         let get = |key: &str| v.get(key).ok_or_else(|| format!("missing grade {key}"));
         let mut m = Self {
@@ -119,6 +122,10 @@ impl Modifier {
         Ok(m)
     }
 
+    /// # Errors
+    /// Rejects a blank ID, an invalid polygon or anchor, non-finite values,
+    /// negative falloff or spacing below 0.078125 metres. A relative grade
+    /// cannot specify a surface or follow a model.
     pub fn validate(&self) -> Result<(), String> {
         if self.relative && (self.surface.is_some() || self.follow.is_some()) {
             return Err(
@@ -140,7 +147,7 @@ impl Modifier {
                 .chain([&self.height, &self.spacing, &self.falloff])
                 .all(|v| v.is_finite())
             || self.falloff < 0.
-            || self.spacing < 0.078125
+            || self.spacing < 0.078_125
         {
             return Err(format!("invalid grade {:?}: need id, polygon, finite plane, spacing >= 0.078125 and nonnegative falloff",self.id));
         }
@@ -198,6 +205,8 @@ impl Modifier {
 }
 
 impl Grades {
+    /// # Errors
+    /// Returns an error if a modifier is invalid or two modifiers share an ID.
     pub fn validate(&self) -> Result<(), String> {
         let mut ids = BTreeSet::new();
         for m in &self.modifiers {
@@ -208,6 +217,9 @@ impl Grades {
         }
         Ok(())
     }
+    /// # Errors
+    /// Returns an error if the file cannot be read or contains invalid JSON
+    /// or grades. A missing file gives an empty set of grades.
     pub fn load(path: &Path) -> Result<Self, String> {
         match fs::read_to_string(path) {
             Ok(s) => Self::from_json(&parse(&s)?).map_err(|e| format!("{}: {e}", path.display())),
@@ -215,6 +227,9 @@ impl Grades {
             Err(e) => Err(format!("{}: {e}", path.display())),
         }
     }
+    /// # Errors
+    /// Returns an error if `modifiers` is missing or is not an array, or if
+    /// the array contains invalid modifiers or duplicate IDs.
     pub fn from_json(v: &Value) -> Result<Self, String> {
         let modifiers = v
             .get("modifiers")
@@ -233,6 +248,9 @@ impl Grades {
             array(self.modifiers.iter().map(Modifier::to_json).collect()),
         )])
     }
+    /// # Errors
+    /// Returns an error if the grades fail validation or the temporary file
+    /// cannot be created, written or renamed to `path`.
     pub fn save(&self, path: &Path) -> Result<(), String> {
         self.validate()?;
         let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));

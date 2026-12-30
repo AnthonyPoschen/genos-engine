@@ -1,10 +1,6 @@
 //! Heat-haze settings, sources, and last-dispatch stats.
 
-#![expect(
-    clippy::as_conversions,
-    reason = "JSON numbers arrive as f64 and heat sources store f32"
-)]
-
+use genos_math::f32_from_f64;
 use genos_mcp::json::Value;
 use genos_render::HeatSource;
 use genos_scene::HeatSettings;
@@ -134,7 +130,8 @@ fn triple(item: &Value, key: &str) -> Result<[f32; 3], String> {
     for (slot, value) in out.iter_mut().zip(values) {
         *slot = value
             .as_f64()
-            .ok_or_else(|| format!("{key} is [x, y, z]"))? as f32;
+            .map(f32_from_f64)
+            .ok_or_else(|| format!("{key} is [x, y, z]"))?;
     }
     Ok(out)
 }
@@ -142,6 +139,6 @@ fn triple(item: &Value, key: &str) -> Result<[f32; 3], String> {
 fn number(item: &Value, key: &str) -> Result<f32, String> {
     item.get(key)
         .and_then(Value::as_f64)
-        .map(|value| value as f32)
+        .map(f32_from_f64)
         .ok_or_else(|| format!("{key} is a number"))
 }

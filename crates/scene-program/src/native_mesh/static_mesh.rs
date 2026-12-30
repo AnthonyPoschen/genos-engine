@@ -23,6 +23,10 @@ pub struct PreparedStaticMesh {
 
 impl PreparedStaticMesh {
     /// Reserve the maps before the first draw. Instances never repack them.
+    ///
+    /// # Errors
+    /// Returns an error if the color or normal tiles are invalid or
+    /// incompatible with the world's atlases.
     pub fn reserve(mut self, world: &mut World) -> Result<ResidentStaticMesh, String> {
         let base = world.surfaces.len();
         self.surfaces.append(world)?;
@@ -63,6 +67,9 @@ pub struct ResidentStaticMesh {
 impl ResidentStaticMesh {
     /// Instantiate in the world passed to [`PreparedStaticMesh::reserve`]. Instances
     /// share materials but own their vertices, transform and visibility.
+    ///
+    /// # Errors
+    /// Returns an error if the world lacks the reserved surface slots or skin.
     pub fn attach(&self, world: &mut World) -> Result<StaticInstance, String> {
         if world.surfaces.len() < self.surface_end || self.skin.is_some_and(|i| i >= world.skins.len()) {
             return Err("resident mesh resources have been removed".into());
@@ -121,6 +128,9 @@ impl StaticMesh {
     }
 
     /// Resolve maps and triangulate on the asset loader thread.
+    ///
+    /// # Errors
+    /// Returns an error if the mesh produces no drawable triangles.
     pub fn prepare(&self) -> Result<PreparedStaticMesh, String> {
         let mut stage = World::from_scene(genos_scene::Scene::empty(genos_scene::Floor {
             position: genos_math::Vec3::ZERO,

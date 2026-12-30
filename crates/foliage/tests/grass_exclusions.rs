@@ -34,7 +34,7 @@ fn footprints_survive_new_brushes_and_reloads_without_erasing_the_ground() -> Re
     assert!(brush.root_count() > 0);
     assert!(brush
         .batches()
-        .flat_map(|b| b.roots())
+        .flat_map(genos_foliage::strand::Batch::roots)
         .all(|r| r.position.x.abs() > 2.));
     assert_eq!(brush.to_json().get("exclusions"), source.get("exclusions"));
     let mixed = parse(

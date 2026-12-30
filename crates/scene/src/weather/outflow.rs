@@ -1,5 +1,5 @@
 //! Optical redistribution and suspended water above the resolved layers.
-use super::{Column, DROPLET_RADIUS_M, WaterFlux, WeatherGrid};
+use super::{grid_coordinate, Column, DROPLET_RADIUS_M, WaterFlux, WeatherGrid};
 use std::sync::{Arc, OnceLock};
 
 /// (Centre altitude ASL, half thickness, maximum share of liquid path).
@@ -164,9 +164,9 @@ impl WeatherGrid {
                 let drift = if anvil { 340. } else { [64., 132., 245.][band] };
                 // A smooth, bounded crosswind offset breaks up the sides
                 // without tying their shape to a camera or a random frame.
-                let phase = (self.origin_xz[0] + x as f64 * self.spacing_m) * 0.002
-                    + (self.origin_xz[1] + z as f64 * self.spacing_m) * 0.0013
-                    + band as f64 * 4.;
+                let phase = (self.origin_xz[0] + grid_coordinate(x) * self.spacing_m) * 0.002
+                    + (self.origin_xz[1] + grid_coordinate(z) * self.spacing_m) * 0.0013
+                    + grid_coordinate(band) * 4.;
                 let offset = if anvil {
                     0.
                 } else {
@@ -189,7 +189,8 @@ impl WeatherGrid {
                 let breadth = radius / (1. + 1.65 * shear);
                 let reach = ((length + advance + offset.abs() + 0.3 * radius) / self.spacing_m)
                     .ceil()
-                    .min(36.) as usize;
+                    .min(36.);
+                let reach = usize::try_from(genos_math::floor_i32(reach)).unwrap_or_default();
                 let mut sum = 0.;
                 samples.clear();
                 for row in z.saturating_sub(reach)..=(z + reach).min(height - 1) {
@@ -198,8 +199,8 @@ impl WeatherGrid {
                         if self.columns[i].ground_m >= centre - half {
                             continue;
                         }
-                        let a = (col as f64 - x as f64) * self.spacing_m;
-                        let b = (row as f64 - z as f64) * self.spacing_m;
+                        let a = (grid_coordinate(col) - grid_coordinate(x)) * self.spacing_m;
+                        let b = (grid_coordinate(row) - grid_coordinate(z)) * self.spacing_m;
                         let along = if speed < 0.01 { a } else { a * dx + b * dz };
                         let across = if speed < 0.01 { b } else { b * dx - a * dz };
                         let extent = if anvil && along < advance {
@@ -316,7 +317,7 @@ fn detached_cloud_moves_with_the_upper_wind_and_balances_water() -> Result<(), &
         .columns()
         .iter()
         .enumerate()
-        .map(|(i, c)| (i as f64 - 10.) * 512. * c.anvil_mm)
+        .map(|(i, c)| (grid_coordinate(i) - 10.) * 512. * c.anvil_mm)
         .sum::<f64>()
         / remaining;
     assert!((centroid - 2400.).abs() < 50., "travel {centroid} m");

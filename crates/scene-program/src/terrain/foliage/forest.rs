@@ -1,6 +1,6 @@
 //! An upright tree shares the species batch. Only a struck tree needs a
 //! separate skinned draw. Damage belongs to its world placement, not a tile.
-use super::*;
+use super::{Tree, TreeDraw, GrassDraw, Path, World, Grass, Ground};
 use genos_foliage::grass::{Clump, TREE_RADIUS_M};
 use genos_render::foliage::PlantMesh;
 use std::{
@@ -12,14 +12,8 @@ type Key = ([u32; 4], Arc<str>);
 pub(super) type Poses = BTreeMap<Key, Tree>;
 const CONTACT: f32 = 128.;
 
-fn key(c: &Clump) -> Key {
-    (
-        [c.root.x, c.root.z, c.height, c.yaw].map(f32::to_bits),
-        c.mesh.clone().expect("tree species"),
-    )
-}
-
 struct Active {
+    key: Key,
     index: usize,
     tree: Tree,
     draw: Option<TreeDraw>,
@@ -76,7 +70,7 @@ impl Forest {
     pub fn snapshot(&self) -> Poses {
         let mut saved = self.saved.clone();
         for p in &self.active {
-            saved.insert(key(&self.plants[p.index]), p.tree.clone());
+            saved.insert(p.key.clone(), p.tree.clone());
         }
         saved
     }
@@ -87,7 +81,7 @@ impl Forest {
                 self.spare.push(d);
             }
             if p.tree.segments().iter().any(|s| s.damage > 0.) {
-                self.saved.insert(key(&self.plants[p.index]), p.tree);
+                self.saved.insert(p.key, p.tree);
             }
         }
     }
@@ -108,7 +102,7 @@ impl Forest {
         self.center = Some([x, z]);
         let mut old = BTreeMap::new();
         for p in self.active.drain(..) {
-            old.insert(key(&self.plants[p.index]), p);
+            old.insert(p.key.clone(), p);
         }
         self.plants.clear();
         for mut c in grass.painted_trees([x, z], TREE_RADIUS_M) {
@@ -116,7 +110,8 @@ impl Forest {
                 continue;
             };
             c.root.y = h;
-            let k = key(&c);
+            let Some(mesh) = &c.mesh else { continue };
+            let k = ([c.root.x, c.root.z, c.height, c.yaw].map(f32::to_bits), mesh.clone());
             let prior = old.remove(&k);
             let damaged = prior.as_ref().is_some_and(|p| p.draw.is_some()) || self.saved.contains_key(&k);
             if damaged || (c.root.x - x).hypot(c.root.z - z) <= CONTACT {
@@ -127,6 +122,7 @@ impl Forest {
                         .saved
                         .remove(&k)
                         .unwrap_or_else(|| Tree::new(c.root, c.height, k.0[0] ^ k.0[1].rotate_left(16))),
+                    key: k,
                 });
                 p.index = self.plants.len();
                 p.tree.set_root_height(h);
@@ -159,7 +155,7 @@ impl Forest {
                 draw.sync(world, &p.tree);
             } else if p.tree.segments().iter().any(|s| s.damage > 0.) {
                 let c = &self.plants[p.index];
-                let mesh = self.meshes[c.mesh.as_deref().expect("tree species")].clone();
+                let mesh = self.meshes[p.key.1.as_ref()].clone();
                 p.draw = Some(if let Some(mut d) = self.spare.pop() {
                     d.replant_plant(world, &p.tree, mesh, c.yaw, c.height);
                     d

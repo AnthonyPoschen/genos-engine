@@ -123,14 +123,14 @@ impl Children {
                 vertices: mesh
                     .primitives
                     .iter()
-                    .map(|p| p.positions.len() as u64)
+                    .map(|p| u64::try_from(p.positions.len()).unwrap_or(u64::MAX))
                     .sum(),
                 triangles: mesh
                     .primitives
                     .iter()
-                    .map(|p| (p.indices.len() / 3) as u64)
+                    .map(|p| u64::try_from(p.indices.len() / 3).unwrap_or(u64::MAX))
                     .sum(),
-                submeshes: mesh.primitives.len() as u64,
+                submeshes: u64::try_from(mesh.primitives.len()).unwrap_or(u64::MAX),
                 materials: Vec::new(),
                 clips: Vec::new(),
                 joints: Vec::new(),

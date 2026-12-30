@@ -571,9 +571,12 @@ fn prepared_layers_reuse_matching_tiles_and_release_the_changed_suffix() -> Resu
         assert_eq!(world.objects.len(), direct.objects.len());
         assert_eq!(world.color_atlas.key, direct.color_atlas.key);
         for (a, b) in world.objects[start..].iter().zip(&direct.objects[start..]) {
-            let binding = |kind: &DrawKind| match kind {
-                DrawKind::SkinnedMesh { skin, surface: Some(slot), .. } => Some((*skin, *slot)),
-                _ => None,
+            let binding = |kind: &DrawKind| {
+                if let DrawKind::SkinnedMesh { skin, surface: Some(slot), .. } = kind {
+                    Some((*skin, *slot))
+                } else {
+                    None
+                }
             };
             assert!(binding(&a.kind).is_some());
             assert_eq!(binding(&a.kind), binding(&b.kind));

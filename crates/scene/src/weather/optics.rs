@@ -94,7 +94,7 @@ impl WeatherGrid {
             .map(|s| s.0.visible_extinction_per_m())
     }
 
-    /// Point query for sightlines with detailed terrain. As in optics_with_sites,
+    /// Point query for sightlines with detailed terrain. As in `optics_with_sites`,
     /// covered regional columns cannot contribute across a local grid edge.
     #[must_use]
     pub fn visible_extinction_with_sites<'a>(
@@ -140,7 +140,7 @@ impl WeatherGrid {
             let offset = pos - site.origin_xz[axis];
             edge = edge
                 .min(offset)
-                .min(site.size[axis] as f64 * site.spacing_m - offset);
+                .min(super::grid_coordinate(site.size[axis]) * site.spacing_m - offset);
         }
         (edge / width).clamp(0., 1.)
     }

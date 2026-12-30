@@ -18,6 +18,10 @@ pub use optics::*;
 pub use surface::*;
 pub use transport::*;
 
+fn grid_coordinate(index: usize) -> f64 {
+    f64::from(i32::try_from(index).unwrap_or(i32::MAX))
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct WeatherGrid {
     origin_xz: [f64; 2],
@@ -157,7 +161,8 @@ impl WeatherGrid {
         };
         let low = column.layers[3];
         let t = (1000. * (low.liquid_extinction() + low.ice_extinction())).min(1.);
-        (255. * t * t * (3. - 2. * t)).round() as u8
+        let weight = (255. * t * t * (3. - 2. * t)).round();
+        u8::try_from(genos_math::floor_i32(weight)).unwrap_or_default()
     }
 
     fn upper_pivot(&self, index: usize, scale: f64) -> f64 {

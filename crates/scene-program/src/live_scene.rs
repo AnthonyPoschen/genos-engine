@@ -32,11 +32,17 @@ pub(super) fn advance_water(scene: &mut Scene, dt: f32) {
     }
 }
 
+/// The game scene directory selected by the launcher's `--scenes` option.
+#[must_use]
+pub fn game_scenes_dir() -> Option<std::ffi::OsString> {
+    std::env::var_os("GENOS_SCENES").filter(|dir| !dir.is_empty())
+}
+
 /// The scene catalog: the scene files, then a game's own (`GENOS_SCENES`).
 /// A name the list already has keeps its first file.
 pub(crate) fn scene_entries() -> Result<Vec<genos_scene_lib::Entry>, String> {
     let mut entries = genos_scene_lib::load_dir(&genos_scene_lib::scenes_dir())?;
-    if let Some(dir) = std::env::var_os("GENOS_SCENES").filter(|dir| !dir.is_empty()) {
+    if let Some(dir) = game_scenes_dir() {
         for entry in genos_scene_lib::load_dir(Path::new(&dir))? {
             if !entries.iter().any(|known| known.name == entry.name) {
                 entries.push(entry);
@@ -1390,6 +1396,10 @@ mod terrain_tests {
 
 impl LiveScene {
     /// Refresh only the terrain sidecar, preserving unsaved objects and the camera.
+    ///
+    /// # Errors
+    /// Returns an error if the scene has no file or terrain, or if the engine
+    /// cannot read, validate, anchor or apply the grades.
     pub fn reload_grades(&mut self) -> Result<(), String> {
         let path = self
             .entry()
@@ -1405,6 +1415,9 @@ impl LiveScene {
 }
 
 impl LiveScene {
+    /// # Errors
+    /// Returns an error if a referenced terrain child is missing or the
+    /// adjusted grades fail validation.
     pub fn anchor_grades(&self, grades: &mut genos_terrain::grade::Grades) -> Result<(), String> {
         crate::terrain::grading::anchor(grades, self.scene())
     }

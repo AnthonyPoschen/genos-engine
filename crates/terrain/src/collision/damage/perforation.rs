@@ -34,12 +34,13 @@ impl Sheet {
             self.slots.push((q, point, n, radius));
             return true;
         }
+        let new_hit = self.pending.len();
         self.pending.push((point, weight));
         let mut cluster = vec![point];
         let mut total = weight;
         // Expand the connected component even if the bridging hit arrived first.
         let mut joined = vec![false; self.pending.len()];
-        *joined.last_mut().unwrap() = true;
+        joined[new_hit] = true;
         let mut cursor = 0;
         while total < 1. {
             let Some(&q) = cluster.get(cursor) else {
@@ -72,7 +73,7 @@ impl Sheet {
                         .length_squared()
                         .total_cmp(&(p - b).length_squared())
                 })
-                .unwrap();
+                .unwrap_or(&point);
             if i == 1 || p != q {
                 self.slots.push((q, p, n, radius));
             }
@@ -116,8 +117,7 @@ impl Obstacles {
         state
             .cuts
             .get(&(structure.to_owned(), panel.to_owned()))
-            .map(|s| s.slots.clone())
-            .unwrap_or_default()
+            .map_or_default(|s| s.slots.clone())
     }
 
     /// Both faces of a short through trace must clear the opening.

@@ -369,7 +369,7 @@ impl Library {
                         split: split.clone(),
                         weight: f32_from_f64(weight.into()),
                         variance: number(item, "variance", 0., 1., Some(0.))?,
-                        region: number(item, "region", 1., 100000., Some(100.))?,
+                        region: number(item, "region", 1., 100_000., Some(100.))?,
                         clump,
                         seed,
                         palette: palette.clone(),
@@ -572,9 +572,9 @@ impl Grass {
 }
 
 fn patch_grain(point: [f32; 2], seed: u32) -> f32 {
-    0.51 * noise(point, 0.36, seed ^ 21893)
-        + 0.28 * noise(point, 0.105, seed ^ 3719)
-        + 0.12 * noise(point, 0.035, seed ^ 8131)
+    0.51 * noise(point, 0.36, seed ^ 0x5585)
+        + 0.28 * noise(point, 0.105, seed ^ 0xe87)
+        + 0.12 * noise(point, 0.035, seed ^ 0x1fc3)
 }
 
 fn winner(layers: &[TerrainLayer], point: [f32; 2]) -> Option<usize> {

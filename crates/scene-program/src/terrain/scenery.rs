@@ -109,25 +109,24 @@ impl Page {
         file.seek(SeekFrom::Start(self.offset))?;
         scratch.resize(self.bytes, 0);
         file.read_exact(scratch)?;
-        let mut floats = scratch
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|&x| f32::from_ne_bytes(x));
+        let mut floats = scratch.as_chunks::<4>().0;
         fn array<const N: usize>(
             len: usize,
-            floats: &mut impl Iterator<Item = f32>,
-        ) -> Vec<[f32; N]> {
-            (0..len / N)
-                .map(|_| std::array::from_fn(|_| floats.next().expect("complete scenery page")))
-                .collect()
+            floats: &mut &[[u8; 4]],
+        ) -> io::Result<Vec<[f32; N]>> {
+            let words = floats.split_off(..len).ok_or(io::ErrorKind::UnexpectedEof)?;
+            let (rows, tail) = words.as_chunks::<N>();
+            if !tail.is_empty() {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            Ok(rows.iter().map(|row| row.map(f32::from_ne_bytes)).collect())
         }
         let [points, normals, uv, colors] = self.lengths;
         Ok(Corners {
-            points: array(points, &mut floats),
-            normals: array(normals, &mut floats),
-            uv: array(uv, &mut floats),
-            colors: array(colors, &mut floats),
+            points: array(points, &mut floats)?,
+            normals: array(normals, &mut floats)?,
+            uv: array(uv, &mut floats)?,
+            colors: array(colors, &mut floats)?,
         })
     }
 }
@@ -303,7 +302,7 @@ impl Residency {
             let d = distance(objects[draw.slot].bounds, eye);
             if draw.standby.is_some() {
                 if d > self.radius + AHEAD + HYSTERESIS {
-                    self.retire.push(id)
+                    self.retire.push(id);
                 }
             } else if !draw.pending && d <= self.radius + AHEAD {
                 self.wanted.push((d, id));
@@ -377,7 +376,7 @@ impl Residency {
         while retired < FRAME_BYTES {
             let Some(id) = self.retire.pop() else { break };
             let draw = &mut self.draws[id];
-            let mut far = draw.standby.take().expect("resident draw");
+            let mut far = draw.standby.take().ok_or("cannot retire nonresident scenery")?;
             far.swap(&mut objects[draw.slot].kind);
             retired += draw.page.bytes;
             self.saved += draw.page.bytes;

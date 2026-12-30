@@ -70,7 +70,8 @@ pub(super) fn lookup(h: f32, aerosol: f32) -> Light {
     });
     let x = h.clamp(0., 1.) * 256.;
     let y = aerosol.clamp(0., 1.) * 32.;
-    let i = (x as usize).min(255) + (y as usize).min(31) * WIDTH;
+    let index = |v: f32| usize::try_from(genos_math::floor_i32(f64::from(v))).unwrap_or_default();
+    let i = index(x).min(255) + index(y).min(31) * WIDTH;
     let blend = |a: Light, b: Light, t| Light {
         direct: super::lerp3(a.direct, b.direct, t),
         diffuse: super::lerp3(a.diffuse, b.diffuse, t),

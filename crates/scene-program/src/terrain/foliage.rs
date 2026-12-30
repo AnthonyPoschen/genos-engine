@@ -87,7 +87,7 @@ impl Foliage {
         ground: &Ground,
         world: &mut World,
     ) -> Result<(), String> {
-        self.scene_dir = dir.to_owned();
+        dir.clone_into(&mut self.scene_dir);
         self.forest.configure(&dir.join(format!("{name}.flora.json")))?;
         self.paint_file = spec.grass.as_ref().map(|path| dir.join(path));
         self.floor = eye[1];

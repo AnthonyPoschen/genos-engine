@@ -64,7 +64,7 @@ fn airflow_is_continuous_across_ridges_layers_and_cloud_ceiling() -> Result<(), 
     assert_eq!(middle.wind_m_s, [2., 6.]);
     assert!(
         (middle.density_kg_m3
-            - (read(-50., 1200.)?.density_kg_m3 + read(50., 1200.)?.density_kg_m3) / 2.)
+            - f64::midpoint(read(-50., 1200.)?.density_kg_m3, read(50., 1200.)?.density_kg_m3))
             .abs()
             < 1e-12
     );

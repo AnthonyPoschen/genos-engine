@@ -21,7 +21,7 @@ fn fine_kerb_crosses_a_cell_edge_and_disappears_on_refresh(
             id: "turf".into(),
             points: vec![[-2., 199.75], [2., 199.75], [2., 202.], [-2., 202.]],
             height: 0.15,
-            spacing: 0.078125,
+            spacing: 0.078_125,
             falloff: 0.25,
             surface: Some(Surface::Grass),
             ..Modifier::default()

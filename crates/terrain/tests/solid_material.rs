@@ -7,10 +7,10 @@ use genos_terrain::collision::Obstacles;
 fn trace_reports_the_hit_primitive_across_models_and_unnamed_gaps() -> Result<(), String> {
     let mut site = Obstacles::default();
     for (z, label) in [(0., "panel"), (5., "slate")] {
-        let primitives = (0..24)
+        let primitives = (0_u16..24)
             .rev()
             .map(|i| {
-                let x = i as f32;
+                let x = f32::from(i);
                 Primitive {
                     positions: vec![[x, 0., 0.], [x + 1., 0., 0.], [x, 0., 1.]],
                     indices: vec![0, 1, 2],
@@ -39,8 +39,8 @@ fn trace_reports_the_hit_primitive_across_models_and_unnamed_gaps() -> Result<()
     }
     site.build();
     for (z, label) in [(0., "panel"), (5., "slate")] {
-        for i in 0..24 {
-            let p = Vec3::new(i as f32 + 0.2, 0., z + 0.2);
+        for i in 0_u16..24 {
+            let p = Vec3::new(f32::from(i) + 0.2, 0., z + 0.2);
             let id = site
                 .trace(p + Vec3::Y, p - Vec3::Y, |_| None)
                 .stopped_by

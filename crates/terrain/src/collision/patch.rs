@@ -117,7 +117,7 @@ impl Patches {
                 return Err(error);
             }
             self.surfaces
-                .resize(self.index.faces.len(), SurfaceContact { surface, layer, drain_percent });
+                .resize(self.index.faces.len(), SurfaceContact { surface, drain_percent, layer });
         }
         Ok(())
     }

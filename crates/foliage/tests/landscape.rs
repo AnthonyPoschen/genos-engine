@@ -245,7 +245,7 @@ fn short_lawns_feather_dense_local_bundles_without_moving_the_roots() -> Result<
             let r = (c.root.x - 1.).hypot(c.root.z - 1.);
             (lo..hi).contains(&r)
         }).count();
-        count as f32 / (std::f32::consts::PI * (hi * hi - lo * lo))
+        genos_math::f32_from_f64(f64::from(u32::try_from(count).unwrap())) / (std::f32::consts::PI * (hi * hi - lo * lo))
     };
     assert!((16. ..20.).contains(&density(0., 9.)));
     assert!((16. ..20.).contains(&density(13., 21.)));

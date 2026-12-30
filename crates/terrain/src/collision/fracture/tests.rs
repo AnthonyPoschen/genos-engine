@@ -113,8 +113,8 @@ fn edge_contact_cannot_hold_a_fragment_after_its_footing_breaks() -> Result<(), 
 
 #[test]
 fn local_wear_follows_cell_boundaries_and_releases_an_island() -> Result<(), String> {
-    let cells = (0..9)
-        .map(|i| block((i % 3) as f32, (i / 3) as f32))
+    let cells = (0_u16..9)
+        .map(|i| block(f32::from(i % 3), f32::from(i / 3)))
         .collect::<Vec<_>>();
     let walls = panel(&cells)?;
     let face = |i: usize| walls.fracture.cells[i].triangles.start;

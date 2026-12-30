@@ -89,13 +89,13 @@ fn liquid_saturation_and_dew_point_across_the_column() {
     // The compact model is less accurate at the extremes. Relative error
     // matters here because the coldest air holds less than 1 mg/kg.
     for (temperature, pressure, humidity) in [
-        (-90., 30_000., 0.000410679),
-        (-80., 30_000., 0.00219565),
-        (-70., 30_000., 0.00992840),
-        (-60., 30_000., 0.0386389),
-        (-50., 55_000., 0.0714401),
-        (-40., 55_000., 0.213907),
-        (-30., 55_000., 0.576237),
+        (-90., 30_000., 0.000_410_679),
+        (-80., 30_000., 0.002_195_65),
+        (-70., 30_000., 0.009_928_40),
+        (-60., 30_000., 0.038_638_9),
+        (-50., 55_000., 0.071_440_1),
+        (-40., 55_000., 0.213_907),
+        (-30., 55_000., 0.576_237),
         (-20., 55_000., 1.42056),
         (-10., 55_000., 3.24591),
         (0., 85_000., 4.48483),
@@ -427,7 +427,7 @@ fn elevated_profiles_preserve_particle_depth_and_meet_at_layer_faces() -> Result
     let sigma = |h| {
         grid.air_above_ground([50.; 2], h, 0)
             .ok_or("air")
-            .map(|a| a.visible_extinction_per_m())
+            .map(super::column::Air::visible_extinction_per_m)
     };
     for h in [200., 800.] {
         assert!(
@@ -438,7 +438,7 @@ fn elevated_profiles_preserve_particle_depth_and_meet_at_layer_faces() -> Result
     assert!(sigma(2999.999)? < 1e-7);
     let lower = c.layers[3].visible_extinction_per_m();
     let upper = c.layers[4].visible_extinction_per_m();
-    assert!((sigma(800.)? - 0.5 * (lower + upper)).abs() < 1e-10);
+    assert!((sigma(800.)? - f64::midpoint(lower, upper)).abs() < 1e-10);
     let a = [50., 100., 50.];
     let b = [50., 3099.999, 50.];
     for (start, end) in [(a, b), (b, a)] {
@@ -657,14 +657,13 @@ fn sunlight_crosses_a_site_and_stops_at_the_map_edge() -> Result<(), &'static st
     let sigma = cloud.layers[3].visible_extinction_per_m() - cloud.layers[3].aerosol_per_m;
     assert!((ray.depth - sigma * 100. * std::f64::consts::SQRT_2).abs() < 1e-8);
     assert!(ray.segments.iter().all(|s| s.aerosol_depth == 0.));
-    assert!(grid.solar_path(eye, sun, 0, &[]).ok_or("clear")?.depth == 0.);
+    assert_eq!(grid.solar_path(eye, sun, 0, &[]).ok_or("clear")?.depth, 0.);
     assert!(grid.solar_path(eye, [0., -1., 0.], 0, &[]).is_none());
     assert!(grid.solar_path(eye, sun, 1, &[]).is_none());
-    assert!(
+    assert_eq!(
         grid.solar_path([10., 4000., 10.], [0., 1., 0.], 0, &[&patch])
             .ok_or("above")?
-            .depth
-            == 0.
+            .depth, 0.
     );
     Ok(())
 }

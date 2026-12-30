@@ -931,7 +931,7 @@ fn mesh(
     triangles(row, usize::from(key.step), key.rim.map(usize::from), |triangle| {
         if key.step == 1 && !tile.grading.is_empty() {
             let [x, z] = [triangle.map(|i| i % row), triangle.map(|i| i / row)]
-                .map(|a| a.into_iter().min().unwrap_or_default() as u16);
+                .map(|a| u16::try_from(a[0].min(a[1]).min(a[2])).unwrap_or_default());
             if tile.grading.covers(sx + x, sz + z) {
                 return;
             }

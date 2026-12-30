@@ -280,7 +280,7 @@ impl Column {
         // The ordinary phase and fallout calculations handle the incoming water.
         let cloud = forcing.cloud;
         if cloud.turnover_per_h > 0. && hours > 0. {
-            let air = self.layers.last_mut().unwrap();
+            let air = &mut self.layers[self.layers.len() - 1];
             let share = -(-cloud.turnover_per_h * hours).exp_m1();
             air.temperature_c += share * (cloud.temperature_c - air.temperature_c);
             let vapor = cloud.saturation_fraction.clamp(0., 1.)

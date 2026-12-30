@@ -8,7 +8,7 @@ use super::{Air, Column, Forcing, WaterFlux, WeatherGrid};
 pub struct Transport {
     pub incoming_mm: f64,
     pub outgoing_mm: f64,
-    /// Surface water equivalents already counted in incoming_mm and outgoing_mm.
+    /// Surface water equivalents already counted in `incoming_mm` and `outgoing_mm`.
     pub incoming_surface_mm: f64,
     pub outgoing_surface_mm: f64,
     pub outgoing_dust_mg_m2: f64,
