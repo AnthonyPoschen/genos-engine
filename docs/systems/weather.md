@@ -1332,7 +1332,7 @@ samples span at least 0.22, trace the sky ray directly. A trial at
 bank. Both grids use the same threshold. Direct tracing
 targets sharp cloud edges that otherwise follow the grid in visible
 steps. The sea keeps its existing interpolation. Other camera origins
-and out-of-view directions keep the direct trace. Set `GENOS_FULL_SKY=1`
+and out-of-view directions keep the direct trace. Set `GENOS_FULL_SKY=1` before the renderer opens
 to trace the sky, sea and distant surfaces directly for comparison.
 
 On an RTX 4070, two High runs at Veyra's snowy ridge took 8.38 and

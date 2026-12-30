@@ -25,7 +25,10 @@ fn tuft(variant: usize) -> PlantMesh {
         normals: Vec::with_capacity(vertices),
         colors: Vec::with_capacity(vertices),
     };
-    let phase = f32::from(u16::try_from(variant).unwrap()) * 0.79;
+    let Ok(form) = u16::try_from(variant) else {
+        unreachable!("grass variant {variant} exceeds the built-in range");
+    };
+    let phase = f32::from(form) * 0.79;
     let (radius, width) = match variant / FORMS {
         0 => (2.38, 0.012),
         1 => (1.8, 0.27),
@@ -334,11 +337,9 @@ impl GrassDraw {
                             colors: source.colors.to_vec(),
                         }
                     };
-                    slots.objects.push(
-                        world
-                            .add_plants(mesh.vertices, mesh.normals, mesh.colors, batch)
-                            .expect("validated grass clumps"),
-                    );
+                    let object = world.add_plants(mesh.vertices, mesh.normals, mesh.colors, batch)
+                        .unwrap_or_else(|error| unreachable!("invalid grass batch {i}: {error}"));
+                    slots.objects.push(object);
                 }
                 let super::DrawKind::Mesh {
                     surface: Some(slot),
@@ -347,7 +348,10 @@ impl GrassDraw {
                 else {
                     unreachable!("grass is an instanced mesh");
                 };
-                world.plants.get_mut(&slot).expect("planted batch").kind = kind;
+                let Some(planted) = world.plants.get_mut(&slot) else {
+                    unreachable!("missing planted batch for surface {slot}");
+                };
+                planted.kind = kind;
             }
             for &object in &slots.objects[slots.active..] {
                 world.objects[object].hidden = true;
@@ -438,7 +442,7 @@ mod tests {
             for blade in mesh.vertices.chunks_exact(3) {
                 let [a, b, tip] = [blade[0], blade[1], blade[2]];
                 assert!(a[1] <= 0. && b[1] <= 0. && tip[1] > 0.);
-                roots.push([(a[0] + b[0]) * 0.5, (a[2] + b[2]) * 0.5]);
+                roots.push([f32::midpoint(a[0], b[0]), f32::midpoint(a[2], b[2])]);
             }
             let distance = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
             let radius = roots
@@ -642,7 +646,7 @@ mod tests {
         let frame = pack_frame(&world, &view, [0.; 3], &mut memory);
         assert!(!frame.bones.is_empty());
         assert_eq!(frame.bones.len(), field.details().count());
-        for record in frame.bones.iter() {
+        for record in &frame.bones {
             assert_eq!(record.real[3], 0.125);
             assert_eq!(record.dual[2..], [0., 0.]);
         }

@@ -42,7 +42,7 @@ fn generate() -> Vec<u8> {
                 let n = base[index(x, y, z)]
                     + 0.45 * base[index(2 * z + 7, 2 * x + 17, 2 * y + 29)]
                     + 0.20 * base[index(4 * y + 23, 4 * z + 3, 4 * x + 13)];
-                tile.push((128. + 180. * n).round() as u8);
+                tile.push(super::rounded_byte(128. + 180. * n));
             }
         }
     }

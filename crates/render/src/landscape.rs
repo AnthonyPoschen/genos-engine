@@ -418,18 +418,18 @@ impl<'a> Landscape<'a> {
                 data.push(root);
                 data.extend(rows.into_iter().flatten().map(f32::to_bits));
             };
-            if dynamic {
-                let mut ids: Vec<_> = (0..boxes[layer].len()).collect();
-                let mut words = Vec::new();
-                moving_tree(&boxes[layer], &mut ids, &mut words, &emit);
-                words
-            } else {
-                let entries = &mut owners.as_mut().expect("static tree owners")[layer];
+            if let Some(owners) = owners.as_mut() {
+                let entries = &mut owners[layer];
                 entries.clear();
                 encode(&boxes[layer], None, None, |data, i| {
                     entries.push((word(data.len()), instances[layer][i].2));
                     emit(data, i);
                 })
+            } else {
+                let mut ids: Vec<_> = (0..boxes[layer].len()).collect();
+                let mut words = Vec::new();
+                moving_tree(&boxes[layer], &mut ids, &mut words, &emit);
+                words
             }
         })
     }
@@ -548,11 +548,13 @@ impl InstanceTrees {
             let whole = full || rebuild || (layer == 1 && self.detail_start != at);
             if promoted && !rebuild {
                 for &(offset, owner) in &self.owners[layer] {
-                    let root = &mut self.fixed[layer][offset as usize];
-                    if self.moving[owner as usize] && *root != 0 {
+                    let offset = usize::try_from(offset).unwrap_or(usize::MAX);
+                    let owner = usize::try_from(owner).unwrap_or(usize::MAX);
+                    let root = &mut self.fixed[layer][offset];
+                    if self.moving[owner] && *root != 0 {
                         *root = 0;
                         if !whole {
-                            write(at + offset as usize, &[0]);
+                            write(at + offset, &[0]);
                         }
                     }
                 }

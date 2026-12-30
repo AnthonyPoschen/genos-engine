@@ -372,7 +372,8 @@ impl super::Gpu {
         let Some(times) = self.gpu_times.as_ref() else {
             return;
         };
-        let first = slot as u32 * FRAME_STAMPS;
+        let Ok(slot) = u32::try_from(slot) else { return };
+        let first = slot * FRAME_STAMPS;
         unsafe {
             if stamp == FrameStamp::Start {
                 (self.fns.cmd_reset_query)(self.cmd, times.pool, first, FRAME_STAMPS);

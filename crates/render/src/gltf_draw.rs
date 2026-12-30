@@ -1954,8 +1954,7 @@ mod tests {
     #[test]
     fn prepared_slots_relocate_share_and_check_all_finish_layers() {
         let mut source = empty_world();
-        let mut texel = crate::FinishTexel::default();
-        texel.worn = [29; 4];
+        let mut texel = crate::FinishTexel { worn: [29; 4], ..crate::FinishTexel::default() };
         source.add_finish_surface(1, 1, &[texel]).unwrap();
         source.add_color_surface(1, 1, vec![33; 4]).unwrap();
         let prepared = PreparedSurfaces::from_world(&source);

@@ -913,11 +913,11 @@ mod tests {
             color: [0.5; 3],
         }));
         world.objects.clear();
-        for i in 0..12_u32 {
-            let x = (i as f32 - 5.5) * 0.4;
+        for i in 0..12_u16 {
+            let x = (f32::from(i) - 5.5) * 0.4;
             let mut verts = Vec::with_capacity(600);
-            for t in 0..200_u32 {
-                let off = t as f32 * 0.001;
+            for t in 0..200_u16 {
+                let off = f32::from(t) * 0.001;
                 verts.push([x + off, 0.0, 0.5]);
                 verts.push([x + 0.1 + off, 0.0, 0.5]);
                 verts.push([x + off, 0.1, 0.5]);

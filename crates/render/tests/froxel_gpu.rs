@@ -23,6 +23,10 @@ use genos_render::{
 use genos_scene::FogSettings;
 use genos_window::Window;
 
+fn pixel_count(n: usize) -> f64 {
+    f64::from(u32::try_from(n).expect("test image dimensions fit u32"))
+}
+
 const COLUMN_ABS: f32 = 1.0e-3;
 
 fn open(width: u32, height: u32) -> Result<genos_window::Lifecycle<Renderer>, String> {
@@ -996,7 +1000,7 @@ fn weather_surface_distinguishes_water_snow_and_shelter() -> Result<(), String> 
                             [6., 7., 6.], [6., 7., -6.],
                         ],
                         indices: vec![0, 1, 2, 0, 2, 3],
-                        normals: vec![[-0.447214, 0.894427, 0.]; 4],
+                        normals: vec![[-0.447_214, 0.894_427, 0.]; 4],
                         material: Some(0),
                         ..Primitive::default()
                     }],
@@ -1057,7 +1061,7 @@ fn weather_surface_distinguishes_water_snow_and_shelter() -> Result<(), String> 
                     &camera,
                 );
                 let pixels = frame.luma();
-                let width = owner.device.width() as usize;
+                let width = usize::try_from(owner.device.width()).expect("frame width");
                 let rows = pixels.chunks_exact(width);
                 let mid = rows.len() / 2;
                 Ok(rows
@@ -1768,6 +1772,8 @@ fn pavement_panel(world: &mut World, node: &str, height: f32, tilt: f32) {
 
 #[test]
 fn weather_surface_sheds_pools_before_losing_snow_on_steep_ground() -> Result<(), String> {
+    let output = std::env::vars_os().find(|(key, _)| key == "GENOS_SLOPE_OUT")
+        .map(|(_, value)| std::path::PathBuf::from(value));
     use genos_scene::{
         Light, Vec3,
         weather::{Column, WeatherGrid},
@@ -1813,13 +1819,12 @@ fn weather_surface_sheds_pools_before_losing_snow_on_steep_ground() -> Result<()
             )?))?;
             let frame =
                 PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
-            if let Some(dir) = std::env::var_os("GENOS_SLOPE_OUT") {
-                let path =
-                    std::path::Path::new(&dir).join(format!("slope-{degrees}-{water}-{snow}.bgra"));
+            if let Some(dir) = &output {
+                let path = dir.join(format!("slope-{degrees}-{water}-{snow}.bgra"));
                 std::fs::write(path, &frame.pixels).map_err(|e| e.to_string())?;
             }
             let pixels = frame.luma();
-            Ok(pixels.iter().sum::<f64>() / pixels.len() as f64)
+            Ok(pixels.iter().sum::<f64>() / pixel_count(pixels.len()))
         };
         sample(0., 0.)?;
         let dry = sample(0., 0.)?;
@@ -2033,7 +2038,7 @@ fn storm_fringe_matches_aircraft_visibility() -> Result<(), String> {
     scene.wall_mut(0).color = [0.; 3];
     let mut black = World::from_scene(scene);
     let mut offset_view = |height, liquid, slope: f64, x: f64| -> Result<(f64, f64), String> {
-        camera.set_pose(Vec3::new(0., 6., 0.), 0., slope.atan() as f32);
+        camera.set_pose(Vec3::new(0., 6., 0.), 0., genos_math::f32_from_f64(slope.atan()));
         let tower = height > 3000.;
         let mut air = Column::new(6. + slope * 125. - height, if tower { 30. } else { 10. }, 5., [0.; 2]);
         if tower {

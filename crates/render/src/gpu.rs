@@ -2591,6 +2591,7 @@ struct Gpu {
     /// `[1]` names the same buffer). A frame copies only the 256-byte blocks that
     /// differ, from the staging buffer, in the frame's command stream.
     scene_shadow: Vec<u8>,
+    full_sky: bool,
     weather_shadow: weather_shadow::Cache,
     particle_buf: Buffer,
     overlay_atlas_buf: Buffer,
@@ -3706,6 +3707,7 @@ impl Gpu {
                 frame_scene: [Buffer::empty(), Buffer::empty()],
                 frame_bytes: Vec::new(),
                 scene_shadow: Vec::new(),
+                full_sky: std::env::var_os("GENOS_FULL_SKY").is_some(),
                 weather_shadow: weather_shadow::Cache::default(),
                 compute_pool: std::ptr::null_mut(),
                 background: [0.0; 3],
@@ -6982,7 +6984,7 @@ impl Gpu {
             }
         }
         let started = Instant::now();
-        let bytes: Vec<_> = chain.levels.iter().map(|m| m.bytes()).collect();
+        let bytes: Vec<_> = chain.levels.iter().map(atlas::UploadLevel::bytes).collect();
         let total = bytes.iter().sum();
         let index = self.streamer.texture_count();
         // UV derivatives are normalized to the source atlas, before folding.

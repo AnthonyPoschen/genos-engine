@@ -443,7 +443,7 @@ pub(super) struct UploadLevel {
 impl UploadLevel {
     pub fn bytes(&self) -> u64 {
         if self.grid == [1, 1] && self.parents.is_empty() {
-            self.source.rgba.len() as u64
+            u64::try_from(self.source.rgba.len()).unwrap_or(u64::MAX)
         } else {
             u64::from(self.width) * u64::from(self.height) * 4
         }
@@ -546,7 +546,7 @@ mod tests {
             pixels.extend_from_slice(chunk);
             Ok(())
         }).unwrap();
-        assert_eq!(pixels.len() as u64, level.bytes());
+        assert_eq!(u64::try_from(pixels.len()), Ok(level.bytes()));
         pixels
     }
 

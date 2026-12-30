@@ -46,7 +46,7 @@ impl Temporal {
             Antialias::Taa2x => (&[[-4., 4.], [4., -4.]], 0.5),
             Antialias::Taa4x => (&[[-2., 6.], [2., -6.], [-6., -2.], [6., 2.]], 0.75),
             Antialias::Taa => (&Self::OFFSETS, 0.90),
-            _ => (&Self::OFFSETS, 1.),
+            Antialias::Off | Antialias::Fxaa | Antialias::Fsr | Antialias::Dlaa => (&Self::OFFSETS, 1.),
         }
     }
 

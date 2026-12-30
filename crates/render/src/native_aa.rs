@@ -299,7 +299,7 @@ impl NativeAddress {
         {
             return None;
         }
-        extensions.extend(names.map(|name| name.as_ptr()));
+        extensions.extend(names.map(std::ffi::CStr::as_ptr));
         Some(Self {
             s_type: 1_000_257_000,
             next: std::ptr::null(),

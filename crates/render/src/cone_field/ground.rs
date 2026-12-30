@@ -606,7 +606,8 @@ impl Ground {
             words.extend(color.map(f32::to_bits));
             words.push(prev);
         }
-        if count == 0 || count as usize > MAX_SURFACES {
+        let Ok(surfaces) = usize::try_from(count) else { return 0 };
+        if surfaces == 0 || surfaces > MAX_SURFACES {
             return 0;
         }
         words[3] = count;
@@ -614,7 +615,7 @@ impl Ground {
         words[5] = high.to_bits();
         bytes.extend(words.into_iter().flat_map(u32::to_le_bytes));
         // The shader initializes the working storage (cone_landscape.glsl).
-        bytes.resize(bytes.len() + count as usize * Self::VISIBILITY_BYTES, 0);
+        bytes.resize(bytes.len() + surfaces * Self::VISIBILITY_BYTES, 0);
         count
     }
 
@@ -836,7 +837,7 @@ mod tests {
         let expected = distances.partition_point(|&d| d < first_missing);
         for _ in 0..2 {
             let mut bytes = Vec::new();
-            let count = ground.append_visibility(&mut bytes) as usize;
+            let count = usize::try_from(ground.append_visibility(&mut bytes)).unwrap_or(0);
             assert_eq!(count, expected);
             let word = |i: usize| f32::from_le_bytes(std::array::from_fn(|j| bytes[i * 4 + j]));
             assert_eq!(word(6), first_missing.sqrt());

@@ -85,7 +85,7 @@ mod tests {
 
         let very_far_clip = project_view_point(&proj, [0.0, 0.0, -1.0e12]);
         let very_far_ndc = very_far_clip[2] / very_far_clip[3];
-        assert!(very_far_ndc >= 0.0 && very_far_ndc < 1e-10);
+        assert!((0.0..1e-10).contains(&very_far_ndc));
     }
 
     #[test]

@@ -121,7 +121,7 @@ impl Live {
 
     fn particle(&self) -> Particle {
         let e = self.emitter;
-        let age = seconds(self.age);
+        let age = genos_math::f32_from_f64(self.age);
         let t = age / e.life;
         let curve = |[a, b, c]: [f32; 3]| {
             if t < 0.5 {
@@ -291,7 +291,7 @@ impl Effects {
         let mut dt = f64::from(dt.min(10.));
         while dt > 0. {
             if self.live.is_empty() && self.sources.is_empty() {
-                self.time += seconds(dt);
+                self.time += genos_math::f32_from_f64(dt);
                 return;
             }
             let h = dt.min(max_step);
@@ -305,7 +305,7 @@ impl Effects {
                     accel += field.acceleration(p.position);
                 }
                 let air = vec(wind(xyz(p.position), self.time));
-                p.integrate(seconds(h), air, accel, &ground);
+                p.integrate(genos_math::f32_from_f64(h), air, accel, &ground);
                 true
             });
             for source in &mut self.sources {
@@ -322,27 +322,20 @@ impl Effects {
                     source.carry = source.carry.fract();
                 }
             }
-            self.time += seconds(h);
+            self.time += genos_math::f32_from_f64(h);
             dt -= h;
         }
     }
 }
 
-#[expect(
-    clippy::as_conversions,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "Positive whole births, saturating at the counter limit"
-)]
 fn whole_count(count: f64) -> u64 {
-    count as u64
-}
-
-#[expect(
-    clippy::as_conversions,
-    clippy::cast_possible_truncation,
-    reason = "Particle positions and motion use f32 after time accumulation"
-)]
-fn seconds(value: f64) -> f32 {
-    value as f32
+    let bits = count.to_bits();
+    let exponent = i32::from(u16::try_from(bits >> 52).unwrap_or(0)) - 1023;
+    let significand = (1_u64 << 52) | (bits & ((1_u64 << 52) - 1));
+    match exponent {
+        ..0 => 0,
+        0..=52 => significand >> (52 - exponent),
+        53..=63 => significand << (exponent - 52),
+        _ => u64::MAX,
+    }
 }

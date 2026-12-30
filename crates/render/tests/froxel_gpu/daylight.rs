@@ -338,8 +338,8 @@ fn coastal_descent_tracks_one_cloud_on_glass_water_and_land() -> Result<(), Stri
             let mut pass = |hidden| -> Result<Vec<[u8; 3]>, String> {
                 world.objects[pane].hidden = hidden;
                 let mut samples = Vec::new();
-                for step in -24_i32..=24 {
-                    let h = 112. - step as f32 * 0.25;
+                for step in -24_i16..=24 {
+                    let h = 112. - f32::from(step) * 0.25;
                     camera.set_pose(Vec3::new(0., h, h - 112.), 0., -45_f32.to_radians());
                     let grid = coastal_bank(f64::from(step) * 4.)?;
                     let sun = |point| {
@@ -436,7 +436,7 @@ fn distant_sea_tracks_the_reflected_sun_across_a_bank() -> Result<(), String> {
                     }
                 }
                 let bank =
-                    WeatherGrid::new([x - 16. * width as f64, -1152.], [width, 36], 32., cells)?;
+                    WeatherGrid::new([x - 16. * f64::from(u32::try_from(width).expect("grid width")), -1152.], [width, 36], 32., cells)?;
                 world.set_weather(Some(&bank))?;
                 let frame = PresentedFrame::from_draw(
                     &mut owner.window,
@@ -474,21 +474,21 @@ fn cloud_height_keeps_neighbouring_sightlines_continuous() -> Result<(), String>
     // At this crossing the old first sample moved up to 1.5 km away
     // on near-horizontal rays, leaving clear stripes through nearby cloud.
     for (height, pitch) in [(1241.17, -0.206), (1100., 0.)] {
-        camera.set_pose(Vec3::new(-80900.92, height, 65460.527), -6.351396, pitch);
+        camera.set_pose(Vec3::new(-80900.92, height, 65460.527), -6.351_396, pitch);
         let _ = PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
         let image = owner.device.read_scene()?;
-        let width = image.width as usize;
+        let width = usize::try_from(image.width).expect("image width");
         // Compare row means in scene-linear green. This rejects coherent
         // bands while allowing local changes across a billowing edge.
         let rows: Vec<_> = image
             .rgb
             .chunks_exact(3 * width)
-            .map(|row| row.iter().skip(1).step_by(3).sum::<f64>() / width as f64)
+            .map(|row| row.iter().skip(1).step_by(3).sum::<f64>() / f64::from(image.width))
             .collect();
         assert!(rows.iter().any(|&v| v < 0.6) && rows.iter().any(|&v| v > 1.4));
         let peak = rows
             .windows(3)
-            .map(|r| (r[1] - (r[0] + r[2]) * 0.5).abs())
+            .map(|r| (r[1] - f64::midpoint(r[0], r[2])).abs())
             .fold(0., f64::max);
         eprintln!("cloud height {height} m peak row deviation {peak}");
         assert!(peak < 0.02, "cloud bands at {height} m, deviation {peak}");

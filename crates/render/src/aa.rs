@@ -34,6 +34,8 @@ impl Antialias {
         !matches!(self, Self::Fsr | Self::Dlaa) || crate::gpu::native_library(self).is_some()
     }
 
+    /// # Errors
+    /// Returns an error if `value` does not name a known antialiasing mode.
     pub fn parse(value: &str) -> Result<Self, String> {
         match value {
             "off" => Ok(Self::Off),

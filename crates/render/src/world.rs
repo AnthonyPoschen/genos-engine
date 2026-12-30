@@ -265,7 +265,7 @@ pub enum DrawKind {
         blend: f32,
     },
     Mesh {
-        /// Placements share the four corner arrays. Use Arc::make_mut for local edits.
+        /// Placements share the four corner arrays. Use `Arc::make_mut` for local edits.
         vertices: std::sync::Arc<Vec<[f32; 3]>>,
         /// Object-space normals, one per vertex. Empty means a flat face normal.
         normals: std::sync::Arc<Vec<[f32; 3]>>,

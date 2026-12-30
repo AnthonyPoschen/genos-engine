@@ -1,16 +1,4 @@
 #![expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
-#![expect(
-    clippy::cast_precision_loss,
-    reason = "picture means divide by the readback length"
-)]
-#![expect(
-    clippy::cast_possible_truncation,
-    reason = "ROI bounds come from the proof window size"
-)]
-#![expect(
-    clippy::cast_sign_loss,
-    reason = "ROI bounds come from the proof window size"
-)]
 
 //! Heat haze on the HDR picture. An empty source list leaves the frame unchanged.
 //! A cone in front of a striped wall shifts pixels. A wall inside the cone stays sharp.
@@ -54,8 +42,8 @@ fn world() -> World {
 
 fn striped_world(z: f32, half_x: f32) -> World {
     let mut walls = Vec::new();
-    for index in -16..=16 {
-        walls.push(stripe(index as f32 * 0.24, z, index % 2 == 0, half_x));
+    for index in -16_i16..=16 {
+        walls.push(stripe(f32::from(index) * 0.24, z, index % 2 == 0, half_x));
     }
     let mut scene = Scene::from_lists(
         Floor {
@@ -107,7 +95,7 @@ fn roi_mean(left: &[u8], right: &[u8], width: u32, x0: u32, y0: u32, x1: u32, y1
     let mut count = 0.0;
     for y in y0..y1 {
         for x in x0..x1 {
-            let at = ((y * width + x) * 4) as usize;
+            let at = usize::try_from((y * width + x) * 4).expect("pixel offset");
             for channel in 0..3 {
                 sum += f32::from(left[at + channel].abs_diff(right[at + channel]));
                 count += 1.0;

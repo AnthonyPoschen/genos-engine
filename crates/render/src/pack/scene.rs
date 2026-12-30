@@ -45,9 +45,11 @@ pub(crate) fn encode_scene(pack: &Pack, mut bytes: Vec<u8>) -> Vec<u8> {
     if projectors != 0 {
         lamp_grid[3] = f32::from_bits(u32::try_from(words * 4 + projectors).unwrap_or(0));
     }
-    push_u32(&mut bytes, lamp_count as u32);
-    push_u32(&mut bytes, occ_count as u32);
-    push_u32(&mut bytes, pack.objects.len() as u32);
+    let lamps = u32::try_from(lamp_count).unwrap_or(0);
+    let occluders = u32::try_from(occ_count).unwrap_or(0);
+    push_u32(&mut bytes, lamps);
+    push_u32(&mut bytes, occluders);
+    push_u32(&mut bytes, u32::try_from(pack.objects.len()).unwrap_or(u32::MAX));
     push_u32(&mut bytes, 0);
     push_f32(&mut bytes, pack.eye[0]);
     push_f32(&mut bytes, pack.eye[1]);
@@ -95,8 +97,8 @@ pub(crate) fn encode_scene(pack: &Pack, mut bytes: Vec<u8>) -> Vec<u8> {
         push_u32(&mut bytes, value);
     }
     let lamp_at = 0u32;
-    let occ_at = lamp_at + lamp_count as u32 * 2;
-    let spot_at = occ_at + occ_count as u32 * 4;
+    let occ_at = lamp_at + lamps * 2;
+    let spot_at = occ_at + occluders * 4;
     let grid_at = spot_at + u32::try_from(spots.len()).unwrap_or(0) * 2;
     for value in [lamp_at, occ_at, grid_at, grid.suns] {
         push_u32(&mut bytes, value);

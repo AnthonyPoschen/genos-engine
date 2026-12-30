@@ -143,7 +143,7 @@ impl Stream {
                 let shape = match e.shape {
                     super::Shape::Billow if crate::gate::billows() => 1.,
                     super::Shape::Shard => 2.,
-                    _ => 0.,
+                    super::Shape::Smooth | super::Shape::Billow => 0.,
                 };
                 push([e.bounce, number(b.count), f32::from_bits(b.seed)], shape);
             }

@@ -106,6 +106,15 @@ const LAMP_CELL: f32 = 4.0;
 /// Most lamp grid cells along one axis.
 const LAMP_CELLS: f32 = 48.0;
 
+pub(crate) fn rounded_byte(value: f32) -> u8 {
+    u8::try_from(rounded_u16(value)).unwrap_or(u8::MAX)
+}
+
+pub(crate) fn rounded_u16(value: f32) -> u16 {
+    let biased = value.max(0.).round().min(65535.) + 8_388_608.;
+    u16::try_from(biased.to_bits() & 0xffff).unwrap_or(u16::MAX)
+}
+
 pub(crate) fn unorm16(value: f32) -> u16 {
     let biased = value.clamp(0.0, 1.0) * 65535.0 + 8_388_608.0;
     u16::try_from(biased.to_bits() & 0xFFFF).unwrap_or(u16::MAX)
@@ -2369,6 +2378,32 @@ pub(crate) fn shown_spans(offset: u32, count: u32, hidden: &[[u32; 2]]) -> Vec<(
     }
     out
 }
+pub(crate) fn rigid_vertices(
+    kind: &DrawKind,
+    shade: f32,
+    occlusion: Option<&crate::world::MeshOcclusion>,
+) -> Vec<GpuVertex> {
+    let DrawKind::Mesh { vertices, normals, texcoords, colors, .. } = kind else {
+        return Vec::new();
+    };
+    let mut verts = Vec::with_capacity(vertices.len());
+    push_mesh(
+        &mut verts, vertices, normals, texcoords, shade, [1.; 3], colors,
+        &crate::world::identity_pose(),
+    );
+    if let Some(map) = occlusion {
+        for (i, vertex) in verts.iter_mut().enumerate() {
+            let uv = map.texcoords.get(i).copied().unwrap_or(vertex.uv);
+            let [u, v] = uv.map(|x| {
+                let [a, b, c, d] = x.to_le_bytes();
+                [u16::from_le_bytes([a, b]), u16::from_le_bytes([c, d])]
+            });
+            vertex.joints = map.rect;
+            vertex.weights = [u[0], u[1], v[0], v[1]];
+        }
+    }
+    verts
+}
 
 #[cfg(test)]
 mod tests {
@@ -2689,30 +2724,4 @@ mod tests {
         let sx = (model[0] * model[0] + model[1] * model[1] + model[2] * model[2]).sqrt();
         assert!((sx - 2.0).abs() < 0.05, "scale x {sx}");
     }
-}
-pub(crate) fn rigid_vertices(
-    kind: &DrawKind,
-    shade: f32,
-    occlusion: Option<&crate::world::MeshOcclusion>,
-) -> Vec<GpuVertex> {
-    let DrawKind::Mesh { vertices, normals, texcoords, colors, .. } = kind else {
-        return Vec::new();
-    };
-    let mut verts = Vec::with_capacity(vertices.len());
-    push_mesh(
-        &mut verts, vertices, normals, texcoords, shade, [1.; 3], colors,
-        &crate::world::identity_pose(),
-    );
-    if let Some(map) = occlusion {
-        for (i, vertex) in verts.iter_mut().enumerate() {
-            let uv = map.texcoords.get(i).copied().unwrap_or(vertex.uv);
-            let [u, v] = uv.map(|x| {
-                let [a, b, c, d] = x.to_le_bytes();
-                [u16::from_le_bytes([a, b]), u16::from_le_bytes([c, d])]
-            });
-            vertex.joints = map.rect;
-            vertex.weights = [u[0], u[1], v[0], v[1]];
-        }
-    }
-    verts
 }

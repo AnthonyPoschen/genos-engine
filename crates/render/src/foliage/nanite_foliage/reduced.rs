@@ -40,7 +40,7 @@ fn cost(
             }
             next
         };
-        change = change + (before - after);
+        change += before - after;
         bend += before.length() * after.length() - before.dot(after);
     }
     // Never discard the final face of a disconnected leaf or twig.
@@ -50,7 +50,7 @@ fn cost(
     let [x, y, z] = std::array::from_fn(|i| points[from][i] - points[to][i]);
     let length2 = x * x + y * y + z * z;
     Some((
-        change.length_squared() + bend.max(0.) + 0.000001 * length2 * length2,
+        change.length_squared() + bend.max(0.) + 0.000_001 * length2 * length2,
         removed,
     ))
 }
@@ -132,7 +132,7 @@ fn simplify(points: &[[f32; 3]], target: usize) -> Vec<Face> {
             for &i in &fans[from] {
                 let face = faces[i];
                 let next = face.map(|v| if v == from { to } else { v });
-                cover = cover + (projected(area(next, points)) - projected(area(face, points)));
+                cover += projected(area(next, points)) - projected(area(face, points));
             }
             if cover.x < minimum.x || cover.y < minimum.y || cover.z < minimum.z {
                 faces.retain_mut(|face| remapped(face, &remap));

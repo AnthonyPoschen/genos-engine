@@ -791,7 +791,7 @@ fn dq_from_rot_z_about_pivot(angle_rad: f32, pivot: [f32; 3]) -> genos_render::B
     let qd = [
         0.5 * (t[0] * qr[3] + t[1] * qr[2] - t[2] * qr[1]),
         0.5 * (-t[0] * qr[2] + t[1] * qr[3] + t[2] * qr[0]),
-        0.5 * (t[0] * qr[1] - t[1] * qr[0] + t[2] * qr[3]),
+        f32::midpoint(t[0] * qr[1] - t[1] * qr[0], t[2] * qr[3]),
         0.5 * (-t[0] * qr[0] - t[1] * qr[1] - t[2] * qr[2]),
     ];
     genos_render::BoneDualQuat { real: qr, dual: qd }
@@ -1330,7 +1330,7 @@ fn nanite_cooked_dag_live_gpu_streaming_and_parent_fallback() {
     );
 }
 
-fn write_sphere_glb(path: &std::path::Path, mesh: &GltfMesh) {
+fn write_sphere_glb(path: &std::path::Path, mesh: &GltfMesh) -> std::io::Result<()> {
     let prim = &mesh.primitives[0];
     let mut bin = Vec::new();
     let pos_off = bin.len();
@@ -1404,11 +1404,11 @@ fn write_sphere_glb(path: &std::path::Path, mesh: &GltfMesh) {
     glb.extend_from_slice(&u32::try_from(bin.len()).unwrap_or(0).to_le_bytes());
     glb.extend_from_slice(&0x004E_4942_u32.to_le_bytes());
     glb.extend_from_slice(&bin);
-    std::fs::write(path, glb).expect("write sphere glb");
+    std::fs::write(path, glb)
 }
 
 /// Proves that `genos-cook --sidecar` generates `<file>.gcook` v3, `load_gltf_file`
-/// auto-registers its per-primitive ClusterDag, `World::add_gltf` attaches it without
+/// auto-registers its per-primitive `ClusterDag`, `World::add_gltf` attaches it without
 /// caller changes, and the live GPU loop renders root fallback + streams child pages.
 #[test]
 fn sidecar_gcook_auto_loads_streams_and_renders_via_add_gltf() {
@@ -1417,7 +1417,7 @@ fn sidecar_gcook_auto_loads_streams_and_renders_via_add_gltf() {
     std::fs::create_dir_all(&dir).expect("create sidecar temp dir");
     let glb_path = dir.join("sphere.glb");
     let mesh = make_uv_sphere_mesh(48, 96);
-    write_sphere_glb(&glb_path, &mesh);
+    write_sphere_glb(&glb_path, &mesh).expect("write sphere glb");
 
     let (first, sidecar_path) =
         genos_cook::cook_sidecar(&glb_path, genos_cook::Threads::ONE).expect("cook_sidecar");

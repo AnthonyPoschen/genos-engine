@@ -333,7 +333,7 @@ fn copy_bytes(gpu: &Gpu, src: Handle, dst: Handle, size: u64) {
 }
 
 fn source_bytes(packed: &[f32; MAX_SOURCES * SOURCE_FLOATS]) -> Vec<u8> {
-    let mut bytes = vec![0u8; SOURCE_BYTES as usize];
+    let mut bytes = vec![0u8; std::mem::size_of_val(packed)];
     for (index, value) in packed.iter().enumerate() {
         let start = index * 4;
         bytes[start..start + 4].copy_from_slice(&value.to_le_bytes());

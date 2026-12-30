@@ -187,7 +187,7 @@ fn distant_casters_reupload_the_same_shadow_words_after_eviction() -> std::io::R
     }));
     let first = world.objects.len();
     let shape = |words: &[u32]| Arc::new(Tree::Owned(words.into()));
-    let shared = shape(&[0x7fc00001, 2, 3]);
+    let shared = shape(&[0x7fc0_0001, 2, 3]);
     for (x, triangles) in [
         (5000., shared.clone()),
         (-5000., shape(&[4, 5])),
@@ -235,7 +235,7 @@ fn distant_casters_reupload_the_same_shadow_words_after_eviction() -> std::io::R
         .iter()
         .flat_map(|tree| tree.words().iter().copied())
         .collect();
-    for (i, expected) in [[0x7fc00001, 2, 3].as_slice(), &[4, 5], &[0x7fc00001, 2, 3]]
+    for (i, expected) in [[0x7fc0_0001, 2, 3].as_slice(), &[4, 5], &[0x7fc0_0001, 2, 3]]
         .iter()
         .enumerate()
     {

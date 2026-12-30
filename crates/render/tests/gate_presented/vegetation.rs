@@ -4,9 +4,7 @@ use genos_foliage::procedural::{Detail, PlantKind, PlantRecipe};
 use genos_render::foliage::{Plant, PlantCulling, PlantLods};
 use genos_scene::{ScopeSettings, Vec3};
 
-#[path = "../scope_fixture/mod.rs"]
-#[allow(dead_code, reason = "only the chart and dark world are needed here")]
-mod sf;
+use super::scope_fixture as sf;
 
 pub(super) fn native_glass_resolves_the_chart_and_preserves_the_periphery() {
     let (_gpu, mut owner) = open_size(sf::WIDTH, sf::HEIGHT);

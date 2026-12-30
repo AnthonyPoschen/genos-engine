@@ -1,6 +1,6 @@
 //! GPU timestamps for the simple unlit emitter. This path does not sort
 //! translucent world effects, shade smoke, or read back the frame image.
-//! Run with cargo test -p genos-render --test particle_throughput -- --ignored --nocapture
+//! Run with cargo test -p genos-render --test `particle_throughput` -- --ignored --nocapture
 use genos_render::{Renderer, World};
 use genos_scene::{
     Camera, Floor, HdrSettings, LightingPreset, LightingSettings, ParticlePreset, ParticleSettings,
@@ -36,7 +36,7 @@ fn report(count: u32, pass: &str, mut times: [f64; 120]) {
     times.sort_unstable_by(f64::total_cmp);
     eprintln!(
         "particles={count} pass={pass} samples=120 median_ms={:.5} p95_ms={:.5}",
-        (times[59] + times[60]) * 0.5,
+        f64::midpoint(times[59], times[60]),
         times[113],
     );
 }

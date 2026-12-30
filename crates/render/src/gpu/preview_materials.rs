@@ -98,8 +98,11 @@ impl Gpu {
             .into_iter()
             .chain(preview.stream_textures.iter().map(|t| &t.atlas))
             .map(|a| {
-                let blocks: u64 = a.block_mips.iter().map(|m| m.rgba.len() as u64).sum();
-                (a.rgba.len() as u64 * 3).max(blocks * 2)
+                let blocks: u64 = a.block_mips.iter()
+                    .map(|m| u64::try_from(m.rgba.len()).unwrap_or(u64::MAX))
+                    .sum();
+                let rgba = u64::try_from(a.rgba.len()).unwrap_or(u64::MAX);
+                rgba.saturating_mul(3).max(blocks.saturating_mul(2))
             })
             .sum::<u64>();
         let Some((budget, used)) = self.heap_override.or_else(|| self.heap_usage()) else {

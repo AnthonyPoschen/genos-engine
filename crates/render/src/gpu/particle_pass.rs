@@ -131,7 +131,7 @@ struct Flight {
     effects: Buffer,
     volume: Buffer,
     effect_draw: Buffer,
-    effect_capacity: usize,
+    effect_capacity: u32,
     effect_count: u32,
     simulated:bool,
 }
@@ -843,7 +843,7 @@ impl Gpu {
     // Keep the existing HDR target. A reduced viewport avoids reallocating
     // images when sharp fragments appear or expire.
     fn reduce_smoke(&self, job: &Job, width: u32, height: u32) -> bool {
-        width >= 640 && height >= 360 && width % 2 == 0 && height % 2 == 0
+        width >= 640 && height >= 360 && width.is_multiple_of(2) && height.is_multiple_of(2)
             && job.count == 0 && job.streaks == 0 && self.effect_bytes.is_empty()
             && self.effect_frame.as_ref().is_some_and(|f| f.dense_smoke)
     }
@@ -1606,7 +1606,8 @@ impl Gpu {
         let (draw_pool1, draw_set1) = alloc_set(self, draw.0, 5)?;
         write_storage_bindings(self, draw_set1, &[compact1.buffer; 4])?;
         let tile = noise_tile();
-        let noise = self.make_buffer(tile.len() as u64, 0x20, Memory::Upload)?;
+        let size = u64::try_from(tile.len()).map_err(|_| "noise tile size overflow")?;
+        let noise = self.make_buffer(size, 0x20, Memory::Upload)?;
         self.write_buffer(&noise, &tile)?;
         for set in [draw.2, draw_set1] {
             write_storage_bindings_from(self, set, 4, &[noise.buffer])?;
@@ -2172,7 +2173,7 @@ fn noise_tile() -> Vec<u8> {
                 let b = (((y + dy + 16) % 64 - 16) as f32 * 0.1031).rem_euclid(1.);
                 let d = a * (b + 33.33) + b * (a + 33.33) + a * (a + 33.33);
                 let h = ((a + d + (b + d)) * (a + d)).fract();
-                bytes.push((255. * h).round() as u8);
+                bytes.push(crate::pack::rounded_byte(255. * h));
             }
         }
     }

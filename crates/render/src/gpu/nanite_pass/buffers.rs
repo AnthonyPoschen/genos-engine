@@ -740,12 +740,13 @@ mod tests {
     #[test]
     fn grow_pool_capacity_never_pads_ssbo_to_two_gib() {
         const TWO_GIB: u64 = 2048 << 20;
+        const { assert!(MAX_POOL_SSBO_BYTES < TWO_GIB) }
         for mb in [256_u64, 512, 1024, 1408, 1472, 1536, 1792, 1920, 1984] {
             let needed = mb << 20;
             let cap = grow_pool_capacity(needed, 4 << 20);
             assert!(cap >= needed, "cap {cap} < needed {needed}");
             assert!(
-                cap <= MAX_POOL_SSBO_BYTES && cap < TWO_GIB,
+                cap <= MAX_POOL_SSBO_BYTES,
                 "cap {cap} for {mb} MiB reached or exceeded 2 GiB signed SSBO boundary"
             );
         }

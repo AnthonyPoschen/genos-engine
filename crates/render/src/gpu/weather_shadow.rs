@@ -93,7 +93,7 @@ pub(super) struct Cache {
 }
 
 impl Cache {
-    pub(super) fn prepare(&mut self, pack: &Pack, bytes: usize) {
+    pub(super) fn prepare(&mut self, pack: &Pack, bytes: usize, full_sky: bool) {
         self.pending = None;
         self.sky = None;
         self.air = false;
@@ -117,7 +117,7 @@ impl Cache {
         if bytes <= SKY_START
             && pack.view_parallel == 0.0
             && field.len() >= 65536
-            && std::env::var_os("GENOS_FULL_SKY").is_none()
+            && !full_sky
         {
             // Looking across a ridge, most sight lines end nearby or in the sky.
             // Reserve the extra grid for elevated views looking down at terrain.

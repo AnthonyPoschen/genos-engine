@@ -113,7 +113,7 @@ fn high_cloud_detail_advects_continuously_over_a_fixed_observer() -> Result<(), 
         Ok(image.rgb.chunks_exact(3).map(|c| c[1]).collect())
     };
     let change = |a: &[f64], b: &[f64]| {
-        a.iter().zip(b).map(|(x, y)| (x - y).abs()).sum::<f64>() / a.len() as f64
+        a.iter().zip(b).map(|(x, y)| (x - y).abs()).sum::<f64>() / super::pixel_count(a.len())
     };
     world.set_weather(Some(&field))?;
     let plain = draw(&world, &camera)?;
@@ -123,8 +123,8 @@ fn high_cloud_detail_advects_continuously_over_a_fixed_observer() -> Result<(), 
     let detail = change(&plain, &initial);
     let mut previous = initial.clone();
     let mut largest = 0_f64;
-    for step in 1..=20 {
-        world.set_cloud_phase(1, step as f32 / 20.);
+    for step in 1_u8..=20 {
+        world.set_cloud_phase(1, f32::from(step) / 20.);
         let next = draw(&world, &camera)?;
         largest = largest.max(change(&previous, &next));
         previous = next;
@@ -385,7 +385,7 @@ fn regional_sky_preserves_the_direct_view_as_the_camera_turns() -> Result<(), St
                 cell.layers[4].liquid_g_kg = 0.08;
             }
         }
-        WeatherGrid::new([-(n as f64) * 512.; 2], [n, n], 1024., cells)
+        WeatherGrid::new([-(f64::from(u32::try_from(n).expect("grid side"))) * 512.; 2], [n, n], 1024., cells)
     };
     let local = field(16)?;
     let regional = field(32)?;
@@ -421,7 +421,7 @@ fn regional_sky_preserves_the_direct_view_as_the_camera_turns() -> Result<(), St
             assert_eq!(owner.device.weather_sky_age(), Some(0));
             let image = owner.device.read_scene()?.rgb;
             let error = image.iter().zip(&reference).map(|(a, b)| (a - b).abs()).sum::<f64>()
-                / image.len() as f64;
+                / super::pixel_count(image.len());
             eprintln!("regional sky {preset:?} yaw={yaw} error={error}");
             assert!(error < 0.01);
         }
@@ -436,8 +436,8 @@ fn regional_sky_preserves_the_direct_view_as_the_camera_turns() -> Result<(), St
             .zip(&reference)
             .map(|(x, y)| (x - y).abs())
             .sum::<f64>()
-            / sky.len() as f64;
-        let mean = sky.iter().sum::<f64>() / sky.len() as f64;
+            / super::pixel_count(sky.len());
+        let mean = sky.iter().sum::<f64>() / super::pixel_count(sky.len());
         eprintln!("regional sky yaw={yaw} mean={mean} mean absolute error={error}");
         assert!(error < 0.01);
         means.push(mean);
@@ -558,7 +558,7 @@ fn distant_sky_keeps_the_bank_in_a_narrow_view() -> Result<(), String> {
             row[width / 2].layers[4].liquid_g_kg = water;
         }
         let grid = WeatherGrid::new(
-            [-(width as f64) * 2560., -102400.],
+            [-(f64::from(u32::try_from(width).expect("grid width"))) * 2560., -102_400.],
             [width, 20],
             5120.,
             cells,
@@ -578,7 +578,7 @@ fn distant_sky_keeps_the_bank_in_a_narrow_view() -> Result<(), String> {
             .zip(image)
             .map(|(x, y)| (x - y).abs())
             .sum::<f64>()
-            / direct.len() as f64
+            / super::pixel_count(direct.len())
     };
     let signal = difference(&dry);
     let error = difference(&projected);
@@ -649,7 +649,7 @@ fn descending_view_preserves_haze_to_the_edge_of_a_distant_wall() -> Result<(), 
         let mut column = Column::new(0., 25., 7., [0.; 2]);
         column.layers[4].liquid_g_kg = water;
         let grid = WeatherGrid::new(
-            [-(width as f64) * 256., -5120.],
+            [-(f64::from(u32::try_from(width).expect("grid width"))) * 256., -5120.],
             [width, 20],
             512.,
             vec![column; width * 20],

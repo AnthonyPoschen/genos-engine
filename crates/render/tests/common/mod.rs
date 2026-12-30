@@ -23,10 +23,11 @@ impl PresentedFrame {
         camera: &Camera,
     ) -> Self {
         let _ = window.pump();
-        let pixels = renderer
-            .draw(world, camera, true)
-            .expect("draw")
-            .expect("readback: a lighting/render gate must read the presented image");
+        let frame = renderer.draw(world, camera, true);
+        assert!(frame.is_ok(), "draw failed: {frame:?}");
+        let Some(pixels) = frame.ok().flatten() else {
+            unreachable!("a lighting/render gate must read the presented image");
+        };
         assert!(!pixels.is_empty(), "presented image was empty");
         let width = renderer.width();
         let height = renderer.height();

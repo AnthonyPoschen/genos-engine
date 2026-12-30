@@ -75,10 +75,10 @@ impl CanopyDraw {
                     floor_i32(4. * (f64::from(radius) / f64::from(scale)).log2()).clamp(-80, 80);
                 let mesh = self.models.entry((patch.tree, band)).or_insert_with(|| {
                     let id = format!("canopy:{}:{band}", patch.tree);
-                    let width = 2.0_f32.powf(f32::from(i16::try_from(band).unwrap()) * 0.25);
-                    self.draw
-                        .register_mesh(&id, crown(width, patch.tree))
-                        .expect("finite unit crown");
+                    let width = 2.0_f32.powf(genos_math::f32_from_f64(f64::from(band)) * 0.25);
+                    if let Err(error) = self.draw.register_mesh(&id, crown(width, patch.tree)) {
+                        unreachable!("generated crown {id} failed validation: {error}");
+                    }
                     Arc::from(id)
                 });
                 crowns.push(Clump {

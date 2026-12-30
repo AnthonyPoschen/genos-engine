@@ -160,8 +160,8 @@ fn write_ground(d: &Disc<'_>, nodes: &mut Vec<BoneDualQuat>) -> (f32, u32) {
     let mut flags = u8::from(d.polygon.is_some());
     let mut projected = [0; 3];
 
-    let id = (d.rank - 1) as usize;
-    let layers = d.grass.map(|g| g.terrain_layers(id)).unwrap_or_default();
+    let id = usize::try_from(d.rank - 1).unwrap_or(usize::MAX);
+    let layers = d.grass.map_or_default(|g| g.terrain_layers(id));
     let clipped = if d.stroke.length[1] < 0.35 { 1. } else { 0. };
     if d.stroke.density > 0 && layers.is_empty() {
         material = if d.grass.is_some_and(|g| g.is_litter(id)) {
@@ -171,7 +171,7 @@ fn write_ground(d: &Disc<'_>, nodes: &mut Vec<BoneDualQuat>) -> (f32, u32) {
         };
         projected = canopy(
             d.stroke,
-            d.grass.map(|g| g.canopy_layers(id)).unwrap_or_default(),
+            d.grass.map_or_default(|g| g.canopy_layers(id)),
             None,
         );
     } else if d.stroke.density > 0 {
@@ -205,8 +205,7 @@ fn write_ground(d: &Disc<'_>, nodes: &mut Vec<BoneDualQuat>) -> (f32, u32) {
             };
             let crowns = d
                 .grass
-                .map(|g| g.terrain_canopy_layers(id, n))
-                .unwrap_or_default();
+                .map_or_default(|g| g.terrain_canopy_layers(id, n));
             let [lawn, shrubs, trees] = canopy(d.stroke, crowns, Some(layer.grass_density()));
             nodes.push(BoneDualQuat {
                 real: [layer.clump[0], layer.clump[1], layer.weight, kind],

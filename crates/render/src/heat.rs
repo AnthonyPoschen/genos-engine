@@ -150,8 +150,8 @@ fn cone_heat(source: &HeatSource, eye: [f32; 3], dir: [f32; 3], limit: f32) -> f
         return 0.0;
     }
     let mut heat = 0.0;
-    for step in 0..6 {
-        let t = start + (end - start) * (step as f32 + 0.5) / 6.0;
+    for step in 0_u8..6 {
+        let t = start + (end - start) * (f32::from(step) + 0.5) / 6.0;
         let point = [eye[0] + dir[0] * t, eye[1] + dir[1] * t, eye[2] + dir[2] * t];
         heat += coverage(source, point);
     }

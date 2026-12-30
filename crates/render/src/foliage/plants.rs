@@ -224,7 +224,8 @@ pub(super) fn replant(world: &mut World, object: usize, plants: &[Plant]) {
     else {
         unreachable!("a planted object must retain its species mesh");
     };
-    let (bounds, data) = placements(vertices, plants).expect("validated grass clumps");
+    let (bounds, data) = placements(vertices, plants)
+        .unwrap_or_else(|error| unreachable!("invalid placements for object {object}: {error}"));
     obj.bounds = bounds;
     obj.hidden = false;
     world.plants.insert(*slot, Batch::new(*slot, data, [0.; 3]));

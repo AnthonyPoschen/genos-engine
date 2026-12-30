@@ -588,7 +588,7 @@ impl Gpu {
                     let side = if zoomed {
                         let Some(panel) = frame.panels[pass - 1] else { continue };
                         projection = panel.projection;
-                        scissor = panel.scissor.map(|v| v as i32);
+                        scissor = panel.scissor.map(|v| genos_math::floor_i32(f64::from(v.trunc())));
                         -1. - pass as f32
                     } else { 2. };
                     portal[12..].copy_from_slice(&[2. / width as f32, 2. / height as f32, 0., side].map(f32::to_bits));
@@ -601,8 +601,8 @@ impl Gpu {
                     portal[12..].copy_from_slice(&[cx, cy, radius * radius, side].map(f32::to_bits));
                     if zoomed {
                         projection = mask.project(projection);
-                        let [x, y] = [cx, cy].map(|c| (c - radius).max(0.) as i32);
-                        let [right, bottom] = [cx, cy].map(|c| (c + radius).ceil() as i32);
+                        let [x, y] = [cx, cy].map(|c| genos_math::floor_i32(f64::from((c - radius).max(0.))));
+                        let [right, bottom] = [cx, cy].map(|c| genos_math::floor_i32(f64::from((c + radius).ceil())));
                         scissor = [x, y, right.min(full[2]) - x, bottom.min(full[3]) - y];
                     }
                 }

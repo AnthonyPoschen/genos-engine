@@ -7,17 +7,22 @@ use std::sync::Arc;
 
 const COLUMN_BYTES: usize = 64;
 
+fn word(bytes: &[u8], at: usize) -> u32 {
+    u32::from_ne_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+}
+
 // A tower uses shape codes 192..255. Split each 160 m interval
 // into 256 steps using the low mantissa byte of upper extinction.
 // This keeps at least 15 mantissa bits (relative error < 0.0031%)
 // without widening every clear column or coarsening the dust fraction.
 fn store_shape(column: &mut [u8], shape: f32) {
     if shape > 191. {
-        let step = ((shape - 191.) * 256.).round().max(1.) as u16 - 1;
-        column[34] = 192 + (step >> 8) as u8;
-        column[20] = step as u8;
+        let step = crate::pack::rounded_u16((shape - 191.) * 256.).saturating_sub(1);
+        let [low, high] = step.to_le_bytes();
+        column[34] = 192 + high;
+        column[20] = low;
     } else {
-        column[34] = shape.round() as u8;
+        column[34] = crate::pack::rounded_byte(shape);
     }
 }
 
@@ -143,7 +148,8 @@ impl World {
             if patch.cells.len() != RunoffPatch::SIDE.pow(2) || !patch.origin.into_iter().all(f32::is_finite) {
                 return Err("Invalid runoff patch".into());
             }
-            for value in [patch.origin[0], patch.origin[1], RunoffPatch::SIDE as f32, 0.] {
+            let side = u16::try_from(RunoffPatch::SIDE).map_err(|e| e.to_string())?;
+            for value in [patch.origin[0], patch.origin[1], f32::from(side), 0.] {
                 bytes.extend(value.to_ne_bytes());
             }
             for sample in &patch.cells {
@@ -172,8 +178,9 @@ impl World {
         self.cloud_drift = detail.then(|| {
             // A single upper-level wind keeps the detail continuous at fine site borders.
             let columns = regional.columns();
-            let wind = [0,1].map(|axis| {
-                let speed = columns.iter().map(|c| c.layers[4].wind_m_s[axis]).sum::<f64>() / columns.len() as f64;
+            let count = f64::from(u32::try_from(columns.len()).unwrap_or(u32::MAX));
+            let wind = [0, 1].map(|axis| {
+                let speed = columns.iter().map(|c| c.layers[4].wind_m_s[axis]).sum::<f64>() / count;
                 f32_from_f64(speed)
             });
             (wind, f32_from_f64(regional.tick_seconds()))
@@ -192,30 +199,29 @@ fn extend_cloud_support(
     bounds: &[std::ops::Range<usize>; 2],
 ) {
     let ratio = size[0] / bounds[0].len();
-    let read = |data: &[u8], at| u32::from_ne_bytes(data[at..at + 4].try_into().unwrap());
     for z in 0..size[1] {
         for x in 0..size[0] {
             if 4 * x.min(size[0] - 1 - x).min(z).min(size[1] - 1 - z) >= ratio - 1 {
                 continue;
             }
             let i = (bounds[1].start + z / ratio) * shape[0] + bounds[0].start + x / ratio;
-            let coarse = read(parent, 48 + i * COLUMN_BYTES + 36);
+            let coarse = word(parent, 48 + i * COLUMN_BYTES + 36);
             if coarse <= 1 {
                 continue;
             }
             let at = 48 + (z * size[0] + x) * COLUMN_BYTES + 36;
-            let fine = read(site, at);
+            let fine = word(site, at);
             let union = if fine == 1 {
                 coarse
             } else if fine == 2 || coarse == 2 {
                 2
             } else {
-                (fine & 65535).min(coarse & 65535) | (fine.max(coarse) & 0xffff0000)
+                (fine & 65535).min(coarse & 65535) | (fine.max(coarse) & 0xffff_0000)
             };
             site[at..at + 4].copy_from_slice(&union.to_ne_bytes());
         }
     }
-    let top = f32::from_bits(read(parent, 20)).max(f32::from_bits(read(site, 20)));
+    let top = f32::from_bits(word(parent, 20)).max(f32::from_bits(word(site, 20)));
     site[20..24].copy_from_slice(&top.to_ne_bytes());
 }
 

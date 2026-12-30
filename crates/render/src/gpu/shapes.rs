@@ -154,7 +154,7 @@ impl Renderer {
                 crate::DrawKind::Mesh { vertices, surface, .. }
                     if surface.is_none_or(|slot| !world.plants.contains_key(&slot)
                         && world.surfaces.get(slot).is_some_and(|s| s.glass.is_none())) =>
-                    vertices.len() as u64 * STRIDE,
+                    u64::try_from(vertices.len()).unwrap_or(u64::MAX).saturating_mul(STRIDE),
                 crate::DrawKind::Mesh { .. } | crate::DrawKind::SkinnedMesh { .. }
                 | crate::DrawKind::Fixed(_) | crate::DrawKind::Particles { .. }
                 | crate::DrawKind::Shader { .. } => continue,

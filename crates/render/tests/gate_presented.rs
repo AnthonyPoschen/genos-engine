@@ -1295,8 +1295,8 @@ fn cloud_over_the_floor_dims_reflected_sun_and_releases_it() -> Result<(), Strin
     world.set_cloud_phase(0, 0.);
     PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
     world.set_weather(Some(&bank(vec![dry, dry, cloud, dry, dry])?))?;
-    let phases = (0..=16).map(|i| {
-        world.set_cloud_phase(1, i as f32 / 16.);
+    let phases = (0_u8..=16).map(|i| {
+        world.set_cloud_phase(1, f32::from(i) / 16.);
         wall_rgb(&PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera))[0]
     }).collect::<Vec<_>>();
     eprintln!("cloud bounce during interpolation {phases:?}");
@@ -1304,10 +1304,11 @@ fn cloud_over_the_floor_dims_reflected_sun_and_releases_it() -> Result<(), Strin
     assert!(phases.windows(2).all(|w| w[1] <= w[0] + 2 && w[0] <= w[1] + 8));
     // Replay the same path one bounce interval at a time. While the
     // exchanges run, the wall must never show an unfinished filter.
-    for step in 0_usize..=32 {
-        world.set_cloud_phase(1, step as f32 / 32.);
+    for step in 0_u8..=32 {
+        world.set_cloud_phase(1, f32::from(step) / 32.);
+        let step = usize::from(step);
         let previous = phases[step.saturating_sub(1) / 2];
-        let target = phases[(step + 1) / 2];
+        let target = phases[step.div_ceil(2)];
         for frame in 1..=4 {
             let view = PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
             let red = wall_rgb(&view)[0];
@@ -2465,8 +2466,8 @@ fn haze_over_deep_water_is_independent_of_the_seabed() -> Result<(), String> {
         }
         let frame =
             PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
-        let w = owner.device.width() as usize;
-        let h = owner.device.height() as usize;
+        let w = usize::try_from(owner.device.width()).expect("width");
+        let h = usize::try_from(owner.device.height()).expect("height");
         let at = (h / 2 * w + w / 2) * 4;
         Ok([frame.pixels[at], frame.pixels[at + 1], frame.pixels[at + 2]])
     };

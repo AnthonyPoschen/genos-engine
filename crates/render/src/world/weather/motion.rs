@@ -1,6 +1,6 @@
 //! Interpolate transported cloud extinction before both the eye and solar
 //! integrals. Blending the final colours would give two overlapping shadows.
-use super::{World, COLUMN_BYTES};
+use super::{word, World, COLUMN_BYTES};
 use std::sync::Arc;
 
 #[derive(Clone, Debug, Default)]
@@ -27,10 +27,6 @@ struct Layer {
     scale: f32,
     dust: f32,
     attachment: f32,
-}
-
-fn word(bytes: &[u8], at: usize) -> u32 {
-    u32::from_ne_bytes(bytes[at..at + 4].try_into().unwrap())
 }
 
 fn scalar(bytes: &[u8], at: usize) -> f32 {
@@ -75,7 +71,7 @@ fn changes(old: &[u8], new: &[u8]) -> Vec<Change> {
         if old[at..at + 20] != new[at..at + 20] {
             return Vec::new();
         }
-        let n = (word(new, at) * word(new, at + 4)) as usize;
+        let Ok(n) = usize::try_from(word(new, at) * word(new, at + 4)) else { return Vec::new() };
         for offset in [at + 20, at + 24] {
             let top = scalar(old, offset);
             if top > scalar(new, offset) {
@@ -127,7 +123,7 @@ fn changes(old: &[u8], new: &[u8]) -> Vec<Change> {
 }
 
 fn atmosphere(field: &[u8]) -> &[u8] {
-    let runoff = (word(field, 28) >> 8) as usize * 16;
+    let runoff = usize::try_from(word(field, 28) >> 8).unwrap_or(0) * 16;
     if runoff == 0 {
         field
     } else {
@@ -180,7 +176,7 @@ impl World {
         if motion.changes.is_empty() {
             return 0;
         }
-        (motion.phase * 32.).floor() as u32
+        u32::try_from(genos_math::floor_i32(f64::from(motion.phase * 32.))).unwrap_or(0)
     }
 
     pub(crate) fn cloud_flow(&self) -> Option<[f32; 3]> {
@@ -198,7 +194,8 @@ impl World {
             if *tick == 0 {
                 0.
             } else {
-                (((tick - 1) % 240) as f32 + motion.phase) * interval
+                let cycle = u8::try_from((tick - 1) % 240).unwrap_or(0);
+                (f32::from(cycle) + motion.phase) * interval
             }
         });
         Some([wind[0], wind[1], time])
@@ -225,7 +222,7 @@ impl World {
             match *change {
                 Change::Ceiling(at, top) => bytes[at..at + 4].copy_from_slice(&top.to_ne_bytes()),
                 Change::Support(at, bounds) => {
-                    bytes[at..at + 4].copy_from_slice(&bounds.to_ne_bytes())
+                    bytes[at..at + 4].copy_from_slice(&bounds.to_ne_bytes());
                 }
                 Change::Outflow(at, from, to) => {
                     let value = from * (1. - t) + to * t;
@@ -242,7 +239,7 @@ impl World {
                         bytes[k..k + 4].copy_from_slice(&total.to_ne_bytes());
                         let k = at + 30 + 2 * i;
                         bytes[k..k + 2]
-                            .copy_from_slice(&((f * 65535.).round() as u16).to_le_bytes());
+                            .copy_from_slice(&crate::pack::rounded_u16(f * 65535.).to_le_bytes());
                         if i == 1 && p + q > 0. {
                             // Weight thickness by cloud mass so an empty
                             // neighbour cannot stretch a disappearing bank.
@@ -253,11 +250,11 @@ impl World {
                                 let scale = (left * a.scale + right * b.scale) / (left + right);
                                 if scale <= 191. {
                                     let join = left * a.attachment + right * b.attachment;
-                                    bytes[at + 20] = (join / (left + right)).round() as u8;
+                                    bytes[at + 20] = crate::pack::rounded_byte(join / (left + right));
                                 }
                                 super::store_shape(&mut bytes[at..], scale);
                             }
-                            bytes[at + 35] = dust.round() as u8;
+                            bytes[at + 35] = crate::pack::rounded_byte(dust);
                         }
                     }
                 }
@@ -288,19 +285,19 @@ fn transported_cloud_moves_across_a_fine_site_without_a_tick_jump() -> Result<()
         WeatherGrid::new([0.; 2], [2, 2], 256., cells)
     };
     // A 6.4 m/s wind moves 64 m of a 256 m cell per ten weather seconds.
-    for tick in 0..=2 {
+    for tick in 0_u16..=2 {
         world.set_nested_weather(&parent, [&cloud(f64::from(tick) * 0.25)?])?;
-        for frame in 0..=300 {
-            let phase = frame as f32 / 300.;
-            world.set_cloud_phase(tick as u64, phase);
+        for frame in 0_u16..=300 {
+            let phase = f32::from(frame) / 300.;
+            world.set_cloud_phase(u64::from(tick), phase);
             let field = world.weather_for_frame().unwrap();
-            let site = word(&field, 48) as usize * 16;
+            let site = usize::try_from(word(&field, 48)).map_err(|e| e.to_string())? * 16;
             let mass = [0, 1].map(|i| layers(&field, site + 48 + i * COLUMN_BYTES)[1].particles);
             let centre = 256. * mass[1] / (mass[0] + mass[1]);
             let expected = if tick == 0 {
                 0.
             } else {
-                64. * (tick as f32 - 1. + phase)
+                64. * (f32::from(tick) - 1. + phase)
             };
             assert!(
                 (centre - expected).abs() < 0.01,
@@ -318,14 +315,14 @@ fn transported_cloud_moves_across_a_fine_site_without_a_tick_jump() -> Result<()
 #[test]
 fn a_growing_tower_crosses_the_packed_height_intervals_smoothly() {
     let mut column = [0_u8; COLUMN_BYTES];
-    let extinction = 0.234567_f32;
-    for frame in 0..=300 {
+    let extinction = 0.234_567_f32;
+    for frame in 0_u16..=300 {
         column[20..24].copy_from_slice(&extinction.to_ne_bytes());
-        let rise = 10240. * frame as f32 / 300.;
+        let rise = 10240. * f32::from(frame) / 300.;
         super::store_shape(&mut column, 191. + rise / 160.);
         let upper = layers(&column, 0)[1];
         assert!(((upper.scale - 191.) * 160. - rise).abs() <= 0.32);
-        assert!((upper.extinction / extinction - 1.).abs() < 0.000031);
+        assert!((upper.extinction / extinction - 1.).abs() < 0.000_031);
     }
 }
 
@@ -352,8 +349,8 @@ fn upper_cloud_meets_a_forming_lower_deck_over_the_tick() -> Result<(), String> 
     columns[4].layers[3].ice_g_kg = 0.5;
     let next = field(columns)?;
     world.set_weather(Some(&next))?;
-    for frame in 0..=60 {
-        let t = frame as f32 / 60.;
+    for frame in 0_u16..=60 {
+        let t = f32::from(frame) / 60.;
         world.set_cloud_phase(1, t);
         let bytes = world.weather_for_frame().unwrap();
         let upper = layers(&bytes, 48 + 4 * COLUMN_BYTES)[1];

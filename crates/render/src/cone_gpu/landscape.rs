@@ -341,7 +341,7 @@ impl ResidentRelight {
         }
         let at = self.next;
         if cloud {
-            self.cloud_batch = Some(at as u32);
+            self.cloud_batch = u32::try_from(at).ok();
             self.next = (at + 1) % CLOUD_BATCHES as usize;
             return if self.next == 0 { &LANDSCAPE_STAGES } else { &LANDSCAPE_STAGES[..1] };
         }

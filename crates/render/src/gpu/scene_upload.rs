@@ -14,7 +14,7 @@ impl Gpu {
                 self.lighting.last_ev100, self.hdr_output);
         }
         self.frame_bytes = pack::encode_scene(pack, std::mem::take(&mut self.frame_bytes));
-        self.weather_shadow.prepare(pack, self.frame_bytes.len());
+        self.weather_shadow.prepare(pack, self.frame_bytes.len(), self.full_sky);
         self.lighting.light_scene = lighting_scene_key(pack, &self.frame_bytes);
         self.lighting.trace_key = lighting_trace_key(pack);
         if self.cone.occluders != pack.occs {

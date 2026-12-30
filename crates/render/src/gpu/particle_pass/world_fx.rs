@@ -93,9 +93,10 @@ impl Gpu {
         let pass = self.particle_pass.as_ref().ok_or("missing effects pass")?;
         let flight = &pass.flights[slot];
         let replace =
-            total > 0 && (total as usize > flight.effect_capacity || gpu != flight.simulated);
+            total > 0 && (total > flight.effect_capacity || gpu != flight.simulated);
         if replace {
-            let size = u64::from(total.next_power_of_two());
+            let capacity = total.next_power_of_two();
+            let size = u64::from(capacity);
             let effects = self.make_buffer(
                 size * 48,
                 0x22,
@@ -104,7 +105,7 @@ impl Gpu {
             let volume = self.make_buffer(size * 128, 0x20, Memory::Device)?;
             let pass = self.particle_pass.as_mut().ok_or("missing effects pass")?;
             let f = &mut pass.flights[slot];
-            f.effect_capacity = size as usize;
+            f.effect_capacity = capacity;
             let mut old = std::mem::replace(&mut f.effects, effects);
             let mut old_volume = std::mem::replace(&mut f.volume, volume);
             self.destroy_buffer(&mut old);
@@ -145,7 +146,7 @@ impl Gpu {
             let start = self.effect_bytes.len() - streaks as usize * 48;
             let mut offset = u64::from(count) * 48;
             for chunk in self.effect_bytes[start..].chunks(65_536) {
-                let size = chunk.len() as u64;
+                let size = u64::try_from(chunk.len()).map_err(|_| "effect chunk size overflow")?;
                 unsafe {
                     (self.fns.cmd_update_buffer)(self.cmd, effects, offset, size, chunk.as_ptr().cast());
                 }
