@@ -1109,6 +1109,34 @@ fn cloud_shadows_only_the_lunar_part_of_sky_light() -> Result<(), String> {
 }
 
 #[test]
+fn landscape_cloud_changes_during_initial_visibility_tracing() -> Result<(), String> {
+    use genos_scene::Vec3;
+    let (_gpu, mut owner) = open();
+    let mut world = ground_bounce_scene(0., 3., BounceScene::Open);
+    let mut camera = Camera::opening();
+    camera.set_pose(Vec3::new(0., 1., 3.), 0., -0.27);
+    world.set_weather(Some(&cloud_field(0)?))?;
+    owner.device.set_debug_view(DebugView { mode: ViewMode::Bounce, ..DebugView::default() });
+    // Start as soon as the field is resident. Waiting for all 16 visibility
+    // batches would miss a stale direct term during the first approach.
+    wait_cone_ready(&mut owner.window, &mut owner.device, &world, &camera);
+    let mut read = |world: &World| {
+        wall_rgb(&PresentedFrame::from_draw(&mut owner.window, &mut owner.device, world, &camera))[0]
+    };
+    let lit = read(&world);
+    world.set_weather(Some(&cloud_field(2)?))?;
+    let shade = [read(&world), read(&world)];
+    world.set_weather(Some(&cloud_field(4)?))?;
+    let clear = [read(&world), read(&world)];
+    eprintln!("initial wall bounce {lit} -> {shade:?} -> {clear:?}");
+    for dark in shade {
+        assert!(dark + 5 < lit && clear.iter().all(|&v| dark + 5 < v),
+            "initial terrain bounce did not track the cloud (guard weather_shadows)");
+    }
+    Ok(())
+}
+
+#[test]
 fn cloud_over_the_floor_dims_reflected_sun_and_releases_it() -> Result<(), String> {
     use genos_scene::{Light, Vec3};
     let (_gpu, mut owner) = open();

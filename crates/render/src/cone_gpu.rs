@@ -1654,7 +1654,15 @@ impl Gpu {
             reuse_points && !fresh,
         );
         let relight = !stages.is_empty();
-        let stages = if relight { stages } else { &LANDSCAPE_STAGES[..] };
+        // A visibility batch adds links, never direct irradiance. The seven
+        // exchanges and both filters leave the direct surface slot intact.
+        let stages = if relight {
+            stages
+        } else if !fresh && !geometry_changed && (1..LANDSCAPE_PAIRS).contains(&start) {
+            &LANDSCAPE_STAGES[1..]
+        } else {
+            &LANDSCAPE_STAGES[..]
+        };
         if cone.bounce && start == LANDSCAPE_PAIRS && relight {
             self.cone.landscape_points = points;
         }

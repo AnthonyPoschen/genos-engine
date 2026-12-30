@@ -755,6 +755,31 @@ Run `cargo test --locked -p genos-editor-dock -- weather_keeps_an_orbit_drag emb
 to check camera motion through a sun update, a colour edit, deletion
 of the selection and a rename in an embedded document.
 
+### Check reflected sunlight while terrain visibility builds
+
+The initial terrain field traces 64 visibility pairs per surface in 16
+batches. The first batch writes direct irradiance. Each subsequent batch
+adds links and repeats seven exchanges and two filter passes. Those passes
+leave the direct slot intact. A fresh field, a change to the geometry or
+a lighting update still triggers the direct pass. This includes a cloud
+crossing the sun path while the links are incomplete.
+
+Run the presented-frame test on a Vulkan device in a Wayland session.
+
+```sh
+cargo test --locked -p genos-render --test gate_presented \
+  landscape_cloud_changes_during_initial_visibility_tracing -- --exact --nocapture
+```
+
+The test starts as soon as the field becomes resident, moves a cloud
+over the ground and clears it again. It samples reflected red light on a
+wall after each change and on the following frame. The `weather_shadows`
+knockout removes the expected drop. To measure the cost with
+`--performance-profile`, align runs at the first `CONE_MS` row with
+`light=` after `startup_direct`. Sum the first 16 light intervals and
+check the next interval for deferred work. The field becomes resident
+at different frame numbers depending on loading time.
+
 ### Animate cloud transport between updates
 
 Call `World::set_cloud_phase(tick, fraction)` after the weather upload and
