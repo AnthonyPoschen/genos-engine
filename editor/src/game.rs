@@ -243,6 +243,7 @@ fn play(
             controls.menu_choice = PlayMenu::game_overlay(menu.as_ref(), "", viewport, position).1;
         }
         let update = log.as_ref().map(|_| Instant::now());
+        project.graphics_capabilities(renderer);
         let view = project.update(live, controls)?;
         if project.exit_requested() {
             break;

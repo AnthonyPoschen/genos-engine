@@ -105,6 +105,26 @@ impl NativeAa {
     }
 }
 
+impl Renderer {
+    /// Check NGX once per Vulkan device and require a compatible display format.
+    pub fn supports_dlaa(&self) -> bool {
+        let gpu = &self.gpu;
+        Antialias::Dlaa.fxaa_layout(gpu.format).is_some()
+            && *gpu.dlaa_supported.get_or_init(|| {
+                if gpu.temporal.native.as_ref().is_some_and(|sdk| sdk.mode == Antialias::Dlaa) {
+                    return true;
+                }
+                match gpu.create_native_context(Antialias::Dlaa) {
+                    Ok(_) => true,
+                    Err(error) => {
+                        eprintln!("DLAA unavailable: {error}");
+                        false
+                    }
+                }
+            })
+    }
+}
+
 impl Gpu {
     fn release_native_aa(&mut self) {
         if let Some(mut sdk) = self.temporal.native.take() {
@@ -123,8 +143,8 @@ impl Gpu {
         }
     }
 
-    fn init_native_aa(&mut self) -> Result<(), String> {
-        let mut sdk = NativeAa::open(self.antialias)?;
+    fn create_native_context(&self, mode: Antialias) -> Result<NativeAa, String> {
+        let mut sdk = NativeAa::open(mode)?;
         let (w, h) = (self.extent_w, self.extent_h);
         let status = unsafe {
             (sdk.create)(
@@ -137,11 +157,14 @@ impl Gpu {
             )
         };
         if status != 0 {
-            return Err(format!(
-                "{:?} initialization failed ({status})",
-                self.antialias
-            ));
+            return Err(format!("{mode:?} initialization failed ({status})"));
         }
+        Ok(sdk)
+    }
+
+    fn init_native_aa(&mut self) -> Result<(), String> {
+        let mut sdk = self.create_native_context(self.antialias)?;
+        let (w, h) = (self.extent_w, self.extent_h);
         sdk.pipe = self.make_aa_pipe(NATIVE_AA_SPV)?;
         // RGBA16F, R32F, RG16F, RGBA16F. All inputs are sampled, output is storage.
         for (i, format) in [97, 100, 83, 97].into_iter().enumerate() {

@@ -2065,29 +2065,6 @@ impl Renderer {
         self.height
     }
 
-    /// Blur the scene before overlays. Zero restores normal resolve. Values from one to four widen the blur.
-    pub fn set_defocus(&mut self, amount: f32) {
-        self.gpu.defocus = if amount.is_finite() && crate::gate::guard(crate::gate::DEFOCUS) {
-            amount.clamp(0.0, 4.0)
-        } else {
-            0.0
-        };
-    }
-
-    /// Requested defocus on this renderer.
-    pub fn defocus(&self) -> f32 {
-        self.gpu.defocus
-    }
-
-    /// Picture filter for the next draw. The renderer starts at `Off`.
-    pub fn set_antialias(&mut self, mode: Antialias) {
-        self.gpu.antialias = mode;
-    }
-
-    pub fn antialias(&self) -> Antialias {
-        self.gpu.antialias
-    }
-
     /// Frames in a row GI has seen the same scene (camera, lights, objects): its
     /// screen probes average that many frames' rays (up to 32), and any change
     /// starts the count, and so the average, over at 0.
@@ -2848,6 +2825,7 @@ struct Gpu {
     ready: VecDeque<Duration>,
     submitted_slot: Option<usize>,
     antialias: Antialias,
+    dlaa_supported: std::sync::OnceLock<bool>,
     defocus: f32,
     /// Last known layout of each flight's color image. `0` is undefined. `6` is transfer source.
     color_layout: [u32; 2],
@@ -3842,6 +3820,11 @@ impl Gpu {
                 ready: VecDeque::new(),
                 submitted_slot: None,
                 antialias: Antialias::Off,
+                dlaa_supported: if native_address.is_some() && prop_bytes[8..12] == 0x10de_u32.to_ne_bytes() {
+                    std::sync::OnceLock::new()
+                } else {
+                    std::sync::OnceLock::from(false)
+                },
                 defocus: 0.0,
                 color_layout: [0, 0],
                 keep_pass: std::ptr::null_mut(),

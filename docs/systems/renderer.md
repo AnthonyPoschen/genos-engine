@@ -802,6 +802,13 @@ The raster draws the opaque shapes' depth first, then shades with an equal-or-ne
 
 ### Native temporal antialiasing
 
+In Play and standalone games, `Preview::graphics_capabilities` lets a project
+check `Renderer::supports_dlaa()` before it handles input. The check requires
+the [DLAA adapter](../../tools/native-aa/README.md#nvidia-dlaa), an NVIDIA
+device with the required Vulkan extensions, a packed display format and
+a successful NGX capability query. The renderer caches the query per device.
+The first temporal draw still creates the feature and its image resources.
+
 Use `--aa taa` in the editor or `Renderer::set_antialias(Antialias::Taa)`.
 TAA uses
 two, four or eight centred projection offsets at display resolution.

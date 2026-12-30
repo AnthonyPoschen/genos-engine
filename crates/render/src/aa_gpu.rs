@@ -1,3 +1,28 @@
+impl Renderer {
+    /// Blur the scene before overlays. Zero restores normal resolve. Values from one to four widen the blur.
+    pub fn set_defocus(&mut self, amount: f32) {
+        self.gpu.defocus = if amount.is_finite() && crate::gate::guard(crate::gate::DEFOCUS) {
+            amount.clamp(0.0, 4.0)
+        } else {
+            0.0
+        };
+    }
+
+    /// Requested defocus on this renderer.
+    pub fn defocus(&self) -> f32 {
+        self.gpu.defocus
+    }
+
+    /// Picture filter for the next draw. The renderer starts at `Off`.
+    pub fn set_antialias(&mut self, mode: Antialias) {
+        self.gpu.antialias = mode;
+    }
+
+    pub fn antialias(&self) -> Antialias {
+        self.gpu.antialias
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum RasterStage { World, Glass }
 

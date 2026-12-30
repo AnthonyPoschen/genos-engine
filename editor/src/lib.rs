@@ -1125,7 +1125,7 @@ fn step(
         right_down: frame.focused && input.mouse.down(InputCode::mouse_right),
         wheel: gated.wheel_y,
     };
-    if let Err(error) = rig.step_preview(now_ms, screen, active.then_some(input)) {
+    if let Err(error) = rig.step_preview(renderer, now_ms, screen, active.then_some(input)) {
         if rig.play.is_none() {
             return Err(error);
         }

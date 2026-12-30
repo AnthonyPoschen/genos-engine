@@ -485,6 +485,7 @@ impl super::Rig {
 
     pub(super) fn step_preview(
         &mut self,
+        renderer: &genos_render::Renderer,
         now_ms: u64,
         screen: ScreenInput,
         input: Option<&InputSystem>,
@@ -513,6 +514,7 @@ impl super::Rig {
         let Some(project) = &mut self.preview else {
             return Ok(());
         };
+        project.graphics_capabilities(renderer);
         let seconds = frame_seconds(&mut self.preview_ms, now_ms);
         let look = if captured {
             mouse_look(self.motion.unwrap_or_default())
@@ -704,6 +706,9 @@ pub trait Preview {
     fn material_anisotropy(&self) -> Option<u32> {
         None
     }
+
+    /// Refresh device-dependent graphics choices before the project handles input.
+    fn graphics_capabilities(&mut self, _renderer: &genos_render::Renderer) {}
 
     /// Return the project's preferred AA mode. The host honours an explicit
     /// `--aa` first. Older projects can keep implementing `fxaa`.
