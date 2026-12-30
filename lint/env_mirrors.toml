@@ -1936,3 +1936,13 @@ detail = "genos-verdict --settle-frames"
 name = "GENOS_CHECKPOINT"
 kind = "mirror"
 detail = "Older genos-lighting binaries mirror --checkpoint"
+
+[[var]]
+name = "GENOS_FULL_SKY"
+kind = "override"
+detail = "Bypass automatic sky grid selection to compare direct tracing of sky, sea and distant surfaces (docs/systems/weather.md)."
+
+[[var]]
+name = "GENOS_SLOPE_OUT"
+kind = "test"
+detail = "Existing directory for BGRA8 frames from the froxel_gpu pavement slope test."
