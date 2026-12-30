@@ -31,6 +31,20 @@ vec3 outdoor_radiance(uvec2 pixel, vec3 surface, float metres, bool background) 
     vec3 target = surface;
     if (background) {
         target = sky_radiance(eye.y, ray, toward, direct, scene.sky.rgb, extinction, true);
+        // Cosmetic detail uses only the nearby share of elevated cloud.
+        if (scene.weather_at >= 16388u && scene.clouds.w == -1.0) {
+            float rise = 2350.0 - eye.y;
+            vec4 fade = smoothstep(vec4(250,0.08,0,0.001),vec4(900,0.32,0.1,0.055),
+                                   vec4(rise,ray.y,toward.y,depth.w));
+            float visible = fade.x*fade.y*fade.z*fade.w;
+            if (visible > 0.0) {
+                // Cut obliquely through the periodic volume so adjacent
+                // horizontal tiles show different slices.
+                target = mix(target,scene.sky.rgb+direct*0.27,
+                             visible*smoothstep(0.59,1.1,cloud_texture(
+                                 mat3(1,0.67,0, 0,1,0, 0,0.41,1)*(eye + ray*(rise/ray.y)),2.4)));
+            }
+        }
     } else if (!regional) {
         // Integrate an exponential density along the finite segment. Use the
         // midpoint limit for horizontal rays to avoid subtractive cancellation.

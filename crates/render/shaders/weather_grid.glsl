@@ -558,6 +558,8 @@ vec4 weather_grid_depth(uint at, vec3 eye, vec3 ray, float limit, bool solar, fl
                 float vertical = smoothstep(0.0,40.0,abs(y.y-y.x));
                 float source = exp(-tau.x) * mix(mixed,layered,vertical);
                 tau.y += source;
+                // Only nearby elevated scatter contributes cosmetic wisps.
+                tau.w += source * (1.0-smoothstep(2000.0,3800.0,mix(start,end,centre)));
                 float weight = incoming * source;
                 if (weight > 0.001 && scene.clouds.w == -1.0 && scene.weather_at >= 16388u) {
                     float distance_m = mix(start,end,centre);
@@ -672,7 +674,7 @@ vec4 weather_path(vec3 eye, vec3 ray, float limit, bool solar, vec3 sun, out vec
         uint child;
         vec4 part = weather_grid_depth(grid,eye,ray,limit,solar,air_end,cursor,previous,child,
                                        sun,exp(-tau.x),lighting);
-        if (!solar) tau.y += exp(-tau.x) * part.y;
+        if (!solar) tau.yw += exp(-tau.x) * part.yw;
         tau.xz += part.xz;
         if (!solar && cursor >= air_end) break;
         if (solar) {

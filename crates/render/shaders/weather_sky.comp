@@ -56,7 +56,9 @@ void main() {
     }
     vec4 lighting;
     vec4 depth = weather_path(eye,ray,limit,false,sun,lighting);
-    float direct = 1.0;
+    // The fourth channel holds local cloud opacity on sky rays and direct
+    // transmission on the ocean grid.
+    float direct = ocean ? 1.0 : depth.w;
     if (ocean && leg == 1u) {
         vec3 light = sun;
         if (sun.y < -0.06 && scene.night_at != 0u)

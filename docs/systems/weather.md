@@ -1212,6 +1212,15 @@ colour and celestial discs. Finite rays to opaque geometry, other
 camera origins and out-of-view directions keep the direct trace.
 Set `GENOS_FULL_SKY=1` to trace the sky and sea directly for comparison.
 
+In daylight the sky shader adds small windblown wisps where the view
+ray crosses nearby elevated cloud. Each segment contributes its visible
+share up to 2 km, fading to zero at 3.8 km. The sky grid stores that
+sum in the half-word the ocean grid uses for direct transmission.
+Clear rays get no wisps. Dense cloud hides the detail. The pattern
+fades during a climb before the camera reaches its 2,350 m projection
+plane. Only the visible sky colour changes. Shadow rays, reflections,
+fog and gameplay visibility still use the simulated field.
+
 Only the cached sky and sea views widen the sampling interval in distant
 clouds. The target spacing grows with distance along each ray segment
 at 16 m per kilometre, capped at 1,024 m. It exceeds the usual 224 m
