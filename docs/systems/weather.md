@@ -117,6 +117,23 @@ near-ground layers and two elevated layers. Count that water once.
 Visible transmission is exp(−optical depth). The droplet radii and the saturation approximation in `column.rs`
 are provisional. The wavelength parameter scales aerosol extinction and does not model a complete thermal sensor.
 
+## Inspect the climate around the editor camera
+
+A project can return a cached `preview::ClimateMap` from
+`EditorSettings::climate_map`. Genos draws it above the free camera's
+gizmos and hides it in Play and asset viewers. Existing projects
+return no map by default.
+
+Call `ClimateMap::sample` with the signed detail index under the camera,
+the quantity and units, and a function that reads one detail cell. The
+project owns the choice of profile and date. Refresh the snapshot when
+the camera crosses a cell or the selected data changes. The 25 × 25
+cells span 6.4 km with north up. The outline marks the centre cell.
+The blue to gold scale spans 0–100 for percentages (unit `%`) and
+the valid local readings for other quantities. Pink marks
+missing or nonfinite values and stays out of the range calculation.
+Use the numerical range when comparing views in different places.
+
 ## Networking
 
 - Replicate the grid snapshot, its version and tick plus game-specific forcing events.

@@ -391,6 +391,11 @@ struct Rig {
 }
 
 impl Rig {
+    fn editing(&self) -> bool {
+        self.preview.is_none() && !self.editor.playing()
+            && !self.live.loading() && self.editor.viewer_document().is_none()
+    }
+
     /// A scene finished loading: the editor opens it as a new document.
     fn follow_epoch(&mut self) {
         if self.live.epoch() != self.epoch {
@@ -813,7 +818,9 @@ fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
             Vec::new()
         }
     } else {
-        preview::draw_quads(renderer, session.rig.preview.as_deref(), viewport)?;
+        let rig = &session.rig;
+        let map = rig.settings.as_ref().filter(|_| rig.editing()).and_then(|s| s.climate_map());
+        preview::draw_layers(renderer, rig.preview.as_deref(), viewport, map)?;
         paint_frame(&mut session.rig.editor, &session.rig.live, &session.rig.tools, &mut session.rig.brush, &mut session.rig.grades, renderer, plate)
     };
     finish_frame(opts, session, &overlay, read)
@@ -1111,8 +1118,7 @@ fn step(
         eprintln!("genos-editor: no {} view opens from the editor ({})", open.kind.name(), open.asset);
     }
     place(&mut rig.camera, &rig.editor);
-    let editing = rig.preview.is_none() && !rig.editor.playing()
-        && !rig.live.loading() && rig.editor.viewer_document().is_none();
+    let editing = rig.editing();
     if editing && !rig.settings_ready {
         if let Some(open) = rig.play.and_then(|play| play.settings) {
             rig.settings = open(&rig.live)?;

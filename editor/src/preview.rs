@@ -2,6 +2,9 @@
 use genos_input::{InputCode, InputSystem};
 use genos_scene::Vec3;
 
+mod climate_map;
+pub use climate_map::ClimateMap;
+
 pub use genos_mcp::audio as audio_controls;
 pub use genos_audio::environment::{Drive, Motorboat};
 pub use genos_editor_dock::{ExposedObject, ObjectExposure, PlayMenu};
@@ -31,6 +34,8 @@ pub type OpenSettings = fn(&LiveScene) -> Result<Option<Box<dyn EditorSettings>>
 /// can pass a snapshot to local Play without owning editor navigation.
 pub trait EditorSettings {
     fn page(&self) -> PanelTab;
+    /// Optional survey layer for the free camera.
+    fn climate_map(&self) -> Option<&ClimateMap> { None }
     fn apply(&mut self, action: &Action) -> bool;
     fn take_request(&mut self) -> bool { false }
     fn update(&mut self, live: &mut LiveScene, view: View, seconds: f32) -> Result<(), String>;
@@ -802,10 +807,20 @@ pub(super) fn draw_quads(
     preview: Option<&dyn Preview>,
     viewport: [f32; 2],
 ) -> Result<(), String> {
+    draw_layers(renderer, preview, viewport, None)
+}
+
+pub(super) fn draw_layers(
+    renderer: &mut genos_render::Renderer,
+    preview: Option<&dyn Preview>,
+    viewport: [f32; 2],
+    map: Option<&ClimateMap>,
+) -> Result<(), String> {
     renderer.set_defocus(preview.map_or(0.0, Preview::defocus));
     renderer.set_atlas_panels(preview.map_or([None; 2], Preview::atlas_panels));
     renderer.set_overlay_atlas(preview.and_then(Preview::overlay_atlas))?;
-    let quads = preview.and_then(|p| p.overlay_quads(viewport));
+    // Quads are drawn after gizmo strokes so that they cannot obscure the survey.
+    let quads = map.map(|m| m.quads(viewport)).or_else(|| preview.and_then(|p| p.overlay_quads(viewport)));
     renderer.set_overlay_quads(quads.as_deref().unwrap_or_default());
     Ok(())
 }
