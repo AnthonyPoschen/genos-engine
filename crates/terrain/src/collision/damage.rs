@@ -45,6 +45,7 @@ pub(super) struct Losses {
 
 #[derive(Debug, Default)]
 pub(super) struct Damage {
+    patches: BTreeMap<(String, String), BTreeMap<[i32; 3], f32>>,
     cuts: BTreeMap<(String, String), perforation::Sheet>,
     pub(super) wear: BTreeMap<usize, f32>,
     pub(super) fatigue: BTreeMap<(String, String), super::Fatigue>,
@@ -189,6 +190,7 @@ impl Obstacles {
     pub fn reset_damage(&self) {
         let mut state = self.damage.write().unwrap_or_else(PoisonError::into_inner);
         if !state.structures.is_empty()
+            || !state.patches.is_empty()
             || !state.cuts.is_empty()
             || !state.wear.is_empty()
             || !state.fatigue.is_empty()
@@ -202,6 +204,7 @@ impl Obstacles {
             state.detached.clear();
             state.wear.clear();
             state.cuts.clear();
+            state.patches.clear();
             state.fatigue.clear();
             self.rubble
                 .write()
@@ -221,5 +224,30 @@ impl Obstacles {
             .fatigue
             .get(&(piece.structure.clone(), piece.piece.clone()))
             .map_or(0., super::Fatigue::fraction)
+    }
+}
+
+impl Obstacles {
+    /// Read a sparse surface sample in game-defined panel coordinates.
+    #[must_use]
+    pub fn patch_wear(&self, face: usize, key: [i32; 3]) -> f32 {
+        let Some(piece) = self.piece(face) else { return 0. };
+        let state = self.read_damage();
+        if state.patches.is_empty() { return 0.; }
+        state.patches.get(&(piece.structure.clone(), piece.piece.clone()))
+            .and_then(|patches| patches.get(&key)).copied().unwrap_or_default()
+    }
+
+    /// Update one patch atomically. The rule can sample nearby wear without
+    /// walking the mesh. It must not re-enter the obstacle index.
+    pub fn wear_patch(&self, face: usize, key: [i32; 3], rule: impl FnOnce(&dyn Fn([i32; 3]) -> f32) -> f32) {
+        let Some(piece) = self.piece(face) else { return };
+        let mut state = self.damage.write().unwrap_or_else(PoisonError::into_inner);
+        if state.disabled(face) { return; }
+        let patches = state.patches.entry((piece.structure.clone(),piece.piece.clone())).or_default();
+        let value = rule(&|k| patches.get(&k).copied().unwrap_or_default());
+        if value > 0. && value.is_finite() {
+            patches.insert(key, value.min(1.));
+        }
     }
 }
