@@ -1393,7 +1393,7 @@ fn projected_cloud_centroid_stays_fixed_when_the_camera_moves() -> Result<(), St
     scene.fog.enabled = false;
     scene.light_mut(0).direction = Vec3::new(0., -1., -1.).normalize();
     let mut world = World::from_scene(scene);
-    let mut draw = |height: f32, eye_z: f32, field: Option<&WeatherGrid>| -> Result<f64, String> {
+    let mut draw = |height: f32, eye_z: f32, field: Option<&WeatherGrid>| -> Result<_, String> {
         camera.set_pose(Vec3::new(0., height, eye_z), 0., 0.);
         world.set_weather(field)?;
         PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
@@ -1401,7 +1401,7 @@ fn projected_cloud_centroid_stays_fixed_when_the_camera_moves() -> Result<(), St
         let i = usize::try_from((image.height / 2) * image.width + image.width / 2)
             .map_err(|e| e.to_string())?;
         assert!((image.distance_m[i] - 1800. - f64::from(eye_z)).abs() < 2.);
-        Ok(image.rgb[3 * i])
+        Ok((image.rgb[3 * i], owner.device.weather_shadow_age()))
     };
     // The second layer starts tapering in at 8 m above its source terrain.
     // This thin sheet starts at 1 km and has a 40 m equivalent thickness.
@@ -1409,11 +1409,12 @@ fn projected_cloud_centroid_stays_fixed_when_the_camera_moves() -> Result<(), St
     sheet.layers[1].liquid_g_kg = 0.08;
     let pitch = 32.;
     let mut ground = None;
-    for (height, eye_z) in [(0., 0.), (0., 125.), (300., 0.)] {
-        let clear = draw(height, eye_z, None)?;
+    let mut cached_ground = None;
+    for (height, eye_z) in [(0., 0.), (0., 125.), (0., 256.), (300., 0.)] {
+        let clear = draw(height, eye_z, None)?.0;
         assert!(clear > 0.01);
-        let mut weight = [0.; 2];
-        let mut moment = [0.; 2];
+        let mut weight = [0.; 3];
+        let mut moment = [0.; 3];
         // Scan the shadow along the solar azimuth by translating the
         // isolated sheet relative to the same wall pixel.
         for i in -5..=5 {
@@ -1430,23 +1431,36 @@ fn projected_cloud_centroid_stays_fixed_when_the_camera_moves() -> Result<(), St
                     &[],
                 )
                 .ok_or("sun ray")?;
-            let measured = draw(height, eye_z, Some(&grid))? / clear;
+            let measured = draw(height, eye_z, Some(&grid))?.0 / clear;
+            // Cover the identical sheet with enough cells to activate
+            // the 64 m shadow grid. Check its centroid across a rebase.
+            let tiled = WeatherGrid::new([-48., start], [10, 10], 9.6, vec![sheet; 100])?;
+            let (projected, age) = draw(height, eye_z, Some(&tiled))?;
+            assert_eq!(age, Some(0));
             assert!(
                 (measured - reference.transmission).abs() < 0.03,
                 "solar transmission at {offset} m (guard {})",
                 genos_render::WEATHER_SHADOWS
             );
-            for (j, t) in [reference.transmission, measured].into_iter().enumerate() {
+            for (j, t) in [reference.transmission, measured, projected / clear]
+                .into_iter()
+                .enumerate()
+            {
                 let loss = (1. - t).max(0.);
                 weight[j] += loss;
                 moment[j] += loss * offset;
             }
         }
         assert!(weight.iter().all(|w| *w > 0.5));
-        let [cpu, gpu] = [0, 1].map(|j| moment[j] / weight[j]);
-        eprintln!("shadow centroid height={height} eye_z={eye_z} CPU={cpu} GPU={gpu}");
+        let [cpu, gpu, cached] = [0, 1, 2].map(|j| moment[j] / weight[j]);
+        eprintln!(
+            "shadow centroid height={height} eye_z={eye_z} CPU={cpu} GPU={gpu} cached={cached}"
+        );
         assert!((gpu - cpu).abs() < pitch);
         assert!((gpu + f64::from(height) - 1000.).abs() < pitch);
+        assert!((cached - cpu).abs() < pitch);
+        let baseline = *cached_ground.get_or_insert(cached);
+        assert!((cached + f64::from(height) - baseline).abs() < pitch);
         let initial = *ground.get_or_insert(gpu);
         assert!((gpu + f64::from(height) - initial).abs() < 2.);
     }

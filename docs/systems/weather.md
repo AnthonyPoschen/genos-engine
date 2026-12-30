@@ -1077,12 +1077,17 @@ memory. This measures the test process group, including compilation.
 
 Run `cargo test --locked -p genos-render --test froxel_gpu projected_cloud_centroid -- --nocapture`
 for the projected position. The sheet begins 1 km above the receiver.
-At 45° its base projects 1 km away. The thickness of the sheet moves
-the centre of the shadow about 21 m farther. Scan at 32 m intervals,
-weighting each sample by the lost fraction of direct light. Moving the
-camera back 125 m left the RTX 4070 centroid unchanged at 1020.86 m
-(CPU 1020.83 m). Raising the receiver 300 m reduced the offset to
-720.86 m. This measures the direct ray path without a shadow cache.
+At 45° its base projects 1 km away. Scan at 32 m intervals and weight
+each sample by the lost fraction of direct light. The finite thickness
+moves the centroid beyond the base. Compare a single column traced
+directly with the same 96 m square divided into 100 columns to activate
+the 64 m shadow grid.
+
+On the RTX 4070 and Lavapipe the ground offset was 1,023.59 m on the
+CPU, 1,023.66 m on the direct GPU path and 1,023.77 m on the grid.
+Moving the camera back 125 m and then 256 m preserved all three values
+across the grid origin change. Raising the receiver by 300 m reduced
+the two GPU offsets to 723.66 m.
 
 The knockout script registers weather_grid, weather_surface, weather_shadows and fog_depth
 guards. For visual comparisons use the game launcher's Hill Drive controls.
