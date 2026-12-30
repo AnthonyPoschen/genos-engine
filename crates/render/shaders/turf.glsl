@@ -46,19 +46,22 @@ void forest_floor(vec2 p, float footprint, float mask, PatchMap patches, inout v
             vec2 r = axes[i];
             vec2 uv = vec2(dot(p,r), dot(p,vec2(-r.y,r.x))) + layer * vec2(2.41,.77);
             vec3 h = litter_random(floor(uv) + layer * 213.);
-            if (!discrete && h.x > .33 + .66 * patchiness) continue;
+            const float base_litter_density = .33;
+            if (!discrete && h.x > base_litter_density + .66 * patchiness) continue;
             vec2 q = fract(uv) - .5 - (h.yz - .5) * .18;
             float a = 6.283185 * fract(h.y * 5. + h.z);
             vec2 axis = vec2(cos(a),sin(a));
             vec2 side = vec2(-axis.y,axis.x);
             float u = dot(q, axis) / (.26 + .16 * h.z);
             float v = dot(q, side) + .028 * (u*u - .25);
-            bool twig = h.z < .16;
+            const float twig_probability = .16;
+            bool twig = h.z < twig_probability;
             v /= twig ? .011 : (.085 + .125 * h.x);
             float shape = u*u + (twig ? v*v : abs(v)*(.8 + .44*u));
             float edge = clamp(footprint * (4. + layer) * 5., .03, .45);
             float alpha = 1. - smoothstep(1.-edge, 1.+edge, shape);
-            if (shape > 1.45) continue;
+            const float litter_shape_limit = 1.45;
+            if (shape > litter_shape_limit) continue;
             if (discrete) {
                 // Test the leaf centre once per cell, including its shadow.
                 vec2 delta = vec2(dot(q, vec2(r.x,-r.y)), dot(q, r.yx)) / dot(r,r);
@@ -68,11 +71,14 @@ void forest_floor(vec2 p, float footprint, float mask, PatchMap patches, inout v
                 float amount;
                 surface_layer(center, patches.layers.x, patches.layers.y, runner, gap, amount);
                 float density = litter_fill(center, amount);
-                float roll = litter_random(floor(uv) + layer * 97. + 31.).z;
+                const float roll_layer_stride = 97.;
+                const float roll_offset = 31.;
+                float roll = litter_random(floor(uv) + layer * roll_layer_stride + roll_offset).z;
                 if (roll >= density) continue;
             }
             vec3 colour = mix(vec3(.055,.022,.009),vec3(.285,.132,.048),h.z*h.z);
-            if (h.x < .1) colour = vec3(.07,.145,.033) * (.45 + h.y);
+            const float green_leaf_probability = .1;
+            if (h.x < green_leaf_probability) colour = vec3(.07,.145,.033) * (.45 + h.y);
             if (twig) colour = vec3(.20,.11,.048);
             float rib = (1.-smoothstep(.02,.09,abs(v))) * fine;
             float veins = cos((u - .4 * abs(v))*37.) * fine;
@@ -104,7 +110,8 @@ void dirt_floor(vec2 p, float footprint, float mask, inout vec3 albedo, inout ve
         mat2 grid = mat2(r, vec2(-r.y, r.x));
         vec2 uv = p * grid;
         vec3 h = litter_random(floor(uv));
-        if (h.x < .55 + .48 * ruts) continue;
+        const float base_stone_threshold = .55;
+        if (h.x < base_stone_threshold + .48 * ruts) continue;
         vec3 shape = litter_random(floor(uv) + 79.);
         float size = .23 + .78 * shape.y;
         vec2 q = fract(uv) - .5 + (h.yz - .5) * (.88 - .51 * size);
@@ -146,7 +153,8 @@ void grass_floor(vec2 p, float footprint, float mask, inout vec3 albedo, inout v
             vec2 r = i == 0 ? vec2(7., 3.) : (i == 1 ? vec2(-4., 11.) : vec2(13., 9.));
             vec2 uv = p * mat2(r, vec2(-r.y, r.x));
             vec3 h = litter_random(floor(uv) + float(i) * 73.);
-            if (h.z < .36 + .5 * moisture) continue;
+            const float base_straw_threshold = .36;
+            if (h.z < base_straw_threshold + .5 * moisture) continue;
             vec2 q = fract(uv) - .5 + (h.xy - .5) * .34;
             float angle = 6.283185 * fract(h.z * 7. + h.y);
             vec2 axis = vec2(cos(angle), sin(angle));
@@ -171,7 +179,8 @@ void turf_material(vec2 p, float footprint, float mask, float dirt, PatchMap pat
     }
     float soil = dirt + (patches.layers.y != 0u ? max(-mask, 0.) : 0.);
     if (soil > 0.) dirt_floor(p, footprint, soil, albedo, normal);
-    if (patches.layers.y != 0u && (patches.litter > 0. || footprint < .095)) {
+    const float litter_footprint_limit = .095;
+    if (patches.layers.y != 0u && (patches.litter > 0. || footprint < litter_footprint_limit)) {
         forest_floor(p, footprint, max(-mask, 0.), patches, albedo, normal);
     }
 }

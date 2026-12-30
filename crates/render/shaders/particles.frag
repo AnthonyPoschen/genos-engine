@@ -53,9 +53,10 @@ vec2 billow(vec2 p, float seed, float age, float pixels) {
     n += .55*(noise(uv)-.5);
     uv = turn*uv*2.17 - phase;
     n += .32*(noise(uv)-.5)*smoothstep(5.,14.,pixels);
-    if (pixels > 10.) {
+    const float detail_radius_px = 10.;
+    if (pixels > detail_radius_px) {
         uv = turn*uv*2.17 + phase;
-        n += .27*(noise(uv)-.5)*smoothstep(10.,24.,pixels);
+        n += .27*(noise(uv)-.5)*smoothstep(detail_radius_px,24.,pixels);
         n += .18*(noise(turn*uv*2.17)-.5)*smoothstep(20.,48.,pixels);
     }
     // Raised folds scatter more light on their exposed crests.
@@ -85,14 +86,16 @@ vec4 cloud(float pixels) {
         }
     }
     if (end <= start) return vec4(0.);
-    if (material.y >= 131072.) {
+    const float shard_base = 131072.;
+    if (material.y >= shard_base) {
         float c = cos(material.x), s = sin(material.x);
         vec2 p = mat2(c,s,-s,c)*local.xy;
-        float seed = floor((material.y-131072.)/256.);
+        float seed = floor((material.y-shard_base)/256.);
         float width = .22 + .32*fract(seed*.73);
         float edge = max(abs(p.y+.18*p.x)-width*(1.-.48*p.x), abs(p.x-.21*p.y)-.79);
         float a = v_shade*(1.-smoothstep(-.03,.05+.36/max(1.,pixels),edge));
-        return vec4(a*sample_light(local)*(p.y > .13*p.x ? 1.3 : .62),a);
+        const float shard_ridge_slope = .13;
+        return vec4(a*sample_light(local)*(p.y > shard_ridge_slope*p.x ? 1.3 : .62),a);
     }
     if (material.z <= 0.) {
         float a = v_shade*smoothstep(0.,.2,chord);
@@ -102,8 +105,9 @@ vec4 cloud(float pixels) {
     vec2 uv = mat2(c,s,-s,c)*local.xy;
     float density;
     float relief = 1.;
-    if (material.y >= 65536.) {
-        float packed = material.y-65536.;
+    const float billow_base = 65536.;
+    if (material.y >= billow_base) {
+        float packed = material.y-billow_base;
         float age = mod(packed,256.)/255.;
         vec2 fold = billow(uv, floor(packed/256.), age, pixels);
         float edge = smoothstep(.05,.56,chord+.51*(fold.y-.5)-.2*age);
@@ -144,7 +148,8 @@ void main() {
     }
     float pixels = sphere.w/max(1.e-6,abs(sphere.z)*abs(dFdx(ray.x)));
     out_color = cloud(pixels);
-    if (material.w < 0. && out_color.a > .0001) {
+    const float min_unpremultiply_alpha = .0001;
+    if (material.w < 0. && out_color.a > min_unpremultiply_alpha) {
         vec3 linear = out_color.rgb/out_color.a;
         out_color.rgb = pow(linear/(1.+linear),vec3(1./2.2))*out_color.a;
     }

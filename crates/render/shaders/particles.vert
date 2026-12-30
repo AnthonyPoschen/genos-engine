@@ -66,7 +66,8 @@ void main() {
             vec2 motion = material.xy - (sphere.xy / z) * material.z;
             float pixel = 2. * projection.x * z / pc.up.w;
             float len = length(motion);
-            vec2 along = len > 1.e-7 ? motion / len : vec2(0., 1.);
+            const float min_motion_length = 1.e-7;
+            vec2 along = len > min_motion_length ? motion / len : vec2(0., 1.);
             float width = max(r, .75 * pixel);
             v_shade *= r / width;
             vec2 offset = along * (x * (len + width)) + vec2(-along.y, along.x) * y * width;

@@ -4,34 +4,44 @@ use std::{fs, path::Path};
 
 fn main() -> Result<()> {
     if std::env::args().len() > 1 {
-        println!("lint-shader-constants\nCompare fractional shader literals against the baseline.");
+        println!("lint-shader-constants\nCheck unnamed comparison thresholds and scale/offset pairs in shaders.");
         return Ok(());
     }
     let comment = Regex::new(r"(?s)/\*.*?(?:\*/|\z)|//[^\n]*")?;
     let named = Regex::new(r"^\s*(?:const\b|#define\b)")?;
-    let number = Regex::new(r"(?:[0-9]+\.[0-9]*|\.[0-9]+)(?:[eE][+-]?\d+)?")?;
-    let word = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_');
+    let number = r"((?:[0-9]+\.[0-9]*|\.[0-9]+)(?:[eE][+-]?\d+)?)";
+    let threshold = Regex::new(&format!(r"[<>]=?\s*[+-]?\s*{number}"))?;
+    let affine = Regex::new(&format!(r"\*\s*{number}\s*[+-]\s*{number}"))?;
     let count = |path: &Path| -> Result<usize> {
         let source = fs::read_to_string(path)?;
-        Ok(comment
-            .replace_all(&source, " ")
+        let stripped = comment.replace_all(&source, " ");
+        let code = stripped
             .lines()
             .filter(|l| !named.is_match(l))
-            .map(|line| {
-                let b = line.as_bytes();
-                number
-                    .find_iter(line)
-                    .filter(|m| {
-                        (m.start() == 0 || !word(b[m.start() - 1]))
-                            && !b.get(m.end()).is_some_and(|c| word(*c))
-                            && !matches!(m.as_str().parse::<f64>(), Ok(0.0 | 1.0))
-                    })
-                    .count()
-            })
-            .sum())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut total = 0;
+        for hit in threshold
+            .captures_iter(&code)
+            .chain(affine.captures_iter(&code))
+        {
+            let end = hit.get(0).ok_or("missing shader match")?.end();
+            if code
+                .as_bytes()
+                .get(end)
+                .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_')
+            {
+                continue;
+            }
+            let mut parameters = hit.iter().skip(1).flatten();
+            if parameters.all(|m| !matches!(m.as_str().parse::<f64>(), Ok(0.0 | 0.5 | 1.0))) {
+                total += 1;
+            }
+        }
+        Ok(total)
     };
-    if count(&root().join("lint/fail/shader_magic.comp"))? == 0
-        || count(&root().join("lint/pass/shader_named.glsl"))? > 0
+    if count(&root().join("lint/fail/shader_magic.comp"))? != 2
+        || count(&root().join("lint/pass/shader_named.glsl"))? != 0
     {
         return Err("shader fixture mismatch".into());
     }
@@ -47,7 +57,7 @@ fn main() -> Result<()> {
     }
     compare(
         "shader constants",
-        "magic numbers",
+        "unnamed parameters",
         "shader-magic-baseline.txt",
         &found,
         |_| true,

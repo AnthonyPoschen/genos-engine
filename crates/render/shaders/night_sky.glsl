@@ -6,7 +6,7 @@ vec3 stellar_light(vec3 ray, vec4 spin) {
     vec3 p = vec3(spin.w * ray.x + spin.z * meridian, north,
                   spin.w * meridian - spin.z * ray.x) * 64.0;
     uvec3 cell = uvec3(floor(p + 65.0));
-    uint h = (cell.x * 73856093u) ^ (cell.y * 19349663u) ^ (cell.z * 83492791u);
+    uint h = (cell.x * 73856093u) ^ (cell.y * 19349663u) ^ (cell.z * 83492791u); // visual noise: stars can share brightness and jitter
     h ^= h >> 16u;
     h *= 0x7feb352du;
     h ^= h >> 15u;

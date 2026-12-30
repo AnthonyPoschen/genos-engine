@@ -19,7 +19,7 @@ void main() {
     uvec2 p = min(t*air_stride(pc.dims.xy),pc.dims.xy-1u);
     uint d = gbuf_word(p.y*pc.dims.x+p.x,0u);
     float metres = uintBitsToFloat(d);
-    if (d == ~0u || metres < 1000.0) {
+    if (d == ~0u || metres < MIN_SURFACE_AIR_RANGE_M) {
         scene.tail[dest] = uvec4(0);
         return;
     }
@@ -30,6 +30,6 @@ void main() {
     vec4 depth = weather_path(scene.eye.xyz,ray,metres,false,uintBitsToFloat(config.yzw),lighting);
     // Use the sky filter's spare w channel for range in 16 m units.
     scene.tail[dest] = uvec4(packHalf2x16(vec2(exp(-depth.x),depth.y)),
-        packHalf2x16(vec2(min(depth.z,32.0),metres/16.0)),
+        packHalf2x16(vec2(min(depth.z,MAX_PACKED_AIR_DEPTH),metres/AIR_RANGE_UNIT_M)),
         packHalf2x16(lighting.xy),packHalf2x16(lighting.zw));
 }

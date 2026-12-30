@@ -3,14 +3,18 @@
 // toward the tip, and the finest forks fade first as the blade recedes.
 float blade_finish(vec3 p, vec2 uv, vec2 dx, vec2 dy, float span, mat3 basis,
                    inout vec3 pigment, inout vec3 normal, inout float rough) {
-    bool folded = uv.y > 3.5;
-    bool grass = !folded && uv.y > 1.5;
+    const float folded_uv_threshold = 3.5;
+    bool folded = uv.y > folded_uv_threshold;
+    const float grass_uv_threshold = 1.5;
+    bool grass = !folded && uv.y > grass_uv_threshold;
     float t = uv.y - (folded ? 4. : grass ? 2. : 0.);
     float width = abs(uv.x);
     float near = 1. - smoothstep(0.006, 0.025, span);
     float fine = 1. - smoothstep(0.0005, 0.0035, span);
     vec4 stain = nanite_terrain_noise(p * 24.);
-    vec4 cells = nanite_terrain_noise(p * 132. + 0.43 * stain.w);
+    const float cell_frequency = 132.;
+    const float stain_warp = 0.43;
+    vec4 cells = nanite_terrain_noise(p * cell_frequency + stain_warp * stain.w);
     vec4 pores = nanite_terrain_noise(p * 510.);
     // Slightly stagger the two sides. The main veins turn toward the tip,
     // thinning at the margin. A fork joins its parent part way across.

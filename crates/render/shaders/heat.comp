@@ -104,7 +104,8 @@ void main() {
             + pc.up.xyz * ndc_y * pc.right.w
     );
     float limit = abs(original.a);
-    if (limit < 1.0e-4) {
+    const float min_scene_depth = 1.0e-4;
+    if (limit < min_scene_depth) {
         limit = 1000.0;
     }
     float heat = 0.0;
@@ -114,7 +115,8 @@ void main() {
         }
     }
     heat *= pc.forward.w;
-    if (heat <= 1.0e-4) {
+    const float min_heat = 1.0e-4;
+    if (heat <= min_heat) {
         store_scene(index, original);
         return;
     }

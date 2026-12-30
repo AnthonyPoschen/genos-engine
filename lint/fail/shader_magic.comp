@@ -3,3 +3,7 @@
 float shade(float x) {
     return x * 0.25 + 0.1;
 }
+
+bool retry(float contrast) {
+    return contrast >= 0.22;
+}

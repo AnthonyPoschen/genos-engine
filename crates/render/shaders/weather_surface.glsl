@@ -89,19 +89,23 @@ void surface_runoff(vec3 world, inout vec4 water, inout vec4 material) {
 }
 
 bool mesh_sheltered(vec3 world) {
+    const float MIN_SHELTER_CLEARANCE_M = 0.04;
+    const float MAX_SHELTER_CLEARANCE_M = 32.0;
+
     uvec4 config = scene.tail[scene.weather_at - 3u];
     if (config.x == 0u) return false;
     vec2 q = (world.xz - uintBitsToFloat(config.yw))*4.0;
     if (any(lessThan(q,vec2(0))) || any(greaterThanEqual(q,vec2(256)))) return false;
     vec4 plane = uintBitsToFloat(scene.tail[config.x + uint(q.y)*256u + uint(q.x)]);
     float clearance = plane.x + dot(plane.yz, (fract(q)-0.5)*0.25) - world.y;
-    return plane.w > 0.0 && clearance > 0.04 && clearance <= 32.0;
+    return plane.w > 0.0 && clearance > MIN_SHELTER_CLEARANCE_M && clearance <= MAX_SHELTER_CLEARANCE_M;
 }
 
 float weather_surface(vec3 world, vec3 geometric, bool foliage, uint flags, float drain, inout vec3 color,
                      inout vec3 normal, inout float roughness, inout float metallic) {
+    const float MIN_WET_SURFACE_NORMAL_Y = 0.05;
     uint at = scene.weather_at;
-    if (at == 0u || geometric.y <= 0.05) return 0.0;
+    if (at == 0u || geometric.y <= MIN_WET_SURFACE_NORMAL_Y) return 0.0;
     uint count = scene.tail[at + 1u].w & 255u;
     uint child = at + 3u + 4u * scene.tail[at].x * scene.tail[at].y;
     vec2 position;

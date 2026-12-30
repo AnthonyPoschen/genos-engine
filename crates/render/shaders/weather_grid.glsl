@@ -1,5 +1,14 @@
 #ifndef GENOS_WEATHER_GRID
 #define GENOS_WEATHER_GRID
+#define MIN_SURFACE_AIR_RANGE_M 1000.0
+#define MAX_PACKED_AIR_DEPTH 32.0
+#define AIR_RANGE_UNIT_M 16.0
+#define MAX_LOCAL_GRID_SPACING_M 1024.0
+#define FOG_TOP_M 220.0
+#define LOW_CLOUD_BASE_M 200.0
+#define UPPER_CLOUD_BASE_M 720.0
+#define OPAQUE_AIR_DEPTH 16.0
+
 // Average of a clamped linear ramp on [a,b]. Clip the ramp first to
 // avoid subtracting two large antiderivatives on near-horizontal rays.
 float mean_ramp(vec2 range_m, float lo, float hi) {
@@ -15,8 +24,8 @@ float mean_ramp(vec2 range_m, float lo, float hi) {
 // Same piecewise linear basis as CLOUD_KNOTS in genos-scene. Each
 // shoulder returns the mass removed at the corresponding outer edge.
 float particle_profile(int layer, vec2 range_m) {
-    float blend = mean_ramp(range_m,720.0,880.0);
-    if (layer == 0) return 1.5*mean_ramp(range_m,200.0,300.0)
+    float blend = mean_ramp(range_m,UPPER_CLOUD_BASE_M,880.0);
+    if (layer == 0) return 1.5*mean_ramp(range_m,LOW_CLOUD_BASE_M,300.0)
                          - 0.5*mean_ramp(range_m,300.0,400.0) - blend;
     return blend + 0.5*mean_ramp(range_m,2600.0,2800.0)
                  - 1.5*mean_ramp(range_m,2800.0,3000.0);
@@ -30,7 +39,8 @@ float storm_integral(float t) {
 }
 
 float storm_mean(vec2 t) {
-    if (t.y-t.x > 0.001)
+    const float MIN_STORM_INTEGRAL_SPAN = 0.001;
+    if (t.y-t.x > MIN_STORM_INTEGRAL_SPAN)
         return (storm_integral(t.y)-storm_integral(t.x))/(t.y-t.x);
     vec2 d = max(vec2(1.0,0.5)-abs(0.5*(t.x+t.y)),vec2(0.0));
     return (16.0/3.0)*dot(d*d*d,vec2(1.0,-4.0));
@@ -45,7 +55,9 @@ vec4 spread_integral(vec4 t) {
     return 0.5*sign(t)*(1.0-d*d);
 }
 float spread_at(uint at, vec2 heights) {
-    if (heights.y <= 2700.0 || heights.x >= 11600.0) return 0.0;
+    const float ANVIL_BASE_M = 2700.0;
+    const float ANVIL_TOP_M = 11600.0;
+    if (heights.y <= ANVIL_BASE_M || heights.x >= ANVIL_TOP_M) return 0.0;
     vec4 density = uintBitsToFloat(scene.tail[at+3u]);
     if (all(equal(density,vec4(0.0)))) return 0.0;
     vec4 a = (heights.x-spread_centre)/spread_half;
@@ -83,7 +95,7 @@ float tower_limit(uint grid, ivec2 size, vec2 p) {
         // Match the CPU profile without contracting dust or the anvil.
         float sigma = uintBitsToFloat(scene.tail[at+1u].y) * unpackUnorm2x16(data.x).x
                     * (1.0 - float(data.x >> 24u) / 255.0);
-        float occupied = w.x*w.y*min(1.0,sigma*(spacing <= 1024.0 ? 320.0 : 2000.0));
+        float occupied = w.x*w.y*min(1.0,sigma*(spacing <= MAX_LOCAL_GRID_SPACING_M ? 320.0 : 2000.0));
         cover += occupied;
         // Codes 21..191 span one third to full depth. Fine banks
         // taper toward one third depth at a clear margin.
@@ -93,7 +105,7 @@ float tower_limit(uint grid, ivec2 size, vec2 p) {
     cover = max(cover,1e-6);
     float tower = smoothstep(0.0,160.0,growth/cover);
     support = max(support,1e-6);
-    if (spacing <= 1024.0) {
+    if (spacing <= MAX_LOCAL_GRID_SPACING_M) {
         // A full profile spans 2280 m. Release the cap as a tower grows.
         if (min(size.x,size.y) < 5) support = cover;
         return mix(1520.0*(thickness/support-1.0),10240.0,tower);
@@ -101,12 +113,13 @@ float tower_limit(uint grid, ivec2 size, vec2 p) {
     float rise = growth/support;
     float gap = 1.0 - cover/support;
     float taper = 1710.0*gap*(1.0-tower);
-    return mix(10240.0,rise-taper,smoothstep(1024.0,2048.0,spacing));
+    return mix(10240.0,rise-taper,smoothstep(MAX_LOCAL_GRID_SPACING_M,2048.0,spacing));
 }
 
 // The third component is live support. Normalize only after filtering
 // so a fine site's masked parent cannot introduce a step at a cell face.
 vec4 particle_at(uint grid, ivec2 size, ivec2 cell, vec2 heights, float limit_m, float shoulder) {
+    const float NEUTRAL_CLOUD_SHAPE_CODE = 191.0;
     cell = clamp(cell,ivec2(0),size-1);
     uint at = grid + 3u + 4u*uint(cell.y*size.x+cell.x);
     if (scene.tail[at+2u].y == 0u) return vec4(0.0);
@@ -117,29 +130,29 @@ vec4 particle_at(uint grid, ivec2 size, ivec2 cell, vec2 heights, float limit_m,
     // Average the three low particle profiles over the vertical span.
     // The symmetric ramps match Column::fog_ramps in the CPU optical query.
     float fog = 0.0;
-    if (h.x < 220.0 && (upper.z != 0u || (upper.w & 65535u) != 0u)) {
+    if (h.x < FOG_TOP_M && (upper.z != 0u || (upper.w & 65535u) != 0u)) {
         float width = 10.0 + 0.25 * float((scene.tail[at+2u].w >> 16u) & 127u);
         vec3 ramps = vec3(mean_ramp(h,8.0,12.0),
                           mean_ramp(h,50.0-width,50.0+width),
-                          mean_ramp(h,180.0,220.0));
+                          mean_ramp(h,180.0,FOG_TOP_M));
         vec3 fog_fraction = vec3(unpackUnorm2x16(upper.z),unpackUnorm2x16(upper.w).x);
         vec3 fog_profile = uintBitsToFloat(scene.tail[at].yzw) * fog_fraction;
         fog = dot(fog_profile,vec3(1.0,ramps.xy)-ramps);
     }
     float spread = spread_at(at,heights);
-    if (h.y <= 200.0 || all(equal(profile,vec2(0.0)))) return vec4(fog+spread,spread,1.0,spread);
+    if (h.y <= LOW_CLOUD_BASE_M || all(equal(profile,vec2(0.0)))) return vec4(fog+spread,spread,1.0,spread);
     vec2 shape = unpackUnorm4x8(scene.tail[at+2u].x).zw;
     shape.x = round(shape.x * 255.0);
     float upper_weight = particle_profile(1,h);
-    if (profile.y > 0.0 && shape.x > 191.0 && limit_m > 0.0) {
+    if (profile.y > 0.0 && shape.x > NEUTRAL_CLOUD_SHAPE_CODE && limit_m > 0.0) {
         float step_m = min(tower_rise(at,uint(shape.x)),limit_m);
         float stretch = 1.0 + step_m/2280.0;
-        vec2 y = 720.0 + (h-720.0)/stretch;
-        float foot = mean_ramp(y,720.0,880.0)-mean_ramp(y,880.0,1900.0);
+        vec2 y = UPPER_CLOUD_BASE_M + (h-UPPER_CLOUD_BASE_M)/stretch;
+        float foot = mean_ramp(y,UPPER_CLOUD_BASE_M,880.0)-mean_ramp(y,880.0,1900.0);
         float core = foot + (1610.0/2200.0)*storm_mean((y-1900.0)/1100.0);
         float tower = mix(particle_profile(1,y),core,clamp(stretch-2.0,0.0,1.0));
         upper_weight = mix(tower/stretch,upper_weight,shape.y);
-    } else if (profile.y > 0.0 && shape.x <= 191.0 && (shape.x < 191.0 || limit_m < 0.0)) {
+    } else if (profile.y > 0.0 && shape.x <= NEUTRAL_CLOUD_SHAPE_CODE && (shape.x < NEUTRAL_CLOUD_SHAPE_CODE || limit_m < 0.0)) {
         shape.x = (shape.x + 64.0) / 255.0;
         float compact = clamp(3.5 - 6.0*shape.x,0.0,1.0);
         shape.x = min(shape.x,1.0+limit_m/2280.0);
@@ -165,7 +178,7 @@ vec4 particle_sample(uint grid, ivec2 size, vec2 p, vec2 heights) {
     // Relative to linear weights, smoothstep(w) / w = w*(3-2*w).
     vec4 w = vec4(1.0-f,f);
     w *= 3.0-2.0*w;
-    if (uintBitsToFloat(scene.tail[grid+1u].x) > 1024.0) w = vec4(1.0);
+    if (uintBitsToFloat(scene.tail[grid+1u].x) > MAX_LOCAL_GRID_SPACING_M) w = vec4(1.0);
     vec4 a = particle_at(grid,size,lo,heights,limit_m,w.x*w.y);
     vec4 b = particle_at(grid,size,lo+ivec2(1,0),heights,limit_m,w.z*w.y);
     vec4 c = particle_at(grid,size,lo+ivec2(0,1),heights,limit_m,w.x*w.w);
@@ -201,8 +214,8 @@ vec4 solar_sample(uint grid, ivec2 size, vec2 p, vec2 heights) {
     float limit_m = tower_limit(grid,size,p);
     vec3 x = shadow_weights(u.x,width);
     vec3 z = shadow_weights(u.y,width);
-    vec3 sx = spacing <= 1024.0 ? compact_weights(u.x,width,x) : vec3(1.0);
-    vec3 sz = spacing <= 1024.0 ? compact_weights(u.y,width,z) : vec3(1.0);
+    vec3 sx = spacing <= MAX_LOCAL_GRID_SPACING_M ? compact_weights(u.x,width,x) : vec3(1.0);
+    vec3 sz = spacing <= MAX_LOCAL_GRID_SPACING_M ? compact_weights(u.y,width,z) : vec3(1.0);
     vec4 density = vec4(0.0);
     // Each tap integrates all five profiles. Expanding the footprint
     // inside the site and column loops duplicates the entire calculation.
@@ -256,6 +269,12 @@ vec2 nested_particles(uint grid, ivec2 size, vec2 p, vec2 heights, bool solar) {
 // light without attenuating a second time.
 vec2 weather_column(uint at, vec4 edges, float ceiling, vec2 heights, float metres, bool solar, out float low_depth, out float centre,
                     uint grid, ivec2 size, vec2 start, vec2 delta, float distance_m) {
+    const float TWO_SAMPLE_EXTENT_SQ = 0.25;
+    const float REFINE_EXTENT_SQ = 0.01;
+    const float FOG_REFINE_RISE_M = 32.0;
+    const float CLOUD_REFINE_RISE_M = 4.0;
+    const float MIN_COLUMN_TRANSMISSION = 1.0e-7;
+    const float SMALL_OPTICAL_DEPTH = 0.05;
     low_depth = 0.0;
     centre = 0.0;
     if (scene.tail[at+2u].y == 0u) return vec2(0.0);
@@ -285,13 +304,13 @@ vec2 weather_column(uint at, vec4 edges, float ceiling, vec2 heights, float metr
         // Keep two samples across a sloping cell even if the remaining
         // occupied span is short. The vertical ramps integrate analytically.
         float extent2 = dot(delta,delta);
-        int steps = extent2 > 0.25 ? 2 : 1;
+        int steps = extent2 > TWO_SAMPLE_EXTENT_SQ ? 2 : 1;
         // Refine the fog shoulder and the thinner storm fringe only on
         // sloping view rays with appreciable horizontal travel.
         float vertical = abs(rise)*width;
-        if (!solar && extent2*width*width > 0.01 &&
-            ((span.x < low.x + 220.0 && vertical > 32.0) ||
-             (span.y > low.x + 720.0 && vertical > 4.0))) steps = 4;
+        if (!solar && extent2*width*width > REFINE_EXTENT_SQ &&
+            ((span.x < low.x + FOG_TOP_M && vertical > FOG_REFINE_RISE_M) ||
+             (span.y > low.x + UPPER_CLOUD_BASE_M && vertical > CLOUD_REFINE_RISE_M))) steps = 4;
         // On a long ray through a regional cloud, a contributor can
         // occupy just one corner. Split at both cell centre lines so the
         // integration never jumps across a change of interpolation stencil.
@@ -299,8 +318,8 @@ vec2 weather_column(uint at, vec4 edges, float ceiling, vec2 heights, float metr
         // within one normal step. Refine the uppermost profile depth.
         float grid_spacing = uintBitsToFloat(scene.tail[grid+1u].x);
         bool crown = span.y > low.x + 3000.0 && span.y > envelope.y - 2280.0
-                  && grid_spacing > 1024.0;
-        bool split = !solar && span.y > low.x + 720.0 && metres * width > (crown ? 80.0 : 350.0);
+                  && grid_spacing > MAX_LOCAL_GRID_SPACING_M;
+        bool split = !solar && span.y > low.x + UPPER_CLOUD_BASE_M && metres * width > (crown ? 80.0 : 350.0);
         vec2 cuts = occupied.yy;
         ivec3 counts = ivec3(0);
         if (split) {
@@ -346,21 +365,21 @@ vec2 weather_column(uint at, vec4 edges, float ceiling, vec2 heights, float metr
             // Only light that reaches the eye should position the lighting
             // probe. Integrate t*exp(-d*t) within each constant-density slice.
             // Use the thin limit near zero to avoid subtracting large terms.
-            if (!solar && sample_depth.y > 0.0 && remaining > 1.0e-7) {
+            if (!solar && sample_depth.y > 0.0 && remaining > MIN_COLUMN_TRANSMISSION) {
                 float d = metres * sample_depth.y;
                 float through = exp(-d);
-                float fraction = d < 0.05 ? 0.5-d/12.0 : 1.0/d-through/(1.0-through);
+                float fraction = d < SMALL_OPTICAL_DEPTH ? 0.5-d/12.0 : 1.0/d-through/(1.0-through);
                 centre += remaining*(1.0-through)*mix(ends.x,ends.y,fraction);
                 remaining *= through;
                 // Match the outer ray's opacity cut. At high altitude
                 // there is no lower fog layer left to integrate.
-                if (remaining < 1.0e-7 && span.x >= low.x+720.0) break;
+                if (remaining < MIN_COLUMN_TRANSMISSION && span.x >= low.x+UPPER_CLOUD_BASE_M) break;
             }
         }
         // Let light sample the whole depth of translucent wisps. Shift
         // to the visible surface as transmission falls below ten percent.
         float surface = max(smoothstep(2.3,4.6,metres*particles.y),
-                            smoothstep(1024.0,2048.0,grid_spacing));
+                            smoothstep(MAX_LOCAL_GRID_SPACING_M,2048.0,grid_spacing));
         centre = mix(mass_centre/max(particles.y,1e-12),centre/max(1.0-remaining,1e-7),surface);
     }
     if (solar) return metres * particles;
@@ -428,8 +447,8 @@ vec2 sunward_density(uint grid, ivec2 size, ivec2 cell, float altitude, float li
     float top = code >= 192u ? 3000.0 + clamp(limit_m,0.0,tower_rise(at,code))
                   : mix(pivot,3000.0,min(float(code+64u)/255.0,1.0+limit_m/2280.0));
     float depth = uintBitsToFloat(upper.y)*unpackUnorm2x16(packed).x;
-    float fill = smoothstep(720.0,1250.0,h)*(1.0-smoothstep(0.64*top,top,h));
-    return vec2(sigma + depth * fill * (2280.0 / (top-720.0)),1.0);
+    float fill = smoothstep(UPPER_CLOUD_BASE_M,1250.0,h)*(1.0-smoothstep(0.64*top,top,h));
+    return vec2(sigma + depth * fill * (2280.0 / (top-UPPER_CLOUD_BASE_M)),1.0);
 }
 
 vec2 probe_density(uint grid, ivec2 size, vec2 uv, float y) {
@@ -471,6 +490,7 @@ float sun_probe(vec3 point) {
 // across clear air would sample an unrelated stretch of sky whenever
 // the foreground cloud becomes translucent.
 vec4 cloud_response(vec3 p, vec3 ray, vec3 sun, float distance_m, float sun_depth) {
+    const float MIN_BILLOW_FILL = 0.02;
     // Within one fine weather cell the eye resolves the integrated veil.
     // Fade in distant relief only beyond that footprint.
     float detail = smoothstep(256.0,600.0,distance_m)*(1.0-smoothstep(14000.0,40000.0,distance_m));
@@ -485,7 +505,7 @@ vec4 cloud_response(vec3 p, vec3 ray, vec3 sun, float distance_m, float sun_dept
     // Broad billows modulate only the exposed part of the source. Inside
     // a thick cloud multiple scattering washes out local texture.
     float billows = 0.0;
-    if (fill > 0.02) {
+    if (fill > MIN_BILLOW_FILL) {
         float coarse = cloud_texture(p,0.48);
         float fine = cloud_texture(p,1.35);
         billows = clamp(2.0*(mix(coarse,fine,0.30)-0.5),-1.0,1.0);
@@ -500,6 +520,7 @@ vec4 cloud_response(vec3 p, vec3 ray, vec3 sun, float distance_m, float sun_dept
 vec4 weather_grid_depth(uint at, vec3 eye, vec3 ray, float limit, bool solar, float air_end,
                         inout float cursor, uint previous, out uint child,
                         vec3 sun, float incoming, inout vec4 lighting) {
+    const float MIN_CLOUD_LIGHT_WEIGHT = 0.001;
     child = 0u;
     uvec4 layout_word = scene.tail[at];
     ivec2 size = ivec2(layout_word.xy);
@@ -575,11 +596,11 @@ vec4 weather_grid_depth(uint at, vec3 eye, vec3 ray, float limit, bool solar, fl
                 float distance_m = mix(start,end,centre);
                 tau.w += source * (1.0-smoothstep(2000.0,3800.0,distance_m));
                 float weight = incoming * source;
-                if (weight > 0.001 && scene.clouds.w == -1.0 && scene.weather_at >= 16388u) {
+                if (weight > MIN_CLOUD_LIGHT_WEIGHT && scene.clouds.w == -1.0 && scene.weather_at >= 16388u) {
                     // A glancing ray can split the same visible surface
                     // over adjacent columns. Recombine nearby contributions
                     // before lighting them. Keep separated banks independent.
-                    float overlap = smoothstep(1024.0,2048.0,shape.x) *
+                    float overlap = smoothstep(MAX_LOCAL_GRID_SPACING_M,2048.0,shape.x) *
                         (1.0-smoothstep(384.0,960.0,distance_m-previous_distance));
                     float shared_weight = previous_weight * overlap;
                     weight += shared_weight;
@@ -606,7 +627,7 @@ vec4 weather_grid_depth(uint at, vec3 eye, vec3 ray, float limit, bool solar, fl
         }
         // Finish the crossing cell at its original endpoint to preserve
         // the quadrature locations of partially occupied intervals.
-        if (end >= air_end || end >= stop || tau.x >= 16.0) break;
+        if (end >= air_end || end >= stop || tau.x >= OPAQUE_AIR_DEPTH) break;
         bvec2 advance = lessThanEqual(crossing,vec2(end));
         cell += mix(ivec2(0),step_cell,advance);
         if (any(lessThan(cell,ivec2(0))) || any(greaterThanEqual(cell,size))) break;
@@ -641,7 +662,9 @@ vec3 sky_forward() {
 // Only use inputs in the resident sky key. Available space for the
 // terrain air grid can change independently of the sea projection.
 bool sea_in_view_space() {
-    return scene.eye.y >= 1024.0 && scene.scope_mask.w <= 1.0 && sky_forward().y < -0.25;
+    const float SEA_VIEW_MIN_HEIGHT_M = 1024.0;
+    const float SEA_VIEW_MAX_FORWARD_Y = -0.25;
+    return scene.eye.y >= SEA_VIEW_MIN_HEIGHT_M && scene.scope_mask.w <= 1.0 && sky_forward().y < SEA_VIEW_MAX_FORWARD_Y;
 }
 #endif
 vec2 sky_scale() {
@@ -673,6 +696,7 @@ vec4 sky_filter(uint a, uint b, uint stride, vec2 f, out vec4 lighting, out floa
 #endif
 
 vec4 weather_path(vec3 eye, vec3 ray, float limit, bool solar, vec3 sun, out vec4 lighting) {
+    const float SKY_FILTER_CONTRAST_LIMIT = 0.22;
     lighting = vec4(0.0);
     uint at = scene.weather_at;
 #ifndef GENOS_SHADOW_BUILD
@@ -694,7 +718,7 @@ vec4 weather_path(vec3 eye, vec3 ray, float limit, bool solar, vec3 sun, out vec
                 // Keep shallow gradients on the grid. Switching between
                 // interpolated and exact rays across a distant cloud band
                 // otherwise reveals rectangular edges on the horizon.
-                if (contrast < 0.22) return filtered;
+                if (contrast < SKY_FILTER_CONTRAST_LIMIT) return filtered;
                 lighting = vec4(0.0);
             }
         }
@@ -716,7 +740,7 @@ vec4 weather_path(vec3 eye, vec3 ray, float limit, bool solar, vec3 sun, out vec
     // Solar depths are additive. The view alternates between the parent
     // and each intersected site once, in ray order.
     uint visits = solar ? sites + 1u : sites * 2u + 1u;
-    for (uint i=0u; i<visits && tau.x<16.0; ++i) {
+    for (uint i=0u; i<visits && tau.x<OPAQUE_AIR_DEPTH; ++i) {
         uint child;
         vec4 part = weather_grid_depth(grid,eye,ray,limit,solar,air_end,cursor,previous,child,
                                        sun,exp(-tau.x),lighting);
@@ -755,6 +779,7 @@ const uint SHADOW_SIDE = 128u;
 const vec4 SHADOW_SPANS = vec4(128.0,128.0,384.0,384.0);
 // A negative result requests the exact ray, including within a low bank.
 float projected_sun(vec3 origin, vec3 toward) {
+    const float LOW_SHADOW_TOP_M = 112.0;
     uint head = scene.weather_at - 2u;
     uvec4 config = scene.tail[head];
     if (config.x == 0u) return -1.0;
@@ -762,7 +787,7 @@ float projected_sun(vec3 origin, vec3 toward) {
     if (any(greaterThan(abs(sun.xyz - toward),vec3(0.00001)))) return -1.0;
     vec3 base = uintBitsToFloat(config.yzw);
     // Inactive bands contain negative taps and fall back to a trace.
-    uint channel = origin.y < base.y ? (origin.y <= 112.0 ? 1u : 2u)
+    uint channel = origin.y < base.y ? (origin.y <= LOW_SHADOW_TOP_M ? 1u : 2u)
                                       : (origin.y > base.y+SHADOW_SPANS.x ? 3u : 0u);
     float rise = origin.y - vec4(base.y,-16.0,base.y-SHADOW_SPANS.z,base.y+SHADOW_SPANS.x)[channel];
     vec2 uv = (origin.xz - base.xz - rise * (sun.xz / sun.y)) / sun.w;

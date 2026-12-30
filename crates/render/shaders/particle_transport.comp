@@ -22,7 +22,8 @@ void deposit(uint id, mat3 basis, Lamp sun) {
     if (!simulated)
         p = scene.eye.xyz + mat3(scene.view_right.xyz, scene.view_up.xyz, scene.view_forward.xyz)*p;
     float radius = abs(c.sphere.w);
-    if (edgeDistance(fieldCoord(p,basis,1))>32.+radius) return;
+    const float field_half_extent = 32.;
+    if (edgeDistance(fieldCoord(p,basis,1))>field_half_extent+radius) return;
     vec3 target;
     vec3 direct = lamp_light(sun,p,-normalize(sun.pos.xyz),false,target);
     if ((pc.volume.w & 9u)==9u) {
@@ -118,7 +119,8 @@ void gather(ivec3 p, int level, bool again) {
             if (!again) incoming += lighting_unpack_rgb9e5(air[n].er)*(particlePhase(float(d.z))-1.);
             sum += trans*incoming/(1.+.045*float(j*j));
             trans *= 1.-lost;
-            if (trans<.01) break;
+            const float min_transmittance = .01;
+            if (trans<min_transmittance) break;
         }
     }
     vec3 value = sum/6.;

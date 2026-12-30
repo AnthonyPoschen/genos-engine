@@ -25,7 +25,8 @@ Lamp fieldSun() {
 }
 
 mat3 fieldBasis(vec3 toward) {
-    vec3 x = normalize(cross(abs(toward.y)<.95 ? vec3(0,1,0) : vec3(0,0,1),toward));
+    const float vertical_alignment_limit = .95;
+    vec3 x = normalize(cross(abs(toward.y)<vertical_alignment_limit ? vec3(0,1,0) : vec3(0,0,1),toward));
     return transpose(mat3(x,cross(toward,x),toward));
 }
 float fieldScale(int level) { return level==0 ? 4. : 1.; }
@@ -47,8 +48,9 @@ vec4 fieldLight(vec3 p, mat3 basis) {
         float weight = 1.-smoothstep(26.,31.,edgeDistance(q));
         if (weight<=0. || occupied[level]==0u) continue;
         int off = level*3;
-        if (q.x < 50.-float(inverseLower[off]) || q.x > float(upper[off])+13. ||
-            q.y < 50.-float(inverseLower[off+1]) || q.y > float(upper[off+1])+13. ||
+        const float padded_inverse_origin = 50.;
+        if (q.x < padded_inverse_origin-float(inverseLower[off]) || q.x > float(upper[off])+13. ||
+            q.y < padded_inverse_origin-float(inverseLower[off+1]) || q.y > float(upper[off+1])+13. ||
             q.z > float(upper[off+2])+13.) continue;
         vec4 value = vec4(0.);
         vec3 f = fract(q);

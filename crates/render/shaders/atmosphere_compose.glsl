@@ -2,11 +2,16 @@
 #include "weather_grid.glsl"
 
 #ifdef GENOS_HDR_COMPOSE
+
 // Sample only distant surfaces with continuous depth and transmission.
 // Keep the full trace on silhouettes, near objects and cloud boundaries.
 bool surface_air(uvec2 pixel, float metres, out vec4 depth, out vec4 lighting) {
+    const float AIR_CONTRAST_LIMIT = 0.04;
+    const float AIR_RANGE_TOLERANCE = 0.002;
+    const float AIR_TAP_TRANSMISSION_TOLERANCE = 0.025;
+    const float AIR_TAP_RANGE_TOLERANCE = 0.05;
     uint base = scene.tail[scene.weather_at-4u].x;
-    if ((base & 0x80000000u) == 0u || metres < 1000.0 ||
+    if ((base & 0x80000000u) == 0u || metres < MIN_SURFACE_AIR_RANGE_M ||
         scene.monitor_eye.w > 0.0 || scene.scope_mask.w > 1.0) return false;
     uint stride = air_stride(pc.dims.xy);
     uvec2 cell = min(pixel/stride,AIR_DIMS-2u);
@@ -15,11 +20,11 @@ bool surface_air(uvec2 pixel, float metres, out vec4 depth, out vec4 lighting) {
     vec2 f = vec2(pixel-cell*stride)/vec2(max(span,uvec2(1)));
     float contrast;
     depth = sky_filter(a,a+1u,AIR_DIMS.x,f,lighting,contrast);
-    if (contrast >= 0.04 || abs(depth.w*16.0-metres) > 0.002*metres) return false;
+    if (contrast >= AIR_CONTRAST_LIMIT || abs(depth.w*AIR_RANGE_UNIT_M-metres) > AIR_RANGE_TOLERANCE*metres) return false;
     for (uint i=0u; i<4u; ++i) {
         uvec4 v = scene.tail[a+(i&1u)+(i>>1u)*AIR_DIMS.x];
-        if (abs(unpackHalf2x16(v.y).y*16.0-metres) > metres*0.05 ||
-            abs(unpackHalf2x16(v.x).x-exp(-depth.x)) > 0.025) return false;
+        if (abs(unpackHalf2x16(v.y).y*AIR_RANGE_UNIT_M-metres) > metres*AIR_TAP_RANGE_TOLERANCE ||
+            abs(unpackHalf2x16(v.x).x-exp(-depth.x)) > AIR_TAP_TRANSMISSION_TOLERANCE) return false;
     }
     return true;
 }
@@ -76,7 +81,7 @@ vec3 outdoor_radiance(uvec2 pixel, vec3 surface, float metres, bool background) 
         // Integrate an exponential density along the finite segment. Use the
         // midpoint limit for horizontal rays to avoid subtractive cancellation.
         float rise = clamp(ray.y * metres / 1500.0, -30.0, 30.0);
-        float average = abs(rise) < 0.001 ? 1.0 - rise * 0.5 : (1.0 - exp(-rise)) / rise;
+        float average = abs(rise) < SMALL_AIR_RISE ? 1.0 - rise * 0.5 : (1.0 - exp(-rise)) / rise;
         float density = min(1.0, exp(-eye.y / 1500.0) * average);
         target = mix(air, surface, exp(-extinction * 0.001 * metres * density));
     }

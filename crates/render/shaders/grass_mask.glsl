@@ -19,7 +19,7 @@ float polygon_inset(vec2 point, uint start, uint end) {
 
 // Match grass/terrain.rs at the world position used by the placement sampler.
 float terrain_corner(uvec2 cell, uint seed) {
-    uint h = (cell.x * 0x9e3779b9u) ^ (cell.y * 0x85ebca6bu) ^ seed;
+    uint h = (cell.x * 0x9e3779b9u) ^ (cell.y * 0x85ebca6bu) ^ seed; // visual noise: terrain variation must match the CPU placement sampler
     h = (h ^ (h >> 16)) * 0x7feb352du;
     h = (h ^ (h >> 15)) * 0x846ca68bu;
     h ^= h >> 16;
@@ -52,15 +52,16 @@ float layer_score(GrassNode layer, vec2 point) {
     return log(1. + exp(-n * (1.5976 + .07056*n*n))) / params.z;
 }
 
+const float DIRT_KIND = -2.;
 vec2 ground_weights(float kind) {
-    if (kind < -2.) return vec2(0.);
-    return kind == -2. ? vec2(0., 1.) : vec2(kind, 0.);
+    if (kind < DIRT_KIND) return vec2(0.);
+    return kind == DIRT_KIND ? vec2(0., 1.) : vec2(kind, 0.);
 }
 
 // Premultiply so either side of a seam can be a procedural swatch.
 vec4 swatch(vec2 point, float footprint, uint first, float kind) {
-    if (kind >= -2.) return vec4(0.);
-    GrassNode m = cover_index.nodes[first - uint(-2. - kind)];
+    if (kind >= DIRT_KIND) return vec4(0.);
+    GrassNode m = cover_index.nodes[first - uint(DIRT_KIND - kind)];
     float scale = m.bounds_or_disc.w;
     float value = .5;
     for (uint octave = 0u; octave < 3u; ++octave) {

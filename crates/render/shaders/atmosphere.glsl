@@ -1,7 +1,10 @@
 #include "night_sky.glsl"
+#define SMALL_AIR_RISE 0.001
+
 // Directional sky in scene-linear units. The ambient input is diffuse sky
 // radiance. Only camera and reflection rays see the solar disk.
 vec3 sky_radiance(float altitude, vec3 ray, vec3 sun, vec3 direct, vec3 ambient, float extinction, bool disk) {
+    const float NIGHT_SKY_SUN_Y = -0.06;
     float elevation = clamp(ray.y, 0.0, 1.0);
     float mu = clamp(dot(ray, sun), -1.0, 1.0);
     float air = exp(-elevation * 4.5);
@@ -19,13 +22,17 @@ vec3 sky_radiance(float altitude, vec3 ray, vec3 sun, vec3 direct, vec3 ambient,
     // 0.53 degree diameter, with a narrow soft edge for subpixel coverage.
     float solar = disk ? 120.0 * smoothstep(0.999983, 0.999994, mu) : 0.0;
     vec3 sky = scattered + direct * (forward + solar);
-    if (disk && scene.night_at != 0u && sun.y < -0.06 && ray.y > 0.0)
+    if (disk && scene.night_at != 0u && sun.y < NIGHT_SKY_SUN_Y && ray.y > 0.0)
         sky += night_radiance(ray, sun, extinction);
     return sky;
 }
 
 #include "clouds.glsl"
 vec3 cloud_integral(vec4 layer, vec3 eye, vec3 ray, float limit, vec3 sky, vec3 direct, vec3 ambient, vec3 sun, out float trans) {
+    const float CLOUD_STEP_GROWTH = 1.125;
+    const float CLOUD_FIRST_STEP_M = 28.0;
+    const float CLOUD_EDGE_SCALE_M = 224.0;
+    const float MIN_CLOUD_TRANSMISSION = 0.008;
     trans = 1.0;
     if (layer.w <= 0.0) return sky;
     vec2 span = cloud_bounds(layer,eye.y,ray.y,min(limit,60000.0));
@@ -38,10 +45,10 @@ vec3 cloud_integral(vec4 layer, vec3 eye, vec3 ray, float limit, vec3 sky, vec3 
     float start = abs(eye.y - clamp(eye.y,layer.z,layer.z+CLOUD_HEIGHT));
     // Edges are 28 * (1.125^i - 1) / 0.125 metres from start. Skip
     // intervals before entry without shifting the samples along the ray.
-    float index = floor(log2(1.0 + max(t-start,0.0)/224.0) / log2(1.125));
-    float edge = 224.0 * (exp2(index * log2(1.125)) - 1.0);
-    for (int i=0; i<49 && t<span.y && trans>0.008; ++i) {
-        edge = edge * 1.125 + 28.0;
+    float index = floor(log2(1.0 + max(t-start,0.0)/CLOUD_EDGE_SCALE_M) / log2(CLOUD_STEP_GROWTH));
+    float edge = CLOUD_EDGE_SCALE_M * (exp2(index * log2(CLOUD_STEP_GROWTH)) - 1.0);
+    for (int i=0; i<49 && t<span.y && trans>MIN_CLOUD_TRANSMISSION; ++i) {
+        edge = edge * CLOUD_STEP_GROWTH + CLOUD_FIRST_STEP_M;
         float stride = max(0.0,min(span.y,start+edge)-t);
         vec3 p = eye+ray*(t+0.5*stride);
         float density = cloud_volume(layer,p);
@@ -107,7 +114,7 @@ vec3 reflected_air(vec3 point, vec3 ray, vec3 sun, vec3 direct, vec3 ambient,
 float air_transmission(vec3 eye, vec3 ray, float range, float extinction) {
     if (scene.weather_at != 0u) return exp(-weather_depth(eye, ray, range));
     float rise = clamp(ray.y * range / 1500.0, -30.0, 30.0);
-    float average = abs(rise) < 0.001 ? 1.0 - 0.5*rise : (1.0-exp(-rise))/rise;
+    float average = abs(rise) < SMALL_AIR_RISE ? 1.0 - 0.5*rise : (1.0-exp(-rise))/rise;
     float density = min(1.0, exp(-eye.y/1500.0) * average);
     return exp(-extinction * 0.001 * range * density);
 }

@@ -136,7 +136,8 @@ vec2 pixel_to_ndc(vec2 px_center, vec2 dims) {
 }
 
 float srgb_to_linear_channel(float c) {
-    return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4);
+    const float srgb_linear_limit = 0.04045;
+    return c <= srgb_linear_limit ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4);
 }
 
 vec3 srgb_to_linear(vec3 c) {
@@ -492,7 +493,8 @@ void main() {
         }
         vec3 axis = rec.cone_axis_cutoff.xyz;
         float axis_len = length(axis);
-        vec3 local_normal = (axis_len > 1.0e-6) ? (axis / axis_len) : vec3(0.0, 1.0, 0.0);
+        const float min_axis_length = 1.0e-6;
+        vec3 local_normal = (axis_len > min_axis_length) ? (axis / axis_len) : vec3(0.0, 1.0, 0.0);
         vec3 normal = nanite_transform_normal(inst, local_normal);
         vec3 voxel_to_eye = (u.view_forward_and_ortho.w > 0.0) ? -u.view_forward_and_ortho.xyz : -voxel_from_eye;
         if (dot(normal, voxel_to_eye) < 0.0) {
@@ -645,7 +647,8 @@ void main() {
     bool green = plant && mat.extra_flags.y != 0u && albedo.g > max(albedo.r * 1.06, albedo.b * 1.12);
     bool detail = green && (mat.extra_flags.y & 1u) != 0u;
     float transmission = 0.72;
-    if (detail && dot(from_eye,from_eye) < 1600.) {
+    const float plant_detail_distance_squared = 1600.;
+    if (detail && dot(from_eye,from_eye) < plant_detail_distance_squared) {
         float height = length(inst.col1.xyz);
         vec3 p = (v0.pos_u.xyz * bary.x + v1.pos_u.xyz * bary.y + v2.pos_u.xyz * bary.z) * height;
         float span = max(length(ddx_pos), length(ddy_pos));
@@ -654,9 +657,10 @@ void main() {
     }
     // Sample the undeformed mesh so bark and leaf grain follow the wind.
     // Ignore short ground cover. Fade each octave as its footprint goes subpixel.
-    if (!detail && plant && dot(from_eye, from_eye) < 1600.) {
+    if (!detail && plant && dot(from_eye, from_eye) < plant_detail_distance_squared) {
         float height = length(inst.col1.xyz);
-        if (height > 1.5) {
+        const float min_bark_height = 1.5;
+        if (height > min_bark_height) {
             vec3 p = (v0.pos_u.xyz * bary.x + v1.pos_u.xyz * bary.y + v2.pos_u.xyz * bary.z) * height;
             float span = max(length(ddx_pos), length(ddy_pos));
             float fade = 1. - smoothstep(0.012, 0.04, span);

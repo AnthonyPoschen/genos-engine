@@ -49,7 +49,8 @@ vec3 froxel_lookup(vec3 linear, vec2 uv, float ray_m) {
         vec4 right = froxel_endpoint(base, count, lo + 1u);
         // Within a slice, radiance accumulates in proportion to the light lost.
         float loss = left.a - right.a;
-        if (loss > 0.00001) {
+        const float min_slice_loss = 0.00001;
+        if (loss > min_slice_loss) {
             float tau = -log(max(right.a / left.a, 1e-8));
             float partial = froxel_partial_tau(head, cell, vec3(a,z,b) * path.x, f, tau);
             float transmission = left.a * exp(-partial);
@@ -62,7 +63,8 @@ vec3 froxel_lookup(vec3 linear, vec2 uv, float ray_m) {
         if (tail.a > 0.0) {
             float metres = max(0.0, ray_m - path.w * path.x);
             float rise = path.z > 0.0 ? path.y * metres / path.z : 0.0;
-            float average = abs(rise) < 0.001 ? 1.0 - rise * 0.5
+            const float linear_rise_limit = 0.001;
+            float average = abs(rise) < linear_rise_limit ? 1.0 - rise * 0.5
                 : (1.0 - exp(min(-rise, 80.0))) / rise;
             float t = exp(-tail.a * metres * average);
             lit.rgb += lit.a * tail.rgb * (1.0 - t);

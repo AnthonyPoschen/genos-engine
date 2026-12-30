@@ -164,7 +164,8 @@ void integrate(uint id) {
         vec3 prior = v;
         if (drag > 0.) {
             float x = drag * h;
-            float response = x < .001 ? x * (1. - .5*x) : 1. - exp(-x);
+            const float drag_series_limit = .001;
+            float response = x < drag_series_limit ? x * (1. - .5*x) : 1. - exp(-x);
             v += (airVelocity(p, time + elapsed) - v) * response + a * (response / drag);
         } else {
             v += a * h;

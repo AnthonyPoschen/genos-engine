@@ -15,7 +15,10 @@ void sample_sea_air() {
     if (base == 0u) return;
     float radius = length(v_pos.xz);
     float level = water.eye.y + v_pos.y + water.sun.w*curve_drop(v_pos.xz);
-    if (radius < 128.0 || radius > 131072.0 || abs(level) > 4.0) return;
+    const float MIN_CACHE_RADIUS_M = 128.0;
+    const float MAX_CACHE_RADIUS_M = 131072.0;
+    const float MAX_WAVE_HEIGHT_M = 4.0;
+    if (radius < MIN_CACHE_RADIUS_M || radius > MAX_CACHE_RADIUS_M || abs(level) > MAX_WAVE_HEIGHT_M) return;
     vec2 p = vec2(fract(atan(v_pos.z,v_pos.x)/6.28318530718)*float(SEA_DIMS.x),
                   (log2(radius)-7.0)*(float(SEA_DIMS.y-1u)/10.0));
     uvec2 cell = min(uvec2(p),SEA_DIMS-uvec2(1,2));
@@ -82,9 +85,11 @@ vec3 sky_reflection(vec3 reflected) {
         vec3 direct = water.sunlight.rgb / max(water.sun.y, 0.01);
         // A disc can be much narrower and brighter than an angular
         // interval. Keep its actual reflected path through a cloud edge.
-        bool disc = dot(reflected,water.sun.xyz) > 0.99995;
-        if (scene.night_at != 0u && water.sun.y < -0.06)
-            disc = dot(reflected,uintBitsToFloat(scene.tail[scene.night_at].xyz)) > 0.99995;
+        const float DISC_COSINE = 0.99995;
+        const float NIGHT_SUN_Y = -0.06;
+        bool disc = dot(reflected,water.sun.xyz) > DISC_COSINE;
+        if (scene.night_at != 0u && water.sun.y < NIGHT_SUN_Y)
+            disc = dot(reflected,uintBitsToFloat(scene.tail[scene.night_at].xyz)) > DISC_COSINE;
         if (sea_cached && !disc) {
             float y = water.eye.y+v_pos.y;
             vec3 air = sky_radiance(y,reflected,water.sun.xyz,direct,water.ambient.rgb,water.sunlight.w,false);

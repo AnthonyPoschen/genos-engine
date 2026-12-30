@@ -6,9 +6,13 @@
 #include "scene_data.glsl"
 #include "weather_grid.glsl"
 #include "curvature.glsl"
+
 layout(local_size_x=8, local_size_y=8) in;
 
 void main() {
+    const float NIGHT_LIGHT_SUN_Y = -0.06;
+    const float SEA_TRACE_LIMIT_M = 131072.0;
+    const float SEA_FRUSTUM_MARGIN = 0.20;
     uvec4 config = scene.tail[scene.weather_at-4u];
     uvec2 p = gl_GlobalInvocationID.xy;
     vec3 sun = uintBitsToFloat(config.yzw);
@@ -39,9 +43,9 @@ void main() {
             float b = -ray.y*(PLANET_RADIUS_M+h);
             float c = h*(2.0*PLANET_RADIUS_M+h);
             if (b*b >= c && b > 0.0) limit = c/(b+sqrt(b*b-c));
-            else limit = 131072.0;
+            else limit = SEA_TRACE_LIMIT_M;
         }
-        limit = min(limit,131072.0);
+        limit = min(limit,SEA_TRACE_LIMIT_M);
     } else {
         // A logarithmic grid keeps the shoreline dense. Trace the incoming
         // and reflected segments from the same mean sea surface.
@@ -63,7 +67,7 @@ void main() {
         if (scene.scope_mask.w <= 1.0) {
             vec2 side = abs(vec2(dot(ray,scene.view_right.xyz),dot(ray,scene.view_up.xyz)));
             vec2 scale = sky_scale();
-            vec2 margin = 0.20*sqrt(1.0+scale*scale);
+            vec2 margin = SEA_FRUSTUM_MARGIN*sqrt(1.0+scale*scale);
             if (any(greaterThan(side,scale*dot(ray,sky_forward())+margin))) return;
         }
         if (leg == 0u) {
@@ -81,11 +85,11 @@ void main() {
     float direct = ocean ? 1.0 : depth.w;
     if (ocean && leg == 1u) {
         vec3 light = sun;
-        if (sun.y < -0.06 && scene.night_at != 0u)
+        if (sun.y < NIGHT_LIGHT_SUN_Y && scene.night_at != 0u)
             light = uintBitsToFloat(scene.tail[scene.night_at].xyz);
         if (light.y > 0.0) direct = exp(-weather_path(eye,light,1e30,true).x);
     }
     scene.tail[dest] = uvec4(packHalf2x16(vec2(exp(-depth.x),depth.y)),
-        packHalf2x16(vec2(min(depth.z,32.0),direct)),
+        packHalf2x16(vec2(min(depth.z,MAX_PACKED_AIR_DEPTH),direct)),
         packHalf2x16(lighting.xy),packHalf2x16(lighting.zw));
 }

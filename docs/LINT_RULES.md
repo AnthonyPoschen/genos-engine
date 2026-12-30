@@ -10,12 +10,11 @@ Counts below are unique source locations from `cargo clippy --workspace --all-ta
 
 ## Repository tools
 
-Run `cargo test -p genos-tools --test toolchain` in a checkout. The test
-checks the Git index for Python sources, bytecode and package manifests.
-It also looks for common interpreter and installer commands in tracked
-shell scripts, Makefiles and YAML workflows. For example, adding a build
-step that calls an interpreter on a fixture fails this test. It does not
-inspect local debug output or dependencies installed on the host.
+Run `cargo test -p genos-tools --test toolchain`. The engine, build, asset pipeline and CI must run without Python.
+Only standalone authoring scripts in `tools/mesh/` may use Python sources and shell launchers.
+The check rejects Python bytecode and package manifests everywhere. It checks shell scripts,
+Makefiles and YAML for interpreter commands and references to those tools. It also checks literal
+Rust command launches. It cannot follow paths that a program constructs at runtime.
 
 ## Workspace clippy
 
@@ -215,48 +214,31 @@ Delete the casts, then lower that file's count in `lint/lossy-cast-baseline.txt`
 
 ## Shader constants
 
-`scripts/rust-tools/src/bin/lint-shader-constants.rs`, added 2026-10-14. In `*.glsl`, `*.comp`, `*.vert`, and `*.frag`, a fractional literal that is not exactly `0` or `1` must sit on a `const` or `#define` line. `0.0`, `1.0`, and `-1.0` stay allowed. Integers stay allowed. `lint/fail/shader_magic.comp` is the bad example. `lint/pass/shader_named.glsl` is the shape that stays clean.
+Run `cargo run -q -p genos-tools --bin lint-shader-constants --`. Name decimal thresholds on
+the right of ordered comparisons and paired coefficients in `x * scale + offset` or
+`x * scale - offset`. Use a GLSL `const` or `#define`. The rule skips the common magnitudes
+0, 0.5 and 1. It reads decimal literals with a point, including optional exponents.
+It leaves other arithmetic, colour vectors and unit conversions inline.
 
-`lint/shader-magic-baseline.txt` is the per-file count. A higher count fails. Measured 2026-10-14, after merging gi-v2: **891** literals, 26 files.
+The old count included ordinary coordinate transforms such as `uv * 0.5 + 0.5`.
+The passing and failing examples are `lint/pass/shader_named.glsl` and `lint/fail/shader_magic.comp`.
+The latter must report both the anonymous scale and offset pair and the contrast cutoff.
+The existing per-file ceilings in `lint/shader-magic-baseline.txt` now count these expressions.
+Reduce the ceiling when you name a parameter. New files start at zero.
 
-| File | Literals |
-|---|---:|
-| `crates/render/shaders/lighting_cache.glsl` | 338 |
-| `crates/render/shaders/lighting_cache.comp` | 89 |
-| `crates/render/shaders/lighting_common.glsl` | 46 |
-| `crates/render/shaders/scene_rays.glsl` | 46 |
-| `crates/render/shaders/lighting_direct.comp` | 42 |
-| `crates/render/shaders/lighting_compact.comp` | 41 |
-| `crates/render/shaders/lighting_compose.comp` | 48 |
-| `crates/render/shaders/lighting_sun_compose.comp` | 47 |
-| `crates/render/shaders/fxaa.comp` | 30 |
-| `crates/render/shaders/lighting_gather.comp` | 28 |
-| `crates/gpuref/shaders/path.comp` | 19 |
-| `crates/render/shaders/mesh_field.glsl` | 18 |
-| `crates/render/shaders/gbuffer.frag` | 14 |
-| `crates/render/shaders/lighting_trace.comp` | 12 |
-| `crates/render/shaders/lighting_filter.comp` | 11 |
-| `crates/render/shaders/material_atlas.glsl` | 10 |
-| `crates/render/shaders/overlay.frag` | 10 |
-| `crates/render/shaders/lighting_place.comp` | 8 |
-| `crates/render/shaders/lighting_pack.glsl` | 6 |
-| `crates/render/shaders/lighting_lamp_pick.glsl` | 5 |
-| `crates/render/shaders/dither.glsl` | 4 |
-| `crates/render/shaders/lighting_check.comp` | 4 |
-| `crates/render/shaders/wire.frag` | 3 |
-| `crates/render/shaders/transmit.comp` | 1 |
+For a naming change, compare the compiled SPIR-V files from the same render build before and after.
+An unused global constant can add an instruction even if the math stays the same.
+Use function-local constants when only one function needs the value.
 
-Bad shader (the check fails this):
+## Shader spatial hashes
 
-```glsl
-float shade(float x) {
-    return x * 0.25 + 0.1;
-}
-```
-
-### TODO: name the shader numbers
-
-Move each literal onto a `const` or `#define` and lower that file's count. A new shader with a bare fraction fails immediately. Start outside `lighting_cache.glsl`.
+Run `cargo run -q -p genos-tools --bin lint-shader-hashes --`. XOR of axis products can give
+different cells the same key. Use `hash_cell3` or chain `lighting_hash` for spatial keys.
+A local unsigned noise seed can repeat when it only controls appearance.
+Explain that use with `// visual noise: <reason>` on the declaration.
+The scanner accepts this form before nested blocks in functions with a single-line
+`float` or floating vector signature. Reviewers must verify how the shader uses the seed.
+The fixtures in `lint/fail/shader_noise_keys.glsl` and `lint/pass/shader_noise.glsl` check the distinction.
 
 ## File size
 
@@ -378,7 +360,7 @@ The 82 `kind = "todo"` rows are the list. The cluster called out in `docs/lighti
 | `genos-no-home-path` | 2026-10-14 | Debug output stays in the working directory. Do not hard-code `/home`, `$HOME`, or `~/`, and do not read `HOME` to choose an output path. | `lint/fail/home_path.rs` | `crates/ui/src/omarchy.rs` reads `HOME` for XDG theme and UI configuration paths. Use `genos_ui::user_config_dir()` to locate user settings. `crates/scene/src/debug_settings.rs` uses a home-shaped string to prove `--out` wins. |
 | `genos-debug-output-dir` | 2026-10-14 | Screenshots, dumps, and logs default to `./genos-debug/<kind>/`. `--out` overrides that. | `lint/fail/debug_output.rs` (`"lighting-dump"`) | 3 sites: `crates/render/src/lighting_gpu.rs` (`lighting-dump`), `crates/debug/src/tools.rs` (`target/reference-cache`), `crates/debug/src/reference.rs` (`target/reference-known`). |
 | `genos-gpu-len-cast` | 2026-10-14 | `len() as u32` and `len() as u64` truncate a buffer length. Use `TryFrom`. This is the buffer case of `as_conversions`. | `lint/fail/gpu_len_cast.rs` | 82 sites in the 27 files on the rule's `paths.exclude`. New files are checked. |
-| `genos-no-gi-v1-term` | 2026-10-14 | GI v1 names stay in the glossary Historical section. Do not put radiance cascade, radiance field, lightmap, light probe, product "GI v2", `archive-v1.md`, ADR 0008, or `gi_v2_floor` back into Rust or shader code. | `lint/fail/gi_v1_term.rs` | 0. Extended 2026-10-14 for leftover product labels and deleted paths. |
+| `genos-no-gi-v1-term` | 2026-10-14 | GI v1 names stay in the glossary Historical section. The term “irradiance field” is valid. Do not put radiance cascade, radiance field, lightmap, light probe, product "GI v2", `archive-v1.md`, ADR 0008, or `gi_v2_floor` back into Rust or shader code. | `lint/fail/gi_v1_term.rs` | 0. Extended 2026-10-14 for leftover product labels and deleted paths. |
 | `genos-no-hardcoded-display` | 2026-10-14 | HDMI-A-1 is the proof display and DP-1 is the main display. Only `--proof` selects a proof window, and it must not hard-code either connector. | `lint/fail/hardcoded_display.rs` | 0. |
 | `genos-no-hyprctl` | 2026-10-14 | A proof run does not resize or focus unrelated windows. Shipping code does not spawn `hyprctl`. | `lint/fail/hyprctl.rs` | 6 call sites, all in the pointer-lock test in `crates/window/src/lib.rs`. |
 | `genos-no-process-exit` | 2026-10-26 | The process leaves through `genos_window::exit`, after the app lifecycle has unmapped the window. That function flushes and terminates without driver detach (`_exit` on Unix, `TerminateProcess` on Windows). `std::process::exit` skips the lifecycle and runs the driver atexit handler. | `lint/fail/process_exit.rs` | 0. The one exit is `crates/window/src/lifecycle.rs`. |

@@ -3,7 +3,7 @@
 #include "weather_grid.glsl"
 float cloud_hash(vec2 lattice) {
     uvec2 v = uvec2(ivec2(lattice));
-    uint h = v.x * 0x9e3779b9u ^ v.y * 0x85ebca6bu;
+    uint h = v.x * 0x9e3779b9u ^ v.y * 0x85ebca6bu; // visual noise: cloud density can repeat across lattice points
     h = (h ^ (h >> 16u)) * 0x7feb352du;
     h = (h ^ (h >> 15u)) * 0x846ca68bu;
     return float(h ^ (h >> 16u)) * (1.0 / 4294967296.0);
