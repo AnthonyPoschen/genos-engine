@@ -330,6 +330,18 @@ The water budget records the loss to unresolved air in
 `WaterFlux::cloud_out_mm`. This water produces no surface rain.
 The same transport carries it across coarse and fine grid boundaries.
 
+Set `Forcing::high_cloud_target_mm` to supply a background path of
+suspended water from above the model. The default is zero. Below the
+convective target the tower supplies the water. Otherwise the store
+relaxes toward the larger of the two targets over 240 simulation
+seconds. The upper boundary records gains in `WaterFlux::cloud_in_mm`
+and losses in `WaterFlux::cloud_out_mm`. Include both in water budgets.
+The target is a forcing input. Reconstruct it from the same world
+coordinates, weather tick and climate on each peer. Snapshots carry
+the resulting water in the existing anvil field. Run
+`cargo test -p genos-scene upper_air_supplies_cloud` to check the
+water balance and dry surface under a detached layer.
+
 The cache lives for one grid state. Rebuild it on demand after transport
 or replacement. Each grid confines outflow to its own bounds, so leave
 room around a storm in a review site. The CPU test
