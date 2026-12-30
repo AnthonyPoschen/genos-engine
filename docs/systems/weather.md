@@ -625,6 +625,18 @@ street with pooled water. The `cone_specular` test compares a nonmetal
 mesh under dry and flooded conditions and toggles the reflection pass.
 The simple floor without the mesh produced no specular rays in this test.
 
+Run the reflection check without a preset override. A forced High preset
+can turn reflections back on during the disabled draw. In that case the
+metal panel reports 4,800 cones in both draws and the comparison fails.
+
+```sh
+env -u GENOS_LIGHTING_PRESET -u GENOS_GI2_PRESET cargo test --locked -p genos-render --test cone_specular -- --nocapture --test-threads=1
+```
+
+For a wet street capture use `--performance-profile` in the editor and
+compare `CONE_MS specular` separately from `GPU_MS reflections`. The
+former includes wet ground. Check the whole GPU frame alongside it.
+
 Roof checks use the scene ceiling and an upward occlusion trace. With lighting
 active, the renderer also traces the landscape triangle tree from above on
 a 64 m square around the camera. Each 25 cm sample stores the top plane so
