@@ -319,7 +319,17 @@ impl Editor {
     }
 
     /// Take a scene an agent edited. The selection drops a handle that died.
-    pub fn adopt_scene(&mut self, mut scene: genos_scene::Scene) {
+    pub fn adopt_scene(&mut self, scene: Scene) {
+        self.adopt(scene, false);
+    }
+
+    /// Refresh the running scene between frames. Unlike a document edit,
+    /// this cannot carry new names or other external row overrides.
+    pub fn adopt_runtime_scene(&mut self, scene: Scene) {
+        self.adopt(scene, true);
+    }
+
+    fn adopt(&mut self, mut scene: Scene, runtime: bool) {
         self.reconcile_tool(&mut scene);
         if self.hold {
             if self.held.as_ref().is_some_and(|held| held.0 != self.scene_name) {
@@ -327,6 +337,12 @@ impl Editor {
             }
             let count = self.held.as_ref().map_or(0, |held| held.2);
             self.held = Some((self.scene_name.clone(), scene, count.saturating_add(1)));
+            return;
+        }
+        // Runtime weather changes the sky and sun while the user works.
+        // Rebuilding the hierarchy here would also cancel an active drag.
+        if runtime && self.scene.shares_rows_except_light_directions(&scene) {
+            self.scene = scene;
             return;
         }
         let old = std::mem::replace(&mut self.scene, scene);
@@ -1148,4 +1164,34 @@ fn reorder(rects: Vec<Paint>) -> Vec<Paint> {
         .partition(|paint| paint.w > SCALE * 2.0 || paint.h > SCALE * 2.0);
     big.extend(small);
     big
+}
+
+#[test]
+fn weather_keeps_an_orbit_drag_but_a_scene_edit_still_reconciles() {
+    let mut editor = Editor::new();
+    editor.open_demo();
+    editor.live.drag = Drag::Orbit;
+    let mut noon = editor.scene().clone();
+    noon.light_mut(0).direction = -Vec3::Y;
+    noon.lighting.time_of_day = 12.;
+    editor.adopt_runtime_scene(noon);
+    assert!(editor.pointer_drag());
+    assert_eq!(editor.scene().light(0).direction, -Vec3::Y);
+    let mut dusk = editor.scene().clone();
+    dusk.light_mut(0).direction = -Vec3::X;
+    assert_ne!(&dusk, editor.scene());
+    editor.adopt_runtime_scene(dusk);
+    assert!(editor.pointer_drag());
+    let mut edited = editor.scene().clone();
+    edited.light_mut(0).color = [0.125; 3];
+    editor.adopt_runtime_scene(edited);
+    assert!(!editor.pointer_drag());
+    assert_eq!(editor.scene().light(0).color, [0.125; 3]);
+
+    let mut removed = editor.scene().clone();
+    let handle = removed.solid_handle(0);
+    editor.selection = handle;
+    removed.remove_solid(0);
+    editor.adopt_runtime_scene(removed);
+    assert!(handle.is_some() && editor.selection.is_none());
 }

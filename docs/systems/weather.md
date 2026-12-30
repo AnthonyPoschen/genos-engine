@@ -697,6 +697,21 @@ when aerosol overlaps a cloud. It leaves total extinction unchanged.
 Solar transmission depends on the sum of the optical depths, so it can
 visit the grids in storage order.
 
+### Follow the sun in the editor
+
+A weather refresh can change the direction of a light, the time and
+the sky while a user drags the camera. Genos keeps the object list in
+place during this update. Runtime snapshots share a second revision
+until a write touches the object store outside the light accessor.
+The editor also checks the floor, light handles, positions and colours
+before reusing its rows. The ordinary scene revision still changes
+when the sun moves. Explicit document updates still rebuild the rows
+because their overrides can rename an object independently of the scene.
+
+Run `cargo test --locked -p genos-editor-dock -- weather_keeps_an_orbit_drag embedded_inspection_survives`
+to check camera motion through a sun update, a colour edit, deletion
+of the selection and a rename in an embedded document.
+
 ### Animate cloud transport between updates
 
 Call `World::set_cloud_phase(tick, fraction)` after the weather upload and

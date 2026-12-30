@@ -73,7 +73,7 @@ impl Documents {
         if *editor.scene() != self.mirror {
             live.replace_scene(editor.scene().clone());
         } else if *live.scene() != self.mirror {
-            editor.adopt_scene(live.scene().clone());
+            editor.adopt_runtime_scene(live.scene().clone());
             if editor.holding() || editor.scene() != live.scene() {
                 live.replace_scene(editor.scene().clone());
             }

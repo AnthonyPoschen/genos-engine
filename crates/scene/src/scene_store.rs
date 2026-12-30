@@ -32,6 +32,8 @@ use crate::{
 pub(crate) struct Objects {
     world: World,
     revision: Arc<()>,
+    // A moving sun changes a Light value without touching the hierarchy.
+    non_light_revision: Arc<()>,
 }
 
 impl std::ops::Deref for Objects {
@@ -45,6 +47,7 @@ impl std::ops::Deref for Objects {
 impl std::ops::DerefMut for Objects {
     fn deref_mut(&mut self) -> &mut World {
         Arc::make_mut(&mut self.revision);
+        Arc::make_mut(&mut self.non_light_revision);
         &mut self.world
     }
 }
@@ -65,6 +68,7 @@ impl Scene {
             objects: Objects {
                 world: objects,
                 revision: Arc::new(()),
+                non_light_revision: Arc::new(()),
             },
             floor_handle,
             wall_order: Vec::new(),
@@ -325,7 +329,8 @@ impl Scene {
     #[must_use]
     pub fn light_at_mut(&mut self, index: usize) -> Option<&mut Light> {
         let handle = *self.light_order.get(index)?;
-        self.objects.borrow_mut(handle).ok()
+        Arc::make_mut(&mut self.objects.revision);
+        self.objects.world.borrow_mut(handle).ok()
     }
 
     #[must_use]
@@ -627,6 +632,19 @@ impl PartialEq for Scene {
 }
 
 impl Scene {
+    /// Whether two snapshots still share the same object rows, allowing
+    /// light directions to change. Independent snapshots conservatively
+    /// return false. The editor can retain its hierarchy and active drag.
+    #[must_use]
+    pub fn shares_rows_except_light_directions(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.objects.non_light_revision, &other.objects.non_light_revision)
+            && self.floor == other.floor
+            && self.light_order == other.light_order
+            && self.lights().zip(other.lights()).all(|(a, b)| {
+                a.position == b.position && a.color == b.color
+            })
+    }
+
     fn same_rows(&self, other: &Self) -> bool {
         self.walls().eq(other.walls())
             && self.solids().eq(other.solids())
