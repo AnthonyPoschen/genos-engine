@@ -21,6 +21,7 @@ tests=(
   "froxel_gpu:cloud_motion::high_cloud_detail_advects_continuously_over_a_fixed_observer:weather_grid"
   "froxel_gpu:weather_surface_distinguishes_water_snow_and_shelter:weather_surface"
   "froxel_gpu:weather_surface_uses_local_water_only_at_its_support:weather_surface"
+  "froxel_gpu:weather_surface_sheds_pools_before_losing_snow_on_steep_ground:weather_surface"
   "froxel_gpu:opaque_cloud_hides_the_far_bank_as_well_as_the_wall:weather_grid"
   "froxel_gpu:visible_weather_matches_the_cpu_through_a_distant_bank:weather_grid"
   "froxel_gpu:storm_fringe_matches_aircraft_visibility:weather_grid"

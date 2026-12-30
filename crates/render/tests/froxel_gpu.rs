@@ -1717,9 +1717,123 @@ fn moonlight_reaches_an_open_floor() -> Result<(), String> {
     Ok(())
 }
 
+fn pavement_panel(world: &mut World, node: &str, height: f32, tilt: f32) {
+    use genos_load::{GltfMesh, GltfScene, MeshInstance, PbrMaterial, Primitive};
+    let (s, c) = tilt.sin_cos();
+    let point = |x: f32, z: f32| [x, height - z * s, z * c];
+    world.add_landscape(&GltfScene {
+        meshes: vec![GltfMesh {
+            primitives: vec![Primitive {
+                positions: vec![
+                    point(-6., -6.),
+                    point(-6., 6.),
+                    point(6., 6.),
+                    point(6., -6.),
+                ],
+                indices: vec![0, 1, 2, 0, 2, 3],
+                normals: vec![[0., c, s]; 4],
+                material: Some(0),
+                ..Primitive::default()
+            }],
+            ..GltfMesh::default()
+        }],
+        instances: vec![MeshInstance {
+            mesh: 0,
+            transform: genos_render::identity_pose(),
+            node_name: Some(node.into()),
+            skin: None,
+        }],
+        materials: vec![PbrMaterial {
+            base_color: [0.38, 0.31, 0.22, 1.],
+            metallic: 0.,
+            ..PbrMaterial::default()
+        }],
+        ..GltfScene::default()
+    });
+}
+
+#[test]
+fn weather_surface_sheds_pools_before_losing_snow_on_steep_ground() -> Result<(), String> {
+    use genos_scene::{
+        Light, Vec3,
+        weather::{Column, WeatherGrid},
+    };
+
+    let mut owner = open(192, 128)?;
+    let mut camera = composed_frame_camera();
+    let mut cover = Vec::new();
+    for degrees in [0_f32, 30., 60., 80.] {
+        // Rotate the observer and lamp with the slab. Compare each wet state
+        // to its own dry baseline to remove changes in ambient illumination.
+        let tilt = degrees.to_radians();
+        let (s, c) = tilt.sin_cos();
+        let centre = Vec3::new(0., 8., 0.);
+        let normal = Vec3::new(0., c, s);
+        camera.set_pose(
+            centre + normal * 2.7,
+            0.,
+            tilt - std::f32::consts::FRAC_PI_2,
+        );
+        let mut scene = wall_scene(10.).replace_parts(
+            vec![],
+            vec![],
+            vec![Light {
+                position: centre + normal * 3.,
+                direction: Vec3::ZERO,
+                color: [0.5; 3],
+            }],
+        );
+        scene.fog.enabled = false;
+        scene.hdr.exposure_mode = genos_scene::ExposureMode::Fixed;
+        let mut world = World::from_scene(scene);
+        pavement_panel(&mut world, "lane.pavement.ground", 8., tilt);
+        let mut sample = |water, snow| -> Result<f64, String> {
+            let mut column = Column::new(0., 10., 5., [0.; 2]);
+            column.surface.paving_mm = [water, 0.];
+            column.surface.snow_mm = snow;
+            world.set_weather(Some(&WeatherGrid::new(
+                [-10.; 2],
+                [1, 1],
+                20.,
+                vec![column],
+            )?))?;
+            let frame =
+                PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+            if let Some(dir) = std::env::var_os("GENOS_SLOPE_OUT") {
+                let path =
+                    std::path::Path::new(&dir).join(format!("slope-{degrees}-{water}-{snow}.bgra"));
+                std::fs::write(path, &frame.pixels).map_err(|e| e.to_string())?;
+            }
+            let pixels = frame.luma();
+            Ok(pixels.iter().sum::<f64>() / pixels.len() as f64)
+        };
+        sample(0., 0.)?;
+        let dry = sample(0., 0.)?;
+        let film = sample(0.2, 0.)?;
+        let flood = sample(12., 0.)?;
+        let snow = sample(0., 12.)?;
+        eprintln!("slope {degrees} dry {dry} film {film} flood {flood} snow {snow}");
+        if degrees <= 30. {
+            assert!(dry - film > 8., "slope {degrees} dry {dry} film {film} (guard {WEATHER_SURFACE})");
+        }
+        cover.push((snow - dry, (film - flood).abs()));
+    }
+    let [flat, gentle, steep, cliff] = cover[..] else {
+        unreachable!()
+    };
+    assert!(
+        flat.1 > 5. && gentle.1 < 2. && steep.1 < 2. && cliff.1 < 2.,
+        "{cover:?} (guard {WEATHER_SURFACE})"
+    );
+    assert!(
+        flat.0 > 15. && gentle.0 > 15. && steep.0 > cliff.0 + 5. && gentle.0 > steep.0 + 5.,
+        "{cover:?} (guard {WEATHER_SURFACE})"
+    );
+    Ok(())
+}
+
 #[test]
 fn weather_surface_uses_authored_drains_outside_the_survey() -> Result<(), String> {
-    use genos_load::{GltfMesh, GltfScene, MeshInstance, PbrMaterial, Primitive};
     use genos_scene::{
         Light, Vec3,
         weather::{Column, RunoffPatch, WeatherGrid},
@@ -1745,30 +1859,7 @@ fn weather_surface_uses_authored_drains_outside_the_survey() -> Result<(), Strin
     let remote = RunoffPatch::resolve([-40., 60.], |_, _| None);
     let mut sample = |node: &str, depths, ice, survey: bool, scoped: bool| -> Result<f64, String> {
         let mut world = World::from_scene(scene.clone());
-        world.add_landscape(&GltfScene {
-            meshes: vec![GltfMesh {
-                primitives: vec![Primitive {
-                    positions: vec![[-6., 1., -6.], [-6., 1., 6.], [6., 1., 6.], [6., 1., -6.]],
-                    indices: vec![0, 1, 2, 0, 2, 3],
-                    normals: vec![[0., 1., 0.]; 4],
-                    material: Some(0),
-                    ..Primitive::default()
-                }],
-                ..GltfMesh::default()
-            }],
-            instances: vec![MeshInstance {
-                mesh: 0,
-                transform: genos_render::identity_pose(),
-                node_name: Some(node.into()),
-                skin: None,
-            }],
-            materials: vec![PbrMaterial {
-                base_color: [0.38, 0.31, 0.22, 1.],
-                metallic: 0.,
-                ..PbrMaterial::default()
-            }],
-            ..GltfScene::default()
-        });
+        pavement_panel(&mut world, node, 1., 0.);
         let mut wet = bare;
         wet.surface.paving_mm = depths;
         wet.surface.paving_ice_mm = ice;

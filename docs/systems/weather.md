@@ -601,6 +601,19 @@ evaluate the film response. The local survey still resolves downhill flow.
 Run `cargo test --locked -p genos-render --test froxel_gpu weather_surface -- --test-threads=1`
 to compare films, standing water, a lower support, sheltered geometry,
 and plain, partially drained and fully drained pavement outside the survey.
+The slope check rotates a pavement panel, lamp and camera together at
+fixed exposure. It compares dry pavement, a 0.2 mm film, 12 mm of water
+and 12 mm of snow water equivalent. Set `GENOS_SLOPE_OUT` to an existing
+directory to save 192 × 128 BGRA8 frames named
+`slope-{degrees}-{water_mm}-{snow_mm}.bgra`.
+
+On the RTX 4070 and Lavapipe, changing film to flood shifted mean display
+luma by 21.5 codes on flat pavement and less than 0.3 at 30°, 60° and
+80°. Snow brightened the panel by about 39 codes at 30°, 31–32 at 60°
+and 5 at 80°. Disabling `weather_surface` removed the film response and
+failed the check. This measures shading at equal stored depths. The
+separate `genos-scene` tests under `weather::runoff` check movement of
+liquid water into hollows and conservation across that redistribution.
 
 Wetness, interception, ice and snow use normalized eight-bit surface channels.
 The shader evaluates wetness at each neighbouring cell centre using that
