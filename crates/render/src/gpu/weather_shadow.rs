@@ -12,7 +12,7 @@ const SHELTER_START: usize = START - 256 * 256 * 16;
 
 // Match SKY_DIMS and SEA_DIMS in weather_grid.glsl.
 const SKY: [u32; 2] = [176, 104];
-const SEA: [u32; 2] = [64, 24];
+const SEA: [u32; 2] = [96, 56];
 const SKY_START: usize = SHELTER_START - (SKY[0] * SKY[1] + 2 * SEA[0] * SEA[1]) as usize * 16;
 
 #[derive(Clone, Copy, PartialEq)]

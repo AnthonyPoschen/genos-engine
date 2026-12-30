@@ -35,13 +35,13 @@ void main() {
         vec3 delta = vec3(offset.x,-drop-eye.y,offset.y);
         ray = normalize(delta);
         // Keep all four taps of any visible sea point. One angular
-        // interval spans 0.099 rad, the log-radius step can change pitch
-        // by 0.151 rad, and four metres of wave height adds at most 0.032.
+        // interval spans 0.066 rad, the log-radius step can change pitch
+        // by 0.064 rad, and four metres of wave height adds at most 0.032.
         // A shifted scope can include directions outside this frustum.
         if (scene.scope_mask.w <= 1.0) {
             vec2 side = abs(vec2(dot(ray,scene.view_right.xyz),dot(ray,scene.view_up.xyz)));
             vec2 scale = sky_scale();
-            vec2 margin = 0.32*sqrt(1.0+scale*scale);
+            vec2 margin = 0.20*sqrt(1.0+scale*scale);
             if (any(greaterThan(side,scale*dot(ray,sky_forward())+margin))) return;
         }
         if (leg == 0u) {

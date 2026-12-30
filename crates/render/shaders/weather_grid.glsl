@@ -595,7 +595,7 @@ vec4 weather_grid_depth(uint at, vec3 eye, vec3 ray, float limit, bool solar, fl
 }
 
 const uvec2 SKY_DIMS = uvec2(176,104);
-const uvec2 SEA_DIMS = uvec2(64,24);
+const uvec2 SEA_DIMS = uvec2(96,56);
 // The raster forward vector contains subpixel jitter. Keep the grid
 // fixed in world directions and project each jittered ray into it.
 vec3 sky_forward() {

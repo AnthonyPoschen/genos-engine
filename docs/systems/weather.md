@@ -1043,7 +1043,7 @@ colour and celestial discs. Finite rays to opaque geometry, other
 camera origins and out-of-view directions keep the direct trace.
 Set `GENOS_FULL_SKY=1` to trace the sky and sea directly for comparison.
 
-Distant sea uses 64 azimuths and 24 logarithmic radii from 128 m to
+Distant sea uses 96 azimuths and 56 logarithmic radii from 128 m to
 131,072 m around the observer. At each point the renderer separately
 integrates the air in front of the water, the sky reflected by a
 level surface and transmission toward the sun or moon. The two angular
@@ -1054,6 +1054,13 @@ direct rays so a narrow bank can block a bright glint. A sharp bank
 narrower than the grid spacing can soften in the reflection.
 Large waves can shift the reflected bank relative to the glint. Water more than 4 m from mean sea level,
 nearby water and submerged views keep the direct path.
+
+The 64 × 24 grid squared off a rounded fog bank seen from 731 m
+above ground. The denser grid reduces the radial step from about 35%
+to 13%. Its two ray segments use 120 KiB more of the existing scene
+allocation. The frustum margin includes a full azimuth and radius
+step plus 4 m of wave displacement. A zoomed scope keeps all directions.
+Check the cost with a moving camera because a frozen view reuses both grids.
 
 Run the `froxel_gpu` cases `regional_sky_preserves_the_direct_view_as_the_camera_turns`
 and `distant_sea_tracks_the_reflected_sun_across_a_bank` to compare
