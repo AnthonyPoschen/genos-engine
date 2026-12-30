@@ -437,6 +437,21 @@ this average. These are visual calibration choices. Divide concentration
 by the scale to conserve the column integral. Dust keeps its original
 profile. Dry columns skip this calculation.
 
+At spacings up to 1024 m, interpolate thickness between centres.
+Scale the contribution of each centre by its optical depth over
+320 m, capped at one. This lets a bank thin gradually into clear air.
+On strips too narrow for the five-by-five footprint, normalize by the
+occupied weights to preserve the measured cross-section. Cap each
+profile at that depth so a taller neighbour no longer projects a flat
+shelf over a shorter one. The interpolated cap has a floor of one third
+of the full depth. Keep each source's
+ground elevation, horizontal falloff and attachment to the lower deck.
+Release the cap over the first 160 m of convective growth. For rays
+crossing a slope, subdivide the sightline into intervals of at most
+16 m. The scene test `fine_cloud_crown_slopes_between_wet_centres`
+checks a grazing ray against metre samples and checks the water integral.
+The `regional_crown` GPU test checks contrast on either side of that rim.
+
 At regional resolution a second limit varies across the space between
 column centres. Each centre counts as fully occupied at a resolved
 cloud extinction of 0.0005 per metre. Bilinear coverage limits depth

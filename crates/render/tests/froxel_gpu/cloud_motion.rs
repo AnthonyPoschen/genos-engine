@@ -259,29 +259,51 @@ fn regional_crown_matches_aircraft_visibility_above_the_anvil() -> Result<(), St
     top.humidity_g_kg = saturation_g_kg(top.temperature_c, top.pressure_pa);
     // Translate the field under the same 800 m flight path. The wall
     // lies beyond the weather grid, keeping its illumination constant.
-    let mut probe = |x, column, crossing, distance: f64| -> Result<(f64, f64), String> {
-        let field = if crossing {
-            WeatherGrid::new([-1280., -3840.], [1, 2], 2560., vec![air, column])?
-        } else {
-            WeatherGrid::new([-1280. - x, -distance], [2, 1], 2560., vec![column, air])?
-        };
+    let mut measure = |field: WeatherGrid, distance: f64| -> Result<(f64, f64), String> {
         let mut draw = |world: &mut World| -> Result<f64, String> {
             world.set_nested_weather(&field, [])?;
             PresentedFrame::from_draw(&mut owner.window, &mut owner.device, world, &camera);
             Ok(owner.device.read_scene()?.rgb[3 * (32 * 65 + 32)])
         };
         let cpu = field
-            .optics_between(
-                [0., 11700., 0.],
-                [0., 11700., if crossing { -850. } else { -distance }],
-                0,
-                Band::Visible,
-            )
+            .optics_between([0., 11700., 0.], [0., 11700., -distance], 0, Band::Visible)
             .ok_or("missing high flight path")?;
         Ok((draw(&mut white)? - draw(&mut black)?, cpu.transmission))
     };
-    let clear = probe(0., air, false, 800.)?.0;
+    let clear = measure(
+        WeatherGrid::new([-1280., -800.], [2, 1], 2560., vec![air; 2])?,
+        800.,
+    )?
+    .0;
     assert!(clear > 0.01);
+    // A ray at 2850 m passes through the last tall column and then
+    // clears the sloping top halfway to the shorter neighbour.
+    let mut shoulder = air;
+    shoulder.ground_m = 11700. - 2850.;
+    shoulder.layers[4].liquid_g_kg = 0.04;
+    for x in [896., 1024.] {
+        let mut cells = vec![air; 9];
+        cells[..5].fill(shoulder);
+        let field = WeatherGrid::new([-x, -245.], [9, 5], 256., cells.repeat(5))?;
+        let (contrast, expected) = measure(field, 245.)?;
+        let measured = contrast / clear;
+        eprintln!("fine crown x={x} measured={measured} expected={expected}");
+        assert!((measured - expected).abs() < 0.01);
+        assert_eq!(expected > 0.99, x == 1024.);
+    }
+    let mut probe = |x: f64, column, crossing: bool, distance: f64| {
+        if crossing {
+            measure(
+                WeatherGrid::new([-1280., -3840.], [1, 2], 2560., vec![air, column])?,
+                850.,
+            )
+        } else {
+            measure(
+                WeatherGrid::new([-1280. - x, -distance], [2, 1], 2560., vec![column, air])?,
+                distance,
+            )
+        }
+    };
     // Translate a shallow bank vertically under the same flight path.
     // Leave 650 m of clear sky behind the bank so the light ray from
     // the wall passes above the cloud before entering the grid.

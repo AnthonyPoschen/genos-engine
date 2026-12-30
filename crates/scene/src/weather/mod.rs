@@ -182,8 +182,14 @@ impl WeatherGrid {
         dense.max(sparse) * (4. * (1. - scale)).min(1.)
     }
 
+    // A growing tower can return to a full deck, but cannot use the
+    // shallow profile whose attachment byte has a different meaning.
+    fn limited_scale(scale: f64, limit: f64) -> f64 {
+        if scale > 1. { scale.min(limit.max(1.)) } else { scale.min(limit) }
+    }
+
     fn upper_edges(&self, index: usize, limit: f64) -> (bool, impl Iterator<Item = f64>) {
-        let scale = self.upper_cloud_scale(index).min(limit);
+        let scale = Self::limited_scale(self.upper_cloud_scale(index), limit);
         let storm = scale != 1. && self.storm_fraction(index, scale) > 0.;
         let pivot = self.upper_pivot(index, scale);
         let edge = move |y| pivot + (y - pivot) * scale;
@@ -443,9 +449,8 @@ impl WeatherGrid {
     // stencil crosses clear air. Keep the vertical integral unchanged.
     // Match tower_limit in weather_grid.glsl, including detached outflow.
     fn tower_limit(&self, sources: [(usize, f64); 4]) -> f64 {
-        if self.spacing_m <= 1024. {
-            return f64::INFINITY;
-        }
+        let fine = self.spacing_m <= 1024.;
+        let mut thickness = 0.;
         let mut cover = 0.;
         let mut growth = 0.;
         for (i, weight) in sources {
@@ -454,9 +459,12 @@ impl WeatherGrid {
                 let upper = column.layers[4];
                 let sigma = upper.liquid_extinction() * (1. - self.cloud_outflow()[i].diverted)
                     + upper.ice_extinction();
-                cover += weight * (sigma * 2000.).min(1.);
-                if column.cloud_top_m() > 3000. {
-                    growth += weight * (self.upper_cloud_scale(i) - 1.).max(0.);
+                let occupied = weight * (sigma * if fine { 320. } else { 2000. }).min(1.);
+                cover += occupied;
+                if (fine && occupied > 0.) || column.cloud_top_m() > 3000. {
+                    let scale = self.upper_cloud_scale(i);
+                    growth += weight * (scale - 1.).max(0.);
+                    thickness += occupied * (scale.clamp(1. / 3., 1.) - 1. / 3.);
                 }
             }
         }
@@ -465,6 +473,20 @@ impl WeatherGrid {
         // keeps a mature tower from contracting again at a thin margin.
         let rise = (growth * (2280. / 160.) / cover.max(1e-6)).min(1.);
         let taper = (1. - rise).powi(2) * (1. + 2. * rise);
+        if fine {
+            // Cap each contributing deck at the interpolated thickness.
+            // Dry neighbours taper toward one third. An isolated puff
+            // keeps its profile and the original horizontal shoulder.
+            // A narrow strip has no complete 5x5 footprint. Preserve
+            // its measured cross-section as it fades into clear air.
+            let support = if self.size.iter().any(|&n| n < 5) {
+                cover.max(1e-6)
+            } else {
+                1.
+            };
+            let height = (1. / 3. + thickness / support).min(1.);
+            return height + (1. - taper) * (10240. / 2280. + 1. - height);
+        }
         let limit = 1. + growth - 0.75 * (1. - cover) * taper;
         let t = ((self.spacing_m - 1024.) / 1024.).min(1.);
         let max = 1. + 10240. / 2280.;
@@ -504,7 +526,11 @@ impl WeatherGrid {
             air.dust_mg_kg = 0.;
         }
         let sources = self.optical_sources(x, z, masked)?;
-        let limit = self.tower_limit(sources);
+        let limit = if sources.iter().any(|&(i, w)| w > 0. && y >= self.columns[i].ground_m + 720.) {
+            self.tower_limit(sources)
+        } else {
+            f64::INFINITY
+        };
         // The two weights on each axis are the centre and its neighbour.
         // Multiply the linear tent by smoothstep(w)/w on sparse shoulders.
         let shoulder = if self.spacing_m <= 1024. {
@@ -541,11 +567,12 @@ impl WeatherGrid {
                         weight * strength * sigma * DROPLET_RADIUS_M / (1.5e-6 * density);
                 }
             }
-            let extent = if h >= CLOUD_KNOTS[3].0 && h < source.cloud_top_m() {
-                self.upper_cloud_scale(source_index).min(limit)
+            let scale = if h >= CLOUD_KNOTS[3].0 && h < source.cloud_top_m() {
+                self.upper_cloud_scale(source_index)
             } else {
                 1.
             };
+            let extent = Self::limited_scale(scale, limit);
             let base = cloud_weights(h);
             let upper = if extent == 1. {
                 base[1]
@@ -567,7 +594,7 @@ impl WeatherGrid {
                 } else {
                     core
                 };
-                let sparse = (3.5 - 6. * extent).clamp(0., 1.);
+                let sparse = (3.5 - 6. * scale).clamp(0., 1.);
                 let profile = deck + self.storm_fraction(source_index, extent) * (core - deck);
                 profile * (1. + sparse * (horizontal - 1.)) / extent
             };

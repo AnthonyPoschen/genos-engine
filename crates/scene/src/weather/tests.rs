@@ -1156,3 +1156,43 @@ fn contiguous_cloud_layers_stay_connected_as_the_margin_thins() -> Result<(), &'
     }
     Ok(())
 }
+
+#[test]
+fn fine_cloud_crown_slopes_between_wet_centres() -> Result<(), &'static str> {
+    let mut wet = clear();
+    wet.layers[4].liquid_g_kg = 0.04;
+    let mut cells = vec![clear(); 9];
+    cells[..5].fill(wet);
+    let grid = WeatherGrid::new([0.; 2], [9, 5], 256., cells.repeat(5))?;
+    // The last two wet centres have thicknesses 11/12 and 3/4. Halfway
+    // between them the top should be 2817 m rather than a 2908 m shelf.
+    let depth = |x| {
+        grid.optics_between([x, 2850., 5.], [x, 2850., 250.], 0, Band::Visible)
+            .map(|ray| ray.depth)
+            .ok_or("missing horizontal ray")
+    };
+    let crossing = grid.optics_between(
+        [896., 2850., 128.], [1152., 2850., 128.], 0, Band::Visible,
+    ).ok_or("missing crossing")?;
+    let mut reference = 0.;
+    for metre in 0..256 {
+        let p = [896.5 + f64::from(metre), 2850., 128.];
+        reference += grid.visible_extinction_at(p, 0., 0).ok_or("missing sample")?;
+    }
+    assert!((crossing.depth - reference).abs() < 1e-4, "{} vs {reference}", crossing.depth);
+    assert!(depth(896.)? > 0.1);
+    assert!(depth(1024.)? < 1e-8, "clear above the sloping crown");
+    // Halfway into clear air the rim has dropped below 2600 m.
+    let rim = |x| grid.visible_extinction_at([x, 2600., 128.], 0., 0).ok_or("missing rim");
+    assert!(rim(1152.)? > 0.);
+    assert!(rim(1280.)? < 1e-8);
+    for i in 0..=16 {
+        let x = 896. + 32. * f64::from(i);
+        let path = grid.optics_between([x, 0., 128.], [x, 3100., 128.], 0, Band::Visible)
+            .ok_or("missing vertical ray")?;
+        let weight = ((1408. - x) / 256.).min(1.);
+        let expected = weight * wet.layers[4].visible_extinction_per_m() * 2200.;
+        assert!((path.depth - expected).abs() < 1e-8, "{x} {path:?}");
+    }
+    Ok(())
+}

@@ -2,10 +2,11 @@
 #define GENOS_WEATHER_GRID
 // Average of a clamped linear ramp on [a,b]. Clip the ramp first to
 // avoid subtracting two large antiderivatives on near-horizontal rays.
-float mean_ramp(float a, float b, float lo, float hi) {
+float mean_ramp(vec2 range_m, float lo, float hi) {
+    float a = range_m.x, b = range_m.y;
     if (b <= lo) return 0.0;
     if (a >= hi) return 1.0;
-    vec2 limits = clamp(vec2(a,b),lo,hi);
+    vec2 limits = clamp(range_m,lo,hi);
     float centre = ((limits.x-lo)+(limits.y-lo)) * (0.5/(hi-lo));
     if (a == b) return centre;
     return (centre*(limits.y-limits.x) + (b-limits.y))/(b-a);
@@ -13,12 +14,12 @@ float mean_ramp(float a, float b, float lo, float hi) {
 
 // Same piecewise linear basis as CLOUD_KNOTS in genos-scene. Each
 // shoulder returns the mass removed at the corresponding outer edge.
-float particle_profile(int layer, float a, float b) {
-    float blend = mean_ramp(a,b,720.0,880.0);
-    if (layer == 0) return 1.5*mean_ramp(a,b,200.0,300.0)
-                         - 0.5*mean_ramp(a,b,300.0,400.0) - blend;
-    return blend + 0.5*mean_ramp(a,b,2600.0,2800.0)
-                 - 1.5*mean_ramp(a,b,2800.0,3000.0);
+float particle_profile(int layer, vec2 range_m) {
+    float blend = mean_ramp(range_m,720.0,880.0);
+    if (layer == 0) return 1.5*mean_ramp(range_m,200.0,300.0)
+                         - 0.5*mean_ramp(range_m,300.0,400.0) - blend;
+    return blend + 0.5*mean_ramp(range_m,2600.0,2800.0)
+                 - 1.5*mean_ramp(range_m,2800.0,3000.0);
 }
 
 // Integral of the symmetric cubic storm profile, measured from its centre.
@@ -64,13 +65,11 @@ float tower_rise(uint at, uint code) {
 }
 
 float tower_limit(uint grid, ivec2 size, vec2 p) {
-    // Fine grids already resolve the edges of a storm. Compressing a
-    // kilometre of growth into a narrow cell can hide the tip between taps.
     float spacing = uintBitsToFloat(scene.tail[grid+1u].x);
-    if (spacing <= 1024.0) return 10240.0;
+
     vec2 f = fract(p-0.5);
     ivec2 lo = ivec2(floor(p-0.5));
-    float growth = 0.0, support = 0.0, cover = 0.0;
+    float growth = 0.0, support = 0.0, cover = 0.0, thickness = 0.0;
     for (int j=0;j<4;j++) {
         ivec2 offset = ivec2(j&1,j>>1);
         ivec2 c = clamp(lo+offset,ivec2(0),size-1);
@@ -80,16 +79,28 @@ float tower_limit(uint grid, ivec2 size, vec2 p) {
         vec2 w = mix(1.0-f,f,vec2(offset));
         uint code = (data.x>>16u)&255u;
         support += w.x*w.y;
-        // Negative rise narrows a bank about 1900 m at a clear margin.
+        // Negative rise narrows a bank at a clear margin.
         // Match the CPU profile without contracting dust or the anvil.
         float sigma = uintBitsToFloat(scene.tail[at+1u].y) * unpackUnorm2x16(data.x).x
                     * (1.0 - float(data.x >> 24u) / 255.0);
-        cover += w.x*w.y*min(1.0,sigma*2000.0);
+        float occupied = w.x*w.y*min(1.0,sigma*(spacing <= 1024.0 ? 320.0 : 2000.0));
+        cover += occupied;
+        // Codes 21..191 span one third to full depth. Fine banks
+        // taper toward one third depth at a clear margin.
+        thickness += occupied * clamp((float(code)-21.0)/170.0,0.0,1.0);
         if (code >= 192u) growth += w.x*w.y*tower_rise(at,code);
     }
-    float rise = growth/max(support,1e-6);
-    float gap = 1.0 - cover/max(support,1e-6);
-    float taper = 1710.0*gap*(1.0-smoothstep(0.0,160.0,growth/max(cover,1e-6)));
+    cover = max(cover,1e-6);
+    float tower = smoothstep(0.0,160.0,growth/cover);
+    support = max(support,1e-6);
+    if (spacing <= 1024.0) {
+        // A full profile spans 2280 m. Release the cap as a tower grows.
+        if (min(size.x,size.y) < 5) support = cover;
+        return mix(1520.0*(thickness/support-1.0),10240.0,tower);
+    }
+    float rise = growth/support;
+    float gap = 1.0 - cover/support;
+    float taper = 1710.0*gap*(1.0-tower);
     return mix(10240.0,rise-taper,smoothstep(1024.0,2048.0,spacing));
 }
 
@@ -108,9 +119,9 @@ vec4 particle_at(uint grid, ivec2 size, ivec2 cell, vec2 heights, float limit_m,
     float fog = 0.0;
     if (h.x < 220.0 && (upper.z != 0u || (upper.w & 65535u) != 0u)) {
         float width = 10.0 + 0.25 * float((scene.tail[at+2u].w >> 16u) & 127u);
-        vec3 ramps = vec3(mean_ramp(h.x,h.y,8.0,12.0),
-                          mean_ramp(h.x,h.y,50.0-width,50.0+width),
-                          mean_ramp(h.x,h.y,180.0,220.0));
+        vec3 ramps = vec3(mean_ramp(h,8.0,12.0),
+                          mean_ramp(h,50.0-width,50.0+width),
+                          mean_ramp(h,180.0,220.0));
         vec3 fog_fraction = vec3(unpackUnorm2x16(upper.z),unpackUnorm2x16(upper.w).x);
         vec3 fog_profile = uintBitsToFloat(scene.tail[at].yzw) * fog_fraction;
         fog = dot(fog_profile,vec3(1.0,ramps.xy)-ramps);
@@ -119,17 +130,18 @@ vec4 particle_at(uint grid, ivec2 size, ivec2 cell, vec2 heights, float limit_m,
     if (h.y <= 200.0 || all(equal(profile,vec2(0.0)))) return vec4(fog+spread,spread,1.0,spread);
     vec2 shape = unpackUnorm4x8(scene.tail[at+2u].x).zw;
     shape.x = round(shape.x * 255.0);
-    float upper_weight = particle_profile(1,h.x,h.y);
+    float upper_weight = particle_profile(1,h);
     if (profile.y > 0.0 && shape.x > 191.0 && limit_m > 0.0) {
         float step_m = min(tower_rise(at,uint(shape.x)),limit_m);
         float stretch = 1.0 + step_m/2280.0;
         vec2 y = 720.0 + (h-720.0)/stretch;
-        float foot = mean_ramp(y.x,y.y,720.0,880.0)-mean_ramp(y.x,y.y,880.0,1900.0);
+        float foot = mean_ramp(y,720.0,880.0)-mean_ramp(y,880.0,1900.0);
         float core = foot + (1610.0/2200.0)*storm_mean((y-1900.0)/1100.0);
-        float tower = mix(particle_profile(1,y.x,y.y),core,clamp(stretch-2.0,0.0,1.0));
+        float tower = mix(particle_profile(1,y),core,clamp(stretch-2.0,0.0,1.0));
         upper_weight = mix(tower/stretch,upper_weight,shape.y);
-    } else if (profile.y > 0.0 && (shape.x < 191.0 || limit_m < 0.0)) {
+    } else if (profile.y > 0.0 && shape.x <= 191.0 && (shape.x < 191.0 || limit_m < 0.0)) {
         shape.x = (shape.x + 64.0) / 255.0;
+        float compact = clamp(3.5 - 6.0*shape.x,0.0,1.0);
         shape.x = min(shape.x,1.0+limit_m/2280.0);
         float attached = unpackUnorm4x8(upper.y).x;
         float pivot = 1900.0 - 1100.0 * attached;
@@ -138,10 +150,10 @@ vec4 particle_at(uint grid, ivec2 size, ivec2 cell, vec2 heights, float limit_m,
         // Match WeatherGrid::storm_fraction at sparsely filled edges.
         float sparse = clamp(3.5 - 6.0*shape.x,0.0,1.0);
         float storm = max(sparse,dense) * min(1.0,4.0*(1.0-shape.x));
-        float cloud = mix(particle_profile(1,y.x,y.y),storm_mean((y-1900.0)/1100.0),storm) / shape.x;
-        upper_weight = mix(cloud * mix(1.0,shoulder,sparse),upper_weight,shape.y);
+        float cloud = mix(particle_profile(1,y),storm_mean((y-1900.0)/1100.0),storm) / shape.x;
+        upper_weight = mix(cloud * mix(1.0,shoulder,compact),upper_weight,shape.y);
     }
-    float elevated = spread + profile.x*particle_profile(0,h.x,h.y)+profile.y*upper_weight;
+    float elevated = spread + profile.x*particle_profile(0,h)+profile.y*upper_weight;
     return vec4(fog+elevated,elevated,1.0,spread+profile.y*upper_weight);
 }
 
@@ -412,8 +424,9 @@ vec2 sunward_density(uint grid, ivec2 size, ivec2 cell, float altitude, float li
     uint packed = scene.tail[at+2u].x;
     uint code = (packed >> 16u) & 255u;
     uvec4 upper = scene.tail[at+1u];
-    float top = code >= 192u && limit_m > 0.0 ? 3000.0 + min(tower_rise(at,code),limit_m)
-                  : 1900.0+1100.0*min(float(code+64u)/255.0,1.0+limit_m/2280.0);
+    float pivot = 1900.0 - 1100.0 * unpackUnorm4x8(upper.y).x;
+    float top = code >= 192u ? 3000.0 + clamp(limit_m,0.0,tower_rise(at,code))
+                  : mix(pivot,3000.0,min(float(code+64u)/255.0,1.0+limit_m/2280.0));
     float depth = uintBitsToFloat(upper.y)*unpackUnorm2x16(packed).x;
     float fill = smoothstep(720.0,1250.0,h)*(1.0-smoothstep(0.64*top,top,h));
     return vec2(sigma + depth * fill * (2280.0 / (top-720.0)),1.0);

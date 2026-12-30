@@ -369,29 +369,40 @@ impl WeatherGrid {
                 let low = point(span[0])[1].min(point(span[1])[1]);
                 for grid in grids.clone() {
                     let sources = grid.climate_at(x, z)?.sources;
-                    if grid.spacing_m <= 1024. {
-                        compact |= sources.iter().any(|&(i, w)| {
-                            let ground = grid.columns[i].ground_m;
-                            w > 0. && high > ground + 720. && low < ground + 3000.
-                                && grid.upper_cloud_scale(i) < 7. / 12.
-                        });
-                        continue;
-                    }
+                    let fine = grid.spacing_m <= 1024.;
                     let mut margin = false;
-                    let tower = sources.iter().any(|&(i, w)| {
+                    let mut tower = false;
+                    let mut min_scale = 1_f64;
+                    let mut max_scale = 0_f64;
+                    for (i, w) in sources {
                         let c = &grid.columns[i];
                         if w == 0. || high <= c.ground_m + 720. {
-                            return false;
+                            continue;
                         }
+                        tower |= !fine && c.cloud_top_m() > 3000.;
                         let upper = c.layers[4];
-                        margin |= low < c.ground_m + 3000.
-                            && upper.liquid_g_kg + upper.ice_g_kg > 0.;
-                        c.cloud_top_m() > 3000.
-                    });
-                    if tower || (margin && grid.tower_limit(sources) < 1.) {
+                        if low < c.ground_m + 3000. && upper.liquid_g_kg + upper.ice_g_kg > 0. {
+                            margin = true;
+                            if fine {
+                                let scale = grid.upper_cloud_scale(i).clamp(1. / 3., 1.);
+                                compact |= scale < 7. / 12.;
+                                min_scale = min_scale.min(scale);
+                                max_scale = max_scale.max(scale);
+                            }
+                        }
+                    }
+                    // Refine where a bank thins into clear air or a shorter neighbour.
+                    let slope = if fine {
+                        min_scale < max_scale
+                            || (max_scale > 1. / 3. && grid.tower_limit(sources) < max_scale)
+                    } else {
+                        margin && grid.tower_limit(sources) < 1.
+                    };
+                    if tower || slope {
                         storm = true;
                         // Bound work even for a very large user grid.
-                        let pieces = genos_math::floor_i32((lateral / 32.).ceil().min(128.));
+                        let spacing = if fine { 16. } else { 32. };
+                        let pieces = genos_math::floor_i32((lateral / spacing).ceil().min(128.));
                         for i in 1..pieces {
                             layers.push(
                                 span[0] + (span[1] - span[0]) * f64::from(i) / f64::from(pieces),
