@@ -493,6 +493,31 @@ JSON commands on loopback. Registration and audition are local to the editor.
 No replay or DSP settings are sent to servers, replicated, predicted or rolled
 back. Server simulation and AI use their own acoustic rules.
 
+### Distance and environment audition
+
+Open `/listen` on the workstation to render an isolated recording. Projects
+provide two JSON commands on the same loopback `POST /cmd` endpoint.
+
+- `{"op":"sources"}` returns `sources` and `environments` arrays of display names.
+- `{"op":"audition","source":"Example","scene":"Dry","metres":10,"reflections":1,"tail_db":0}`
+  selects a project clip and optional stereo impulse. Call
+  `genos_editor::audio_workstation::audition` with that data. Return one JSON
+  line giving `delay` in seconds, `cutoff` in Hz, linear `gain` and `send`,
+  then signed 16-bit little-endian stereo frames at 48 kHz.
+
+The held device runs the Genos mixer. The source must be mono 48 kHz and
+at most ten seconds. The audition uses the existing air filter, a compressed
+inverse-square-root amplitude curve with unity gain inside one metre and
+a relative reflection send that increases with distance. These are listening
+presets. They do not trace geometry. Tail trim preserves the first 25 ms and
+ramps to the selected gain by 200 ms across the whole recording.
+
+The browser schedules optional travel time at 343 m/s and can compensate
+the distance gain up to available peak headroom. The URL fragment records
+temporary controls. These controls never write engine settings. Run
+`cargo test -p genos-editor --lib audio_workstation` to check the captured
+attack, distant filtering, delayed room return and invalid distance handling.
+
 ## Shared desktop output
 
 Call `genos_audio::output::share_environment()` before opening a project

@@ -4,6 +4,9 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::time::Duration;
 
+mod audition;
+pub use audition::{audition, Audition};
+
 type Handler = fn(&[u8]) -> Result<Vec<u8>, String>;
 
 /// Serve one bounded command at a time so a second render cannot race a save.
@@ -47,6 +50,12 @@ fn handle(socket: &mut TcpStream, host: &str, panel: &str, command: Handler) -> 
     }
     match request {
         "GET / HTTP/1.1" => reply(socket, 200, "text/html; charset=utf-8", panel.as_bytes()),
+        "GET /listen HTTP/1.1" => reply(
+            socket,
+            200,
+            "text/html; charset=utf-8",
+            include_bytes!("audio_workstation/listen.html"),
+        ),
         "POST /cmd HTTP/1.1" if field("Content-Type") == Some("application/json") => {
             let Some(n) = field("Content-Length")
                 .and_then(|v| v.parse::<usize>().ok())

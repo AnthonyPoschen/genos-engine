@@ -1,0 +1,575 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Distance &amp; environment · Genos</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #101618;
+      --panel: #1a2226;
+      --line: #39484e;
+      --fg: #f4f5ed;
+      --sub: #b9c5c7;
+      --green: #8ed6b2;
+      --sand: #f1c885;
+    }
+    @media (prefers-color-scheme: light) {
+      :root {
+        color-scheme: light;
+        --bg: #e8eceb;
+        --panel: white;
+        --line: #bdcaca;
+        --fg: #162128;
+        --sub: #46565d;
+        --green: #126340;
+        --sand: #855012;
+      }
+    }
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: auto;
+      max-width: 980px;
+      padding: 32px 22px;
+      color: var(--fg);
+      background: var(--bg);
+      font: 15px system-ui;
+      font-variant-numeric: tabular-nums;
+    }
+    header,
+    .row,
+    .transport,
+    .presets,
+    label {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    header,
+    .row,
+    .presets {
+      justify-content: space-between;
+    }
+    header {
+      margin-bottom: 22px;
+    }
+    h1 {
+      font-size: clamp(20px, 3vw, 26px);
+      margin: 0;
+    }
+    a {
+      color: var(--green);
+    }
+    small,
+    output,
+    p,
+    footer {
+      color: var(--sub);
+      font-size: 13px;
+    }
+    section {
+      padding: 22px;
+      border: 1px solid var(--line);
+      background: var(--panel);
+      border-radius: 10px;
+      margin-bottom: 14px;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: 1.2fr 1fr;
+      gap: 22px;
+    }
+    .grid label {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 10px;
+      min-width: 0;
+      font-weight: 600;
+    }
+    .grid select,
+    .grid input {
+      grid-column: 1/-1;
+    }
+    button,
+    select,
+    input[type="number"] {
+      background: var(--bg);
+      color: inherit;
+      border: 1px solid var(--line);
+      padding: 9px 12px;
+      border-radius: 6px;
+      font: inherit;
+      min-width: 0;
+    }
+    button,
+    select,
+    input[type="range"],
+    input[type="checkbox"] {
+      cursor: pointer;
+    }
+    button:hover,
+    select:hover {
+      border-color: var(--green);
+    }
+    input {
+      accent-color: var(--green);
+      margin: 0;
+    }
+    input[type="range"] {
+      width: 100%;
+      height: 24px;
+    }
+    input[type="checkbox"] {
+      width: 17px;
+      height: 17px;
+    }
+    #distance {
+      margin: 16px 0 8px;
+      accent-color: var(--sand);
+    }
+    #metres {
+      font-size: 24px;
+      font-weight: 650;
+      width: 137px;
+      text-align: right;
+      color: var(--sand);
+      padding: 5px 8px;
+    }
+    .presets {
+      gap: 6px;
+    }
+    .presets button {
+      flex: 1;
+      font-size: 13px;
+      white-space: nowrap;
+      padding: 7px;
+    }
+    button[aria-pressed="true"] {
+      border-color: var(--sand);
+      color: var(--sand);
+      font-weight: bold;
+    }
+    .transport {
+      margin: 20px 0 12px;
+      gap: 18px;
+    }
+    #play {
+      color: var(--bg);
+      background: var(--sand);
+      font-weight: 700;
+      width: 108px;
+      border: none;
+    }
+    button:disabled {
+      opacity: 0.5;
+    }
+    #status {
+      margin-left: auto;
+    }
+    #plot {
+      position: relative;
+      height: 122px;
+      border-radius: 6px;
+      overflow: hidden;
+      background: var(--bg);
+    }
+    canvas {
+      width: 100%;
+      height: 100%;
+    }
+    #cursor {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      width: 2px;
+      background: var(--sand);
+    }
+    .metrics {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 12px;
+      margin-top: 14px;
+    }
+    .metrics span {
+      display: grid;
+      gap: 3px;
+      font: 600 16px system-ui;
+      font-variant-numeric: tabular-nums;
+    }
+    .metrics small {
+      font-weight: 400;
+    }
+    hr {
+      border: 0;
+      border-top: 1px solid var(--line);
+      margin: 20px 0;
+    }
+    footer {
+      line-height: 1.6;
+    }
+    @media (max-width: 640px) {
+      body {
+        padding: 14px 10px;
+      }
+      section {
+        padding: 14px;
+      }
+      .grid {
+        grid-template-columns: 1fr;
+        gap: 14px;
+      }
+      .transport {
+        gap: 12px;
+      }
+      .presets {
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+      }
+      .metrics {
+        grid-template-columns: 1fr 1fr;
+      }
+      #plot {
+        height: 85px;
+      }
+      header {
+        margin-bottom: 14px;
+      }
+      #status {
+        margin: 0;
+      }
+      #metres {
+        width: 124px;
+        font-size: 20px;
+      }
+    }
+  </style>
+  <header>
+    <h1>Distance &amp; environment</h1>
+    <a href="/">← Audio workstation</a>
+  </header>
+  <section>
+    <div class="grid">
+      <label>Recording<select id="source"></select></label>
+      <label>Environment<select id="scene"></select></label>
+    </div>
+    <div class="transport">
+      <button id="play" disabled>▶ Play</button
+      ><label><input type="checkbox" id="loop" />Loop</label
+      ><label><input type="checkbox" id="delay" />Travel time</label
+      ><label><input type="checkbox" id="hold" />Compensate distance loss</label
+      ><output id="status" aria-live="polite">Loading…</output>
+    </div>
+    <div id="plot">
+      <canvas aria-label="Stereo output waveform"></canvas
+      ><i id="cursor" hidden></i>
+    </div>
+    <div class="metrics">
+      <span><small>Travel time</small><b id="time">—</b></span
+      ><span><small>Distance gain</small><b id="loss">—</b></span
+      ><span><small>Air cutoff</small><b id="hz">—</b></span
+      ><span><small>Room send</small><b id="send">—</b></span>
+    </div>
+  </section>
+  <section>
+    <div class="row">
+      <strong>Source distance</strong
+      ><label
+        ><input
+          id="metres"
+          aria-label="Distance in metres"
+          type="number"
+          min=".5"
+          max="2000"
+          step=".1"
+          value="1"
+        />m</label
+      >
+    </div>
+    <input
+      id="distance"
+      type="range"
+      aria-label="Source distance"
+      min="0"
+      max="10000"
+      value="836"
+    />
+    <div class="presets" id="presets"></div>
+    <hr />
+    <div class="grid">
+      <label
+        >Recorded tail <output id="trim"></output
+        ><input type="range" id="tail" min="-24" max="0" value="0"
+      /></label>
+      <label
+        >Reflections <output id="wet"></output
+        ><input type="range" id="reflections" min="0" max="200" value="100"
+      /></label>
+    </div>
+  </section>
+  <footer class="row">
+    <span
+      >Monitor only · Changes stay in this URL. The game mix is unchanged.</span
+    ><button id="reset">Reset controls</button>
+  </footer>
+  <script>
+    const $ = (id) => document.getElementById(id),
+      source = $("source"),
+      scene = $("scene"),
+      metres = $("metres"),
+      slider = $("distance"),
+      play = $("play"),
+      statusText = $("status"),
+      cursor = $("cursor"),
+      canvas = document.querySelector("canvas");
+    let context,
+      voice,
+      buffer,
+      meta,
+      playing = false,
+      started,
+      animation,
+      timer,
+      revision = 0,
+      controller;
+    async function command(obj, signal) {
+      const response = await fetch("/cmd", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(obj),
+        signal,
+      });
+      if (!response.ok) throw Error(await response.text());
+      return response;
+    }
+    const fmt = (n, unit) => n.toFixed(1) + " " + unit;
+    function draw() {
+      if (!buffer) return;
+      const w = (canvas.width = canvas.clientWidth * devicePixelRatio),
+        h = (canvas.height = canvas.clientHeight * devicePixelRatio),
+        c = canvas.getContext("2d"),
+        css = getComputedStyle(document.body);
+      c.fillStyle = css.getPropertyValue("--line");
+      for (let x = 0; x < w; x += (w * 0.25) / buffer.duration)
+        c.fillRect(x, 0, 1, h);
+      c.fillRect(0, h / 2, w, 1);
+      c.fillStyle = css.getPropertyValue("--green");
+      const l = buffer.getChannelData(0),
+        r = buffer.getChannelData(1);
+      for (let i = 0; i < w; i++) {
+        let a = 0,
+          b = 0;
+        for (
+          let j = Math.floor((i * l.length) / w);
+          j < ((i + 1) * l.length) / w;
+          j++
+        ) {
+          a = Math.max(a, Math.abs(l[j]));
+          b = Math.max(b, Math.abs(r[j]));
+        }
+        c.fillRect(
+          i,
+          h / 2 - Math.sqrt(a) * h * 0.49,
+          1,
+          (Math.sqrt(a) + Math.sqrt(b)) * h * 0.49,
+        );
+      }
+    }
+    new ResizeObserver(draw).observe($("plot"));
+    matchMedia("(prefers-color-scheme:dark)").addEventListener("change", draw);
+    function clearVoice() {
+      cancelAnimationFrame(animation);
+      if (voice) {
+        voice.onended = null;
+        voice.stop();
+        voice.disconnect();
+        voice = null;
+      }
+      cursor.hidden = true;
+    }
+    function stop() {
+      playing = false;
+      clearVoice();
+      play.disabled = !buffer;
+      play.textContent = "▶ Play";
+      statusText.textContent = buffer ? "Ready" : "Rendering…";
+    }
+    function fail(error) {
+      stop();
+      statusText.textContent = error.message;
+    }
+    function start(gap = 0) {
+      clearVoice();
+      if (!buffer || !playing) return;
+      voice = context.createBufferSource();
+      voice.buffer = buffer;
+      voice.connect(context.destination);
+      started =
+        context.currentTime + gap + ($("delay").checked ? meta.delay : 0);
+      voice.onended = () => {
+        if ($("loop").checked && playing) start(0.5);
+        else stop();
+      };
+      voice.start(started);
+      function frame() {
+        const t = context.currentTime - started;
+        cursor.hidden = t < 0;
+        cursor.style.left = (100 * Math.max(0, t)) / buffer.duration + "%";
+        statusText.textContent =
+          t < 0 ? "Arrives in " + (-t).toFixed(2) + " s" : t.toFixed(2) + " s";
+        animation = requestAnimationFrame(frame);
+      }
+      frame();
+    }
+    play.onclick = async () => {
+      if (playing) {
+        stop();
+        return;
+      }
+      try {
+        context ??= new AudioContext({ sampleRate: 48000 });
+        playing = true;
+        play.textContent = "■ Stop";
+        await context.resume();
+        start();
+      } catch (e) {
+        fail(e);
+      }
+    };
+    function update() {
+      const d = Number(metres.value);
+      slider.value = (Math.log(d * 2) / Math.log(4000)) * 10000;
+      slider.setAttribute("aria-valuetext", d + " metres");
+      for (const b of $("presets").children)
+        b.setAttribute("aria-pressed", Number(b.value) === d);
+      $("trim").textContent = $("tail").value + " dB";
+      $("reflections").disabled = scene.value === "Dry";
+      $("wet").textContent = $("reflections").disabled
+        ? "Off"
+        : $("reflections").value + "%";
+      const request = {
+        op: "audition",
+        source: source.value,
+        scene: scene.value,
+        metres: d,
+        tail_db: +$("tail").value,
+        reflections: +$("reflections").value / 100,
+      };
+      const params = new URLSearchParams(request);
+      params.delete("op");
+      for (const id of ["delay", "hold", "loop"])
+        if ($(id).checked) params.set(id, "1");
+      history.replaceState(null, "", "#" + params);
+      clearTimeout(timer);
+      controller?.abort();
+      const id = ++revision;
+      clearVoice();
+      buffer = null;
+      play.disabled = !playing;
+      statusText.textContent = "Rendering…";
+      timer = setTimeout(async () => {
+        try {
+          controller = new AbortController();
+          const data = new Uint8Array(
+            await (await command(request, controller.signal)).arrayBuffer(),
+          );
+          if (id !== revision) return;
+          const split = data.indexOf(10);
+          meta = JSON.parse(new TextDecoder().decode(data.subarray(0, split)));
+          const raw = new Int16Array(data.slice(split + 1).buffer);
+          let peak = 1;
+          for (const x of raw) peak = Math.max(peak, Math.abs(x));
+          const gain = $("hold").checked
+            ? Math.min(1 / meta.gain, 29500 / peak)
+            : 1;
+          buffer = new AudioBuffer({
+            length: raw.length / 2,
+            sampleRate: 48000,
+            numberOfChannels: 2,
+          });
+          for (let ch = 0; ch < 2; ch++) {
+            const out = buffer.getChannelData(ch);
+            for (let j = 0; j < out.length; j++)
+              out[j] = (raw[2 * j + ch] * gain) / 32768;
+          }
+          $("time").textContent =
+            meta.delay >= 1
+              ? meta.delay.toFixed(2) + " s"
+              : fmt(meta.delay * 1000, "ms");
+          $("loss").textContent = fmt(
+            Math.round(200 * Math.log10(meta.gain * gain)) / 10,
+            "dB",
+          );
+          $("hz").textContent =
+            meta.cutoff >= 1000
+              ? fmt(meta.cutoff / 1000, "kHz")
+              : Math.round(meta.cutoff) + " Hz";
+          $("send").textContent = fmt(meta.send * 100, "%");
+          draw();
+          statusText.textContent = "Ready";
+          play.disabled = false;
+          start();
+        } catch (e) {
+          if (id === revision) {
+            play.disabled = true;
+            fail(e);
+          }
+        }
+      }, 85);
+    }
+    slider.oninput = () => {
+      const d = 0.5 * 4000 ** (slider.value / 10000);
+      metres.value = d < 20 ? +d.toFixed(1) : Math.round(d);
+      update();
+    };
+    metres.onchange = () => {
+      metres.value = Math.max(0.5, Math.min(2000, Number(metres.value) || 1));
+      update();
+    };
+    for (const id of [
+      "scene",
+      "source",
+      "reflections",
+      "tail",
+      "delay",
+      "hold",
+      "loop",
+    ])
+      $(id).oninput = update;
+    for (const n of [0.5, 1, 10, 50, 100, 250, 500, 2000]) {
+      const b = document.createElement("button");
+      b.textContent = n === 2000 ? "2 km" : n + " m";
+      b.value = n;
+      b.onclick = () => {
+        metres.value = n;
+        update();
+      };
+      $("presets").append(b);
+    }
+    function load(q) {
+      for (const id of ["source", "scene"]) {
+        const sel = $(id);
+        sel.value = q.get(id);
+        if (sel.selectedIndex < 0) sel.selectedIndex = 0;
+      }
+      const d = Number(q.get("metres"));
+      metres.value = d >= 0.5 && d <= 2000 ? d : 1;
+      $("tail").value = q.get("tail_db") ?? 0;
+      $("reflections").value = 100 * (q.get("reflections") ?? 1);
+      for (const id of ["delay", "hold", "loop"]) $(id).checked = q.has(id);
+      update();
+    }
+    $("reset").onclick = () =>
+      load(new URLSearchParams({ source: source.value }));
+    async function init() {
+      const catalog = await (await command({ op: "sources" })).json();
+      for (const name of catalog.sources) source.add(new Option(name, name));
+      for (const name of catalog.environments)
+        scene.add(new Option(name, name));
+      load(new URLSearchParams(location.hash.slice(1)));
+    }
+    init().catch(fail);
+  </script>
+</html>
