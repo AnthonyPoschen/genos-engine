@@ -345,7 +345,7 @@ fn steering_axis(held: (bool, bool), pressed: (bool, bool), previous: f32) -> f3
 
 fn place(camera: &mut Camera, editor: &Editor) {
     let orbit = editor.camera();
-    camera.view_tan = genos_gizmo::DEFAULT_VIEW_TAN;
+    preview::apply_lens(camera, None);
     camera.parallel_half = 0.0;
     camera.captured = false;
     camera.set_pose(orbit.eye(), orbit.yaw, orbit.pitch);
@@ -930,7 +930,9 @@ fn draw_frame(
     }
     let preview = rig.preview.as_deref().filter(|_| rig.editor.viewer_document().is_none());
     let studio = preview.and_then(preview::Preview::world);
-    rig.camera.roll = preview.map_or(0.0, preview::Preview::camera_roll);
+    if preview.is_some() {
+        preview::apply_lens(&mut rig.camera, preview);
+    }
     let aa = match (rig.aa, preview) {
         (None, None) => Some(Antialias::parse(rig.editor.antialias())?),
         (forced, _) => forced,

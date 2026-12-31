@@ -110,6 +110,16 @@ pub fn key_label(key: InputCode) -> String {
 
 pub use genos_vehicles::{DriveInput, Pedals};
 
+/// One logical action from a project input source, sampled for this frame.
+#[derive(Clone, Copy, Debug)]
+pub struct ExternalAction {
+    pub key: InputCode,
+    /// Directional pressure from zero to one, independent of the button threshold.
+    pub strength: f32,
+    pub pressed: bool,
+    pub down: bool,
+}
+
 #[derive(Clone)]
 pub struct Controls<'a> {
     throttle_enabled: bool,
@@ -128,6 +138,7 @@ pub struct Controls<'a> {
     bindings: Option<&'a [(InputCode, InputCode)]>,
     controller: Option<&'a [(InputCode, Option<InputCode>)]>,
     pad: Option<usize>,
+    external: &'a [ExternalAction],
 }
 
 const MAX_STEP_MS: u64 = 100;
@@ -173,7 +184,8 @@ impl<'a> Controls<'a> {
         let mut controls = Self {
             throttle_enabled: true,
             seconds,
-            movement: input.map_or([0.; 3], super::walk),
+            movement: [0.; 3],
+            external: &[],
             mouse_look: if input.is_some() { look } else { [0.; 2] },
             stick_deadzones: None,
             bindings: None,
@@ -184,11 +196,7 @@ impl<'a> Controls<'a> {
             input,
             pad,
         };
-        let left = controls.stick(InputCode::gamepad_left_stick);
-        if controls.movement[0] == 0. && controls.movement[1] == 0. {
-            controls.movement[0] = left.x;
-            controls.movement[1] = left.y;
-        }
+        controls.update_movement();
         controls.mix_look([1.; 2], 1.);
         controls
     }
@@ -246,13 +254,7 @@ impl<'a> Controls<'a> {
         let mut frame: Controls<'b> = self;
         frame.bindings = Some(bindings);
         frame.mix_look(mouse_scale, stick_scale);
-        let [x, y] = frame.keyboard_motion();
-        let stick = frame.stick(InputCode::gamepad_left_stick);
-        frame.movement = if x == 0. && y == 0. {
-            [stick.x, stick.y, 0.]
-        } else {
-            [x, y, 0.]
-        };
+        frame.update_movement();
         frame
     }
 
@@ -298,18 +300,58 @@ impl<'a> Controls<'a> {
     pub fn with_controller<'b>(self, bindings: &'b [(InputCode, Option<InputCode>)]) -> Controls<'b>
     where 'a: 'b,
     {
-        use InputCode as K;
         let mut frame: Controls<'b> = self;
         frame.controller = Some(bindings);
-        let [x, y] = frame.keyboard_motion();
-        if x == 0. && y == 0. {
-            frame.movement = [
-                frame.pressure(K::key_d) - frame.pressure(K::key_a),
-                frame.pressure(K::key_w) - frame.pressure(K::key_s),
-                0.,
-            ];
+        frame.update_movement();
+        frame
+    }
+
+    /// Add already-bound actions to the device sample. A new slice replaces
+    /// previous external actions. An empty slice restores device input alone.
+    #[must_use]
+    pub fn with_external_actions<'b>(self, actions: &'b [ExternalAction]) -> Controls<'b>
+    where 'a: 'b,
+    {
+        let mut frame: Controls<'b> = self;
+        if !frame.external.is_empty() || !actions.is_empty() {
+            frame.external = actions;
+            frame.update_movement();
         }
         frame
+    }
+
+    fn external_strength(&self, key: InputCode) -> f32 {
+        self.external.iter().filter(|a| a.key == key && a.strength.is_finite())
+            .fold(0_f32, |peak, a| peak.max(a.strength)).min(1.)
+    }
+
+    fn mix_axis(&self, axis: f32, positive: InputCode, negative: InputCode) -> f32 {
+        axis.max(self.external_strength(positive)) - (-axis).max(self.external_strength(negative))
+    }
+
+    fn update_movement(&mut self) {
+        use InputCode as K;
+        let [mut right, mut forward, up] = if self.bindings.is_some() {
+            let [x, y] = self.keyboard_motion();
+            [x, y, 0.]
+        } else {
+            self.input.map_or([0.; 3], super::walk)
+        };
+        if right == 0. && forward == 0. {
+            if self.controller.is_some() {
+                right = self.pressure(K::key_d) - self.pressure(K::key_a);
+                forward = self.pressure(K::key_w) - self.pressure(K::key_s);
+            } else {
+                let stick = self.stick(K::gamepad_left_stick);
+                right = stick.x;
+                forward = stick.y;
+            }
+        }
+        self.movement = [
+            self.mix_axis(right, K::key_d, K::key_a),
+            self.mix_axis(forward, K::key_w, K::key_s),
+            up,
+        ];
     }
 
     fn pad_key(&self, key: InputCode) -> Option<InputCode> {
@@ -358,15 +400,18 @@ impl<'a> Controls<'a> {
         }
     }
 
-    /// A held key or mouse button gives full strength. Otherwise use the
-    /// controller binding's directional or trigger pressure after deadzones.
+    /// Return the strongest pressure for the action across all input sources.
     #[must_use]
     pub fn strength(&self, logical: InputCode) -> f32 {
-        if self.held_key(logical) { 1. } else { self.pressure(logical) }
+        if self.held_key(logical) { 1. } else { self.pressure(logical).max(self.external_strength(logical)) }
     }
 
     #[must_use]
     pub fn pressed(&self, key: InputCode) -> bool {
+        self.external.iter().any(|a| a.key == key && a.pressed) || self.device_pressed(key)
+    }
+
+    fn device_pressed(&self, key: InputCode) -> bool {
         self.input.is_some_and(|input| {
             let physical = self.bound_key(key);
             input.keyboard.pressed(physical) || input.mouse.pressed(physical)
@@ -383,7 +428,7 @@ impl<'a> Controls<'a> {
 
     #[must_use]
     pub fn down(&self, key: InputCode) -> bool {
-        self.held_key(key) || self.input.is_some_and(|input| {
+        self.external.iter().any(|a| a.key == key && a.down) || self.held_key(key) || self.input.is_some_and(|input| {
             self.pad.zip(self.pad_key(key)).is_some_and(|(slot, k)| input.gamepads[slot].down(k))
         })
     }
@@ -419,6 +464,20 @@ impl<'a> Controls<'a> {
     #[must_use]
     pub fn drive_input(&self, previous_key: &mut f32) -> DriveInput {
         use InputCode as K;
+        let mut drive = self.device_drive_input(previous_key);
+        if !self.external.is_empty() {
+            drive.enabled = self.throttle_enabled;
+            drive.steer = self.mix_axis(drive.steer, K::key_d, K::key_a);
+            if drive.keyboard[0] == 0. {
+                drive.triggers[0] = self.mix_axis(drive.triggers[0], K::key_w, K::key_s);
+            }
+            drive.triggers[1] = drive.triggers[1].max(self.external_strength(K::key_space));
+        }
+        drive
+    }
+
+    fn device_drive_input(&self, previous_key: &mut f32) -> DriveInput {
+        use InputCode as K;
         let Some(input) = self.input else {
             *previous_key = 0.;
             return DriveInput::default();
@@ -426,7 +485,7 @@ impl<'a> Controls<'a> {
         let [mut steer, key_gas] = if self.bindings.is_some() {
             let steer = super::steering_axis(
                 (self.held_key(K::key_d), self.held_key(K::key_a)),
-                (self.pressed(K::key_d), self.pressed(K::key_a)),
+                (self.device_pressed(K::key_d), self.device_pressed(K::key_a)),
                 *previous_key,
             );
             [steer, self.keyboard_motion()[1]]
@@ -578,10 +637,16 @@ pub struct View {
 }
 
 impl View {
-    pub(super) fn apply_to(&self, camera: &mut genos_scene::Camera, roll: f32) {
+    pub(super) fn apply_to(&self, camera: &mut genos_scene::Camera, project: &dyn Preview) {
         camera.set_pose(self.eye, self.yaw, self.pitch);
-        camera.roll = roll;
+        apply_lens(camera, Some(project));
     }
+}
+
+pub(super) fn apply_lens(camera: &mut genos_scene::Camera, preview: Option<&dyn Preview>) {
+    let zoom = preview.map_or(1., Preview::camera_zoom);
+    camera.view_tan = genos_scene::DEFAULT_VIEW_TAN / if zoom.is_finite() { zoom.max(1.) } else { 1. };
+    camera.roll = preview.map_or(0., Preview::camera_roll);
 }
 
 pub trait Preview {
@@ -594,6 +659,11 @@ pub trait Preview {
     /// Local camera tilt in radians after update. Positive tilts the head left.
     fn camera_roll(&self) -> f32 {
         0.0
+    }
+
+    /// Whole-view magnification before any optic. A value of one restores the normal field of view.
+    fn camera_zoom(&self) -> f32 {
+        1.0
     }
 
     /// A live feed on world-space displays.
@@ -859,6 +929,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn project_zoom_changes_projection_without_drift_and_resets_on_exit() {
+        struct Game(f32);
+        impl Preview for Game {
+            fn update(&mut self, _: &mut LiveScene, _: Controls<'_>) -> Result<View, String> {
+                unreachable!()
+            }
+
+            fn camera_zoom(&self) -> f32 {
+                self.0
+            }
+        }
+
+        let mut camera = genos_scene::Camera::opening();
+        let view = View { eye: genos_scene::Vec3::ZERO, yaw: 0., pitch: 0., hint: String::new() };
+        let offset = |camera: &genos_scene::Camera| {
+            genos_scene::viewport_uv(camera, 1., [1., 0., -6.]).unwrap()[0] - 0.5
+        };
+        view.apply_to(&mut camera, &Game(1.));
+        let normal = offset(&camera);
+        view.apply_to(&mut camera, &Game(2.));
+        assert!((offset(&camera) - 2. * normal).abs() < 1e-5);
+        apply_lens(&mut camera, Some(&Game(2.)));
+        assert!((offset(&camera) - 2. * normal).abs() < 1e-5);
+        apply_lens(&mut camera, None);
+        assert!((offset(&camera) - normal).abs() < 1e-5);
+    }
+
+    #[test]
     fn isolated_slow_frames_do_not_accumulate_clock_drift() {
         let mut cursor = 0;
         let mut wall = 0;
@@ -876,6 +974,36 @@ mod tests {
         assert_eq!(frame_seconds(&mut cursor, wall + 5016), 0.016);
         assert_eq!(frame_seconds(&mut cursor, 1), 0.);
         assert_eq!(frame_seconds(&mut cursor, 17), 0.016);
+    }
+
+    #[test]
+    fn external_actions_keep_logical_keys_pressure_and_device_input() {
+        use genos_input::{Axis2d, InputCode as K};
+        let mut input = InputSystem::new();
+        input.connect_gamepad(0, true, "Xbox Wireless Controller");
+        input.set_gamepad_stick(0, K::gamepad_left_stick, Axis2d { x: -0.25, y: 0. });
+        input.set_mouse_button(K::mouse_left, true);
+        input.set_key(K::key_g, true);
+        let actions = [
+            ExternalAction { key: K::key_w, strength: 0.375, pressed: false, down: false },
+            ExternalAction { key: K::key_e, strength: 1., pressed: true, down: true },
+            ExternalAction { key: K::key_q, strength: 0.75, pressed: false, down: true },
+        ];
+        let frame = Controls::sample(0.01, Some(&input), [0.3, -0.2])
+            .configured(&[(K::key_w, K::key_u), (K::key_e, K::key_i)], [1.; 2])
+            .with_controller(&[(K::key_a, Some(K::gamepad_left_stick_left))])
+            .with_external_actions(&actions);
+        assert_eq!(frame.movement, [-0.25, 0.375, 0.]);
+        assert_eq!(frame.driving(&mut 0.), (-0.25, 0.375, 0.));
+        assert_eq!(frame.look, [0.3, -0.2]);
+        assert!(frame.down(K::mouse_left) && frame.pressed(K::key_g));
+        assert!(frame.pressed(K::key_e) && frame.down(K::key_e));
+        assert!(!frame.pressed(K::key_i) && !frame.down(K::key_w));
+        assert!(!frame.pressed(K::key_q) && frame.down(K::key_q));
+        assert_eq!(frame.strength(K::key_q), 0.75);
+        let released = frame.with_external_actions(&[]);
+        assert_eq!(released.movement, [-0.25, 0., 0.]);
+        assert!(!released.down(K::key_e));
     }
 
     #[test]

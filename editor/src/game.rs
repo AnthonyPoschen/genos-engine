@@ -250,7 +250,7 @@ fn play(
         }
         let scene = log.as_ref().map(|_| Instant::now());
         super::preview::apply_graphics(renderer, Some(project), launch_filter, aa);
-        view.apply_to(camera, project.camera_roll());
+        view.apply_to(camera, project);
         super::preview::pump_scene(live, camera, renderer, Some(project))?;
         if let Some(sound) = &mut sound {
             sound.update_project(camera, live, project, dt);
