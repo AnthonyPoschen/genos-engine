@@ -464,6 +464,7 @@ pub fn from_evdev(code: u32) -> Option<InputCode> {
         97 => InputCode::key_control_right,
         56 => InputCode::key_alt_left,
         100 => InputCode::key_alt_right,
+        102 => InputCode::key_home,
         103 => InputCode::key_up,
         104 => InputCode::key_page_up,
         109 => InputCode::key_page_down,

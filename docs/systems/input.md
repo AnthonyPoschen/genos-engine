@@ -93,3 +93,12 @@ The behavior source for the key and pointer reads is `input-zig`, listed in [Arc
 - [ADR 0001](../adr/0001-rust-port-of-input-zig.md) keeps the pull model, the codes, and the action maps.
 - [ADR 0004](../adr/0004-window-owns-focus-and-the-frame-pulls-state.md) puts the Wayland seat on the window. Gamepads stay on this system.
 - [ADR 0007](../adr/0007-native-calls-go-to-the-system-and-vulkan.md) forbids an input middleware crate.
+
+## Six-axis tracking
+
+Use `genos_input::tracking::Tracker::poll(false)` once per frame to read local pose streams. Run `cargo run -p genos-input-debug -- --tracking --frames 180` to check the USB camera, active stream, six values and port availability. A connected camera can have no active stream.
+
+- [OpenTrack UDP](https://github.com/opentrack/opentrack/wiki/UDP-Protocol) sends six little-endian doubles to 127.0.0.1 port 4242.
+- [LinuxTrack](https://github.com/uglyDwarf/linuxtrack/blob/master/src/ltr_pipe.1) sends its default tab-separated pose to 127.0.0.1 port 6543. Run `ltr_pipe --output-net-udp --format-default` or let the project call `poll(true)` to start it for an attached TrackIR camera on Linux. Install and configure LinuxTrack first.
+
+The axes are X, Y and Z in centimetres followed by yaw, pitch and roll in degrees. After 250 ms without valid data the axes return to zero. A project can map either direction to an action and pass the sampled pressure and button edges to `Controls::with_external_actions`. Use `Preview::camera_zoom` for whole-view magnification.

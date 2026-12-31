@@ -47,6 +47,7 @@ mod settings;
 )]
 mod system;
 mod touch;
+pub mod tracking;
 mod xinput;
 
 pub use action::{character_controller, Action2dBinding, ActionMap, BoundInput};

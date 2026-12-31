@@ -21,6 +21,7 @@ const USAGE: &str = "genos-input: headless input debug binary
   --frames N             poll gamepads and print N views (default 1)
   --script PATH          run a script of device writes and `frame` lines
   --rebind KEY=VALUE     overlay one settings line before the run (repeatable)
+  --tracking             poll local six-axis streams and TrackIR USB devices
   --mcp                  serve MCP and POST /cmd/<name> on 127.0.0.1:8768
   --mcp-port N           same, on port N
   -h, --help             this text
@@ -40,6 +41,7 @@ open those platform devices except the Linux joystick poll.
 
 struct Options {
     frames: u32,
+    tracking: bool,
     script: Option<String>,
     rebinds: Vec<(String, String)>,
     mcp_port: Option<u16>,
@@ -68,8 +70,13 @@ fn run(args: impl Iterator<Item = String>) -> Result<ExitCode, String> {
         let text = std::fs::read_to_string(path).map_err(|err| format!("{path}: {err}"))?;
         print!("{}", session.run_script(&text)?);
     } else if options.mcp_port.is_none() {
+        let mut tracker = genos_input::tracking::Tracker::default();
         for _ in 0..options.frames {
             session.input.poll_gamepads();
+            if options.tracking {
+                println!("{:?}", tracker.poll(false));
+                std::thread::sleep(Duration::from_millis(16));
+            }
             println!("{}", session.finish_frame());
         }
     }
@@ -82,6 +89,7 @@ fn run(args: impl Iterator<Item = String>) -> Result<ExitCode, String> {
 fn parse_args(args: impl Iterator<Item = String>) -> Result<Option<Options>, String> {
     let mut options = Options {
         frames: 1,
+        tracking: false,
         script: None,
         rebinds: Vec::new(),
         mcp_port: None,
@@ -91,6 +99,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Option<Options>, Str
         let mut value = |name: &str| args.next().ok_or_else(|| format!("{name} needs a value"));
         match arg.as_str() {
             "-h" | "--help" => return Ok(None),
+            "--tracking" => options.tracking = true,
             "--frames" => options.frames = number(&value("--frames")?)?,
             "--script" => options.script = Some(value("--script")?),
             "--rebind" => {
