@@ -749,10 +749,16 @@ and truncation error only. A separate directional sky shader supplies the
 disk and forward scattering for the view and reflected rays.
 
 The directional sky uses the molecular and aerosol columns remaining
-above the camera or reflection point. The narrow halo fades faster
-with altitude than the broad molecular glow. For downward views the
-shader blends back to valley lighting over the first 0.08 of vertical
-direction below the horizon. This is an approximation for descending
+above the camera or reflection point. At 10° above the horizon, the
+molecular blend gives the horizon colour 11% weight. The previous 46%
+left a grey band behind low roofs. The blend still gives the horizon
+colour full weight at level view. Aerosol loading and cloud cover can
+still obscure the blue sky.
+
+The narrow halo fades faster with altitude than the broad molecular
+glow. For downward views the shader blends back to valley lighting
+over the first 0.08 of vertical direction below the horizon.
+This is an approximation for descending
 rays. Moving the observer leaves world irradiance unchanged.
 
 The `froxel_gpu` daylight test reads linear RGB before exposure near
@@ -1505,12 +1511,13 @@ transform follow. The byte-only path retains a display-space blend
 because it has no scene radiance buffer.
 
 Run `cargo test --locked -p genos-render --test froxel_gpu sea_and_foreground -- --nocapture`.
-A 64 m wide aerosol bank crosses only the eye ray. At EV 0 and 1 the
-old clear readings were both 29 and haze gave 109 and 61. With the
-updated shader the linear portion of the shoulder gave 24 and 12
-in clear air and 108 and 54 through haze. The test also compares
-the displayed RGB with the CPU AgX transform of each measured input.
-The four Lavapipe samples agreed within two levels per channel.
+A 64 m wide aerosol bank crosses only the eye ray. The test compares
+the displayed RGB with the CPU AgX transform of each 8-bit linear
+sample. At 90° solar azimuth the clear reflection rounded to 3 in red
+at EV 0. That rounding alone could shift the AgX result by more than
+four levels. Use 15° azimuth to include some forward scattering while
+keeping the solar disk outside the view. At EV 0 and 1 the RTX 4070
+gave green values of 25 and 12 in clear air and 100 and 50 through haze.
 
 Run `cargo test --locked -p genos-render --test gate_presented deep_water -- --nocapture`.
 The albedo control changes the uncovered seabed from red to green. With

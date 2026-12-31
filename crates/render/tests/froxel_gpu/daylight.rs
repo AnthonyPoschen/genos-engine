@@ -38,7 +38,7 @@ fn radiance(
     let fraction = haze * 0.7 * above[1];
     let halo =
         (0.05 * above[0] + 0.28 * fraction) * forward.powi(9) + 0.24 * above[1] * forward.powi(160);
-    let air = (-4.5 * pitch.sin()).exp();
+    let air = (-12.5 * pitch.sin()).exp();
     std::array::from_fn(|i| {
         let gas = [0.045, 0.098, 0.215][i];
         let vertical = gas + 0.35 * haze;
@@ -567,7 +567,7 @@ fn sea_and_foreground_haze_share_one_exposure() -> Result<(), String> {
     let mut camera = composed_frame_camera();
     camera.view_tan = 0.04;
     camera.set_pose(Vec3::new(0., 112., 0.), 0., -45_f32.to_radians());
-    let mut world = still_ocean(90., 45.)?;
+    let mut world = still_ocean(15., 45.)?;
     world.scene.hdr.display = genos_scene::DisplayTransform::Legacy;
     world.scene.hdr.bloom = false;
     world.scene.hdr.compensation = 0.;

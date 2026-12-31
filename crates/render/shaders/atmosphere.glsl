@@ -7,7 +7,8 @@ vec3 sky_radiance(float altitude, vec3 ray, vec3 sun, vec3 direct, vec3 ambient,
     const float NIGHT_SKY_SUN_Y = -0.06;
     float elevation = clamp(ray.y, 0.0, 1.0);
     float mu = clamp(dot(ray, sun), -1.0, 1.0);
-    float air = exp(-elevation * 4.5);
+    const float HORIZON_FALLOFF = 12.5;
+    float air = exp(-elevation * HORIZON_FALLOFF);
     // Remaining molecular and aerosol columns above the ray origin.
     // Fade back to ground lighting for descending rays through valley air.
     float height = max(altitude, 0.0) * smoothstep(-0.08, 0.0, ray.y);
