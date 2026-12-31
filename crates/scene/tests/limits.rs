@@ -148,3 +148,47 @@ fn the_ik_keeps_its_chain_inside_the_limits_and_reports_the_miss() {
     let (spine, neck, miss, _) = reach(false);
     assert!(spine > 20.5 || neck > 20.5, "unclamped the chain folds past: spine {spine}, neck {neck}, miss {miss}");
 }
+
+#[test]
+fn a_candidate_must_pass_the_joint_stops_after_ik_and_blending() {
+    use genos_math::joint_limit::{compose, JointTurn};
+    use genos_scene::limits::PoseViolation;
+
+    let body = Body::new();
+    let skeleton = &body.skeleton;
+    let names = BONES.map(|b| b.0.to_owned());
+    let (mut cone, axes) = vertical(20.0, 30.0);
+    cone.shape = LimitShape::Cone;
+    let limits = Limits::bind(&names, |name| (name == "neck").then_some((cone, axes)), &[]);
+    let mut pose = [JointTransform::IDENTITY; 4];
+    // Each swing angle alone is legal. Together they are outside the cone.
+    let turn = JointTurn { flex: 18.0, side: 18.0, twist: 0.0 };
+    pose[2].rotation = compose(turn, axes);
+    let rejected = limits.validate_pose(skeleton, &pose).expect_err("cone");
+    assert!(matches!(&rejected, PoseViolation::OverRotation { bone, excess, .. } if bone == "neck" && (excess - 5.456).abs() < 0.001));
+    assert!(rejected.to_string().contains("flex 18.000 [-20.0, 20.0]"));
+    limits.clamp(skeleton, &mut pose);
+    limits.validate_pose(skeleton, &pose).expect("on cone rim");
+    pose[2].rotation = compose(JointTurn { twist: -35.0, ..JointTurn::default() }, axes);
+    assert!(matches!(limits.validate_pose(skeleton, &pose), Err(PoseViolation::OverRotation { excess, .. }) if (excess - 5.0).abs() < 0.001));
+    limits.clamp(skeleton, &mut pose);
+    limits.validate_pose(skeleton, &pose).expect("on twist stop");
+}
+
+#[test]
+fn invalid_transforms_cannot_pass_as_zero_excess() {
+    use genos_scene::limits::PoseViolation;
+
+    let body = Body::new();
+    let skeleton = &body.skeleton;
+    let limits = Limits::default();
+    let mut pose = [JointTransform::IDENTITY; 4];
+    assert!(matches!(limits.validate_pose(skeleton, &pose[..3]), Err(PoseViolation::SlotCount { .. })));
+    for w in [0.0, f32::NAN, f32::INFINITY] {
+        pose[2].rotation.w = w;
+        assert!(matches!(limits.validate_pose(skeleton, &pose), Err(PoseViolation::InvalidTransform { bone }) if bone == "neck"));
+    }
+    pose[2].rotation = Quat::IDENTITY;
+    pose[3].translation.y = f32::NAN;
+    assert!(matches!(limits.validate_pose(skeleton, &pose), Err(PoseViolation::InvalidTransform { bone }) if bone == "head"));
+}

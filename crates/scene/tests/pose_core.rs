@@ -325,6 +325,8 @@ fn the_pose_probe_names_the_failure_and_the_rest_check() {
     let text = pose_probe_text();
     assert!(text.contains("rest_identity=1"));
     assert!(text.contains("rejected_parent_after_child=1"));
+    assert!(text.contains("pose_rejection=root exceeds its box by 15.000 degrees"));
+    assert!(text.contains("clamped_pose_valid=1"));
     assert!(text.contains("grew=0"));
     assert!(text.contains("palette_bytes=48"));
     assert!(text.contains("joints=2"));

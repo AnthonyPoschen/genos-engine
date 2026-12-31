@@ -3,7 +3,7 @@
 //! (`genos_math::joint_limit`). The animator and its IK use these; the
 //! skeleton file holds the ranges.
 
-use genos_math::joint_limit::{compose, decompose, JointAxes, JointLimit, ShareRule};
+use genos_math::joint_limit::{compose, decompose, JointAxes, JointLimit, JointTurn, ShareRule};
 use genos_math::Quat;
 
 use crate::ik::{conj, mul};
@@ -24,6 +24,33 @@ pub struct PastLimit {
     pub asked: f32,
     pub kept: f32,
 }
+
+/// The first failure in skeleton order. Angles and excess are in degrees.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PoseViolation {
+    SlotCount { bones: usize, transforms: usize, limits: usize },
+    InvalidTransform { bone: String },
+    OverRotation { bone: String, turn: JointTurn, limit: JointLimit, excess: f32 },
+}
+
+impl std::fmt::Display for PoseViolation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::SlotCount { bones, transforms, limits } => write!(f, "{bones} bones, {transforms} transforms and {limits} limit slots do not match"),
+            Self::InvalidTransform { bone } => write!(f, "{bone} has a non-finite transform or a non-unit rotation"),
+            Self::OverRotation { bone, turn, limit, excess } => write!(
+                f,
+                "{bone} exceeds its {} by {excess:.3} degrees (flex {:.3} {:?}, side {:.3} {:?}, twist {:.3} {:?})",
+                limit.shape.name(), turn.flex, limit.flex, turn.side, limit.side, turn.twist, limit.twist
+            ),
+        }
+    }
+}
+
+impl std::error::Error for PoseViolation {}
+
+// Round trips through the parent frame and swing-twist decomposition lose a few ulps.
+const ROUNDING_DEG: f32 = 0.001;
 
 impl Limits {
     /// Limits for the joints named `joints` (slot order): `limit(name)`
@@ -47,6 +74,32 @@ impl Limits {
     #[must_use]
     pub fn share(&self, name: &str) -> Option<&(ShareRule, Vec<usize>)> {
         self.shares.iter().find(|(r, _)| r.name == name)
+    }
+
+    /// Check the final local pose after blending and IK, without changing it.
+    /// Keep the previous pose on failure, or clamp the candidate and check again.
+    ///
+    /// # Errors
+    /// Returns the first slot mismatch, invalid transform or rotation outside
+    /// its joint range by more than 0.001 degrees of numerical tolerance.
+    pub fn validate_pose(&self, skeleton: &Skeleton, pose: &[JointTransform]) -> Result<(), PoseViolation> {
+        let bones = skeleton.joints();
+        if bones.len() != pose.len() || (!self.joints.is_empty() && self.joints.len() != bones.len()) {
+            return Err(PoseViolation::SlotCount { bones: bones.len(), transforms: pose.len(), limits: self.joints.len() });
+        }
+        for (slot, (bone, joint)) in bones.iter().zip(pose).enumerate() {
+            if !(joint.translation.length_squared().is_finite() && joint.scale.length_squared().is_finite() && (joint.rotation.dot(joint.rotation) - 1.0).abs() <= 1e-4) {
+                return Err(PoseViolation::InvalidTransform { bone: bone.name.clone() });
+            }
+            if let Some(&(limit, axes)) = self.joints.get(slot).and_then(Option::as_ref) {
+                let turn = decompose(turn_from_rest(skeleton, slot, joint.rotation), axes);
+                let excess = limit.excess(turn);
+                if !excess.is_finite() || excess > ROUNDING_DEG {
+                    return Err(PoseViolation::OverRotation { bone: bone.name.clone(), turn, limit, excess });
+                }
+            }
+        }
+        Ok(())
     }
 
     /// How far each joint of `pose` is past its limit (degrees; 0 inside or unlimited).

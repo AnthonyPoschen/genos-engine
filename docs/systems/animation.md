@@ -216,6 +216,10 @@ CLI `--anim-play <handle> <clip>`, `--anim-speed`, `--anim-freeze-tick N`. MCP `
 
 ### Joint limits: debug draw and editing
 
+After custom IK or a blend, call `Limits::validate_pose` on the local pose before publishing it. It rejects mismatched slot counts, invalid transforms and the first joint outside its range, with a 0.001° allowance for rounding. The error reports the bone, the swing and twist angles relative to rest, their ranges, the limit shape and excess in degrees. Keep the last valid pose on failure. For an unreachable target, project the candidate with `Limits::clamp` and validate again before accepting it. An unbound bone has no angular stops. A valid pose can still miss a grip or lift an elbow above its intended position, so measure those targets separately.
+
+Run `cargo run -p genos-animation-debug --bin genos-animation -- --pose` to see a 45° sample rejected by a 30° stop and checked again after clamping. Run `cargo test -p genos-scene --test limits` for coupled shoulder-style cone bounds, twist stops, invalid transforms and unreachable IK targets.
+
 The debug draw shows the range of motion of one or more bones. For each bone, it draws these lines at the bone's posed head, in the posed frame of the parent bone:
 
 - The rim of the swing range (`JointLimit::rim`) and eight spokes from the head to the rim, in cyan.

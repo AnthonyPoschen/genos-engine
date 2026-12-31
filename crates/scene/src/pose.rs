@@ -616,6 +616,8 @@ fn pack_skin(matrix: Mat4) -> SkinMatrix {
 /// and a parent that is not before its child.
 #[must_use]
 pub fn pose_probe_text() -> String {
+    use crate::limits::Limits;
+    use genos_math::joint_limit::{JointAxes, JointLimit, LimitShape};
     let skeleton = quarter_turn_skeleton();
     let mut buffers = PoseBuffers::bind(skeleton.len());
     let reserved = buffers.reserved();
@@ -636,9 +638,28 @@ pub fn pose_probe_text() -> String {
         Err(SkeletonError::ParentNotBeforeChild { .. }) => 1,
         Ok(_) | Err(_) => 0,
     };
+    // The sample turns the root 45 degrees about Z. Reject it at a
+    // 30-degree side stop, then check the same candidate after projection.
+    let stop = JointLimit {
+        shape: LimitShape::Box,
+        roll: 0.0,
+        flex: [0.0; 2],
+        side: [-30.0, 30.0],
+        twist: [0.0; 2],
+    };
+    let limits = Limits::bind(
+        &["root".to_owned(), "child".to_owned()],
+        |name| (name == "root").then_some((stop, JointAxes::of(Vec3::Y))),
+        &[],
+    );
+    let violation = limits.validate_pose(&skeleton, buffers.pose()).err();
+    let reason = violation.map_or_else(String::new, |err| err.to_string());
+    let mut candidate = buffers.pose().to_vec();
+    limits.clamp(&skeleton, &mut candidate);
+    let accepted = i32::from(limits.validate_pose(&skeleton, &candidate).is_ok());
     let grew = i32::from(buffers.reserved() != reserved);
     format!(
-        "joints={}\nslots={}\nreserved={reserved}\ngrew={grew}\nrest_identity={rest_identity}\nhalf_child_x={child_x}\nhalf_child_y={child_y}\nrejected_parent_after_child={rejected}\npalette_bytes={}\n",
+        "joints={}\nslots={}\nreserved={reserved}\ngrew={grew}\nrest_identity={rest_identity}\nhalf_child_x={child_x}\nhalf_child_y={child_y}\nrejected_parent_after_child={rejected}\npalette_bytes={}\npose_rejection={reason}\nclamped_pose_valid={accepted}\n",
         skeleton.len(),
         buffers.slots(),
         JOINT_BYTES,
