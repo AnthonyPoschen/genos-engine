@@ -275,6 +275,9 @@ impl Gpu {
         let count = old.regions.len();
         old.retain_readable(next);
         self.cone.retire_regions = count != old.regions.len();
+        if self.cone.retire_regions && self.cone.resident_relight.active() {
+            self.cone.resident_relight = ResidentRelight { pending: true, ..Default::default() };
+        }
         Ok(())
     }
 
@@ -302,102 +305,7 @@ const LANDSCAPE_SUN_ONLY: u32 = 12;
 // Direct light, seven exchanges, then the two filter directions.
 const LANDSCAPE_STAGES: [u32; 10] = [1, 2, 3, 4, 5, 6, 7, 8, 10, 11];
 
-// A cloud step arrives every 156 ms at 2x weather speed. Finish in
-// four frames at 30 Hz. Direct rays dominate the cost, so trace a
-// quarter of the receivers per frame before exchanging any light.
-const CLOUD_BATCHES: u32 = 4;
-
-#[derive(Default)]
-struct ResidentRelight {
-    next: usize,
-    cloud_batch: Option<u32>,
-}
-
-impl ResidentRelight {
-    fn passes(
-        &mut self,
-        requested: bool,
-        change: Option<light_key::Increment>,
-        resident: bool,
-        reuse_points: bool,
-    ) -> &'static [u32] {
-        use light_key::Increment;
-        let pending = self.next != 0;
-        let cloud = if pending {
-            self.cloud_batch.is_some()
-        } else {
-            change == Some(Increment::CloudDrift)
-        };
-        self.cloud_batch = None;
-        if !pending && !requested {
-            return &[];
-        }
-        // Never publish a mixture of two lighting updates. A moving
-        // blocker only invalidates the lamp sum. Each cloud batch can
-        // retrace its own lamp rays when that sum is unavailable.
-        if !resident || (!cloud && !reuse_points) || (requested && (pending || change.is_none())) {
-            self.next = 0;
-            return &LANDSCAPE_STAGES;
-        }
-        let at = self.next;
-        if cloud {
-            self.cloud_batch = u32::try_from(at).ok();
-            self.next = (at + 1) % CLOUD_BATCHES as usize;
-            return if self.next == 0 { &LANDSCAPE_STAGES } else { &LANDSCAPE_STAGES[..1] };
-        }
-        self.next = (at + 1) % LANDSCAPE_STAGES.len();
-        &LANDSCAPE_STAGES[at..=at]
-    }
-
-    fn receivers(&self, samples: u32) -> std::ops::Range<u32> {
-        let Some(batch) = self.cloud_batch else { return 0..samples };
-        // Align the boundaries for both the one and eight lane variants.
-        let groups = samples.div_ceil(64);
-        let edge = |i: u32| (groups * i / CLOUD_BATCHES * 64).min(samples);
-        edge(batch)..edge(batch + 1)
-    }
-}
-
-#[test]
-fn drifting_cloud_traces_each_receiver_once_before_exchanging_light() {
-    let mut work = ResidentRelight::default();
-    let drift = Some(light_key::Increment::CloudDrift);
-    for samples in [1, 63, 64, 65, 513, 65532] {
-        let mut seen = Vec::new();
-        for frame in 0..4 {
-            let start = frame == 0;
-            let stages = work.passes(start, if start { drift } else { None }, true, frame == 0);
-            assert_eq!(stages, if frame == 3 { &LANDSCAPE_STAGES[..] } else { &[1] });
-            seen.extend(work.receivers(samples));
-        }
-        assert!(seen.into_iter().eq(0..samples));
-        assert!(work.passes(false, None, true, false).is_empty());
-    }
-    for (requested, resident) in [(true, true), (false, false)] {
-        work.passes(true, drift, true, false);
-        assert_eq!(work.passes(requested, drift, resident, false), LANDSCAPE_STAGES);
-        assert_eq!(work.receivers(513), 0..513);
-        assert!(work.passes(false, None, true, false).is_empty());
-    }
-}
-
-#[test]
-fn resident_sun_turn_publishes_once_and_restarts_on_interruption() {
-    let mut work = ResidentRelight::default();
-    let idle = |work: &mut ResidentRelight| work.passes(false, None, true, true);
-    assert!(idle(&mut work).is_empty());
-    let turn = light_key::Increment::SolarTurn;
-    for &pass in &LANDSCAPE_STAGES {
-        assert_eq!(work.passes(pass == 1, (pass == 1).then_some(turn), true, true), &[pass]);
-    }
-    assert!(idle(&mut work).is_empty());
-    for (new_light, small, resident) in [(true, false, true), (true, true, true), (false, false, false)] {
-        assert_eq!(work.passes(true, Some(turn), true, true), &[1]);
-        assert_eq!(idle(&mut work), &[2]);
-        assert_eq!(work.passes(new_light, small.then_some(turn), resident, true), LANDSCAPE_STAGES);
-        assert!(idle(&mut work).is_empty());
-    }
-}
+include!("relight.rs");
 
 #[derive(Default)]
 struct LandscapePreparation {
@@ -504,22 +412,6 @@ impl Gpu {
         self.cone_dispatch(21, pass, cone_line(u64::from(samples) * u64::from(lanes)));
     }
 
-    fn solve_resident_landscape(&self, pass: [u32; 12], samples: u32, stages: &[u32], reuse: bool) {
-        for &stage in stages {
-            if stage != 1 {
-                self.solve_landscape(pass, samples, stage);
-                continue;
-            }
-            let range = self.cone.resident_relight.receivers(samples);
-            if !range.is_empty() {
-                let mut direct = pass;
-                direct[3] = range.start;
-                let kind = if reuse { LANDSCAPE_SUN_ONLY } else { stage };
-                self.solve_landscape(direct, range.end - range.start, kind);
-            }
-        }
-    }
-
     fn solve_landscape(&self, mut pass: [u32; 12], samples: u32, stage: u32) {
         if stage == 1 {
             self.direct_landscape(pass, samples);
@@ -544,7 +436,10 @@ impl Gpu {
         let cursor = &mut self.cone.preparation.cursor;
         if let Some(kind) = cursor.kind() {
             let groups = next.missing_samples().map(|(_, n)| n.div_ceil(64)).sum();
-            let limit = self.cone.budget.allowance(kind);
+            let mut limit = self.cone.budget.allowance(kind);
+            if self.cone.resident_relight.active() {
+                limit /= 2;
+            }
             let batch = cursor.take(groups, limit);
             self.cone.next_pairs = cursor.pairs;
             let finished = cursor.kind().is_none();

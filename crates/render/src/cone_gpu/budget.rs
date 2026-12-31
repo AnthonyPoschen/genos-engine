@@ -52,11 +52,20 @@ impl LandscapeCursor {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+enum RelightStep {
+    Sun,
+    Direct,
+    Exchange,
+}
+
 struct LandscapeBudget {
     pending: [bool; 2],
     work: [Option<(Sweep, u32)>; 2],
+    resident: [Option<(RelightStep, u32, u32)>; 2],
     base_ms: f64,
     ms_per_group: [f64; 3],
+    relight_ms: [f64; 3],
 }
 
 impl Default for LandscapeBudget {
@@ -64,19 +73,24 @@ impl Default for LandscapeBudget {
         Self {
             pending: [false; 2],
             work: [None; 2],
+            resident: [None; 2],
             base_ms: 16.,
             ms_per_group: [0.006, 0.003, 0.018],
+            relight_ms: [0.003, 0.018, 0.0002],
         }
     }
 }
 
 impl LandscapeBudget {
-    fn allowance(&self, kind: Sweep) -> u32 {
+    fn spare_ms(&self) -> f64 {
         // On fast frames, spending all the slack up to 18.5 ms can nearly
         // double frame time. Limit the target to 35% of observed base cost.
         // Even an overloaded device must eventually finish the replacement.
-        let spare = (18.5 - self.base_ms).min(self.base_ms * 0.35).clamp(0.6, 3.);
-        let groups = spare / self.ms_per_group[kind as usize];
+        (18.5 - self.base_ms).min(self.base_ms * 0.35).clamp(0.6, 3.)
+    }
+
+    fn allowance(&self, kind: Sweep) -> u32 {
+        let groups = self.spare_ms() / self.ms_per_group[kind as usize];
         let maximum = match kind {
             Sweep::Direct => 128.,
             Sweep::Links => 1152.,
@@ -89,39 +103,70 @@ impl LandscapeBudget {
         let mut base = frame;
         if let Some((kind, groups, elapsed)) = work {
             base -= elapsed;
-            let cost = &mut self.ms_per_group[kind as usize];
-            let sample = elapsed / f64::from(groups);
-            // A tiny tail dispatch includes fixed setup and barrier costs.
-            if groups >= 32 {
-                *cost += (sample - *cost) * if sample > *cost { 0.5 } else { 0.2 };
-            }
+            Self::record(&mut self.ms_per_group[kind as usize], groups, elapsed);
         }
         self.base_ms += (base - self.base_ms) * if base > self.base_ms { 0.5 } else { 0.15 };
+    }
+
+    fn record(cost: &mut f64, groups: u32, elapsed: f64) {
+        // A tiny tail dispatch includes fixed setup and barrier costs.
+        if groups >= 16 {
+            let sample = elapsed / f64::from(groups);
+            *cost += (sample - *cost) * if sample > *cost { 0.5 } else { 0.2 };
+        }
     }
 }
 
 impl Gpu {
+    fn landscape_times<const N: usize>(&self, slot: usize, start: u32) -> Option<[u64; N]> {
+        let mut raw = [0u64; N];
+        let first = u32::try_from(slot).ok()? * CONE_STAMPS + start;
+        let count = u32::try_from(N).ok()?;
+        let got = unsafe {
+            (self.fns.get_query_results)(
+                self.device, self.cone.time_pool, first, count,
+                std::mem::size_of_val(&raw), raw.as_mut_ptr().cast::<c_void>(), 8, 0x1,
+            )
+        };
+        (got == 0).then_some(raw)
+    }
+
+    fn landscape_ms(&self, start: u64, end: u64) -> Option<f64> {
+        let ticks = u32::try_from(tick_delta(start, end, self.timestamp_bits)).ok()?;
+        Some(f64::from(ticks) * f64::from(self.timestamp_period) * 1.0e-6)
+    }
+
     // Only called after this slot's fence. Never wait on the other flight.
     fn collect_landscape_cost(&mut self, slot: usize) {
+        let resident = self.cone.budget.resident[slot].take();
         if !std::mem::take(&mut self.cone.budget.pending[slot]) {
             return;
         }
         let Ok(duration) = self.read_span(slot) else { return };
         let frame = duration.as_secs_f64() * 1000.;
+        let mut resident_ms = 0.;
+        if let Some((direct, groups, exchanges)) = resident {
+            if let Some([a, b, c]) = self.landscape_times(slot, RELIGHT_START) {
+                for (kind, count, time) in [
+                    (direct, groups, self.landscape_ms(a, b)),
+                    (RelightStep::Exchange, exchanges, self.landscape_ms(b, c)),
+                ] {
+                    let Some(ms) = time else { continue };
+                    if count == 0 || ms <= 0. || ms > frame { continue; }
+                    LandscapeBudget::record(&mut self.cone.budget.relight_ms[kind as usize], count, ms);
+                    resident_ms += ms;
+                    if self.gpu_times.as_ref().is_some_and(|t| t.print && t.every == 1) {
+                        eprintln!("RELIGHT_MS step={kind:?} groups={count} elapsed={ms:.3} frame={frame:.3} budget={:.3}", self.cone.budget.spare_ms());
+                    }
+                }
+            }
+        }
         let work = self.cone.budget.work[slot].and_then(|(kind, groups)| {
-            // The first cone interval contains the replacement dispatches.
-            let mut raw = [0u64; 2];
-            let got = unsafe {
-                (self.fns.get_query_results)(
-                    self.device, self.cone.time_pool, u32::try_from(slot).ok()? * CONE_STAMPS,
-                    2, std::mem::size_of_val(&raw), raw.as_mut_ptr().cast::<c_void>(), 8, 0x1,
-                )
-            };
-            let ticks = u32::try_from(tick_delta(raw[0], raw[1], self.timestamp_bits)).ok()?;
-            let ms = f64::from(ticks) * f64::from(self.timestamp_period) * 1.0e-6;
-            (got == 0 && ms > 0. && ms <= frame).then_some((kind, groups, ms))
+            let [a, b] = self.landscape_times(slot, 0)?;
+            let ms = self.landscape_ms(a, b)? - resident_ms;
+            (ms > 0. && ms <= frame).then_some((kind, groups, ms))
         });
-        self.cone.budget.observe(frame, work);
+        self.cone.budget.observe(frame - resident_ms, work);
         if let Some((kind, groups, ms)) = work {
             if self.gpu_times.as_ref().is_some_and(|t| t.print && t.every == 1) {
                 eprintln!("LANDSCAPE_MS step={kind:?} groups={groups} elapsed={ms:.3} frame={frame:.3} next_groups={}", self.cone.budget.allowance(kind));
@@ -159,6 +204,14 @@ mod budget_tests {
         }
         // A 6 ms frame with 0.01 ms per group should spend less than 3 ms.
         assert!((1..300).contains(&budget.allowance(Sweep::Links)));
+    }
+
+    #[test]
+    fn shared_batches_still_inform_the_next_allowance() {
+        let mut budget = LandscapeBudget::default();
+        let start = budget.allowance(Sweep::Links);
+        budget.observe(17., Some((Sweep::Links, 16, 1.)));
+        assert!(budget.allowance(Sweep::Links) < start);
     }
 
     #[test]

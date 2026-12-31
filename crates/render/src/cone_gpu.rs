@@ -137,7 +137,8 @@ const CONE_PIPE_NAMES: [&str; CONE_PIPES] = [
 /// GPU timestamps a frame's cone passes write: one before the first pass and
 /// one after each stage in [`CONE_STAGE_NAMES`].
 const CONE_STAGES: usize = 19;
-const CONE_STAMPS: u32 = 20;
+const RELIGHT_START: u32 = 20;
+const CONE_STAMPS: u32 = RELIGHT_START + 3;
 /// The stages `cone_pass_ms` times, in frame order. `trace0`..`trace4` are
 /// the cascades' traces; `lamp_rays` is each cascade-0 probe's rays at its
 /// lamp targets; `shade` gathers the probes' light at one pixel of
@@ -1165,7 +1166,7 @@ impl Gpu {
 
     /// Write cone timestamp `index` of this frame (0 resets the frame's set).
     fn cone_stamp(&self, index: u32) {
-        self.diagnostics.cone(self.cmd, index);
+        if index < RELIGHT_START { self.diagnostics.cone(self.cmd, index); }
         if self.cone.time_pool.is_null() {
             return;
         }
@@ -1213,7 +1214,7 @@ impl Gpu {
     fn read_cone_times(&self, flight: usize, ready: bool) -> Vec<(&'static str, f64)> {
         let mut raw = [0u64; CONE_STAGES + 1];
         let (names, stamps): (&[&str], u32) = if ready {
-            (&CONE_STAGE_NAMES, CONE_STAMPS)
+            (&CONE_STAGE_NAMES, RELIGHT_START)
         } else {
             (&["startup_direct"], 2)
         };
@@ -1483,47 +1484,57 @@ impl Gpu {
             self.cone.landscape_points = None;
         }
         let reuse_points = self.cone.landscape_points == points;
-        let stages = self.cone.resident_relight.passes(
-            relight,
-            self.cone.sun_step.small,
-            !fresh && cone.bounce && start == LANDSCAPE_PAIRS,
-            reuse_points,
-        );
-        let relight = !stages.is_empty();
-        // A visibility batch adds links, never direct irradiance. The seven
-        // exchanges and both filters leave the direct surface slot intact.
-        let stages = if relight {
-            stages
-        } else if !fresh && !geometry_changed && (1..LANDSCAPE_PAIRS).contains(&start) {
-            &LANDSCAPE_STAGES[1..]
-        } else {
-            &LANDSCAPE_STAGES[..]
-        };
-        if cone.bounce && start == LANDSCAPE_PAIRS && relight && self.cone.resident_relight.cloud_batch.is_none() {
-            self.cone.landscape_points = points;
-        }
-        let distant = &self.cone.dispatch.distant;
-        for (level, samples) in (0..).zip(std::iter::once(surfaces).chain(distant.regions.iter().map(|r| r.samples))) {
-            if samples == 0 || !cone.bounce || (prepared && !relight) || !(fresh || start < LANDSCAPE_PAIRS || relight) {
-                continue;
-            }
-            // Reused regions still hold their filtered irradiance. Moving the
-            // local clip alone does not change their light or visibility.
-            if level != 0 && start == LANDSCAPE_PAIRS && !relight && !geometry_changed
-                && distant.regions[usize::try_from(level - 1).unwrap_or(0)].reused
-            {
-                continue;
-            }
+        let resident = !fresh && cone.bounce && start == LANDSCAPE_PAIRS;
+        let incremental = resident && (!relight || self.cone.sun_step.small);
+        let work = &mut self.cone.resident_relight;
+        if incremental && (relight || work.active()) {
+            work.request(relight, geometry_changed, self.cone.point_key);
             let mut pass = push(0);
-            pass[5] = level;
-            // Only the initial field has no predecessor to light the scene.
-            if start < LANDSCAPE_PAIRS {
-                self.cone.visibility_pairs = self.trace_landscape(pass, samples, start, 4);
-                self.memory_barrier(0x800, 0x800, 0x40, 0x20 | 0x40);
-            }
             pass[10] = ground;
-            pass[11] = self.cone.visibility_pairs;
-            self.solve_resident_landscape(pass, samples, stages, reuse_points);
+            pass[11] = LANDSCAPE_PAIRS;
+            self.relight_landscape(pass, reuse_points);
+            if self.cone.resident_relight.group == 0 {
+                self.cone.landscape_points = self.cone.resident_relight.points;
+            }
+        } else {
+            let relight = relight || work.active();
+            *work = ResidentRelight::default();
+            // A visibility batch adds links, never direct irradiance. The seven
+            // exchanges and both filters leave the direct surface slot intact.
+            let stages = if !relight && !fresh && !geometry_changed && (1..LANDSCAPE_PAIRS).contains(&start) {
+                &LANDSCAPE_STAGES[1..]
+            } else {
+                &LANDSCAPE_STAGES[..]
+            };
+            if cone.bounce && start == LANDSCAPE_PAIRS && relight {
+                self.cone.landscape_points = points;
+            }
+            let distant = &self.cone.dispatch.distant;
+            for (level, samples) in (0..).zip(std::iter::once(surfaces).chain(distant.regions.iter().map(|r| r.samples))) {
+                if samples == 0 || !cone.bounce || (prepared && !relight) || !(fresh || start < LANDSCAPE_PAIRS || relight) {
+                    continue;
+                }
+                // Reused regions still hold their filtered irradiance. Moving the
+                // local clip alone does not change their light or visibility.
+                if level != 0 && start == LANDSCAPE_PAIRS && !relight && !geometry_changed
+                    && distant.regions[usize::try_from(level - 1).unwrap_or(0)].reused
+                {
+                    continue;
+                }
+                let mut pass = push(0);
+                pass[5] = level;
+                // Only the initial field has no predecessor to light the scene.
+                if start < LANDSCAPE_PAIRS {
+                    self.cone.visibility_pairs = self.trace_landscape(pass, samples, start, 4);
+                    self.memory_barrier(0x800, 0x800, 0x40, 0x20 | 0x40);
+                }
+                pass[10] = ground;
+                pass[11] = self.cone.visibility_pairs;
+                for &stage in stages {
+                    let kind = if stage == 1 && reuse_points { LANDSCAPE_SUN_ONLY } else { stage };
+                    self.solve_landscape(pass, samples, kind);
+                }
+            }
         }
         self.cone_dispatch(9, light_push, cone_line(light_voxels));
         self.memory_barrier(0x800, 0x800, 0x40, 0x20 | 0x40);

@@ -679,11 +679,32 @@ A smaller batch can delay the handoff. Run
 `cargo test -p genos-render --test gate_presented hard_day_night`
 to check a sudden switch from the first frame through handoff.
 
-The direct term feeds the bounce calculation. Visible direct shadows still use the
-current frame. Seven exchanges and two filters run over subsequent
-frames, up to 65,536 surface updates per frame. A light change invalidates
-a partial solve. The previous frame keeps its own descriptors and buffers
-until its fence signals. No device-wide wait is needed for a normal swap.
+Visible direct shadows use the current frame. For a replacement field,
+seven exchanges and two filters process up to 65,536 surface updates per
+frame. A light change invalidates a partial replacement solve. The previous
+frame keeps its descriptors and buffers until its fence signals.
+
+For an existing field, cloud drift and small solar turns share the
+GPU budget with replacement work. The renderer measures sunlight,
+uncached lamp rays and exchanges separately. It schedules groups of 64
+surfaces, starting with the near field. Exchanges and filters run in
+whole passes. Only the final filter publishes light to the gather.
+The soft target ranges from 0.6 to 3 ms. A whole pass or the minimum
+progress requirement can exceed it.
+
+During a refresh, later steps set one pending flag. The renderer keeps
+the current sweep and reads the latest weather for each batch. Once
+the weather stops, one final sweep covers the whole field with that
+weather. On a stable field each sweep needs at most 16 direct batches
+and nine exchange and filter passes. A new weather grid, a large solar
+change or a lamp change still triggers an immediate solve.
+
+Use `GENOS_GPU_TIMES=1` to compare `RELIGHT_MS` with `GPU_MS`.
+The group count for exchanges includes each pass. Run
+`cargo test -p genos-render --lib relight_tests` to check progress
+under continuous requests and
+`cargo test -p genos-render --test gate_presented cloud_over_the_floor`
+to check the reflected light as the cloud arrives and leaves.
 
 With 32 or more scene lights, eight GPU threads share the lamp list for
 each surface. They sum the contributions in a fixed order. Smaller scenes
