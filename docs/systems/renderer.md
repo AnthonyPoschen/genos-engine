@@ -234,6 +234,11 @@ and other windows keep their own metric configuration.
 
 ## Static plant batches
 
+Terrain import uses [World::add_terrain_plants](../../crates/render/src/landscape/plants.rs).
+Each placement adds one bounding box to the landscape shadow tree.
+All placements in a batch share the local triangle tree. This keeps
+the number of world boxes independent of leaf count.
+
 For small previews, call `World::refresh_plant_shadows()` after planting or
 removing batches. Flora Studio traces the tallest 2,048 placements at least
 0.5 m high, sharing each mesh across placements. The shadows follow the

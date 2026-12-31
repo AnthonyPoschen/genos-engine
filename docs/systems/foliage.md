@@ -65,6 +65,11 @@ at the local origin and optional vertex colours. Genos multiplies the
 material colour by the vertex colours and batches repeated placements of
 each mesh for wind and visibility. Collision still uses the original model.
 
+Each imported placement casts a shadow, including small shrubs and plants
+outside the camera view. The [renderer](renderer.md#static-plant-batches)
+shares one triangle tree per batch. Shadows follow the sun and use the
+resting shape of the plant. Wind moves the visible leaves only.
+
 Use upright placements with positive uniform scale and yaw. Skinned,
 tilted and nonuniformly scaled placements keep their ordinary glTF draw.
 Individually editable children also keep that draw so the editor can move

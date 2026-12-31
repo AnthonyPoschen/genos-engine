@@ -180,12 +180,7 @@ pub(super) fn extract(
     *children = slots;
     for (mesh, placements) in groups {
         for batch in placements.chunks(usize::from(u16::MAX)) {
-            let PlantMesh {
-                vertices,
-                normals,
-                colors,
-            } = triangles(model, mesh)?;
-            world.add_plants(vertices, normals, colors, batch)?;
+            world.add_terrain_plants(triangles(model, mesh)?, batch)?;
         }
     }
     Ok(())
