@@ -231,7 +231,7 @@ void main() {
             uint other = i == 0 ? id : land_match(cell+i*axis,ax,pos,n);
             if (other == 0u) continue;
             vec3 delta = land_vec(land_point(other))-pos;
-            if (!land_connected(id,delta)) continue;
+            if (i != 0 && !land_connected(id,delta)) continue;
             float w = i == 0 ? FILTER_CENTER_WEIGHT : (abs(i) == 1 ? FILTER_NEIGHBOR_WEIGHT : 1.0);
             vec3 light = lighting_unpack_rgb9e5(land_word(land_values(other)+src));
             // A single distant path can hit a bright reflector and leave
@@ -254,7 +254,7 @@ void main() {
             float support = dot(second,CONE_LUMA) / dot(peak,CONE_LUMA);
             sum = max(vec3(0.0), sum - peak_weight * (1.0 - support) * peak);
         }
-        if (total > 0.0) land_store(values+src+1u,lighting_pack_rgb9e5(sum/total));
+        land_store(values+src+1u,lighting_pack_rgb9e5(sum/total));
         return;
     }
     float visibility = lunar_visibility(pos);

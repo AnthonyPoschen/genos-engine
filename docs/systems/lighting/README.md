@@ -699,6 +699,18 @@ prediction, completion and invalidation. Use
 `cargo test -p genos-render --test gate_presented landscape_bounce_stays`
 to compare the first replacement frame with the settled wall.
 
+Both landscape filters always include the receiving surface. A lifted
+edge ray can meet a sloped board and put its own sample behind the
+clipping plane. Apply that plane only to neighbors. Otherwise an isolated
+sample can skip the final write and the gather can read an unwritten
+RGB9E5 word from a distant region.
+
+To check for missing writes, temporarily store packed magenta
+`vec3(60000., 0., 60000.)` when the filter weight is zero. Inspect thin
+fencing, roof edges and shutters after the first solve and after cloud
+changes. No magenta should reach the image. A clear zero-filled buffer
+can hide this defect.
+
 When the local field moves, the renderer keeps the filtered light of
 reused distant regions with complete visibility links. It still shades
 new regions and refreshes the others when lighting or geometry changes.
