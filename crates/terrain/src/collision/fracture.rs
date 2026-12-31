@@ -499,8 +499,16 @@ impl Obstacles {
             }
             // Loss of support releases the remaining mass to gravity.
             let velocity = if struck {
-                // A single worn cell must clear its neighbours before it can tumble.
-                let spread = if local { 0.12 } else if joinery { 0.25 } else { 1.5 };
+                let spread = if local {
+                    0.12
+                } else if joinery {
+                    0.25
+                } else if radius > 0. {
+                    let thickness = 2. * cell.hull.radius(strike.normal);
+                    (radius / thickness).min(1.5)
+                } else {
+                    1.5
+                };
                 (-strike.normal + dir.normalize() * spread).normalize() * launch
             } else {
                 Vec3::ZERO

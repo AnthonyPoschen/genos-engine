@@ -518,7 +518,11 @@ shared faces determine which cells break on impact. After each cut,
 adjacent sections must still connect to the bottom of the panel.
 Sections that lose this support fall under gravity, even inside the dust
 radius. Only cells broken directly by the strike receive its impulse or
-turn to dust. Successive impacts and sustained pressure
+turn to dust. For a strike with a powdered core, the ratio of core
+radius to panel thickness limits sideways spread. This helps fragments
+clear the rim of a deep opening before they tumble.
+
+Successive impacts and sustained pressure
 accumulate per piece. Losing a third of a support by weight counts it
 once. At the game's threshold, the rest of that structure falls.
 
