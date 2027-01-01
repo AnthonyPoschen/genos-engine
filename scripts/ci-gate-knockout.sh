@@ -6,6 +6,20 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 
+# House /runner-work is 80Gi and the pod memory cap is 16Gi. Print both at
+# the phase boundaries so a runner that disappears mid-job leaves the last
+# disk and peak-memory numbers in the log.
+report_resources() {
+  echo "ci-gate-knockout: $1"
+  du -sh /runner-work || true
+  cat /sys/fs/cgroup/memory.peak || true
+}
+
+# A leftover target/ from an earlier job, plus the guards-on build and the
+# knockout rebuild, can fill the 80Gi volume. Drop it before each phase.
+rm -rf target
+report_resources "start"
+
 # binary:test:guard
 tests=(
   "froxel_gpu:daylight::clear_sky_matches_integrated_air_columns:sky_scattering"
@@ -162,6 +176,10 @@ cargo test -p genos-render --test scope_picture -- --test-threads=1 --nocapture
 cargo test -p genos-render --test material_stream a_material_beyond_the_device_limit_keeps_its_colour -- --exact
 cargo test -p genos-render --test atlas_stream -- --test-threads=1 --nocapture
 cargo test -p genos-render --test nanite_presented -- --test-threads=1 --nocapture
+
+report_resources "baseline done"
+rm -rf target
+report_resources "knockout start"
 
 for entry in "${tests[@]}"; do
   binary=${entry%%:*}

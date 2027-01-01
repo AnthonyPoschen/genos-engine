@@ -107,7 +107,11 @@ run on every pull request.
 
 `lint` and `noise-gate` always run, so the required names always report. When
 `noise-gate` does not apply it runs one echo step on a GitHub-hosted runner
-instead of a house runner. `gate-knockout` does the same. `unit-tests`,
+instead of a house runner. `gate-knockout` does the same. The house
+`gate-knockout` job sets the unit-test debuginfo variables, `CARGO_BUILD_JOBS=4`,
+and `LP_NUM_THREADS=4`. `scripts/ci-gate-knockout.sh` removes `target/` at the
+start and between the guards-on phase and the knockout phase, and prints
+`du -sh /runner-work` and `memory.peak` at those boundaries. `unit-tests`,
 `gpu-integrity` and `quit-gap` skip at job level. The `window-*` jobs are not
 required checks and skip at job level.
 
