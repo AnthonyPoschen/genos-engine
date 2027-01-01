@@ -2,6 +2,7 @@
 //! draws. New paint wins even where discs on opposite sides of a split overlap.
 
 mod deposits;
+mod material_cache;
 mod runoff;
 use super::{BoneDualQuat, Bounds, World};
 use genos_foliage::grass::{EdgePattern, Grass, Ground, Stroke, TerrainLayer};
@@ -288,6 +289,7 @@ fn write_tree(discs: &mut [Disc<'_>], nodes: &mut Vec<BoneDualQuat>) -> [f32; 4]
             });
         }
     }
+    if polygon.is_some() { material_cache::index_edges(&mut nodes[start + 1..]); }
     let (material, flags) = match discs {
         [d] => write_ground(d, nodes),
         _ => (0., 0),

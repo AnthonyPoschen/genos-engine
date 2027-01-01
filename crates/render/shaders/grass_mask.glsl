@@ -3,15 +3,30 @@
 float polygon_inset(vec2 point, uint start, uint end) {
     bool inside = false;
     float nearest = 1e30;
-    for (uint j = start; j < end; ++j) {
-        vec4 edge = cover_index.nodes[j].bounds_or_disc;
-        vec2 a = edge.xy - point;
-        vec2 b = edge.zw - point;
-        vec2 d = b - a;
-        vec2 p = a + d * clamp(-dot(a, d) / max(dot(d,d), 1e-20), 0., 1.);
-        nearest = min(nearest, dot(p,p));
-        if ((a.y > 0.) != (b.y > 0.) && ((a.x * d.y > a.y * d.x) == (d.y > 0.))) {
-            inside = !inside;
+    uint count = end - start;
+    uint groups = (count + 31u) / 32u;
+    vec2 table = uintBitsToFloat(cover_index.nodes[start].links.xy);
+    uint row = uint(clamp((point.y - table.x) * table.y, 0., 31.));
+    for (uint block = 0u; block < groups; ++block) {
+        uint mask;
+        if (count < 16u) {
+            mask = (1u << count) - 1u;
+        } else {
+            uint word = row * groups + block;
+            mask = cover_index.nodes[start + 1u + word / 4u].links[word % 4u];
+        }
+        while (mask != 0u) {
+            uint j = start + block * 32u + uint(findLSB(mask));
+            mask &= mask - 1u;
+            vec4 edge = cover_index.nodes[j].bounds_or_disc;
+            vec2 a = edge.xy - point;
+            vec2 b = edge.zw - point;
+            vec2 d = b - a;
+            vec2 p = a + d * clamp(-dot(a, d) / max(dot(d,d), 1e-20), 0., 1.);
+            nearest = min(nearest, dot(p,p));
+            if ((a.y > 0.) != (b.y > 0.) && ((a.x * d.y > a.y * d.x) == (d.y > 0.))) {
+                inside = !inside;
+            }
         }
     }
     return inside ? sqrt(nearest) : -sqrt(nearest);
@@ -274,6 +289,25 @@ float grass_coverage(uint base, vec2 point, float footprint, float distance_m, o
     float margin = 1.;
     float cover = 0.0;
     uint i = 0u;
+    uint runoff = base + end;
+    if ((skip & 0x40000000u) != 0u) {
+        if ((skip & 0x80000000u) != 0u)
+            runoff += floatBitsToUint(cover_index.nodes[runoff].bounds_or_disc.z);
+        // A cached winner covers the entire cell and its maximum blend
+        // fringe. Keep procedural weights, swatches and water per fragment.
+        vec2 cell = floor((point - cover_index.nodes[runoff].bounds_or_disc.xy - 64.) / 4.);
+        if (all(greaterThanEqual(cell, vec2(0.))) && all(lessThan(cell, vec2(64.)))) {
+            uint id = uint(cell.y) * 64u + uint(cell.x);
+            GrassNode tile = cover_index.nodes[runoff + 1u + 96u * 96u / 32u + id / 8u];
+            uint hit = (id % 8u < 4u ? floatBitsToUint(tile.bounds_or_disc) : tile.links)[id % 4u];
+            if (hit > 0u && hit <= end) {
+                GrassNode winner = cover_index.nodes[base + hit - 1u];
+                current = uvec2(base + (winner.links.x & 0x3fffffffu)) - uvec2(2u, 1u) * winner.links.z;
+                cover = winner.bounds_or_disc.w;
+                i = end;
+            }
+        }
+    }
     while (i < end) {
         GrassNode node = cover_index.nodes[base + i];
         vec4 b = node.bounds_or_disc;
@@ -382,10 +416,7 @@ float grass_coverage(uint base, vec2 point, float footprint, float distance_m, o
         patches.litter = mix(max(0.,patches.litter), 1., leaf) * (1. - grit);
     }
     if ((skip & 0x40000000u) != 0u && distance_m < 72.) {
-        uint start = base + end;
-        if ((skip & 0x80000000u) != 0u)
-            start += floatBitsToUint(cover_index.nodes[start].bounds_or_disc.z);
-        patches.wet = runoff_at(start, point);
+        patches.wet = runoff_at(runoff, point);
         patches.runoff_weight = 1. - smoothstep(42., 72., distance_m);
     }
     turf = weights.x;

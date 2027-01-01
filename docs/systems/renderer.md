@@ -631,6 +631,8 @@ Lighting is described in [Lighting](lighting/README.md). The raster writes a G-b
 
 Painted terrain shares a [spatial index of brush discs](../../crates/render/src/world/grass_cover.rs) in binding 8. The first visible overlapping patch uploads it. A zero skin count and a one-based offset let the fragment shader look up the most recent stroke. The [cover shader](../../crates/render/shaders/grass_cover.glsl) filters detail by the projected pixel footprint. Across the outer 45% of the brush radius, up to 6 m, the tint fades with the local moisture and grain. The terrain material adds its grain and relief after this blend, including under dense blades. The stroke still wins over earlier strokes throughout its footprint. See the [foliage checks](foliage.md#probes-and-checks).
 
+The [terrain material cache](../../crates/render/src/world/grass_cover/material_cache.rs) keeps the winning paint and its layer range for uniform 4 m squares in a 256 m window. It moves with the runoff grid. A square that may cross a blend or overlap a newer brush falls back to the stroke tree. For polygons with at least 16 edges, each of 32 horizontal strips lists the edges that can affect parity or blending. Pixel footprint, procedural weights, deposits and wetness still update at shading time. Run `cargo test -p genos-render --lib grass_cover` to check the cache.
+
 ### Landscape instances
 
 `World::add_landscape_instances` returns a source instance and draw index

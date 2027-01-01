@@ -1,7 +1,7 @@
 //! Local rainfall routing. Only terrain participates, never object tops.
 //! A 20-cell halo keeps every upstream contributor to the visible 72 m
 //! interior stable when the camera crosses a 64 m cache boundary.
-use super::{BoneDualQuat, World};
+use super::{material_cache, BoneDualQuat, World};
 use genos_math::{f32_from_f64, floor_i32};
 const SIZE: usize = 96;
 const PITCH: f32 = 4.;
@@ -90,7 +90,7 @@ impl World {
         let wet = route(&samples, SIZE);
         let mut nodes = cover.nodes.to_vec();
         if cover.catchment.is_some() {
-            nodes.truncate(nodes.len() - 1 - SIZE * SIZE / 32);
+            nodes.truncate(nodes.len() - material_cache::RECORDS - 1 - SIZE * SIZE / 32);
         }
         nodes[0].dual[0] = f32::from_bits(nodes[0].dual[0].to_bits() | FLAG);
         nodes.push(BoneDualQuat {
@@ -109,6 +109,7 @@ impl World {
                 dual: std::array::from_fn(|i| word(4 + i)),
             });
         }
+        material_cache::append(&mut nodes, [x + 64., z + 64.]);
         cover.nodes = nodes.into();
         cover.catchment = Some(center);
     }
