@@ -10,6 +10,28 @@ vec3 landscape_point(uint at) {
     return vec3(mf_f(at), mf_f(at + 1u), mf_f(at + 2u));
 }
 
+#ifdef GENOS_RAY_QUERY
+// The world forest can have separate static and moving roots in each layer.
+// Pad the coarse test for world-space rounding. Only the TLAS decides a hit.
+bool landscape_may_hit(vec3 eye, vec3 offset, vec3 direction, float reach, uint mask) {
+    uint root = mesh_field.words[4];
+    if (root == 0u) return true;
+    uint end = root + mesh_field.words[root + uint(mask != 1u)];
+    vec3 start = eye + offset;
+    vec3 finish = start + direction * reach;
+    const float pad = 0.25;
+    vec3 lo = min(start, finish) - pad;
+    vec3 hi = max(start, finish) + pad;
+    uint at = root + 2u;
+    [[dont_unroll]] while (at < end) {
+        if (!any(greaterThan(landscape_point(at), hi))
+            && !any(lessThan(landscape_point(at + 4u), lo))) return true;
+        at += mesh_field.words[at + 3u];
+    }
+    return false;
+}
+#endif
+
 vec3 landscape_local(mat3 rotation, vec3 point, vec3 translation) {
     // Rotating world coordinates first can lose more than the ray lift.
     precise vec3 delta = point - translation;

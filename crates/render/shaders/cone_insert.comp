@@ -102,8 +102,10 @@ void main() {
     uvec4 key = uvec4(CONE_EMPTY);
     if (valid) {
         if (classify) {
-            uint colour = gbuf_word(p.y * pc.dims.x + p.x, 2u);
-            atomicOr(receivers, (colour & (1u << 24u)) != 0u ? CONE_TWO_SIDED : CONE_ONE_SIDED);
+            uint pixel = p.y * pc.dims.x + p.x;
+            uint colour = gbuf_word(pixel, 2u);
+            uint side = (colour & (1u << 24u)) != 0u ? CONE_TWO_SIDED : CONE_ONE_SIDED;
+            atomicOr(receivers, side | cone_depth_bit(gbuf_word(pixel, 0u)));
         }
         cone_pixel_levels(pos, lo, hi, w_hi);
         key.xy = probe_request(hi, pos, n);

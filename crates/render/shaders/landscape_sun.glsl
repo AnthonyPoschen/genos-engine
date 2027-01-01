@@ -4,6 +4,8 @@
 // The instance transforms and rays share a camera-near anchor. Keep the
 // surface offset separate until after subtracting large world coordinates.
 bool landscape_ray(vec3 eye, vec3 offset, vec3 direction, float reach, uint mask, bool check_trim, out bool trim) {
+    trim = false;
+    if (!landscape_may_hit(eye, offset, direction, reach, mask)) return false;
     const uint at = CONE_HEADER_WORDS - 5u;
     uvec2 handle = uvec2(cwork.w[at], cwork.w[at + 1u]);
     vec3 anchor = cone_word3(at + 2u);
@@ -12,7 +14,6 @@ bool landscape_ray(vec3 eye, vec3 offset, vec3 direction, float reach, uint mask
     rayQueryInitializeEXT(ray, accelerationStructureEXT(handle),
         gl_RayFlagsTerminateOnFirstHitEXT, mask, from, LANDSCAPE_START, direction, reach);
     while (rayQueryProceedEXT(ray)) {}
-    trim = false;
     if (rayQueryGetIntersectionTypeEXT(ray, true) == gl_RayQueryCommittedIntersectionNoneEXT) return false;
     if (check_trim) {
         const uint TRIM_BIT = 1u << 16u;

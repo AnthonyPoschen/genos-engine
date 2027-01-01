@@ -63,12 +63,14 @@ bool cone_reflection_query(uint pixel, ConeMetal m, vec3 ray, float width, out v
     vec3 n = lighting_surface_normal(material, m.n);
     if (dot(n, ray) < min_outgoing || dot(n, m.view) <= 0.0) return false;
     vec3 offset = lighting_surface_offset(-m.view, depth) + n * (LANDSCAPE_LIFT + gbuf_unpack_recess(material));
+    float reach = max_footprint / width;
+    if (!landscape_may_hit(scene.eye.xyz, offset, ray, reach, 3u)) return false;
     const uint at = CONE_HEADER_WORDS - 5u;
     uvec2 handle = uvec2(cwork.w[at], cwork.w[at + 1u]);
     precise vec3 start = (scene.eye.xyz - cone_word3(at + 2u)) + offset;
     rayQueryEXT query;
     rayQueryInitializeEXT(query, accelerationStructureEXT(handle), gl_RayFlagsOpaqueEXT, 3u,
-        start, LANDSCAPE_START, ray, max_footprint / width);
+        start, LANDSCAPE_START, ray, reach);
     while (rayQueryProceedEXT(query)) {}
     if (rayQueryGetIntersectionTypeEXT(query, true) != gl_RayQueryCommittedIntersectionTriangleEXT) return false;
     float t = rayQueryGetIntersectionTEXT(query, true);

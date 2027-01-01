@@ -30,11 +30,18 @@ const uint CONE_TWO_SIDED = 1u;
 const uint CONE_ONE_SIDED = 2u;
 const uint CONE_TILE = 8u;
 const uint CONE_GRID_SCALE = 4u;
+const uint CONE_TILE_RECEIVERS = CONE_TWO_SIDED | CONE_ONE_SIDED;
+// Four bins per octave from 0.25 to 32 m. Clamp both tails into the end bins.
+uint cone_depth_bit(uint depth) {
+    uint first = floatBitsToUint(0.25) >> 21u;
+    uint bin = clamp(depth >> 21u, first, first + 28u) - first;
+    return 4u << bin;
+}
 uint cone_tile_at(uvec2 tile) {
     uint stride = (pc.dims.x + CONE_GRID_SCALE / 2u + CONE_TILE - 1u) / CONE_TILE;
     return cwork.w[CONE_SPECULAR_LAYOUT] + 3u * pc.dims.x * pc.dims.y + tile.y * stride + tile.x;
 }
 uint cone_tile(uvec2 tile) {
     if (any(greaterThanEqual(tile * CONE_TILE, pc.dims.xy + CONE_GRID_SCALE / 2u))) return 0u;
-    return cwork.w[cone_tile_at(tile)];
+    return cwork.w[cone_tile_at(tile)] & CONE_TILE_RECEIVERS;
 }

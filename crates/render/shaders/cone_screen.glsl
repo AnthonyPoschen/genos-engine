@@ -10,7 +10,8 @@ bool cone_screen_diffuse(uint pixel, vec3 ray, out vec3 normal) {
         return false;
     }
     normal = lighting_surface_normal(material, lighting_unpack_normal(packed));
-    return dot(normal, ray) < -0.25;
+    const float grazing = -0.25;
+    return dot(normal, ray) < grazing;
 }
 
 // This frame's transform identifies the contributing object (or skin
@@ -20,8 +21,25 @@ bool cone_same_owner(uint a, uint b) {
     return gbuf_word(a, 5u) == gbuf_word(b, 5u);
 }
 
+float cone_screen_depth(uvec2 p, float range) {
+#ifndef GENOS_GLASS
+    if (pc.params.x == CONE_GRID_SCALE) {
+        uvec2 tile = (p + CONE_GRID_SCALE / 2u) / CONE_TILE;
+        uint through = (cone_depth_bit(floatBitsToUint(range)) << 1u) - 1u;
+        uint depths = cwork.w[cone_tile_at(tile)] & ~CONE_TILE_RECEIVERS;
+        if ((depths & through) == 0u) return 0.0;
+    }
+#endif
+    return uintBitsToFloat(gbuf_word(p.y * gbuf.header.x + p.x, 0u));
+}
+
 bool cone_screen_light(vec3 offset, vec3 ray, float width, out vec3 light) {
     const float max_range = 32.0;
+    const float max_footprint = 0.25;
+    const float max_interval = 0.02;
+    const float max_gap = 0.05;
+    const float min_alignment = 0.95;
+    const float max_depth_span = 2.0;
     const float max_width = 0.16;
     const int steps = 8;
     const int refine = 4;
@@ -45,26 +63,26 @@ bool cone_screen_light(vec3 offset, vec3 ray, float width, out vec3 light) {
         vec2 projected = vec2(dot(scene.view_right.xyz, p), dot(scene.view_up.xyz, p));
         vec2 xy = (0.5 + projected * focal / z) * dims;
         if (!all(greaterThanEqual(xy, vec2(2.0))) || !all(lessThan(xy, dims - 2.0))) return false;
-        uint index = uint(xy.y) * gbuf.header.x + uint(xy.x);
-        float d = uintBitsToFloat(gbuf_word(index, 0u));
-        float gap = length(p) - d;
+        float range = length(p);
+        float d = cone_screen_depth(uvec2(xy), range);
+        float gap = range - d;
         if (d > 0.0 && gap >= 0.0) {
             if (lo == 0.0) return false;
             hi = t;
             depth_error = gap;
-            hit = index;
+            hit = uint(xy.y) * gbuf.header.x + uint(xy.x);
         } else {
             lo = t;
         }
         if (hi == 0.0) {
-            if (i + 1 >= steps) return false;
+            if (i + 1 >= steps || lo * width > max_footprint) return false;
             t *= 1.75;
         } else {
-            if (hi - lo <= 0.02) break;
+            if (hi - lo <= max_interval) break;
             t = 0.5 * (lo + hi);
         }
     }
-    if (depth_error > 0.05 || hi * width > 0.25) return false;
+    if (depth_error > max_gap || hi * width > max_footprint) return false;
     vec3 normal;
     if (!cone_screen_diffuse(hit, ray, normal)) return false;
     // Reject isolated coverage and thin edges. Filter over the lobe's
@@ -79,9 +97,9 @@ bool cone_screen_light(vec3 offset, vec3 ray, float width, out vec3 light) {
         uint other = k < 0 ? hit - radius : hit + radius;
         float depth = uintBitsToFloat(gbuf_word(other, 0u));
         vec3 n;
-        if (!(abs(depth - d) <= 2.0 * span) || !cone_same_owner(hit, other)
+        if (!(abs(depth - d) <= max_depth_span * span) || !cone_same_owner(hit, other)
             || !cone_screen_diffuse(other, ray, n)
-            || dot(normal, n) < 0.95) return false;
+            || dot(normal, n) < min_alignment) return false;
         sum += lighting_unpack_rgb9e5(gbuf_word(other, 3u));
     }
     light = 0.25 * sum + 0.5 * lighting_unpack_rgb9e5(gbuf_word(hit, 3u));
