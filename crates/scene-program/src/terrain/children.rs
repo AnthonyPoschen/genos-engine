@@ -1,7 +1,7 @@
 //! Rigid placements in a resident terrain model. The glTF loader has already
 //! composed the parent transforms, so the editor works in world metres.
 use genos_load::{GltfScene, MeshInstance};
-use genos_render::{Bounds, DrawKind, Object};
+use genos_render::{Bounds, DrawKind, World};
 use genos_scene::{LocalTransform, Mat4, Model, Scene, SceneHandle};
 use std::collections::{HashMap, HashSet};
 
@@ -174,21 +174,29 @@ impl Children {
         }
     }
 
-    pub(super) fn sync(&self, scene: &Scene, draws: &mut [Object]) {
+    pub(super) fn sync(&self, world: &mut World, first: usize) {
+        let mut moved = Vec::new();
         for p in &self.placements {
-            let matrix = scene.local_transform(p.handle).matrix().cols;
+            let matrix = world.scene.local_transform(p.handle).matrix().cols;
             for &i in &p.draws {
-                let obj = &mut draws[i];
-                if let DrawKind::Mesh { pose, vertices, .. } = &mut obj.kind {
+                let index = first + i;
+                if let DrawKind::Mesh { pose, .. } = &world.objects[index].kind {
                     if pose.map(f32::to_bits) != matrix.map(f32::to_bits) {
-                        *pose = matrix;
-                        obj.bounds = bounds(
-                            vertices
-                                .iter()
-                                .map(|v| genos_load::transform_point(pose, *v)),
-                        );
+                        moved.push((index, matrix));
                     }
                 }
+            }
+        }
+        world.release_terrain_placements(moved.iter().map(|&(i, _)| i));
+        for (i, matrix) in moved {
+            let obj = &mut world.objects[i];
+            if let DrawKind::Mesh { pose, vertices, .. } = &mut obj.kind {
+                *pose = matrix;
+                obj.bounds = bounds(
+                    vertices
+                        .iter()
+                        .map(|v| genos_load::transform_point(pose, *v)),
+                );
             }
         }
     }

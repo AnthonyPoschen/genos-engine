@@ -950,6 +950,11 @@ mod terrain_tests {
         edited.set_field(handle, "x", "130")?;
         let mut edits = Overrides::default();
         edits.update(live.scene(), &edited)?;
+        let original = live.scene().clone();
+        live.replace_scene(edited.clone());
+        assert!(drawn(&live, 130.) && !drawn(&live, 110.) && drawn(&live, 120.));
+        live.replace_scene(original);
+        assert!(drawn(&live, 110.) && !drawn(&live, 130.) && drawn(&live, 120.));
         live.replace_scene(edited.clone());
         assert!(drawn(&live, 130.) && !drawn(&live, 110.) && drawn(&live, 120.));
         live.save_editor_edits("hall", &edited, &edits)?;

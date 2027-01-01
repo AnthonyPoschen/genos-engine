@@ -196,10 +196,10 @@ fn shadow_checks_skip_fixed_poses_until_the_stream_changes() -> Result<(), Box<d
         for &(_, index) in &objects[..999] {
             world.fix_terrain_placement(index);
         }
-        (world, objects[999].1)
+        (world, objects[999].1, objects[0].1)
     };
-    let (mut first, movable) = make(1.);
-    let (second, _) = make(2.);
+    let (mut first, movable, child) = make(1.);
+    let (second, _, _) = make(2.);
     let mut trees = InstanceTrees::default();
     let mut sync = |world: &World, checked| {
         let landscape = Landscape { world, parts: &world.landscape };
@@ -210,7 +210,8 @@ fn shadow_checks_skip_fixed_poses_until_the_stream_changes() -> Result<(), Box<d
         key
     };
     let original = sync(&first, 1);
-    assert_ne!(sync(&second, 1), original);
+    let translated = sync(&second, 1);
+    assert_ne!(translated, original);
     assert_eq!(sync(&first, 1), original);
     first.objects[movable].hidden = true;
     let hidden = sync(&first, 1);
@@ -222,5 +223,18 @@ fn shadow_checks_skip_fixed_poses_until_the_stream_changes() -> Result<(), Box<d
     first.set_dormant_fragments(std::iter::once(movable));
     assert!(first.loose_objects(true).any(|i| i == movable));
     assert_eq!(sync(&first, 1), original);
+    first.release_terrain_placements([child]);
+    let set_x = |world: &mut World, x| {
+        let crate::DrawKind::Mesh { pose, .. } = &mut world.objects[child].kind else { unreachable!() };
+        pose[12] = x;
+    };
+    set_x(&mut first, 2.);
+    assert_eq!(sync(&first, 2), translated);
+    set_x(&mut first, 1.);
+    assert_eq!(sync(&first, 2), original);
+    first.objects[child].hidden = true;
+    assert_ne!(sync(&first, 2), original);
+    first.objects[child].hidden = false;
+    assert_eq!(sync(&first, 2), original);
     Ok(())
 }

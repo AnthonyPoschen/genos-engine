@@ -286,7 +286,7 @@ impl Stream {
     }
 
     pub(super) fn sync_children(&self, world: &mut World) {
-        self.children.sync(&world.scene, &mut world.objects[self.base - self.models..self.base]);
+        self.children.sync(world, self.base - self.models);
     }
 
     pub(super) fn save_children(&mut self, dir: &Path, entry: &Entry, scene: &genos_scene::Scene) -> Result<(), String> {
@@ -424,9 +424,6 @@ impl Stream {
                 lease.with_dags(|| damage.add_model(world, &model, fixed, &obstacles, scenery_cells.is_some(), |instance, draw| {
                     if let Some(&slot) = slots.get(&instance) {
                         children.bind(slot, draw);
-                        true
-                    } else {
-                        false
                     }
                 }));
             }

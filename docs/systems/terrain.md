@@ -422,6 +422,17 @@ and collision proxies paired with a visual node of the same base name and pose.
 Scenes with `terrain-stream-cells` retain their fixed scenery index.
 See [Move a prop](editor/README.md#move-a-prop-in-a-terrain-model).
 
+Repeated editable props share the fixed scenery index until their first move.
+Before the editor changes any pose, it calls `World::release_terrain_placements`
+for all affected draws. This invalidates the spatial index and the list of
+shadow casters to check. Undo and redo keep those draws live. Damageable
+draws stay under the damage controller.
+
+Compare `FIELD_US checked` and `RENDER_US pack` before and after a move.
+Run `cargo test -p genos-scene-program --lib terrain_child_moves` for edits,
+undo, redo, saved collision and reload. Run the shadow check above for
+movement, visibility and restoration after release.
+
 ### Collision nodes
 
 Give a mesh **node** in a `terrain-model` file a name ending in `.solid`
