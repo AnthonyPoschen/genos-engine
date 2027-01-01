@@ -480,7 +480,7 @@ impl Gpu {
         let gen = &mut pass.bufs.buf_generation;
         ensure_buffer(self, &mut pass.bufs.sw_ubo, gen, 112, USAGE_UNIFORM | USAGE_TRANSFER_DST, Memory::Upload)?;
         self.write_buffer(&pass.bufs.sw_ubo, pod_bytes(&sw_ubo))?;
-        ensure_buffer(self, &mut pass.bufs.shade_ubo, gen, 224, USAGE_UNIFORM | USAGE_TRANSFER_DST, Memory::Upload)?;
+        buffers::ensure_shade_buffer(self, &mut pass.bufs.shade_ubo, gen)?;
         self.write_buffer(&pass.bufs.shade_ubo, pod_bytes(&shade_ubo))?;
         let cluster_bytes = u64::try_from(size_of_val(input.clusters)).map_err(|_| "cluster size".to_string())?;
         let vert_bytes = u64::try_from(size_of_val(input.vertices)).map_err(|_| "vertex size".to_string())?;

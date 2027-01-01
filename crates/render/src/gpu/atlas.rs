@@ -34,6 +34,10 @@ impl Gpu {
     }
 
     pub(super) fn make_sampler(&self) -> Result<Handle, String> {
+        self.make_atlas_sampler(false)
+    }
+
+    pub(super) fn make_atlas_sampler(&self, linear: bool) -> Result<Handle, String> {
         #[repr(C)]
         struct Info {
             s_type: i32,
@@ -59,8 +63,8 @@ impl Gpu {
             s_type: 31,
             next: std::ptr::null(),
             flags: 0,
-            mag: 0,
-            min: 0,
+            mag: i32::from(linear),
+            min: i32::from(linear),
             mip: 0,
             addr_u: 2,
             addr_v: 2,

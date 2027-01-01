@@ -1,14 +1,15 @@
 // Metre-space mineral grain follows a rigid placement. Attenuate each
 // band before the footprint spans its ridges, especially through a scope.
 void rock_finish(vec3 p, float footprint, inout vec3 color, inout vec3 n, inout float roughness) {
-    if (footprint >= 0.15) return;
-    float coarse = 1. - smoothstep(0.04, 0.15, footprint);
+    const float coarse_end = 0.15;
+    if (footprint >= coarse_end) return;
+    float coarse = 1. - smoothstep(0.04, coarse_end, footprint);
     float medium = 1. - smoothstep(0.009, 0.04, footprint);
     float fine = 1. - smoothstep(0.002, 0.012, footprint);
     vec4 bed = nanite_terrain_noise(p * vec3(2.5, 5., 2.5));
     vec4 chip = nanite_terrain_noise(p * 13. + bed.w);
-    vec4 grit = nanite_terrain_noise(p * 56. + chip.w);
-    vec4 sand = nanite_terrain_noise(p * 186. + grit.w);
+    vec4 grit = medium > 0. ? nanite_terrain_noise(p * 56. + chip.w) : vec4(0.);
+    vec4 sand = fine > 0. ? nanite_terrain_noise(p * 186. + grit.w) : vec4(0.);
     float crack = 1. - smoothstep(0., 0.14, abs(bed.w + 0.22*chip.w));
     float oxide = smoothstep(0.08, 0.7, bed.w + 0.26*medium*grit.w);
     float quartz = smoothstep(0.38, 0.8, grit.w + 0.42*sand.w);

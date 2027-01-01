@@ -15,7 +15,7 @@ float blade_finish(vec3 p, vec2 uv, vec2 dx, vec2 dy, float span, mat3 basis,
     const float cell_frequency = 132.;
     const float stain_warp = 0.43;
     vec4 cells = nanite_terrain_noise(p * cell_frequency + stain_warp * stain.w);
-    vec4 pores = nanite_terrain_noise(p * 510.);
+    vec4 pores = fine > 0. ? nanite_terrain_noise(p * 510.) : vec4(0.);
     // Slightly stagger the two sides. The main veins turn toward the tip,
     // thinning at the margin. A fork joins its parent part way across.
     float side = sign(uv.x);

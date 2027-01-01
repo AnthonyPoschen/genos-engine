@@ -58,7 +58,7 @@ impl Gpu {
         if hdr
             || self.hdr_output != HdrSwapchain::Sdr
             || !matches!(self.format, FORMAT_RGBA8 | FORMAT_BGRA8)
-            || !self.supports_blit()
+            || !self.supports_optimal_features(self.format, LINEAR_BLIT)
         {
             eprintln!("game display: using native size for HDR or unsupported linear blit");
             return;
@@ -66,7 +66,7 @@ impl Gpu {
         [self.extent_w, self.extent_h] = scaled(self.native, self.scale);
     }
 
-    fn supports_blit(&self) -> bool {
+    pub(super) fn supports_optimal_features(&self, format: i32, required: u32) -> bool {
         // SAFETY: Vulkan core instance procedure. VkFormatProperties contains
         // three VkFormatFeatureFlags words, with optimal tiling in word one.
         unsafe {
@@ -79,8 +79,8 @@ impl Gpu {
             }
             let get: unsafe extern "system" fn(Handle, i32, *mut u32) = std::mem::transmute(ptr);
             let mut properties = [0u32; 3];
-            get(self.physical, self.format, properties.as_mut_ptr());
-            properties[1] & LINEAR_BLIT == LINEAR_BLIT
+            get(self.physical, format, properties.as_mut_ptr());
+            properties[1] & required == required
         }
     }
 

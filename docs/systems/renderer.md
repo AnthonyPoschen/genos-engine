@@ -747,6 +747,10 @@ Run `cargo test -p genos-render --lib gltf_draw::tests` to check opposing normal
 
 The shader filters opaque colour, terrain grain and packed normal, roughness and occlusion maps. It estimates the long and short axes of each pixel in texture space, including diagonal views. It blends adjacent mip levels across the short axis and samples along the long axis. Each tap stays within the material rectangle. Filtering stops before the shorter side of the rectangle drops below four texels.
 
+The live visibility pass uses a linear sampler for a bilinear tap only when both image formats support it and the four texels are contiguous in the physical atlas. It clamps the footprint to the material before sampling. Cross-strip taps still fetch individual texels. Alpha tests and height tracing use the same explicit footprint as the visibility pass.
+
+Plant and rock shaders share a local table of noise corners at the end of the shading uniform buffer. Its 1,008 planes hold the four XY corners of a cell. Adjacent planes provide the two Z slices. The table and the 224-byte camera prefix fit in 16,352 bytes. The GPU updates only the camera prefix on a view change. The same cubic filter and derivatives apply on both sides of the table boundary. The terrain and ground-cover paths use the original world-coordinate hash. Bark, blade and rock detail skip octaves whose entire contribution has faded to zero.
+
 `MaterialSettings::anisotropy` limits the sample count. Choose 4, 8 or 16. The default is 8. Block-compressed images still have only the resident level. Height tracing and alpha coverage use the resident level so depth and shading agree.
 
 Run `cargo test -p genos-render --test gate_presented anisotropic_normals -- --nocapture`. On a panel compressed along one axis, the normal view must preserve stripes across the other axis at the default setting. At 4× the wider footprint should reduce contrast. At 16× the stripes should be clearer than at 8×.

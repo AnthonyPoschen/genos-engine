@@ -606,8 +606,13 @@ impl Gpu {
         let use_live_atlas = !pass.bufs.uploaded_has_color_override
             && !self.sampled_color.view.is_null()
             && !self.atlas_sampler.is_null();
-        let (atlas_binding, mesh_and_atlas, atlas_grids, atlas_bases) =
+        let (mut atlas_binding, mesh_and_atlas, atlas_grids, atlas_bases) =
             self.resolve_atlas_binding(pass, use_live_atlas);
+        let filtered = use_live_atlas && !self.sampled_normal.view.is_null()
+            && self.filter_live_atlas(&mut pass.bufs);
+        if filtered {
+            atlas_binding.sampler = pass.bufs.filtered_sampler;
+        }
 
         let base_origin = if frame.relative_z != 0.0 { eye } else { [0.0; 3] };
         let views = self.build_view_passes(
@@ -628,6 +633,7 @@ impl Gpu {
             voxel_count,
             bone_count,
             bin_capacity,
+            filtered,
             mesh_and_atlas,
             atlas_grids,
             atlas_bases,
@@ -637,12 +643,11 @@ impl Gpu {
         );
 
         let cull_ubo_bytes = u64::try_from(size_of::<ClusterCullUniforms>()).unwrap_or(368);
-        let shade_ubo_bytes = u64::try_from(size_of::<ShadeUniforms>()).unwrap_or(224);
         let gen = &mut pass.bufs.buf_generation;
         ensure_buffer(self, &mut pass.bufs.cull_ubo, gen, cull_ubo_bytes, USAGE_UNIFORM | USAGE_TRANSFER_DST, Memory::Upload)?;
         ensure_buffer(self, &mut pass.bufs.sw_ubo, gen, 112, USAGE_UNIFORM | USAGE_TRANSFER_DST, Memory::Upload)?;
         ensure_buffer(self, &mut pass.bufs.voxel_ubo, gen, 96, USAGE_UNIFORM | USAGE_TRANSFER_DST, Memory::Upload)?;
-        ensure_buffer(self, &mut pass.bufs.shade_ubo, gen, shade_ubo_bytes, USAGE_UNIFORM | USAGE_TRANSFER_DST, Memory::Upload)?;
+        super::buffers::ensure_shade_buffer(self, &mut pass.bufs.shade_ubo, gen)?;
 
         let req_bytes = u64::from(MAX_PAGE_REQUESTS)
             * u64::try_from(size_of::<GpuPageRequest>()).unwrap_or(16);
@@ -842,6 +847,25 @@ impl Gpu {
         Ok(())
     }
 
+    fn filter_live_atlas(&self, bufs: &mut PersistentBuffers) -> bool {
+        const SAMPLED_IMAGE_FILTER_LINEAR: u32 = 0x1000;
+        let formats = self.sampled_format;
+        if let Some((_, available)) = bufs.filtered_formats.filter(|(pair, _)| *pair == formats) {
+            return available;
+        }
+        let supported = formats.into_iter()
+            .all(|format| self.supports_optimal_features(format, SAMPLED_IMAGE_FILTER_LINEAR));
+        if supported && bufs.filtered_sampler.is_null() {
+            match self.make_atlas_sampler(true) {
+                Ok(sampler) => bufs.filtered_sampler = sampler,
+                Err(error) => eprintln!("Nanite uses manual atlas filtering: {error}"),
+            }
+        }
+        let available = supported && !bufs.filtered_sampler.is_null();
+        bufs.filtered_formats = Some((formats, available));
+        available
+    }
+
     fn resolve_atlas_binding(
         &self,
         pass: &NanitePass,
@@ -930,6 +954,7 @@ impl Gpu {
         voxel_count: u32,
         bone_count: u32,
         bin_capacity: u32,
+        filtered: bool,
         mesh_and_atlas: [u32; 4],
         atlas_grids: [i32; 4],
         atlas_bases: [u32; 4],
@@ -1124,7 +1149,7 @@ impl Gpu {
             let shade_ubo = ShadeUniforms {
                 view_proj: raw_vp,
                 cam_pos_and_pad: [cam_pos[0], cam_pos[1], cam_pos[2], max_view_dist],
-                viewport_and_bin: [width, height, 0, bin_capacity],
+                viewport_and_bin: [width, height, u32::from(filtered), bin_capacity],
                 mesh_and_atlas,
                 atlas_grids,
                 view_forward_and_ortho: vf_ortho,

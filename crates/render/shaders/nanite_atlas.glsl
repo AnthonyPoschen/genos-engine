@@ -54,15 +54,23 @@ NaniteMaterialLevel nanite_material_level(sampler2D atlas, ivec2 raw_grid, uint 
     );
 }
 
-vec4 nanite_material_tap(sampler2D atlas, ivec2 raw_grid, vec4 rect, vec2 uv, NaniteMaterialLevel mip) {
+vec4 nanite_material_tap(sampler2D atlas, ivec2 raw_grid, vec4 rect, vec2 uv, NaniteMaterialLevel mip, bool filtered) {
     ivec2 grid = max(raw_grid, ivec2(1));
     vec2 p = (rect.xy + fract(uv) * rect.zw) * mip.scale - NANITE_TEXEL_CENTRE;
+    if (filtered && grid == ivec2(1)) {
+        vec2 at = clamp(p, mip.lo, mip.hi) + NANITE_TEXEL_CENTRE;
+        return textureLod(atlas, at / vec2(mip.limit + 1), float(mip.lod));
+    }
     vec2 f = fract(p);
     vec2 b = floor(p);
     ivec2 c00 = ivec2(clamp(b, mip.lo, mip.hi));
     ivec2 c11 = ivec2(clamp(b + NANITE_TEXEL_STEP, mip.lo, mip.hi));
     ivec2 a = nanite_atlas_texel(c00, mip.tile, grid);
     ivec2 d = nanite_atlas_texel(c11, mip.tile, grid);
+    if (filtered && d - a == c11 - c00) {
+        vec2 at = mix(vec2(a), vec2(d), f) + NANITE_TEXEL_CENTRE;
+        return textureLod(atlas, at / vec2(mip.limit + 1), float(mip.lod));
+    }
     ivec2 step_x = ivec2(c11.x - c00.x, 0);
     ivec2 step_y = ivec2(0, c11.y - c00.y);
     bool vertical = grid.x <= 1 && grid.y > 1;
@@ -76,7 +84,7 @@ vec4 nanite_material_tap(sampler2D atlas, ivec2 raw_grid, vec4 rect, vec2 uv, Na
 }
 
 vec4 nanite_material_bilinear(sampler2D atlas, ivec2 grid, uint last_lod, vec4 rect, vec2 uv, int lod) {
-    return nanite_material_tap(atlas, grid, rect, uv, nanite_material_level(atlas, grid, last_lod, rect, lod));
+    return nanite_material_tap(atlas, grid, rect, uv, nanite_material_level(atlas, grid, last_lod, rect, lod), false);
 }
 
 vec4 nanite_material_fetch(

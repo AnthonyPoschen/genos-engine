@@ -42,7 +42,7 @@ layout(std430, binding = 0) readonly buffer VisibilityBuffer {
 layout(std140, binding = 1) uniform ShadeUniforms {
     mat4 view_proj;
     vec4 cam_pos_and_pad;
-    uvec4 viewport_and_bin;      // x = width, y = height, z = material_id, w = bin_capacity
+    uvec4 viewport_and_bin;      // x = width, y = height, z = linear sampler, w = bin_capacity
     uvec4 mesh_and_atlas;        // x = anisotropy, y = color_linear, z = color_lod, w = normal_lod
     ivec4 atlas_grids;           // xy = color_grid, zw = normal_grid
     vec4 view_forward_and_ortho; // xyz = view_forward, w = parallel_half > 0 ? 1.0 : 0.0
@@ -51,6 +51,7 @@ layout(std140, binding = 1) uniform ShadeUniforms {
     vec4 scope_portal_a;
     vec4 scope_portal_b;
     vec4 scope_portal_c;
+    vec4 detail_planes[8 * 14 * 9];
 } u;
 
 layout(std430, binding = 2) readonly buffer Clusters {
@@ -228,8 +229,10 @@ vec4 nanite_filtered_material(
     float yy = dot(y, y);
     float xy = dot(x, y);
     float major2 = midpoint * (xx + yy + length(vec2(xx - yy, xy + xy)));
+    bool filtered = u.viewport_and_bin.z != 0u;
     if (last <= 0.0 || major2 <= 1.0) {
-        return nanite_material_bilinear(atlas, grid, last_lod, rect, uv, int(resident));
+        NaniteMaterialLevel mip = nanite_material_level(atlas, grid, last_lod, rect, int(resident));
+        return nanite_material_tap(atlas, grid, rect, uv, mip, filtered);
     }
     float aniso = float(max(u.mesh_and_atlas.x, 1u));
     float major = sqrt(major2);
@@ -253,9 +256,9 @@ vec4 nanite_filtered_material(
     for (int i = 0; i < taps; ++i) {
         float t = (float(i) + midpoint) / float(taps) - midpoint;
         vec2 at = uv + t * axis;
-        vec4 color = nanite_material_tap(atlas, grid, rect, at, base);
+        vec4 color = nanite_material_tap(atlas, grid, rect, at, base, filtered);
         if (blend > 0.0) {
-            color = mix(color, nanite_material_tap(atlas, grid, rect, at, next), blend);
+            color = mix(color, nanite_material_tap(atlas, grid, rect, at, next, filtered), blend);
         }
         sum += color;
     }
@@ -275,12 +278,7 @@ vec4 nanite_terrain_corners(uint cell) {
     return vec4(h ^ (h >> 16u)) * signed_scale - 1.0;
 }
 
-vec4 nanite_terrain_noise(vec3 p) {
-    uvec3 cell = uvec3(ivec3(floor(p)));
-    const uint slice = 0x85ebca6bu;
-    uint key = cell.x + cell.y * 0x9e3779b9u + cell.z * slice;
-    vec4 lo = nanite_terrain_corners(key);
-    vec4 hi = nanite_terrain_corners(key + slice);
+vec4 nanite_noise_sample(vec3 p, vec4 lo, vec4 hi) {
     vec3 f = fract(p);
     vec3 t = smoothstep(vec3(0.0), vec3(1.0), f);
     vec4 xy = mix(lo, hi, t.z);
@@ -295,8 +293,24 @@ vec4 nanite_terrain_noise(vec3 p) {
     return vec4(gradient * cubic_derivative * f * (1.0 - f), mix(row.x, row.y, t.y));
 }
 
+vec4 nanite_world_noise(vec3 p) {
+    uvec3 cell = uvec3(ivec3(floor(p)));
+    const uint slice = 0x85ebca6bu;
+    uint key = cell.x + cell.y * 0x9e3779b9u + cell.z * slice;
+    return nanite_noise_sample(p, nanite_terrain_corners(key), nanite_terrain_corners(key + slice));
+}
+
+vec4 nanite_terrain_noise(vec3 p) {
+    uvec3 cell = uvec3(ivec3(floor(p))) + uvec3(4u, 2u, 4u);
+    [[branch]] if (all(lessThan(cell, uvec3(8u, 14u, 8u)))) {
+        uint plane = (cell.y * 8u + cell.x) * 9u + cell.z;
+        return nanite_noise_sample(p, u.detail_planes[plane], u.detail_planes[plane + 1u]);
+    }
+    return nanite_world_noise(p);
+}
+
 #define GRASS_COMPUTE
-#define terrain_noise nanite_terrain_noise
+#define terrain_noise nanite_world_noise
 #include "grass_cover.glsl"
 #undef terrain_noise
 #undef GRASS_COMPUTE
@@ -349,7 +363,7 @@ void nanite_terrain_material(
         if (fade == 0.0) {
             break;
         }
-        vec4 field = nanite_terrain_noise(basis * world * frequency);
+        vec4 field = nanite_world_noise(basis * world * frequency);
         if (octave == 0) {
             warp = field.w * NANITE_WARP_METRES;
         }
@@ -710,16 +724,17 @@ void main() {
     } else if (!detail && near_plant) {
         float height = length(inst.col1.xyz);
         const float min_bark_height = 1.5;
-        if (height > min_bark_height) {
+        const float bark_end = 0.04;
+        float span = max(length(ddx_pos), length(ddy_pos));
+        if (height > min_bark_height && span < bark_end) {
             vec3 p = (v0.pos_u.xyz * bary.x + v1.pos_u.xyz * bary.y + v2.pos_u.xyz * bary.z) * height;
-            float span = max(length(ddx_pos), length(ddy_pos));
-            float fade = 1. - smoothstep(0.012, 0.04, span);
+            float fade = 1. - smoothstep(0.012, bark_end, span);
             float fine = 1. - smoothstep(0.002, 0.009, span);
             float leaf = smoothstep(0.91, 1.16, albedo.g / max(albedo.r, 0.001));
             vec4 mottling = nanite_terrain_noise(p * 7.);
             vec3 rate = mix(vec3(57., 6., 57.), vec3(46.), leaf);
             vec4 grain = nanite_terrain_noise(p * rate + mottling.w);
-            vec4 fibre = nanite_terrain_noise(p * rate * 3.4 + grain.w);
+            vec4 fibre = fine > 0. ? nanite_terrain_noise(p * rate * 3.4 + grain.w) : vec4(0.);
             float groove = 1. - smoothstep(0., 0.21, abs(grain.w));
             float pattern = 0.24 * mottling.w + 0.25 * grain.w - 0.35 * groove;
             albedo *= 1. + mix(1., 0.38, leaf) * (fade * pattern + fine * 0.34 * fibre.w);

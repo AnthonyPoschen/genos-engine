@@ -98,6 +98,43 @@ pub(super) struct ShadeUniforms {
 }
 const _: () = assert!(size_of::<ShadeUniforms>() == 224);
 
+type DetailLattice = [[f32; 4]; 8 * 14 * 9];
+const SHADE_BYTES: usize = size_of::<ShadeUniforms>() + size_of::<DetailLattice>();
+const _: () = assert!(SHADE_BYTES <= 16 * 1024);
+
+fn detail_lattice() -> DetailLattice {
+    const ROW: u32 = 0x9e37_79b9;
+    const SLICE: u32 = 0x85eb_ca6b;
+    std::array::from_fn(|index| {
+        let index = u32::try_from(index).unwrap_or_default();
+        let z = (index % 9).wrapping_sub(4);
+        let x = (index / 9 % 8).wrapping_sub(4);
+        let y = (index / 72).wrapping_sub(2);
+        let cell = x.wrapping_add(y.wrapping_mul(ROW)).wrapping_add(z.wrapping_mul(SLICE));
+        [0, 1, ROW, ROW + 1].map(|offset| {
+            let h = cell.wrapping_add(offset);
+            let h = (h ^ (h >> 16)).wrapping_mul(0x7feb_352d);
+            let h = (h ^ (h >> 15)).wrapping_mul(0x846c_a68b);
+            u32_to_f32(h ^ (h >> 16)) * (1. / 2_147_483_648.) - 1.
+        })
+    })
+}
+
+pub(super) fn ensure_shade_buffer(gpu: &Gpu, slot: &mut Buffer, generation: &mut u64) -> Result<(), String> {
+    let previous = *generation;
+    let size = u64::try_from(SHADE_BYTES).unwrap_or(16_384);
+    ensure_buffer(gpu, slot, generation, size, USAGE_UNIFORM | USAGE_TRANSFER_DST, Memory::Upload)?;
+    if previous != *generation {
+        let offset = u64::try_from(size_of::<ShadeUniforms>()).unwrap_or(224);
+        let lattice = detail_lattice();
+        if let Err(error) = gpu.write_buffer_at(slot, offset, super::super::pod_slice(&lattice)) {
+            gpu.destroy_buffer(slot);
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub(super) struct VisHwFragPush {
@@ -253,6 +290,8 @@ pub(super) struct PersistentBuffers {
     pub(super) normal_image: Image,
     pub(super) normal_ready: bool,
     pub(super) sampler: Handle,
+    pub(super) filtered_sampler: Handle,
+    pub(super) filtered_formats: Option<([i32; 2], bool)>,
     pub(super) pool_epoch: u64,
     pub(super) pool_cluster_bytes: u64,
     pub(super) pool_vertex_bytes: u64,
@@ -319,6 +358,7 @@ impl Default for PersistentBuffers {
             hiz_ready: false, hiz_populated: false, prev_view_proj: None,
             color_image: Image::empty(), color_dims: (0, 0), color_ready: false,
             normal_image: Image::empty(), normal_ready: false, sampler: null_mut(),
+            filtered_sampler: null_mut(), filtered_formats: None,
             pool_epoch: 0, pool_cluster_bytes: 0, pool_vertex_bytes: 0, pool_index_bytes: 0,
             pool_residency_filled_bytes: 0,
             uploaded_revision: 0, uploaded_instances_hash: 0,
@@ -338,6 +378,9 @@ impl PersistentBuffers {
         unsafe {
             if !self.sampler.is_null() {
                 (gpu.fns.destroy_sampler)(gpu.device, self.sampler, null());
+            }
+            if !self.filtered_sampler.is_null() {
+                (gpu.fns.destroy_sampler)(gpu.device, self.filtered_sampler, null());
             }
             for view in self.hiz_mip_views.drain(..) {
                 if !view.is_null() {
@@ -749,6 +792,20 @@ pub(super) fn physical_device_name(gpu: &Gpu) -> String {
 #[cfg(test)]
 mod tests {
     use super::{grow_pool_capacity, MAX_POOL_SSBO_BYTES};
+
+    #[test]
+    fn local_detail_matches_shader_corners_at_the_edges_and_origin() {
+        let values = super::detail_lattice();
+        // nanite_terrain_corners at (-4,-2,-4), (0,0,0), (0,0,1) and (3,11,4).
+        for (plane, expected) in [
+            (0, [0xbdc7_d700, 0x3e90_d614, 0xbe55_cb44, 0x3e6b_e600]),
+            (184, [0xbf80_0000, 0xbe3b_b378, 0xbf7c_0635, 0x3e7a_82b0]),
+            (185, [0xbf42_022f, 0xbec7_cba2, 0x3f4a_efe8, 0x3f15_1ff6]),
+            (1007, [0x3f68_0c18, 0x3eb4_2ea8, 0x3f59_0412, 0xbf55_2a2b]),
+        ] {
+            assert_eq!(values[plane].map(f32::to_bits), expected, "detail plane {plane}");
+        }
+    }
 
     #[test]
     fn grow_pool_capacity_never_pads_ssbo_to_two_gib() {
