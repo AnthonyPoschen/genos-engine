@@ -64,16 +64,19 @@ shared bool sh_per_pixel[CONE_RESOLVE_CACHE];
 const uint NO_LAMPS = 1u;
 const uint FLUX_ONLY = 2u;
 const uint SAME_LIGHT = 4u;
+const uint SAME_NORMAL = 8u;
 shared uint sh_patch[CONE_RESOLVE_CACHE];
 shared vec3 sh_light[CONE_RESOLVE_CACHE];
 
 // A filtered sample with no lamp and no shadow edge also has zero
 // incident lamp flux. Any neighbouring lamp would have marked the edge.
-uint corner_flags(uint index, uint word) {
+uint corner_flags(uint index, uint first) {
     if (sh_word[index] == CONE_GATHER_NONE) return NO_LAMPS | FLUX_ONLY;
-    if (sh_per_pixel[index]) return 0u;
-    if (sh_lamps[index].x != 0u || sh_shadow_edge[index]) return FLUX_ONLY;
-    return NO_LAMPS | FLUX_ONLY | (sh_word[index] == word ? SAME_LIGHT : 0u);
+    uint flags = sh_n[index] == sh_n[first] ? SAME_NORMAL : 0u;
+    if (sh_per_pixel[index]) return flags;
+    flags |= FLUX_ONLY;
+    if (sh_lamps[index].x != 0u || sh_shadow_edge[index]) return flags;
+    return flags | NO_LAMPS | (sh_word[index] == sh_word[first] ? SAME_LIGHT : 0u);
 }
 
 mat3 landscape_flux(uint index, vec3 pos, vec3 n) {
@@ -228,6 +231,14 @@ vec3 cone_debug_lamp_map(vec3 from, vec3 n, bool two_sided) {
 mat3 filtered_flux(uint center) {
     const float CENTER_WEIGHT = 4.0;
     const float SIDE_WEIGHT = 2.0;
+    if (sh_lamps[center].x == 0u) {
+        uint lamps = 0u;
+        [[unroll]] for (uint row = 0u; row < 3u; ++row) {
+            uint i = center - CONE_RESOLVE_CACHE_SIDE - 1u + row * CONE_RESOLVE_CACHE_SIDE;
+            lamps |= sh_lamps[i].x | sh_lamps[i + 1u].x | sh_lamps[i + 2u].x;
+        }
+        if (lamps == 0u) return mat3(0.0);
+    }
     mat3 sum = sh_flux[center] * CENTER_WEIGHT;
     float total = CENTER_WEIGHT;
     for (int j = -1; j <= 1; j++) {
@@ -296,6 +307,7 @@ void main() {
                     }
                 }
             }
+            if (word == CONE_GATHER_NONE) sh_lamps[li] = uvec4(0u);
             sh_word[li] = word;
             sh_light[li] = lighting_unpack_rgb9e5(word);
             sh_pos[li] = cpos;
@@ -319,10 +331,9 @@ void main() {
                 uint col = lane & (interior - 2u);
                 uint row = lane >> (interior == 5u ? 2u : 1u);
                 uint i = (row + 1u) * CONE_RESOLVE_CACHE_SIDE + col + 1u;
-                uint word = sh_word[i];
-                sh_patch[i] = corner_flags(i, word) & corner_flags(i + 1u, word) &
-                    corner_flags(i + CONE_RESOLVE_CACHE_SIDE, word) &
-                    corner_flags(i + CONE_RESOLVE_CACHE_SIDE + 1u, word);
+                sh_patch[i] = corner_flags(i, i) & corner_flags(i + 1u, i) &
+                    corner_flags(i + CONE_RESOLVE_CACHE_SIDE, i) &
+                    corner_flags(i + CONE_RESOLVE_CACHE_SIDE + 1u, i);
             }
             if (ground) sh_flux[center] = value;
             barrier();
@@ -394,7 +405,6 @@ void main() {
     } else {
         // Local (0,0) coincides with the first interior gather centre.
         uvec2 local = gl_LocalInvocationID.xy;
-        ivec2 rel_base = ivec2(local >> shift) + int(diffuse_grid);
         vec2 f = vec2(local & (scale - 1u)) / float(scale);
         float tolerance = max(CONE_MATCH_NEAR, CONE_MATCH_PLANE * length(pos - scene.eye.xyz));
         // A distant post and the wall behind it can have identical
@@ -414,60 +424,63 @@ void main() {
         bool uniform_match = use_flux && (flags & SAME_LIGHT) != 0u
             && dot(match_n, sh_n[nearest]) >= CONE_MATCH_FACING_FULL
             && abs(dot(sh_pos[nearest] - pos, match_n)) <= tolerance * CONE_HALF;
+        vec4 lamp_weights = vec4(0.0);
         if (uniform_match) {
             light = sh_light[nearest];
             weight = 1.0;
+        } else {
+            bool same_normal = (flags & SAME_NORMAL) != 0u;
+            float common_facing = same_normal ? smoothstep(CONE_MATCH_FACING, CONE_MATCH_FACING_FULL,
+                                                           dot(match_n, sh_n[patch_base])) : 0.0;
+            bool project_flux = use_flux && (flags & NO_LAMPS) == 0u;
+            [[unroll]] for (uint k = 0u; k < 4u; ++k) {
+                uint ci = patch_base + (k & 1u) + (k >> 1u) * CONE_RESOLVE_CACHE_SIDE;
+                vec2 near = mix(1.0 - f, f, vec2(k & 1u, k >> 1u));
+                float facing = same_normal ? common_facing :
+                    smoothstep(CONE_MATCH_FACING, CONE_MATCH_FACING_FULL, dot(match_n, sh_n[ci]));
+                float plane = 1.0 - clamp(abs(dot(sh_pos[ci] - pos, match_n)) / tolerance, 0.0, 1.0);
+                float w = (near.x * near.y + CONE_MATCH_LEAST) * facing * plane;
+                light += sh_light[ci] * w;
+                weight += w;
+                if (project_flux && w > 0.0 && !sh_per_pixel[ci]) {
+                    shadow_edge = shadow_edge || sh_shadow_edge[ci];
+                    direct += max(sh_flux[ci] * n, vec3(0.0)) * w;
+                } else {
+                    lamp_weights[k] = w;
+                }
+            }
         }
-        for (int k = 0; k < 4 && !uniform_match; k++) {
-            ivec2 rc = rel_base + ivec2(k & 1, k >> 1);
-            uint ci = uint(rc.y) * CONE_RESOLVE_CACHE_SIDE + uint(rc.x);
-            uint word = sh_word[ci];
-            if (word == CONE_GATHER_NONE) {
+        for (uint k = 0u; k < 4u && merge_lamps; ++k) {
+            float w = lamp_weights[k];
+            if (w <= 0.0) continue;
+            uint ci = patch_base + (k & 1u) + (k >> 1u) * CONE_RESOLVE_CACHE_SIDE;
+            // Adjacent samples often rank the same four lamps in order.
+            // Accumulate all four shares together in that case. Preserve
+            // the ordered union below at light and shadow boundaries.
+            uvec4 words = sh_lamps[ci];
+            uvec4 ids = words & CONE_LAMP_WORD_ID;
+            if (diffuse_grid && (lamps[0] == 0u || ids == uvec4(lamps[0], lamps[1], lamps[2], lamps[3]))) {
+                vec4 shares = vec4(words >> CONE_LAMP_WORD_SHIFT) / CONE_LAMP_WORD_STEPS;
+                [[unroll]] for (uint t = 0u; t < CONE_PIXEL_LAMPS; ++t) {
+                    lamps[t] = ids[t];
+                    seen[t] += w * shares[t];
+                }
                 continue;
             }
-            vec3 other = sh_pos[ci];
-            vec3 other_n = sh_n[ci];
-            vec2 near = mix(vec2(1.0) - f, f, vec2(k & 1, k >> 1));
-            float facing = smoothstep(CONE_MATCH_FACING, CONE_MATCH_FACING_FULL, dot(match_n, other_n));
-            float plane = 1.0 - clamp(abs(dot(other - pos, match_n)) / tolerance, 0.0, 1.0);
-            // A little of each match even at the far corner, so one good
-            // match beats none.
-            float w = (near.x * near.y + CONE_MATCH_LEAST) * facing * plane;
-            light += sh_light[ci] * w;
-            weight += w;
-            if ((flags & NO_LAMPS) != 0u) continue;
-            if (use_flux && !sh_per_pixel[ci] && w > 0.0) {
-                shadow_edge = shadow_edge || sh_shadow_edge[ci];
-                direct += max(sh_flux[ci] * n, vec3(0.0)) * w;
-            } else if (merge_lamps && w > 0.0) {
-                // Adjacent samples often rank the same four lamps in order.
-                // Accumulate all four shares together in that case. Preserve
-                // the ordered union below at light and shadow boundaries.
-                uvec4 words = sh_lamps[ci];
-                uvec4 ids = words & CONE_LAMP_WORD_ID;
-                if (diffuse_grid && (lamps[0] == 0u || ids == uvec4(lamps[0], lamps[1], lamps[2], lamps[3]))) {
-                    vec4 shares = vec4(words >> CONE_LAMP_WORD_SHIFT) / CONE_LAMP_WORD_STEPS;
-                    [[unroll]] for (uint t = 0u; t < CONE_PIXEL_LAMPS; ++t) {
-                        lamps[t] = ids[t];
-                        seen[t] += w * shares[t];
-                    }
-                    continue;
+            for (uint t = 0u; t < CONE_PIXEL_LAMPS; t++) {
+                uint lw = words[t];
+                uint id = cone_lamp_word_id(lw);
+                if (id == 0u) {
+                    break;
                 }
-                for (uint t = 0u; t < CONE_PIXEL_LAMPS; t++) {
-                    uint lw = words[t];
-                    uint id = cone_lamp_word_id(lw);
-                    if (id == 0u) {
+                float lseen = cone_lamp_word_seen(lw);
+                // Keep the small table in registers. A dynamically indexed
+                // search spills for pixels covered by several lamps.
+                [[unroll]] for (int e = 0; e < CONE_RESOLVE_LAMPS; e++) {
+                    if (lamps[e] == 0u || lamps[e] == id) {
+                        lamps[e] = id;
+                        seen[e] += w * lseen;
                         break;
-                    }
-                    float lseen = cone_lamp_word_seen(lw);
-                    // Keep the small table in registers. A dynamically indexed
-                    // search spills for pixels covered by several lamps.
-                    [[unroll]] for (int e = 0; e < CONE_RESOLVE_LAMPS; e++) {
-                        if (lamps[e] == 0u || lamps[e] == id) {
-                            lamps[e] = id;
-                            seen[e] += w * lseen;
-                            break;
-                        }
                     }
                 }
             }

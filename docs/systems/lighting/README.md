@@ -87,8 +87,11 @@ The exact fill path keeps the unrounded light and lamp shares.
 Every valid gather sample writes its first lamp slot each frame.
 An empty first slot ends the list. On a patch without lamps or shadow
 edges, resolve skips lamp merging but still weights the four samples by
-distance and surface orientation. Moving beams and blockers still use the
-current receiver. Compare `CONE_MS shade`, `resolve` and `fill` together.
+distance and surface orientation. When all four normals match exactly,
+the receiver computes the facing weight once. It keeps each corner's
+plane distance and weight for the lamp filter. Moving beams and blockers
+still use the current receiver. Compare `CONE_MS shade`, `resolve` and
+`fill` together.
 Run `cargo test -p genos-render --test gate_presented landscape_sun`
 to check the first frame after moving a beam or removing a lamp.
 
