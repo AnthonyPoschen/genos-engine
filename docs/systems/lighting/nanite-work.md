@@ -910,3 +910,11 @@ In the earlier comparison (fillAPair to fillProd), other builds overlapped the c
 Inspected both sets of 12 settled views and 17 first-turn frames against ordinary residency. Maximum normalized RMSE was 0.00479 and 0.00310 for the settled pairs and 0.00394 for the first turn. No visible loss of terrain detail, structures or shadow edges. The rebuilt editor also rendered the Assault Element Humvee body fixture. All 348 renderer unit and 69 selected GPU integration tests passed on the final code. Local comparisons are in genos-debug/fill-pressure/{prod,rev,prodcold}.jpg.
 
 Next, capture real heap pressure with separate fence wait, page allocation and queue submission timings if the extreme stall recurs. For fill, measure fresh and exact pixel counts alongside GPU time per heading before testing another shader change.
+
+## Share visible work across passes
+
+The [native receiver experiment](experiments/shared-receivers.md) covers
+the ranked lamp layout, shared tile classification, material gradients,
+empty GI intervals and the three rejected ways of sharing triangles across pixels.
+It separates counter readback from frame time and measures lighting
+including the sky, glass and reflections.

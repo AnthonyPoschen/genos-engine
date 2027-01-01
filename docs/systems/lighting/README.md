@@ -46,11 +46,13 @@ mark the faces with nonzero area after half-precision packing. A back
 face still blocks light. The GI, metal and glass traces can reject an
 empty crossing with one word before reading the individual face records.
 
-The resolve checks the actual depth and two-sided flags in each shifted
-8 × 8 tile. An empty tile needs no gather data. A tile containing only
-two-sided receivers skips the diffuse filter and its outer sample ring.
-Each leaf still sees the individual lamp directions. A single sliver of
-one-sided geometry keeps the full filter path.
+With a four-pixel gather, probe insertion classifies each shifted 8 × 8
+tile once using the finished G-buffer. Gather and resolve share that word.
+An empty tile has no receivers. A single sliver of one-sided geometry
+keeps the full diffuse filter. On the hardware ray path four tiles share
+one 7 × 7 sample cache, including the overlapping filter borders. The
+other grid sizes still classify receivers during resolve. Moving beams
+always use the current pixel.
 
 Within each 8 × 8 tile, adjacent pixels share a probe request when
 both the surface cell and all eight interpolation neighbours match.
@@ -70,6 +72,13 @@ and in motion. Watch both drop counters and compare `seat_fallbacks`
 with the number of retained probes in the nearest cascade. A nonzero
 trace count alone cannot show whether nearby surfaces contributed.
 
+Compaction bounds the union of the current voxel directories. The
+bounds include the final march step and the neighbouring voxel. When
+every direction from a probe falls short of the field, the interval
+passes all light through. The last interval still evaluates the sky
+and needs no parent weights. Screen visibility alone cannot rule out
+shadow casters, reflections or surfaces contributing to the next bounce.
+
 At night in a crowded landscape a lamp could stay powered while the
 player beneath it went dark. Probes ran out of target slots and a gather
 sample could spend all four slots on lamps behind a wall. Which lamps
@@ -88,6 +97,13 @@ four ends the search for replacements. The renderer tests headlights
 and flashlights separately at each receiver. No visibility decision
 uses a faded light value.
 
+The packed light count and landscape root select the probe list layout.
+A ranked landscape stores four targets per finest probe and rewrites
+them on each update. Other scenes retain 16 entries per probe in every
+cascade. Changing layouts discards both probe histories. Run
+`cargo test -p genos-render --lib both_cascade_histories` to check the
+list boundaries and the final partial tile.
+
 The resolve classifies a patch as uniform when all four corners contain
 the same packed indirect light, no direct lamps and no filtered shadow
 edges. An opaque diffuse receiver can use one corner if its normal and
@@ -103,6 +119,13 @@ After a geometry edit, the software path takes over until the new
 acceleration structures are ready. Both paths keep the same cone probes,
 light ranking and moving blockers. Read [the combined GPU timing](../renderer.md#measure-total-lighting-cost)
 to include [glass](../weather.md), sky, sun transmission and reflections.
+
+A hardware point-lamp ray tests walls and decorative trim together in
+the trim fade band. Only a trim hit needs a second, walls-only ray.
+The low 16 bits of the instance index still identify the surface for
+reflections. Bit 16 distinguishes trim. The presented landscape test
+places a wall behind partly transparent trim and checks that the wall
+still blocks the lamp when it reappears.
 
 For direct shadows in software, each indexed lamp suggests a nearby opaque triangle
 for the ray direction. The renderer rebuilds these suggestions from current
@@ -539,6 +562,7 @@ E-numbered entries (E01-E25) come from the Engine chat and cover work with no S-
 
 | ID | Date | Idea | Result | Commit / patch |
 |---|---|---|---|---|
+| [Share visible surface work](experiments/shared-receivers.md) | 2027-01-02 | Reuse receiver classification and skip provably empty work | Keep the portable material path and current-frame visibility | [Resolve](../../../crates/render/shaders/cone_resolve.comp) |
 | [Landscape ray queries](experiments/landscape-ray-queries.md) | 2027-01-01 | Test current shadow rays against instanced meshes | Use hardware traversal when available and share regional sky lighting with glass | [Scene lifetime](../../../crates/render/src/gpu/ray.rs) |
 | [Nearby lamp blockers](experiments/nearby-lamp-blockers.md) | 2026-12-28 | Test one nearby structural triangle before the landscape walk | Keep the exact segment test and refresh every frame | [Lamp starts](../../../crates/render/shaders/cone_lamp_starts.comp) |
 | [ROOM shadow contacts](experiments/ROOM-shadow-contacts.md) | 2026-12-16 | Follow the lamp through floor contacts and crossing shadows | Keep both outlines on the floor and [where a wall shades a box](experiments/ROOM-shadow-contacts.md#when-the-wall-shadow-reaches-the-green-box). | [Motion test](experiments/ROOM-shadow-contacts.md#regression-test) |
