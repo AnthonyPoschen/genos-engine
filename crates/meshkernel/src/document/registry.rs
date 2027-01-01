@@ -107,6 +107,7 @@ fn registered() -> impl Iterator<Item = &'static Command> {
     std::iter::once(&super::groups::COMMAND)
         .chain(super::SURFACE.iter())
         .chain(super::parts::COMMANDS.iter())
+        .chain(super::retopo::COMMANDS.iter())
 }
 
 /// Old names. A call with one of these errors `culled; use X`.
