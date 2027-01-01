@@ -32,9 +32,11 @@ layout(location = 15) flat in vec4 v_occlusion_rect;
 layout(location = 16) in vec3 v_displacement;
 layout(location = 0) out vec4 out_color;
 
+#define GENOS_TERRAIN_BEACH
 #include "scene_data.glsl"
 #include "scene_rays.glsl"
 #include "weather_surface.glsl"
+#include "beach.glsl"
 #include "lighting_pack.glsl"
 #include "material_atlas.glsl"
 #include "gbuffer_layout.glsl"
@@ -471,6 +473,10 @@ void main() {
     // Along the pixel's ray: from the eye, or in a parallel view
     // (scene.view_up.w > 0) from the plane through the eye.
     painted_floor(from_eye.xz + mod(scene.eye.xz, 8.), turf, patches, paint, albedo, n);
+    if ((v_mat & MAT_TERRAIN) != 0u) {
+        beach_material(world, from_eye.xz + mod(scene.eye.xz, 256.), normalize(v_normal),
+                       pos_dx, pos_dy, albedo, n, rough);
+    }
     float film = 0.0;
     if (!inside_out && (v_mat & MAT_VIEWMODEL) == 0u) {
         film = weather_surface(world, normalize(v_normal), v_cutoff > 0.0, v_mat, max(-v_cutoff, 0.0), albedo, n, rough, metal);

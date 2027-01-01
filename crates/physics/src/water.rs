@@ -132,11 +132,13 @@ pub struct Water {
     appearances: Vec<WaterAppearance>,
     trail: Option<Arc<Trail>>,
     bed: Option<Arc<Seabed>>,
+    beach: Option<([f32; 4], [f32; 4])>,
 }
 
 impl PartialEq for Water {
     fn eq(&self, other: &Self) -> bool {
         self.same_columns(other)
+            && self.beach == other.beach
             && self.appearances == other.appearances
             && self.trail == other.trail
     }
@@ -150,6 +152,7 @@ impl Water {
             appearances: Vec::new(),
             trail: None,
             bed: None,
+            beach: None,
         }
     }
 

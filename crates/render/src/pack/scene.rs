@@ -123,6 +123,9 @@ pub(crate) fn encode_scene(pack: &Pack, mut bytes: Vec<u8>) -> Vec<u8> {
     for value in flow.map_or(pack.clouds, |[x, z, seconds]| [x, z, seconds, -1.]) {
         push_f32(&mut bytes, value);
     }
+    for value in pack.beach.into_iter().flatten() {
+        push_f32(&mut bytes, value);
+    }
     debug_assert_eq!(bytes.len(), SCENE_TAIL);
     let mut next_spot = 0;
     for (i, lamp) in pack.lamps[..lamp_count].iter().enumerate() {

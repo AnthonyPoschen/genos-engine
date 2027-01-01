@@ -215,6 +215,7 @@ pub struct Pack {
     pub occs: Vec<GpuOcc>,
     pub eye: [f32; 3],
     pub(crate) terrain_horizon_m: f32,
+    pub(crate) beach: [[f32; 4]; 3],
     pub(crate) relative_z: f32,
     pub(crate) monitor: Option<[[f32; 4]; 10]>,
     pub(crate) scope_mask: Option<crate::scope::ScopeMask>,
@@ -903,6 +904,16 @@ pub(crate) fn pack_frame_with_lens(
         occs,
         eye,
         terrain_horizon_m: world.terrain_horizon_m,
+        beach: if world.scene.reflections.enabled && world.scene.reflections.water {
+            let seconds = if crate::gate::guard(crate::gate::WATER_CLOCK) {
+                world.scene.water_seconds
+            } else {
+                0.
+            };
+            world.scene.water.beach_at(seconds).unwrap_or_default()
+        } else {
+            [[0.; 4]; 3]
+        },
         relative_z: 0.0,
         monitor: None,
         scope_mask: None,
@@ -1429,7 +1440,7 @@ pub(crate) fn shape_corners(world: &World, view_proj: &[f32; 16]) -> Vec<[f32; 3
 
 /// Byte offset of the tail in the scene block (scene_data.glsl): the fixed fields end
 /// here and the lamps, occluders and grid words follow.
-pub const SCENE_TAIL: usize = 288 + 11 * 16;
+pub const SCENE_TAIL: usize = 288 + 14 * 16;
 
 pub(crate) fn apply_view(pack: &mut Pack, camera: &genos_scene::Camera, aspect: f32) {
     let (right, up, forward) = camera.basis();

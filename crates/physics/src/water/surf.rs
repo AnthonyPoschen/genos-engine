@@ -153,3 +153,45 @@ impl Seabed {
             + (direction * (scale * s * 1.6) - Vec3::Y * (1.32 * derivative)) * weight;
     }
 }
+
+impl Water {
+    /// Limit sandy terrain to an ocean region and a height above mean water.
+    ///
+    /// # Errors
+    /// Requires an ocean, ordered finite XZ bounds, positive height and linear RGB.
+    pub fn set_beach(
+        &mut self,
+        bounds: [f32; 4],
+        height: f32,
+        color: [f32; 3],
+    ) -> Result<(), String> {
+        if self.ocean_region().is_none()
+            || !bounds.into_iter().all(f32::is_finite)
+            || bounds[0] >= bounds[2]
+            || bounds[1] >= bounds[3]
+            || !height.is_finite()
+            || height <= 0.
+            || !color.into_iter().all(|v| (0.0..=1.).contains(&v))
+        {
+            return Err("invalid ocean beach bounds, height or sand color".into());
+        }
+        self.beach = Some((bounds, [color[0], color[1], color[2], height]));
+        Ok(())
+    }
+
+    /// Bounds, sand and sea state for the terrain material at the water clock.
+    #[must_use]
+    pub fn beach_at(&self, seconds: f32) -> Option<[[f32; 4]; 3]> {
+        let (bounds, sand) = self.beach?;
+        let Region::Ocean {
+            level, waves, tide, ..
+        } = &self.regions()[self.ocean_region()?]
+        else {
+            return None;
+        };
+        let mean = f32_from_f64(*level);
+        let rise = tide.map_or(0., |t| t.motion(seconds).0);
+        let amplitude = waves.iter().map(|w| w.amplitude).sum::<f32>().min(0.65);
+        Some([bounds, sand, [mean, mean + rise, amplitude, seconds]])
+    }
+}

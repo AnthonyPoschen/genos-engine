@@ -11,9 +11,11 @@
 
 #extension GL_EXT_control_flow_attributes : require
 #define GENOS_SCENE_BINDING 18
+#define GENOS_TERRAIN_BEACH
 #include "scene_data.glsl"
 #include "scene_rays.glsl"
 #include "weather_surface.glsl"
+#include "beach.glsl"
 #include "lighting_pack.glsl"
 #include "nanite_common.glsl"
 #include "nanite_atlas.glsl"
@@ -714,6 +716,8 @@ void main() {
             );
         }
         painted_floor(world_pos.xz + mod(u.world_origin_and_pad.xz, 8.), turf, patches, paint, albedo, shading_normal);
+        beach_material(world_abs, world_pos.xz + mod(u.world_origin_and_pad.xz, 256.), vertex_normal,
+                       ddx_pos, ddy_pos, albedo, shading_normal, roughness);
     } else if (textured) {
         vec2 sample_uv = uv;
         if ((world_flags & MAT_DETAIL_HEIGHT) != 0u && alpha_cutoff <= 0.0) {

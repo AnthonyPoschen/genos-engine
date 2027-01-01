@@ -384,3 +384,20 @@ fn broken_wave_has_one_moving_waterline() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn beach_requires_an_ocean_and_preserves_the_water_column() -> Result<(), String> {
+    let mut water = Water::new();
+    let bounds = [-10., -10., 10., 10.];
+    let color = [0.8, 0.7, 0.6];
+    assert!(water.set_beach(bounds, 2., color).is_err());
+    water.add_ocean(4., 50., vec![swell()])?;
+    let point = WidePos::new(2., 3., 4.);
+    let wave = water.sample(point, 1.);
+    assert!(water.set_beach([0.; 4], 2., color).is_err());
+    assert!(water.set_beach(bounds, 2., [f32::NAN; 3]).is_err());
+    assert!(water.beach_at(1.).is_none());
+    water.set_beach(bounds, 2., color)?;
+    assert_eq!(water.sample(point, 1.), wave);
+    Ok(())
+}

@@ -71,7 +71,12 @@ buffer SceneData {
     vec4 monitor_down;
     vec4 monitor_inverse[6]; // three inverse homography rows per display
     vec4 clouds; // xz displacement, base altitude, coverage
-    uvec4 tail[];
+#ifdef GENOS_TERRAIN_BEACH
+    vec4 beach_bounds; // min xz, max xz
+    vec4 beach_sand; // dry linear RGB and upper beach height, zero disables
+    vec4 beach_sea; // mean level, current level, wave amplitude, seconds
+#endif
+    layout(offset = 512) uvec4 tail[]; // SCENE_TAIL, including reserved terrain words
 } scene;
 
 int monitor_panel(vec2 ndc, out vec2 uv) {

@@ -6,6 +6,14 @@ fn number<T: std::str::FromStr>(word: &str) -> Result<T, String> {
 
 pub(super) fn add(water: &mut Water, words: &[&str]) -> Result<(), String> {
     match words {
+        ["beach", x0, z0, x1, z1, height, r, g, b] => {
+            water.set_beach(
+                [number(x0)?, number(z0)?, number(x1)?, number(z1)?],
+                number(height)?,
+                [number(r)?, number(g)?, number(b)?],
+            )?;
+        }
+        ["beach", ..] => return Err("water beach needs x0 z0 x1 z1 height r g b".into()),
         ["tide", amplitude, period, elapsed] => {
             water.set_tide(number(amplitude)?, number(period)?, number(elapsed)?)?;
         }
@@ -86,7 +94,7 @@ pub(super) fn add(water: &mut Water, words: &[&str]) -> Result<(), String> {
         }
         ["appearance", ..] => return Err("water appearance needs region r g b clarity".into()),
         ["ocean" | "lake", ..] => return Err("water needs a surface level and depth".into()),
-        _ => return Err("water needs ocean, tide, lake, river, motion or appearance".into()),
+        _ => return Err("water needs ocean, tide, beach, lake, river, motion or appearance".into()),
     }
     Ok(())
 }

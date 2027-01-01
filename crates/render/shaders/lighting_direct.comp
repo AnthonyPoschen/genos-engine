@@ -14,6 +14,7 @@
 // raster) moves to the output buffer for the final pass.
 #extension GL_GOOGLE_include_directive : require
 layout(local_size_x = 64) in;
+#define GENOS_TERRAIN_BEACH
 #include "lighting_common.glsl"
 #include "leaf_light.glsl"
 #include "lighting_cascade.glsl"
@@ -752,6 +753,12 @@ void main() {
     uint pix_sig = 0u;
     if (lighting_pix_reuse_on() && idx < pixels) {
         pix_sig = lighting_pix_sig(pos, n, two_sided, list);
+        // Wet sand can dry in place with no normal or light movement.
+        if (scene.beach_sand.w > 0.) {
+            uint material = gbuf.words[idx * GBUF_STRIDE + 2u];
+            uint rough = gbuf.words[idx * GBUF_STRIDE + 4u] & 255u;
+            pix_sig ^= lighting_hash(material ^ (rough << 24u));
+        }
         // The lobe depends on the view. A still camera keeps the hold; a turn does not.
         if ((gstats.ctrl_bits & 2097152u) != 0u) {
             pix_sig ^= lighting_pack_normal(scene.eye.xyz - pos);

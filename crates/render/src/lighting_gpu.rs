@@ -4220,7 +4220,16 @@ impl Gpu {
             use std::hash::{Hash, Hasher};
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
             // Lamps, occluders and camera; the traced meshes; the drawn ones.
-            self.frame_bytes.hash(&mut hasher);
+            // The beach clock changes surface colour and roughness only.
+            // lighting_direct checks those per pixel. Keep the rest of the
+            // scene eligible for reuse while the shoreline dries.
+            let tail = crate::pack::SCENE_TAIL;
+            if self.frame_bytes.len() >= tail {
+                self.frame_bytes[..tail - 16].hash(&mut hasher);
+                self.frame_bytes[tail..].hash(&mut hasher);
+            } else {
+                self.frame_bytes.hash(&mut hasher);
+            }
             // Fog is not in the scene bytes. A header that appears or disappears
             // has to recompose the whole picture; a quiet reuse would keep the
             // previous frame's fog on the pixels it does not redraw.

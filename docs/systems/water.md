@@ -183,6 +183,22 @@ The folded lip and foam are visual. Buoyancy uses the underlying single-valued h
 The model follows the wavefront approach in [Malan, SIGGRAPH 2022](https://advances.realtimerendering.com/s2022/SIGGRAPH2022-Advances-Water-Malan.pdf#page=12).
 Genos computes the shape analytically. It does not use a baked fluid simulation.
 
+### Sandy shores
+
+After the ocean, add `water beach x0 z0 x1 z1 height r g b` to enable sand
+on gentle terrain in that rectangle. Use increasing X and Z bounds, metres
+above mean water for the nominal upper edge and linear RGB for dry sand.
+The material blends with the underlying terrain on steeper slopes and at
+the strand and shelf. Keep the rectangle edges offshore. Low inland flats
+inside the rectangle can also receive sand.
+
+Both terrain shading paths read three vectors from the scene header.
+They estimate the last crest from the shallow wave phase and the current
+tide. Exposed sand lightens and loses gloss over several seconds before
+the next crest. The estimate assumes a regular breaking wave. It does
+not track individual splashes, wakes or flow behind rocks. Removing the
+beach row leaves the original terrain and the same ocean for comparison.
+
 ### Wind at sea
 
 Select **Ocean** and choose **Calm**, **Chop** or **Rough**. The first has no waves. Chop uses 9 m/s over 2,500 m and Rough uses 19 m/s over 6,500 m. **Scene** returns to the authored waves. Changing wind or load restarts the trial. Wind controls apply only to the ocean. Adjust **Heading** to compare head seas (180° at launch), waves from the side (90°) and following seas (0°). Adjust **Fetch** to change how far the wind has travelled over open water.

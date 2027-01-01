@@ -390,7 +390,7 @@ fn reflection_shaders(out: &std::path::Path) -> Vec<(&'static str, PathBuf)> {
     .collect()
 }
 
-const ATMOSPHERE_SHADERS: [&str; 16] = [
+const ATMOSPHERE_SHADERS: [&str; 17] = [
     "media.glsl",
     "media_check.comp",
     "froxel_common.glsl",
@@ -407,6 +407,7 @@ const ATMOSPHERE_SHADERS: [&str; 16] = [
     "weather_air.comp",
     "weather_shelter.comp",
     "weather_surface.glsl",
+    "beach.glsl",
 ];
 
 fn rerun_shader_pieces() {
