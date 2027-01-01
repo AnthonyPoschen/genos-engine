@@ -74,7 +74,9 @@ on rustc 1.101 and does not fit. The `unit-tests` job sets
 `CARGO_PROFILE_DEV_DEBUG=line-tables-only`,
 `CARGO_PROFILE_TEST_DEBUG=line-tables-only`, and `CARGO_INCREMENTAL=0`.
 That build measured 30G. The shard prints `df` and the `target` size at
-the start and on exit.
+the start and on exit. The apt step installs `sqlite3`, which the lint job
+already installs: `flora_coverage` calls `sqlite3`, and a shard without it
+fails with `No such file or directory`.
 
 A `harness = false` test target must answer the libtest list protocol, as
 `crates/bake/tests/materials_gate.rs` does: `--list` prints `<name>: test`,
