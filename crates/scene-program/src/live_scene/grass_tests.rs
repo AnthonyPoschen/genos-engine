@@ -12,7 +12,7 @@ fn blade_glb() -> Vec<u8> {
         "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"},
                      {"bufferView":1,"componentType":5126,"count":3,"type":"VEC3"}],
         "meshes":[{"primitives":[{"attributes":{"POSITION":0,"NORMAL":1}}]}],
-        "nodes":[{"mesh":0}]
+        "nodes":[{"mesh":0,"name":"trunk.solid"}]
     }"#
     .to_vec();
     while !json.len().is_multiple_of(4) {
@@ -157,6 +157,7 @@ fn painted_tree_participates_in_wind_vehicle_collision_and_replay(
     let mut live = open()?;
     assert_eq!(roots(&live), expected);
     let root = expected[0];
+    assert_eq!(live.plant_ground(root.x, root.z, 0.2), None);
     let eye = root + Vec3::Y * genos_scene::CAMERA_HEIGHT;
     let fraction = live.tree_walk_fraction(eye - Vec3::Z, eye + Vec3::Z);
     assert!(fraction > 0. && fraction < 0.5, "fraction {fraction}");
@@ -233,6 +234,83 @@ fn painted_grove_switches_between_canopy_and_interactive_trees() -> Result<(), B
     assert_eq!(visible(&live), far);
     live.restore_grass(&blank)?;
     assert_eq!(visible(&live), empty);
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn layer_edits_move_draws_and_solid_trunks_together() -> Result<(), Box<dyn std::error::Error>> {
+    use genos_math::Vec3;
+    let dir = std::env::temp_dir().join(format!("genos-plant-layer-{}", std::process::id()));
+    fs::create_dir_all(&dir)?;
+    let raw = dir.join("flat.r16");
+    let packed = dir.join("flat.terrain");
+    fs::write(&raw, vec![0; 257 * 257 * 2])?;
+    if packed.exists() {
+        fs::remove_file(&packed)?;
+    }
+    genos_terrain::pack(&raw, &packed, [0, 0], [1, 1], [0., 24.])?;
+    fs::write(dir.join("meadow.scene"), "name meadow\nkind terrain\nterrain flat.terrain\ncheckpoint hill 32 2 32 yaw 0\ncheck hill mean 1\nterrain-grass paint.json\n")?;
+    fs::write(dir.join("blade.glb"), blade_glb())?;
+    let paint = r#"{
+        "terrains":{"beds":{"ground":"dirt","grass_density":0,"plant_density":1,
+        "mix":[{"mesh":"blade.glb","weight":1,"scale":[1,3]}]}},
+        "templates":{"Bank":[{"terrain":"beds","weight":1,"clump":[3,8]}]},
+        "strokes":[{"template":"Bank","polygon":[[28,28],[36,28],[36,36],[28,36]],
+        "density":100,"length":[1,1],"width":0.01,"seed":124,
+        "plants":[[32,2,32,0,0.2,0.5]]}]}"#;
+    fs::write(dir.join("paint.json"), paint)?;
+    let open = || LiveScene::open_catalog(&dir, "meadow", genos_scene_lib::load_dir(&dir)?);
+    let hit = |scene: &LiveScene, z: f32| {
+        scene.terrain_obstacles().unwrap().trace(
+            Vec3::new(32., 3.5, z + 0.5),
+            Vec3::new(32., 3.5, z - 0.5),
+            |_| None,
+        ).stopped_by.is_some()
+    };
+    let visible = |scene: &LiveScene, z: f32| {
+        scene.world().objects.iter().filter(|obj| !obj.hidden
+            && obj.bounds.center == [32., 3., z] && obj.bounds.half[1] == 1.).count()
+    };
+    let mut live = open()?;
+    assert_eq!(visible(&live, 32.), 1);
+    assert!(hit(&live, 32.));
+    let moved = genos_json::parse(&paint.replace("[32,2,32,", "[32,2,34,"))?;
+    let zone = &moved.get("strokes").unwrap().as_array().unwrap()[0];
+    let committed = live.terrain_grass().unwrap().to_json();
+    let obstacles = live.terrain_obstacles().unwrap().clone();
+    live.preview_plants(Some((None, zone)))?;
+    assert_eq!(visible(&live, 33.), 1, "combined batch spans both plants");
+    assert!(live.preview_plants(Some((Some(1), zone))).is_err());
+    assert_eq!(visible(&live, 32.), 1, "invalid preview clears the draft");
+    live.preview_plants(Some((Some(0), zone)))?;
+    assert_eq!(visible(&live, 32.), 0);
+    assert_eq!(visible(&live, 34.), 1);
+    assert!(hit(&live, 32.) && !hit(&live, 34.));
+    assert_eq!(live.terrain_grass().unwrap().to_json(), committed);
+    live.preview_plants(None)?;
+    assert_eq!(visible(&live, 32.), 1);
+    live.preview_plants(Some((Some(0), zone)))?;
+    live.restore_grass(&committed)?;
+    assert_eq!(visible(&live, 32.), 1);
+    assert!(std::sync::Arc::ptr_eq(&obstacles, live.terrain_obstacles().unwrap()));
+    live.preview_plants(Some((Some(0), zone)))?;
+    live.restore_grass(&moved)?;
+    assert_eq!(visible(&live, 32.), 0);
+    assert_eq!(visible(&live, 34.), 1);
+    assert!(!hit(&live, 32.) && hit(&live, 34.));
+    let objects = live.world().objects.len();
+    live.restore_grass(&genos_json::parse(r#"{"strokes":[]}"#)?)?;
+    assert_eq!(visible(&live, 34.), 0);
+    assert!(!hit(&live, 34.));
+    live.restore_grass(&moved)?;
+    assert_eq!(live.world().objects.len(), objects);
+    live.save_grass()?;
+    drop(live);
+    let reopened = open()?;
+    assert_eq!(visible(&reopened, 34.), 1);
+    assert!(hit(&reopened, 34.) && !hit(&reopened, 32.));
+    drop(reopened);
     fs::remove_dir_all(dir)?;
     Ok(())
 }

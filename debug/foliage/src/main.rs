@@ -21,6 +21,10 @@ const HELP: &str = "genos-foliage-view   Step a tree and a painted field at 60 H
   --scene meadow|bare     Default meadow. Bare starts without paint.
   --view tree|grass|paint Select the opening checkpoint (default tree)
   --load-paint FILE       Replace the initial paint with a terrain grass file
+  --rock-grade RISE/RUN   Probe a rock zone on a uniform grade (0 to 4).
+                          Requires --load-paint FILE and --rock-zone JSON.
+  --rock-zone JSON        Draft polygon and formation controls without plants.
+                          --dump includes the baked rock sites.
   --stroke JSON           Apply a stroke. Repeat in paint order. Density 0 erases.
   --wind MPS              Signed X wind component (-100 to 100)
   --gust FRACTION         Wind modulation (0 to 1)
@@ -65,6 +69,8 @@ struct Options {
     view: String,
     load: Option<PathBuf>,
     strokes: Vec<Stroke>,
+    rock_grade: Option<f32>,
+    rock_zone: Option<genos_json::Value>,
     hits: Vec<(usize, f32)>,
     wind: Option<String>,
     gust: Option<String>,
@@ -122,6 +128,10 @@ impl Options {
                 "--scene" => options.scene = value()?,
                 "--view" => options.view = value()?,
                 "--load-paint" => options.load = Some(value()?.into()),
+                "--rock-grade" => {
+                    options.rock_grade = Some(value()?.parse().map_err(|_| "invalid grade")?);
+                }
+                "--rock-zone" => options.rock_zone = Some(parse(&value()?)?),
                 "--stroke" => options.strokes.push(Stroke::from_json(&parse(&value()?)?)?),
                 "--wind" => options.wind = Some(value()?),
                 "--gust" => options.gust = Some(value()?),
@@ -186,6 +196,49 @@ impl Options {
     }
 }
 
+fn rock_probe(options: &Options) -> Result<(), String> {
+    use genos_foliage::grass::Grass;
+    use genos_json::{float, int, object, Value};
+    let grade = options
+        .rock_grade
+        .filter(|g| (0.0..=4.).contains(g))
+        .ok_or("expected --rock-grade between 0 and 4")?;
+    let path = options.load.as_ref().ok_or("expected --load-paint FILE")?;
+    let mut zone = options
+        .rock_zone
+        .clone()
+        .ok_or("expected --rock-zone JSON")?;
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let field = Grass::terrain_from_json(&parse(&text)?, Vec3::ZERO, |_, _| None)?;
+    let name = zone
+        .get("template")
+        .and_then(Value::as_str)
+        .ok_or("expected rock template")?;
+    let defaults = field
+        .rock_formation(name)
+        .ok_or("choose a rock formation")?;
+    let count = field.plant_zone(&mut zone, None, 0., defaults.diameter, |_, z, _| {
+        Some(z * grade)
+    })?;
+    if !options.output.dump {
+        if let Value::Object(entries) = &mut zone {
+            entries.retain(|(key, _)| key != "plants");
+        }
+    }
+    println!(
+        "{}",
+        encode(&object([
+            ("grade", float(grade.into())),
+            (
+                "sites",
+                int(i64::try_from(count).map_err(|_| "too many sites")?)
+            ),
+            ("zone", zone),
+        ]))
+    );
+    Ok(())
+}
+
 fn run() -> Result<(), String> {
     let Some(options) = Options::parse()? else {
         println!("{HELP}");
@@ -193,6 +246,12 @@ fn run() -> Result<(), String> {
     };
     if options.seed.is_some() && !matches!(options.workload, Workload::Export(_)) {
         return Err("--seed requires --export-plant".into());
+    }
+    if options.rock_zone.is_some() || options.rock_grade.is_some() {
+        if !matches!(options.workload, Workload::Field) {
+            return Err("rock probes run independently of other workloads".into());
+        }
+        return rock_probe(&options);
     }
     match &options.workload {
         Workload::Export(id) => return export::plant(*id, options.seed, options.output.dump),

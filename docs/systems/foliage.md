@@ -478,6 +478,120 @@ slope control damp colour and decay. The response fades between 42 and
 after nearby height edits. This models likely damp ground under steady
 rain. It does not track weather, standing water or drains in meshes.
 
+### Paint a rock formation
+
+Use one plant terrain in the template. Put a `formation` object on the
+terrain to supply defaults. One example is
+`{"diameter":5,"gap":0.32,"exposure":0.39,"clumping":0.88,"slope":0.83}`.
+The source meshes should stand 1.9 m above their local origin at unit
+scale with extra depth below it. Set the palette scale range so the
+average footprint matches `diameter` in metres. A solid mesh needs the
+same closed collision geometry as any surveyed plant.
+
+In Flora, select a zone to change **Site density**, **Gap**, **Exposed**,
+**Clumping** or **Slope**. The zone stores its own values. Gap adds 0–4 m
+to the 0.64 diameter pitch. Exposure is 5–100% of crown height with up
+to eight percentage points of variation. Clumping correlates size and
+density and splits some anchors into related fragments. With full slope
+influence a rise of 0.8 m per metre fills eligible sites at any positive
+base density. A zero density still disables the zone.
+
+The editor regenerates the rock sites on a zone edit. Within the old
+outline it uses the surveyed surface to avoid the old rock collision.
+Use explicit exclusions there for other obstacles. The saved sites drive
+both server collision and rigid rendering. The renderer keeps rock batches
+fixed in wind and samples metre-scale mineral colour, grain and normal
+variation until a pixel covers 15 cm of the surface. The footprint follows magnification through a scope. A separate ground stroke supplies grass or scree.
+
+Compare the same draft at different slopes with
+`genos-foliage-view --load-paint FILE --rock-grade 0.8 --rock-zone JSON`.
+Use a draft without `plants` and a template from the file. The grade is
+rise per unit along Z. The output gives the grade, site count, seed and
+settings. Add `--dump` to include positions. Compare against grade zero
+using an unoccupied area. Counts include fragments and exclude masked sites.
+
+### Edit surveyed plant layers
+
+Choose **Modes → Flora** and click terrain to list overlapping layers. Select a row for
+the local boundary or use **Studio** beside it to tune the shared template.
+**Edit plant palette** previews the mix on 25 sample sites. Density and scale
+apply to the original sites when you save. A plant layer leaves the ground
+and the grass under it intact.
+
+Drag a boundary or the **Site density** slider to preview plants and shadows
+in the scene. Click the track to jump to a value between 1% and 100%.
+Scroll over the slider for one percentage point per step or hold Ctrl for ten. **Cancel** restores the original bed. **Apply** keeps the
+preview and updates collision and sight lines.
+
+**+ New with this group** starts a separate bed. In **Modes →
+Flora Studio**, select the group and choose **Place group** or **Save &
+place**. The preview starts at the third corner. Finish the outline and
+choose **Create zone**. Use **Save
+scene** to persist the sites.
+
+Each new placed zone gets its own random root seed in the stroke's `seed`
+field. The template keeps no placement seed. One brush drag shares a seed
+across its stamps. Reopening the scene preserves each seed and saved site.
+The root drives three bands of world-space density noise, candidate positions,
+orientation, mesh choice and scale for new plant sites. Mesh width and scale set the
+spacing. The widest low branches set the clearance. The editor tests the
+opening terrain floor, water, grades, decks, collisions, trunks and the
+saved exclusion polygons. Only loaded ground can receive new sites.
+`plant_templates` records which groups use plant sites even after their
+last zone is deleted. Older histories infer that from existing zones.
+
+Add a `plants` array to a template stroke for authored planting. Each site
+stores `[x, y, z, yaw, mesh_roll, scale_roll]` in world metres, radians and
+unit intervals. Positive yaw turns X towards Z. The first roll chooses a GLB
+by weight. The second interpolates the scale range as a multiplier of its
+native dimensions. Stroke density is a percentage of the sites inside the
+boundary, multiplied by the terrain's plant density. Clipping the boundary
+retains hidden sites for later edits. For textured brushes the renderer
+samples embedded base colour at the vertices.
+
+Use `Grass::planted_instances` in the live scene or `grass::planted_instances`
+on a saved history. Both feed `grass::planted_models` for game queries.
+Run `cargo test --locked -p genos-foliage --test plant_layers` and
+`cargo test --locked -p genos-editor --lib grass_brush` to check the workflow.
+
+### Debris around planted roots
+
+**Flora Studio → Litter** edits library defaults for the entire paint
+history. Each configured category has a chance per placement, an inclusive
+piece count and a radial range in metres. A zero chance disables the
+category. Supply the weighted rigid mesh palette in the project's paint
+file. An example follows.
+
+```json
+"litter": {
+  "trees": {
+    "sources": ["fig.glb"], "ratio": 0.9,
+    "count": [12, 36], "radius": [0.2, 5],
+    "mix": [{"mesh": "leaf.glb", "weight": 4, "scale": [0.03, 0.06]},
+            {"mesh": "twig.glb", "weight": 1, "scale": [0.04, 0.09]}]
+  }
+}
+```
+
+Use the same fields for `grass`, `shrubs` and `rocks`. Count limits are
+1–64 and radius limits are 0–8 m. Optional `sources` lists assign model IDs
+to categories without changing physics. Formation rocks, tree rigs and
+built-in grass have implicit categories. Other models default to shrubs.
+A project without these rules keeps its existing terrain detail.
+
+The placement seed and root coordinates determine the roll. The same
+root retains its pieces across tile refreshes. Exclusions, erasers and
+later paint mask pieces. Each nearby 16 m source tile can contribute up to
+4096 pieces from 8192 roots. Rigid detail retires at 20 m. The terrain
+renderer samples the broader influence of surveyed roots on a 3 m grid.
+Overlapping crowns accumulate humus and rocks add mineral colour. The
+grid approximates boundaries. Use an exclusion and a surface overlay for
+a narrow worn path.
+
+Run `cargo test -p genos-foliage --test litter_scatter` for placement,
+masking and replay. In Studio compare a zero chance with full chance,
+save the library and reopen the same preview seed.
+
 ### Rigid ground detail
 
 For small rigid objects such as gravel, add an optional `detail` field to

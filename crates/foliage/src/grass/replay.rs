@@ -26,6 +26,15 @@ impl Grass {
     ) -> Result<(), String> {
         let stroke = Stroke::from_json(value)?;
         let id = self.strokes.len();
+        if value.get("plants").is_some() {
+            self.append_plants(value, stroke)?;
+            if let Some(eye) = self.focus {
+                if self.refresh_scatter(eye, &ground, true, None) {
+                    self.tiles.advance_revision();
+                }
+            }
+            return Ok(());
+        }
         self.bind(id, value, stroke)?;
         let result = self.apply_zone(
             stroke,
@@ -72,6 +81,14 @@ impl Grass {
                                 "polygon".into(),
                                 array(points.iter().copied().map(super::zone::json).collect()),
                             ));
+                        }
+                        if let (Some(plants), Value::Object(fields)) =
+                            (self.plants.get(&id), &mut value)
+                        {
+                            if let Some(formation) = self.zone_formation(id) {
+                                fields.push(("formation".into(), formation.json()));
+                            }
+                            fields.push(("plants".into(), super::plants::json(plants)));
                         }
                         if self.is_litter(id) {
                             if let Value::Object(fields) = &mut value {

@@ -212,7 +212,29 @@ impl Ui<'_> {
         if s.data.terrains.is_empty() {
             return;
         }
+        if let Some(active) = s.litter {
+            self.text(box_at(x,65.,w,32.),"LITTER DEFAULTS",MINT,PANEL);
+            self.text(box_at(x,100.,w,26.),"Shared across all groups",MUTED,PANEL);
+            let width = w / px(s.data.litter.len());
+            for (i, rule) in s.data.litter.iter().enumerate() {
+                self.button(box_at(x+px(i)*width,138.,width-3.,31.),&rule.name,Action::Litter(Some(i)),i==active);
+            }
+            let rule = &s.data.litter[active];
+            for (i,label) in ["Chance (%)","Min pieces","Max pieces","Inner radius (m)","Outer radius (m)"].iter().enumerate(){
+                let digits = if matches!(i, 1|2) {0} else {2};
+                self.step(box_at(x,186.+px(i)*41.,w,36.),&format!("{label}  {:.digits$}",rule.values[i]),Field::Litter(i));
+            }
+            self.text(box_at(x,400.,w,27.),"Debris and relative weight",MINT,PANEL);
+            for (i,(id,weight)) in rule.pieces().enumerate(){
+                let y=430.+px(i)*35.;
+                if y+31.>h-60. {break;}
+                self.step(box_at(x,y,w,31.), &format!("{weight}   {}",id.trim_end_matches(".glb")),Field::DebrisWeight(i));
+            }
+            self.button(box_at(x,h-52.,w,36.),"Back to mix",Action::Litter(None),false);
+            return;
+        }
         let group = s.group.is_some();
+        let sites = s.data.plant_layer(s.group, s.terrain);
         let name = if let Some(i) = s.group {
             &s.data.groups[i].name
         } else {
@@ -220,7 +242,9 @@ impl Ui<'_> {
         };
         self.text(
             box_at(x, 68., w - 87., 22.),
-            if group {
+            if sites && !group {
+                "PLANT PALETTE"
+            } else if group {
                 "GROUP TEMPLATE"
             } else {
                 "TERRAIN TEMPLATE"
@@ -229,12 +253,14 @@ impl Ui<'_> {
             PANEL,
         );
         self.text(box_at(x, 93., w - 87., 26.), name, MINT, PANEL);
-        self.button(
-            box_at(x + w - 81., 62., 81., 29.),
-            if s.edges { "Mix" } else { "Edges" },
-            Action::Edges,
-            s.edges,
-        );
+        if !sites {
+            self.button(
+                box_at(x + w - 81., 62., 81., 29.),
+                if s.edges { "Mix" } else { "Edges" },
+                Action::Edges,
+                s.edges,
+            );
+        }
         self.button(
             box_at(x + w - 81., 95., 81., 29.),
             "Rename",
@@ -254,17 +280,22 @@ impl Ui<'_> {
                 self.materials(s, x, w, h);
                 return;
             }
-            self.button(
-                box_at(x, 144., w, 32.),
-                &format!("Material    /    {}    >", t.ground),
-                Action::Materials,
-                false,
-            );
-            self.step(
-                box_at(x, 183., w, 32.),
-                &format!("Grass density   {:.1}%", t.density(Kind::Grass) * 100.),
-                Field::Coverage(Kind::Grass),
-            );
+            if sites {
+                self.text(box_at(x, 144., w, 32.), "Plant layer", MINT, PANEL);
+                self.text(box_at(x, 183., w, 32.), "Density controls how many sites fill.", MUTED, PANEL);
+            } else {
+                self.button(
+                    box_at(x, 144., w, 32.),
+                    &format!("Material    /    {}    >", t.ground),
+                    Action::Materials,
+                    false,
+                );
+                self.step(
+                    box_at(x, 183., w, 32.),
+                    &format!("Grass density   {:.1}%", t.density(Kind::Grass) * 100.),
+                    Field::Coverage(Kind::Grass),
+                );
+            }
             self.step(
                 box_at(x, 221., w, 32.),
                 &format!(
@@ -408,7 +439,7 @@ impl Ui<'_> {
             );
             self.button(
                 box_at(x, settings + 194., w, 34.),
-                "Edit selected terrain",
+                if sites { "Edit plant palette" } else { "Edit selected terrain" },
                 Action::EditTerrain,
                 false,
             );
@@ -489,6 +520,8 @@ impl Ui<'_> {
                 let label = match field {
                     Field::Variance => "Regional weight variation (0 to 100%)",
                     Field::Region => "Region size in metres",
+                    Field::DebrisWeight(_) => "Debris weight",
+                    Field::Litter(i) => ["Chance (%)","Minimum pieces","Maximum pieces","Inner radius (m)","Outer radius (m)"][*i],
                     Field::Grain(_) => "Grain scale in metres",
                     Field::Colour(_, false) => "Dark colour (RRGGBB)",
                     Field::Colour(_, true) => "Light colour (RRGGBB)",
@@ -535,7 +568,10 @@ impl Ui<'_> {
                         .filter(|i| !s.data.groups[g].rows.iter().any(|r| r.terrain == *i))
                         .collect()
                 } else {
-                    (0..self.panel.library.len()).collect()
+                    let sites = s.data.plant_layer(s.group, s.terrain);
+                    (0..self.panel.library.len())
+                        .filter(|&i| !sites || !self.panel.library[i].starts_with("grass:"))
+                        .collect()
                 };
                 let group = s.group.is_some();
                 let range = self.list(
@@ -615,7 +651,7 @@ impl Studio {
             "Preview only"
         };
         ui.text(
-            box_at(312., 0., w - 650., 56.),
+            box_at(312., 0., w - 782., 56.),
             status,
             if self.data == self.original {
                 MUTED
@@ -624,6 +660,10 @@ impl Studio {
             },
             BAR,
         );
+        if !self.data.litter.is_empty() {
+            ui.button(box_at(w-448.,11.,127.,34.),"Litter",Action::Litter(Some(self.litter.unwrap_or_default())),self.litter.is_some());
+        }
+        let sites = self.data.plant_layer(self.group, self.terrain);
         ui.button(
             box_at(w - 311., 11., 136., 34.),
             "Save library",
@@ -739,6 +779,8 @@ impl Studio {
             box_at(left + 14., h - 86., mid - 235., 30.),
             &if self.regions {
                 "Local targets before clump placement".to_owned()
+            } else if sites {
+                format!("{} plants on 25 sample sites", shrubs + trees)
             } else {
                 format!("{grass} grass  /  {shrubs} shrubs  /  {trees} trees")
             },
@@ -773,13 +815,21 @@ impl Studio {
         .into_iter()
         .enumerate()
         {
-            if self.regions && i > 0 {
+            if (self.regions || sites) && i > 0 {
                 continue;
             }
             ui.step(
                 box_at(left + 13. + px(i) * (span + 7.), h - 47., span, 34.),
                 &label,
                 field,
+            );
+        }
+        if sites && !self.regions {
+            ui.text(
+                box_at(left + 20. + span, h - 47., mid - 32. - span, 34.),
+                "Scale is relative to each original model.",
+                MUTED,
+                BAR,
             );
         }
         if self.dialog.is_some() {

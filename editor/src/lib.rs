@@ -31,6 +31,7 @@ pub use genos_vehicles::{RoadVehicle, VehicleLoadPoint};
 pub use vehicle::{PreviewModel, PreviewVehicle};
 mod grass_brush;
 mod grades;
+mod modes;
 mod group_refresh;
 #[cfg(unix)]
 mod session_log;
@@ -368,6 +369,7 @@ struct Rig {
     brush: grass_brush::Brush,
     open_flora: FloraPreview,
     grades: grades::Panel,
+    modes: modes::Menu,
     groups: group_refresh::Watch,
     editor: Editor,
     vehicle: Option<vehicle::Preview>,
@@ -409,6 +411,7 @@ impl Rig {
             self.editor.show_preview(None);
             self.brush.close();
             self.grades.close();
+            self.modes = modes::Menu::default();
             self.vehicle = vehicle::Preview::parked(&mut self.live).unwrap_or_else(|err| {
                 eprintln!("genos-editor: cannot park vehicle: {err}");
                 None
@@ -612,6 +615,7 @@ fn start(opts: &Options, play: Option<preview::Play>, saved: Option<&resume::Vie
         groups,
         documents: documents::Documents::new(&editor),
         grades: grades::Panel::new(),
+        modes: modes::Menu::default(),
         open_flora: opts.flora_studio.clone(),
         brush: grass_brush::Brush::new(opts.grass_brush && live.terrain_grass().is_some(), &opts.out, &live)?,
         editor,
@@ -836,7 +840,7 @@ fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
         let rig = &session.rig;
         let map = rig.settings.as_ref().filter(|_| rig.editing()).and_then(|s| s.climate_map());
         preview::draw_layers(renderer, rig.preview.as_deref(), viewport, map)?;
-        paint_frame(&mut session.rig.editor, &session.rig.live, &session.rig.tools, &mut session.rig.brush, &mut session.rig.grades, renderer, plate)
+        paint_frame(&mut session.rig, renderer, plate)
     };
     finish_frame(opts, session, &overlay, read)
 }
@@ -1068,10 +1072,11 @@ fn step(
         rig.vehicle.as_ref().and_then(vehicle::Preview::parked_hull),
         rig.vehicle.as_ref().and_then(vehicle::Preview::driving_hit),
     );
-    let can_grade = !previewing && rig.live.terrain_cell_m().is_some() && rig.live.entry().path.is_some()
+    let show_modes = !previewing && rig.live.terrain_cell_m().is_some() && rig.live.entry().path.is_some()
         && !rig.live.loading() && rig.editor.viewport_keys()
         && !rig.vehicle.as_ref().is_some_and(vehicle::Preview::active)
-        && rig.motion.is_none() && (frame.focused || scripted.is_some());
+        && rig.motion.is_none();
+    let can_grade = show_modes && (frame.focused || scripted.is_some());
     let can_paint = can_grade && rig.live.terrain_grass().is_some();
     if rig.editor.cells_open() {
         rig.grades.active = false;
@@ -1088,6 +1093,7 @@ fn step(
         rig.editor.set_play_available(!rig.brush.active && !rig.grades.active && !rig.live.loading() && (play.available)(&rig.live));
     }
     let picture = rig.editor.camera().picture(f32_of(renderer.width()), f32_of(renderer.height()));
+    rig.mode_input(&mut pointer, picture, show_modes, can_grade);
     rig.grades.update(&mut rig.live, &mut pointer, picture, can_grade);
     if rig.grades.active && rig.brush.active {
         rig.brush.toggle();
@@ -1309,14 +1315,11 @@ struct FpsPlate<'a> {
 /// The workspace, Settings controls, the frame-rate plate, and
 /// the gizmo strokes handed to the renderer.
 fn paint_frame(
-    editor: &mut Editor,
-    live: &LiveScene,
-    tools: &genos_debug::Tools,
-    brush: &mut grass_brush::Brush,
-    grades: &mut grades::Panel,
+    rig: &mut Rig,
     renderer: &mut Renderer,
     plate: FpsPlate<'_>,
 ) -> Vec<ScreenRect> {
+    let Rig { editor, live, tools, brush, grades, .. } = rig;
     editor.set_terrain_cells(live.terrain_cell_m());
     editor.set_terrain_bounds(live.terrain_bounds());
     let paint = editor.paint_on_terrain(&|eye| live.survey_height(eye));
@@ -1346,6 +1349,7 @@ fn paint_frame(
         .collect();
     brush.overlay(&mut overlay, &mut lines, [view.w, view.h]);
     grades.overlay(&mut overlay, &mut lines);
+    rig.draw_modes(&mut overlay, &mut lines);
     renderer.set_overlay_lines(&lines);
     overlay
 }

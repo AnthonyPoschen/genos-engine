@@ -65,6 +65,14 @@ fn fine_kerb_crosses_a_cell_edge_and_disappears_on_refresh(
         }
     }
     assert!(checked > 10 && edges.len() > 5 && edges.values().all(|&count| count == 2));
+    assert_eq!(live.plant_ground(0., 201., 0.3), Some(0.15));
+    let mut road = Grades::load(&path)?;
+    road.modifiers[0].surface = Some(Surface::Pavement);
+    road.save(&path)?;
+    live.reload_grades()?;
+    assert_eq!(live.plant_ground(0., 201., 0.3), None);
+    assert_eq!(live.plant_ground(2.2, 201., 0.3), None);
+    assert_eq!(live.plant_ground(3., 201., 0.3), Some(0.));
     fs::remove_file(path)?;
     live.reload_grades()?;
     assert_eq!(live.terrain_height(at), Some(0.));

@@ -2721,7 +2721,7 @@ impl Host for App {
         aspect: f32,
     ) -> Option<Result<genos_mcp::json::Value, String>> {
         if name.starts_with("foliage_") {
-            return Some(self.terrain_mut().and_then(|(s, world)| s.foliage.command(&s.ground, world, name, args)));
+            return Some(self.terrain_mut().and_then(|(s, world)| s.foliage.command(&mut s.ground, world, name, args)));
         }
         #[cfg(not(feature = "mesh"))]
         {

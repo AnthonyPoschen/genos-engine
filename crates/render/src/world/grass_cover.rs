@@ -1,6 +1,7 @@
 //! One spatial index over the paint history, shared by all visible terrain
 //! draws. New paint wins even where discs on opposite sides of a split overlap.
 
+mod deposits;
 mod runoff;
 use super::{BoneDualQuat, Bounds, World};
 use genos_foliage::grass::{EdgePattern, Grass, Ground, Stroke, TerrainLayer};
@@ -45,6 +46,7 @@ impl GrassCover {
             .iter()
             .enumerate()
             .rev()
+            .filter(|(id, _)| !grass.is_some_and(|g| g.is_plant_layer(*id)))
             // Polygons can have identical bounding circles but different footprints.
             .filter(|(i, s)| {
                 grass.and_then(|g| g.polygon(*i)).is_some()
@@ -62,6 +64,9 @@ impl GrassCover {
         }
         let mut nodes = Vec::with_capacity(discs.len() * 2 - 1);
         let extent = write_tree(&mut discs, &mut nodes);
+        if let Some(field) = grass {
+            deposits::append(field, &mut nodes);
+        }
         Self {
             extent,
             air: None,
@@ -307,6 +312,24 @@ mod tests {
     use crate::world::{identity_pose, DrawKind, Object, Surface};
     use crate::{TerrainPatch, TerrainSample, TerrainVertex};
     use genos_scene::{Floor, Scene, Vec3};
+
+    #[test]
+    fn authored_plants_never_paint_the_terrain() -> Result<(), String> {
+        let history = genos_json::parse(
+            r#"{
+            "terrains":{"beds":{"ground":"dirt","mix":[{"mesh":"fern","weight":1}]}},
+            "templates":{"Bank":[{"terrain":"beds","weight":1,"clump":[3,8]}]},
+            "strokes":[{"template":"Bank","polygon":[[-8,-8],[8,-8],[8,8],[-8,8]],
+                "density":100,"length":[1,1],"width":0.01,"seed":124,
+                "plants":[[1,2,3,0.5,0.2,0.25]]}]
+        }"#,
+        )?;
+        let grass = Grass::terrain_from_json(&history, Vec3::ZERO, |_, _| Some(0.))?;
+        assert!(GrassCover::new(grass.strokes(), Some(&grass))
+            .nodes
+            .is_empty());
+        Ok(())
+    }
 
     #[test]
     fn far_cover_tracks_lawn_density_and_woody_palette() -> Result<(), String> {

@@ -292,7 +292,7 @@ impl Stream {
     pub(super) fn save_children(&mut self, dir: &Path, entry: &Entry, scene: &genos_scene::Scene) -> Result<(), String> {
         if let Kind::Terrain { models, .. } = &entry.kind {
             if self.children.changed(scene) {
-                self.ground.obstacles = Arc::new(child_collision::rebuild(dir, models, scene)?);
+                self.ground.obstacles = Arc::new(child_collision::rebuild(dir, models, scene, &self.foliage.layers.solids)?);
                 self.ground.obstacles.set_grades(self.ground.grades.clone());
                 self.children.committed(scene);
             }
@@ -440,6 +440,8 @@ impl Stream {
             .unwrap_or_default();
         grading::anchor(&mut grades, &world.scene)?;
         let grades = Arc::new(grades);
+        let mut plants = Foliage::new(dir, &entry.name)?;
+        let history = plants.layers.open(dir, foliage, models, *scenery_cells, &mut obstacles)?;
         obstacles.set_grades(grades.clone());
         obstacles.build();
         if let Some(cells) = scenery_cells {
@@ -475,7 +477,7 @@ impl Stream {
                 tiles: Tiles::new(),
                 survey: BTreeMap::new(),
             },
-            foliage: Foliage::default(),
+            foliage: plants,
             damage,
             children,
             scenery: scenery_cells.map(|cells| scenery::Residency::open(world, fixed, eye, cells)).transpose()?,
@@ -512,7 +514,7 @@ impl Stream {
         stream.install(&wanted, initial, world)?;
         stream
             .foliage
-            .load(dir, &entry.name, foliage, eye, &stream.ground, world)?;
+            .load(foliage, eye, &mut stream.ground, world, history.as_ref())?;
         stream.blend(eye, world);
         Ok(Some(stream))
     }

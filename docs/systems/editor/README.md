@@ -2,7 +2,7 @@
 
 The Linux editor opens on the live scene. Find, Cells, Ask and scene settings stay in the top left. A selection brings up the actions and agent tools for that object.
 
-Open **Flora Studio** from the terrain viewport to [design and preview terrain groups](../terrain.md#paint-grass-and-place-trees). Save a shared library or return to the map to draw a zone.
+Choose **Modes → Flora Studio** in the terrain viewport to [design and preview terrain groups](../terrain.md#paint-grass-and-place-trees). Save a shared library or return to the map to draw a zone.
 
 ## Goal
 
@@ -11,6 +11,7 @@ Find an object or project asset, inspect it, move a selection or ask an agent fo
 ## Intent
 
 - The engine does not depend on this crate. `genos-editor-dock` depends on `genos-scene` and `genos-ui`. A `cargo metadata` check fails when a crate under `crates/` that is not itself an editor crate names an editor crate. `deny.toml` bans `genos-editor-dock` except as a dependency of `genos-editor-debug` and `genos-editor`.
+- On a loaded terrain scene, open **Modes** beside the toolbar. Choose **Scene**, **Cells** or **Terrain**. Scenes with a planting file also offer **Flora** (B) and **Flora Studio**. **Walk** and **Fly** change the camera without closing a tool. Escape or a click outside dismisses the menu.
 - Settings, Find and Inspect float over one viewport. Parent and child links stay in the scene and move together. Only an agent reparents.
 - Each scene object has an [Inspect layout for its kind](workspace-ui.md#customize-inspect-by-object-kind). An agent can still read the full bill of materials, including linked meshes, materials, textures, lights, rig, clips and problems.
 - Opening an asset is a request, `Open { kind, asset }`. The kind picks the viewer. The editor handles mesh requests through its [interactive mesh loader](../mesh-workbench.md#the-editors-mesh-viewer). Other requests reach the host through `Editor::take_opens`.

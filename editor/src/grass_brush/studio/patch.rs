@@ -6,6 +6,7 @@ use genos_render::{
     TerrainVertex, World, MAT_TERRAIN,
 };
 use genos_scene::{solar_angles, sun_direction, Floor, Light, Scene, Sky, SunClock, Vec3};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 const HALF: f32 = 16.;
@@ -34,6 +35,8 @@ impl Daylight {
 pub(in crate::grass_brush) struct Patch {
     world: World,
     ground: World,
+    scene_dir: std::path::PathBuf,
+    sites: BTreeMap<String, usize>,
     tree_ids: Vec<String>,
     plants: GrassDraw,
     trees: GrassDraw,
@@ -48,10 +51,13 @@ impl Patch {
         history: &Value,
         tree_ids: Vec<String>,
         daylight: &Daylight,
+        scene_dir: &Path,
     ) -> Result<Self, String> {
         let mut preview = Self {
             world: stage(),
             ground: stage(),
+            scene_dir: scene_dir.to_owned(),
+            sites: BTreeMap::new(),
             tree_ids,
             plants: GrassDraw::default(),
             trees: GrassDraw::default(),
@@ -147,22 +153,20 @@ impl Patch {
         )?;
         // Resolve new meshes before touching the last valid preview. Existing meshes
         // keep their upload slots as the author changes weights and patch sizes.
-        for id in field.mesh_ids() {
+        for id in field.procedural_mesh_ids() {
             let draw = if field.is_tree_mesh(id) {
                 &mut self.trees
             } else {
                 &mut self.plants
             };
             if !draw.has_mesh(id) {
-                let dir = genos_scene_program::game_scenes_dir().ok_or("missing scene directory")?;
-                genos_scene_program::brush_mesh(Path::new(&dir), id)
+                genos_scene_program::brush_mesh(&self.scene_dir, id)
                     .and_then(|mesh| draw.register_mesh(id, mesh))
                     .map_err(|e| format!("{id}: {e}"))?;
             }
         }
         self.plants.load_details(field.detail_meshes(), |id| {
-            let dir = genos_scene_program::game_scenes_dir().ok_or("missing scene directory")?;
-            genos_scene_program::brush_mesh(Path::new(&dir), id)
+            genos_scene_program::brush_mesh(&self.scene_dir, id)
         })?;
         let trees = field.painted_trees([0.; 2], HALF * std::f32::consts::SQRT_2);
         // Sample local target shares independently of the fine clump noise.
@@ -195,14 +199,41 @@ impl Patch {
         self.ground.set_painted_cover(&field);
         self.plants.replant(&mut self.world, &field);
         self.trees.replant_trees(&mut self.world, trees.iter());
-        self.world.refresh_plant_shadows();
         self.counts = [0, 0, trees.len()];
+        self.update_sites(&field)?;
+        self.world.refresh_plant_shadows();
         for clump in field.clumps_for_view(self.world.vegetation_focal_px) {
             let kind = clump
                 .mesh
                 .as_deref()
                 .map_or(super::Kind::Grass, super::Kind::of);
             self.counts[usize::from(kind == super::Kind::Plant)] += 1;
+        }
+        Ok(())
+    }
+
+    // Authored sites scale the original model, while the grass brush normalises
+    // model height. Use terrain batches here so the preview matches the map.
+    fn update_sites(&mut self, field: &Grass) -> Result<(), String> {
+        let mut groups = BTreeMap::<_, Vec<_>>::new();
+        for site in field.planted_instances() {
+            let id = site.mesh.ok_or("Plant missing mesh")?;
+            self.counts[if field.is_tree_mesh(&id) { 2 } else { 1 }] += 1;
+            groups.entry(id).or_default().push(genos_render::foliage::Plant {
+                root: site.root,
+                yaw: site.yaw,
+                height: site.height,
+            });
+        }
+        for (id, &slot) in &self.sites {
+            let batch = groups.remove(id.as_str()).unwrap_or_default();
+            self.world.replant_terrain_plants(slot, &batch);
+        }
+        for (id, batch) in groups {
+            let mesh = genos_scene_program::brush_mesh(&self.scene_dir, &id)?;
+            let slot = self.world.objects.len();
+            self.world.add_terrain_plants(mesh, &batch)?;
+            self.sites.insert(id.to_string(), slot);
         }
         Ok(())
     }
@@ -278,7 +309,7 @@ mod tests {
         }"#;
         let turf = genos_json::parse(paint)?;
         let daylight = Daylight::new(&stage().scene);
-        let mut patch = Patch::new(&turf, vec![], &daylight)?;
+        let mut patch = Patch::new(&turf, vec![], &daylight, Path::new("."))?;
         let visible = |p: &Patch| {
             p.world()
                 .objects

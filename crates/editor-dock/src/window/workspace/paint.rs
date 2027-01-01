@@ -8,6 +8,16 @@ pub(super) const GAP: f32 = 14.0;
 pub(super) const TOP: f32 = 68.0;
 const ROW: f32 = 46.0;
 
+struct Toolbar {
+    bar: Rect,
+    compact: bool,
+    name_w: f32,
+    find_w: f32,
+    ask_w: f32,
+    cells_w: f32,
+    play_w: f32,
+}
+
 fn capacity(height: f32, step: f32, max: usize) -> usize {
     (1..=max).take_while(|n| px(*n) * step <= height).count().max(1)
 }
@@ -121,11 +131,100 @@ impl Editor {
         ui
     }
 
-    fn draw_bar(&self, ui: &mut Frame) {
+    /// Draw the host's mode picker beside the configured toolbar. Return the
+    /// button followed by the row bounds for pointer routing in the host.
+    pub fn paint_modes(
+        &self,
+        open: bool,
+        rows: &[(&str, bool)],
+        error: Option<&str>,
+    ) -> (Vec<genos_ui::Paint>, Vec<Rect>) {
+        let mut ui = Frame::new(
+            &self.workspace.font,
+            self.live.last,
+            self.custom.layout.theme,
+        );
+        let bar = self.toolbar_layout().bar;
+        let mut x = bar.x + bar.w + GAP;
+        let mut y = bar.y;
+        if x + 108. > self.viewport[0] {
+            x = (self.viewport[0] - 108.).max(0.);
+            y += 54.;
+        }
+        let button = rect(x, y, 102., 44.);
+        let mut hits = vec![button];
+        ui.panel(button);
+        let bg = if open || ui.hot(button) { SOFT } else { BG };
+        ui.round(rect(x + 4., y + 4., 94., 36.), 7., bg);
+        ui.text(rect(x + 14., y, 64., 44.), "Modes", TEXT, bg);
+        for i in [0., 1., 2., 3.] {
+            ui.box_at(
+                rect(
+                    x + 77. + i,
+                    y + if open { 24. - i } else { 20. + i },
+                    9. - 2. * i,
+                    2.,
+                ),
+                MINT,
+            );
+        }
+        if open {
+            let x = x.min((self.viewport[0] - 212.).max(0.));
+            let mut y = y + 54.;
+            let height = 12. + 36. * px(rows.len()) + if error.is_some() { 54. } else { 0. };
+            ui.panel(rect(x, y, 206., height));
+            y += 6.;
+            for &(label, selected) in rows {
+                let r = rect(x + 6., y, 194., 35.);
+                hits.push(r);
+                let bg = if ui.hot(r) {
+                    HOT
+                } else if selected {
+                    SOFT
+                } else {
+                    BG
+                };
+                ui.round(r, 6., bg);
+                if selected {
+                    ui.round(rect(x + 13., y + 14., 7., 7.), 3., MINT);
+                }
+                ui.text(
+                    rect(x + 28., y, 168., 35.),
+                    label,
+                    if selected { MINT } else { TEXT },
+                    bg,
+                );
+                y += 36.;
+            }
+            if let Some(message) = error {
+                for line in ui.font.lines(message, 182.).iter().take(3) {
+                    ui.text(rect(x + 12., y, 182., 18.), line, MINT, BG);
+                    y += 18.;
+                }
+            }
+        }
+        (ui.paints, hits)
+    }
+
+    fn toolbar_layout(&self) -> Toolbar {
         let width = self.panel_width("toolbar");
         let play = self.play_command();
         let play_w = if play.is_some() { 64. } else { 0. };
         let compact = width - play_w < 425.;
+        let pending = self.workspace.requests.len();
+        let find_w = if compact { 75. } else { 124. };
+        let ask_w = if pending == 0 { 54. } else { 77. };
+        let cells_w = 58.0;
+        let controls = find_w + ask_w + cells_w + 54.0 + play_w;
+        let room = (width - controls).max(38.0);
+        let name_w = if play.is_some() { room } else { (self.workspace.font.width(self.scene_label()) + 51.0).min(room) };
+        let bar = self.place_panel("toolbar", rect(GAP, GAP, name_w + controls, 44.0));
+        Toolbar { bar, compact, name_w, find_w, ask_w, cells_w, play_w }
+    }
+
+    fn draw_bar(&self, ui: &mut Frame) {
+        let Toolbar { bar, compact, name_w, find_w, ask_w, cells_w, play_w } = self.toolbar_layout();
+        let play = self.play_command();
         let pending = self.workspace.requests.len();
         let ask = if pending == 0 {
             "Ask".to_owned()
@@ -133,13 +232,6 @@ impl Editor {
             format!("Ask  {pending}")
         };
         let name = self.scene_label();
-        let find_w = if compact { 75. } else { 124. };
-        let ask_w = if pending == 0 { 54. } else { 77. };
-        let cells_w = 58.0;
-        let controls = find_w + ask_w + cells_w + 54.0 + play_w;
-        let room = (width - controls).max(38.0);
-        let name_w = if play.is_some() { room } else { (ui.font.width(name) + 51.0).min(room) };
-        let bar = self.place_panel("toolbar", rect(GAP, GAP, name_w + controls, 44.0));
         let x = bar.x + name_w;
         let y = bar.y + 5.0;
         ui.panel(bar);

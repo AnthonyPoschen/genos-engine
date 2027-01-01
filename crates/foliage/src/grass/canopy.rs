@@ -53,7 +53,9 @@ impl Grass {
     pub(super) fn rebuild_canopy(&mut self) {
         self.canopy = Index::default();
         for id in 0..self.strokes.len() {
-            self.index_canopy(id);
+            if !self.is_plant_layer(id) {
+                self.index_canopy(id);
+            }
         }
     }
 

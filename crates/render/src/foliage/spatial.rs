@@ -105,6 +105,7 @@ pub(crate) enum BatchKind {
     Infill,
     Shrub,
     Rigid,
+    Rock,
 }
 
 #[derive(Clone, Debug)]

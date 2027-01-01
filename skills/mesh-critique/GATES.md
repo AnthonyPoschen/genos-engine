@@ -67,6 +67,13 @@ Use [the assembly checks](../mesh-editing/ASSEMBLIES.md) before repeating a unit
   capture before changing normals. On HDR10, the SDR capture missed a
   channel-width error in FXAA. Follow the [display check](../../docs/systems/renderer.md#checking-fxaa-on-hdr-displays).
 
+### Plant layers
+
+- A textured palm passed the glTF loader but failed in Flora Studio.
+  [Check the brush and the rendered layer](../genos-engine/SKILL.md#a-projects-assets)
+  with the same placement. With one group hidden, the neighbouring planting
+  and ground must stay visible.
+
 ### Vehicles and roads
 
 - **A driveable bridge can dam the river.** A raised roadbed carried the

@@ -187,6 +187,16 @@ impl Panel {
         self.note.clear();
         self.hits.clear();
     }
+    pub fn open(&mut self, live: &mut LiveScene, pic: Picture) -> Result<(), String> {
+        if !self.active {
+            if let Err(error) = self.act(Action::Toggle, false, live, pic) {
+                self.active = false;
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
     fn act(
         &mut self,
         a: Action,
@@ -520,17 +530,6 @@ impl Panel {
                 },
             );
         };
-        item(
-            Rect {
-                x: 516.,
-                y: 14.,
-                w: 86.,
-                h: 46.,
-            },
-            "Terrain",
-            Some(Action::Toggle),
-            self.active,
-        );
         if !self.active {
             return;
         }

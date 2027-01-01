@@ -144,6 +144,7 @@ impl Studio {
             }
             (self.seed, self.density, self.height) = self.samples[i];
         }
+        self.litter = None;
         self.edges = false;
         self.materials = false;
         self.regions = false;
@@ -260,7 +261,10 @@ impl Studio {
             Action::Cancel => self.dialog = None,
             Action::Group(g) => self.select(Some(g), self.data.groups[g].rows[0].terrain),
             Action::Terrain(t) => self.select(None, t),
-            Action::EditTerrain => self.select(None, self.selected_terrain()),
+            Action::EditTerrain => {
+                self.offset[1] = self.selected_terrain();
+                self.select(None, self.selected_terrain());
+            }
             Action::Row(i) => {
                 if self.group.is_some() {
                     self.row = i;
@@ -270,6 +274,7 @@ impl Studio {
             }
             Action::Scroll(4, start) => self.edge_offset = start,
             Action::Scroll(index, start) => self.offset[index] = start,
+            Action::Litter(i) => self.litter = i,
             Action::Edges => {
                 self.materials = false;
                 self.edges = !self.edges;
@@ -340,7 +345,11 @@ impl Studio {
                     self.offset[2] = self.row;
                 } else {
                     let id = panel.library[i].clone();
-                    let scale = if self.trees.contains(&id) {
+                    let sites = self.data.plant_layer(self.group, self.terrain);
+                    if sites && id.starts_with("grass:") {
+                        return Err("Choose a shrub or tree for this layer".into());
+                    }
+                    let scale = if !sites && self.trees.contains(&id) {
                         [7. / self.height, 10. / self.height]
                     } else {
                         [0.85, 1.2]
@@ -404,6 +413,15 @@ impl Studio {
         let weight =
             |value: u32| change(value, if large { (value / 10).max(10) } else { 1 }).max(1);
         match field {
+            Field::DebrisWeight(i) => {
+                let rule = &mut self.data.litter[self.litter.unwrap_or_default()];
+                rule.set_weight(i, weight(rule.weight(i)));
+            }
+            Field::Litter(i) => {
+                let rule = &mut self.data.litter[self.litter.unwrap_or_default()];
+                let (lo, hi, delta) = rule.limits(i);
+                rule.values[i] = (rule.values[i] + f64::from(step)*delta).clamp(lo,hi);
+            }
             Field::Grain(i) => {
                 let m = &mut self.data.materials[i].1;
                 m.scale = (m.scale + step * 0.05).clamp(0.05, 100.);
@@ -468,6 +486,8 @@ impl Studio {
 impl Studio {
     pub(super) fn number(&self, field: Field) -> String {
         match field {
+            Field::DebrisWeight(i) => self.data.litter[self.litter.unwrap_or_default()].weight(i).to_string(),
+            Field::Litter(i) => self.data.litter[self.litter.unwrap_or_default()].values[i].to_string(),
             Field::Grain(i) => format!("{:.2}", self.data.materials[i].1.scale),
             Field::Colour(i, light) => {
                 let m = &self.data.materials[i].1;
@@ -522,6 +542,15 @@ impl Studio {
                 .ok_or_else(|| format!("Enter a value from {low} to {high}"))
         };
         match field {
+            Field::DebrisWeight(i) => self.data.litter[self.litter.ok_or("Select a litter source")?]
+                .set_weight(i, unsigned(1, u32::MAX)?),
+            Field::Litter(i) => {
+                let rule = &mut self.data.litter[self.litter.ok_or("Select a litter source")?];
+                let (lo,hi,_) = rule.limits(i);
+                rule.values[i] = text.parse::<f64>().ok().filter(|v| (lo..=hi).contains(v)
+                      && (!matches!(i,1|2) || v.fract()==0.))
+                    .ok_or_else(||format!("Use {lo} to {hi} and whole piece counts"))?;
+            }
             Field::Grain(i) => self.data.materials[i].1.scale = real(0.05, 100.)?,
             Field::Colour(i, light) => {
                 let hex = text.trim().trim_start_matches('#');

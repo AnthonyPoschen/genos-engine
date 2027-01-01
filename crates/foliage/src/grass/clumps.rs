@@ -1,4 +1,5 @@
 //! Stable clump placements for immutable, wind-driven plant meshes.
+mod scatter;
 mod shrubs;
 use super::{mix, terrain::Stream, Grass, Stroke};
 use genos_math::{floor_i32, Vec3};
@@ -146,6 +147,7 @@ pub(super) struct Tiles {
     close: Option<[i32; 3]>,
     revision: u64,
     shrubs: Arc<Vec<Clump>>,
+    scatter: scatter::Scatter,
     entries: BTreeMap<(u8, Key), Arc<[Clump]>>,
 }
 
@@ -177,7 +179,7 @@ impl Grass {
     }
 
     pub fn details(&self) -> impl Iterator<Item = Clump> + '_ {
-        self.visible_tiles(0., true)
+        self.visible_tiles(0., true).chain(self.scattered_details())
     }
 
     fn visible_tiles(&self, focal_px: f32, detail: bool) -> impl Iterator<Item = Clump> + '_ {
@@ -301,7 +303,7 @@ impl Grass {
         self.strokes
             .iter()
             .enumerate()
-            .filter(|(_, s)| s.density > 0)
+            .filter(|(id, s)| s.density > 0 && !self.is_plant_layer(*id))
             .map(|(id, s)| {
                 let scale = self.mixes.get(&id).map_or(1., |mix| {
                     mix.entries()
@@ -488,11 +490,14 @@ impl Grass {
         }
         changed |= self.tiles.close != Some(close) && next.values().any(|tile| !tile.is_empty());
         changed |= self.tiles.entries.values().any(|old| !old.is_empty());
+        let rebuild = self.tiles.close.is_none() || edit.is_some();
+        self.tiles.entries = next;
+        changed |= self.tiles.close != Some(close) && self.tiles.scatter.has_pieces();
+        changed |= self.refresh_scatter(eye, ground, rebuild, dirty);
         if changed {
-            self.tiles.revision = self.tiles.revision.wrapping_add(1);
+            self.tiles.advance_revision();
         }
         self.tiles.close = Some(close);
-        self.tiles.entries = next;
         changed
     }
 }

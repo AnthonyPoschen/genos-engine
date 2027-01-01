@@ -50,7 +50,7 @@ impl Grass {
         let shrub = |id: &str| woody(id) && !self.is_tree_mesh(id);
         for (&id, palette) in self.mixes.range(first..) {
             let stroke = self.strokes[id];
-            if stroke.density == 0 || !palette.meshes().any(shrub) {
+            if self.is_plant_layer(id) || stroke.density == 0 || !palette.meshes().any(shrub) {
                 continue;
             }
             let layers = self.terrain_layers(id);

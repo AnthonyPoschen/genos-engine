@@ -1,4 +1,5 @@
 mod forest;
+mod layers;
 use super::Ground;
 use genos_debug::foliage::{count, read_vec, stats, update_wind};
 use genos_foliage::{
@@ -55,6 +56,7 @@ impl Planted {
 
 #[derive(Default)]
 pub(crate) struct Foliage {
+    pub(super) layers: layers::Layers,
     forest: forest::Forest,
     canopy: CanopyDraw,
     canopy_count: usize,
@@ -78,30 +80,29 @@ pub(crate) struct Foliage {
 }
 
 impl Foliage {
+    pub(super) fn new(dir: &Path, name: &str) -> Result<Self, String> {
+        let mut foliage = Self { scene_dir: dir.to_owned(), ..Self::default() };
+        foliage.forest.configure(&dir.join(format!("{name}.flora.json")))?;
+        Ok(foliage)
+    }
+
     pub(super) fn load(
         &mut self,
-        dir: &Path,
-        name: &str,
         spec: &TerrainFoliage,
         eye: [f32; 3],
-        ground: &Ground,
+        ground: &mut Ground,
         world: &mut World,
+        history: Option<&Value>,
     ) -> Result<(), String> {
-        dir.clone_into(&mut self.scene_dir);
-        self.forest.configure(&dir.join(format!("{name}.flora.json")))?;
-        self.paint_file = spec.grass.as_ref().map(|path| dir.join(path));
+        self.paint_file = spec.grass.as_ref().map(|path| self.scene_dir.join(path));
         self.floor = eye[1];
         self.eye = eye;
         self.on_floor = true;
         self.grass = Grass::terrain(Vec3::new(eye[0], eye[1], eye[2]));
         self.grass.set_tree_meshes(self.forest.ids.clone());
         self.wind = spec.wind.unwrap_or_default();
-        if let Some(path) = &spec.grass {
-            let text =
-                std::fs::read_to_string(dir.join(path)).map_err(|e| format!("terrain-grass {path}: {e}"))?;
-            genos_json::parse(&text)
-                .and_then(|json| self.restore(ground, world, &json))
-                .map_err(|e| format!("terrain-grass {path}: {e}"))?;
+        if let Some(json) = history {
+            self.restore(ground, world, json)?;
         }
         self.trees = spec.trees.iter().map(|&spec| Planted { spec, state: None }).collect();
         self.project_trees(ground, world);
@@ -166,6 +167,7 @@ impl Foliage {
     }
 
     pub(super) fn rebind(&mut self, world: &mut World, ground: &Ground) {
+        self.layers.rebind(world);
         self.canopy.reset_slots();
         self.project_canopy(world, ground, true);
         self.forest.rebind(world);
@@ -286,24 +288,33 @@ impl Foliage {
             .map_err(|e| format!("terrain-grass {}: {e}", path.display()))
     }
 
-    pub(crate) fn restore(&mut self, ground: &Ground, world: &mut World, json: &Value) -> Result<(), String> {
+    pub(crate) fn restore(&mut self, ground: &mut Ground, world: &mut World, json: &Value) -> Result<(), String> {
         let grass = Grass::terrain_from_json_with_trees(
             json,
             Vec3::new(self.eye[0], self.eye[1], self.eye[2]),
             self.forest.ids.clone(),
             |x, z| ground.height([x, self.floor, z]),
         )?;
-        self.ensure_meshes(grass.mesh_ids())?;
+        self.ensure_meshes(grass.procedural_mesh_ids())?;
         self.draw.load_details(grass.detail_meshes(), |id| {
             super::imported_plants::brush_mesh(&self.scene_dir, id)
         })?;
+        self.layers.sync(&self.scene_dir, ground, world, self.eye, grass.planted_instances())?;
         self.grass = grass;
         self.replant(world, ground);
         self.project_forest(world, ground, true);
         Ok(())
     }
 
-    pub(crate) fn paint_json(&mut self, ground: &Ground, world: &mut World, value: &Value) -> Result<(), String> {
+    pub(crate) fn paint_json(&mut self, ground: &mut Ground, world: &mut World, value: &Value) -> Result<(), String> {
+        if value.get("plants").is_some() {
+            let mut grass = self.grass.clone();
+            grass.apply_json(value, |x, z| ground.height([x, self.floor, z]))?;
+            self.layers.sync(&self.scene_dir, ground, world, self.eye, grass.planted_instances())?;
+            self.grass = grass;
+            self.replant(world, ground);
+            return Ok(());
+        }
         if value.get("polygon").is_none() {
             let [x, z] = Stroke::from_json(value)?.center;
             ground
@@ -462,13 +473,14 @@ impl Foliage {
         self.step_us = start.elapsed().as_secs_f64() * 1e6;
     }
 
-    fn restore_snapshot(&mut self, ground: &Ground, world: &mut World) -> Result<(), String> {
+    fn restore_snapshot(&mut self, ground: &mut Ground, world: &mut World) -> Result<(), String> {
         let saved = self.snapshot.as_ref().ok_or("no foliage snapshot")?;
         let mut grass = saved.grass.clone();
         grass.reproject(|x, z| ground.height([x, self.floor, z]))?;
         grass.follow(Vec3::new(self.eye[0], self.eye[1], self.eye[2]), |x, z| {
             ground.height([x, self.floor, z])
         })?;
+        self.layers.sync(&self.scene_dir, ground, world, self.eye, grass.planted_instances())?;
         self.grass = grass;
         self.forest.restore(world, saved.painted.clone());
         self.wind = saved.wind;
@@ -498,6 +510,7 @@ impl Foliage {
                 clumps += 1;
             }
             fields.extend([
+                ("planted_instances".into(), count(self.layers.instances.len())),
                 ("canopy_patches".into(), count(self.canopy_count)),
                 ("resident_clumps".into(), count(clumps)),
                 ("resident_details".into(), count(self.grass.details().count())),
@@ -518,7 +531,7 @@ impl Foliage {
 
     pub(crate) fn command(
         &mut self,
-        ground: &Ground,
+        ground: &mut Ground,
         world: &mut World,
         name: &str,
         args: &Value,

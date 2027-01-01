@@ -32,7 +32,9 @@ impl Grass {
         self.paint = super::index::Paint::default();
         self.rebuild_canopy();
         for (id, stroke) in self.strokes.iter().copied().enumerate() {
-            self.paint.insert(id, stroke);
+            if !self.is_plant_layer(id) {
+                self.paint.insert(id, stroke);
+            }
         }
     }
 
@@ -107,6 +109,10 @@ impl Grass {
         self.library = super::terrain::Library::read(value)?;
         for (id, value) in strokes.iter().enumerate() {
             let stroke = Stroke::from_json(value)?;
+            if value.get("plants").is_some() {
+                self.append_plants(value, stroke)?;
+                continue;
+            }
             self.bind(id, value, stroke)?;
             self.strokes.push(stroke);
             let points = super::zone::parse(value)?;

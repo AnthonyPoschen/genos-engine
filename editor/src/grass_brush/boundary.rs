@@ -125,6 +125,12 @@ impl Drag {
 }
 
 impl Brush {
+    fn layers_at(&mut self, point: Point) {
+        self.reset();
+        self.panel.point = Some(point);
+        self.panel.polygons = false;
+        self.panel.offset = 0;
+    }
     fn outline(&self) -> Vec<Point> {
         if self.draft.polygon.is_empty() && self.draft.id.is_some() {
             circle(self.draft.stroke.center, self.draft.stroke.radius)
@@ -228,10 +234,7 @@ impl Brush {
                 return Err("Apply or cancel before changing zones".into());
             }
             let point = self.boundary.cursor.ok_or("Aim at loaded terrain")?;
-            self.reset();
-            self.panel.point = Some(point);
-            self.panel.polygons = false;
-            self.panel.offset = 0;
+            self.layers_at(point);
             return Ok(());
         }
         if let Some(drag) = &self.boundary.drag {
@@ -280,8 +283,18 @@ impl Brush {
         } else if self.dirty {
             self.note = "Apply or cancel before changing zones".into();
         } else if let Some(i) = self.boundary.hover {
-            self.select(grass, i);
+            let point = self.boundary.cursor.ok_or("Aim at loaded terrain")?;
+            if grass.is_plant_layer(i)
+                || (0..i).any(|id| grass.strokes()[id].density > 0 && grass.contains_point(id, point))
+            {
+                self.layers_at(point);
+            } else {
+                self.panel.point = None;
+                self.select(grass, i);
+            }
         } else {
+            self.panel.point = None;
+            self.panel.offset = 0;
             self.reset();
         }
         Ok(())

@@ -36,6 +36,53 @@ impl World {
         Ok(())
     }
 
+    /// Register static, rough stone with the same shadow and editing
+    /// support as foliage, without bending the mesh in wind.
+    ///
+    /// # Errors
+    /// Rejects invalid meshes and placements like [`World::add_terrain_plants`].
+    pub fn add_terrain_rocks(
+        &mut self,
+        mesh: crate::foliage::PlantMesh,
+        rocks: &[crate::foliage::Plant],
+    ) -> Result<(), String> {
+        let slot = self.surfaces.len();
+        self.add_terrain_plants(mesh, rocks)?;
+        if let Some(batch) = self.plants.get_mut(&slot) {
+            batch.kind = crate::foliage::spatial::BatchKind::Rock;
+        }
+        Ok(())
+    }
+
+    /// Replace the placements and rest shadows of an existing terrain batch.
+    /// Empty batches keep their mesh slot for undo and subsequent edits.
+    ///
+    /// # Panics
+    /// Requires a terrain plant object and at most 65535 valid placements.
+    pub fn replant_terrain_plants(&mut self, object: usize, plants: &[crate::foliage::Plant]) {
+        let count = u16::try_from(plants.len()).unwrap_or_else(|_| unreachable!("terrain batch size"));
+        // Shadows read poses from the batch. Retain their local mesh trees
+        // across tuning edits and only resize the placement list.
+        let mut kept = 0;
+        self.landscape.retain(|part| {
+            if let Some(id) = part.plant.filter(|_| part.object == object) {
+                if id >= count {
+                    return false;
+                }
+                kept += 1;
+            }
+            true
+        });
+        if plants.is_empty() {
+            self.objects[object].hidden = true;
+        } else {
+            crate::foliage::plants::replant(self, object, plants);
+            if kept < count {
+                self.add_plant_shadows(object, kept..count);
+            }
+        }
+    }
+
     fn add_plant_shadows(&mut self, object: usize, ids: impl Iterator<Item = u16>) {
         let Some(mut source) = self.landscape_caster(object) else { return };
         // A plant is compact. Keep one world bound per placement and share
@@ -148,6 +195,7 @@ fn terrain_shadows_include_small_shrubs_beyond_the_preview_budget() -> Result<()
         height: 4.,
         yaw: 0.,
     }).collect();
+    let slot = world.objects.len();
     world.add_terrain_plants(mesh(), &trees)?;
     world.add_terrain_plants(mesh(), &[Plant {
         root: Vec3::new(1., 0., 3.),
@@ -160,5 +208,14 @@ fn terrain_shadows_include_small_shrubs_beyond_the_preview_budget() -> Result<()
         .map(|pose| crate::world::transform_pose(&pose, [1., 1., 0.]));
     assert!(tips.any(|tip| tip == [1., 0.25, 3.25]));
     assert_eq!(scene.caster_count(), 2049);
+    world.replant_terrain_plants(slot, &trees[100..102]);
+    let moved = super::Landscape::new(&world);
+    assert_eq!(moved.caster_count(), 3);
+    assert!(moved.parts.iter().filter_map(|part| moved.pose(part))
+        .any(|pose| pose[12] == 100.));
+    world.replant_terrain_plants(slot, &[]);
+    assert_eq!(super::Landscape::new(&world).caster_count(), 1);
+    world.replant_terrain_plants(slot, &trees[..4]);
+    assert_eq!(super::Landscape::new(&world).caster_count(), 5);
     Ok(())
 }

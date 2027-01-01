@@ -42,8 +42,16 @@ fn placement(node: &MeshInstance) -> Option<Plant> {
 /// external buffers or textures from a path supplied by paint history.
 ///
 /// # Errors
-/// Rejects missing, transformed, skinned or textured components.
+/// Rejects missing, transformed or skinned components.
 pub fn brush_mesh(dir: &std::path::Path, id: &str) -> Result<PlantMesh, String> {
+    brush_with_collision(dir, id).map(|(mesh, _)| mesh)
+}
+
+pub(super) fn solid_trunk(node: &MeshInstance) -> bool {
+    matches!(node.node_name.as_deref().and_then(|name| name.rsplit_once('.')), Some((_, "solid")))
+}
+
+pub(super) fn brush_with_collision(dir: &std::path::Path, id: &str) -> Result<(PlantMesh, bool), String> {
     let path = std::path::Path::new(id);
     if path.is_absolute()
         || !path
@@ -89,7 +97,8 @@ pub fn brush_mesh(dir: &std::path::Path, id: &str) -> Result<PlantMesh, String> 
         plant.normals.extend(part.normals);
         plant.colors.extend(part.colors);
     }
-    Ok(plant)
+    let solid = model.instances.iter().any(solid_trunk);
+    Ok((plant, solid))
 }
 
 fn triangles(model: &GltfScene, mesh: usize) -> Result<PlantMesh, String> {
@@ -102,15 +111,9 @@ fn triangles(model: &GltfScene, mesh: usize) -> Result<PlantMesh, String> {
         .ok_or("missing plant mesh")?
         .primitives
     {
-        let tint = if let Some(id) = part.material {
-            let material = model.materials.get(id).ok_or("missing plant material")?;
-            if material.base_color_texture.is_some() {
-                return Err("expected vertex or material colour, found a texture".into());
-            }
-            material.base_color
-        } else {
-            [1.; 4]
-        };
+        let material = part.material
+            .map(|id| model.materials.get(id).ok_or("missing plant material"))
+            .transpose()?;
         if !part.indices.len().is_multiple_of(3) {
             return Err("expected plant triangles".into());
         }
@@ -119,6 +122,19 @@ fn triangles(model: &GltfScene, mesh: usize) -> Result<PlantMesh, String> {
             vertices.push(*part.positions.get(j).ok_or("invalid plant vertex")?);
             normals.push(*part.normals.get(j).ok_or("missing plant normal")?);
             let rgb = part.colors.get(j).copied().unwrap_or([1.; 3]);
+            // The instanced plant shader carries linear colour per vertex.
+            // Bake the brush's embedded base map with the normal glTF sampler.
+            let tint = material.map_or([1.; 3], |m| {
+                if let Some(slot) = m.base_color_texture {
+                    let uv = part.texcoord_sets.get(slot.texcoord as usize)
+                        .and_then(|set| set.get(j))
+                        .or_else(|| part.texcoords.get(j))
+                        .copied().unwrap_or_default();
+                    genos_load::shade_uv(m, &model.images, uv).base
+                } else {
+                    [m.base_color[0], m.base_color[1], m.base_color[2]]
+                }
+            });
             colors.push(std::array::from_fn(|c| tint[c] * rgb[c]));
         }
     }
@@ -192,6 +208,46 @@ mod tests {
     use genos_load::{GltfMesh, PbrMaterial, Primitive};
     use genos_math::Mat4;
     use genos_scene::{Floor, Scene};
+
+    #[test]
+    fn textured_brush_bakes_linear_base_map_with_vertex_and_material_tint() -> Result<(), String> {
+        use genos_load::{Image, Sampler, TextureSlot};
+        let scene = GltfScene {
+            images: vec![Image {
+                width: 2,
+                height: 1,
+                pixels: vec![128, 0, 0, 255, 0, 255, 0, 255],
+            }],
+            materials: vec![PbrMaterial {
+                base_color: [0.5, 0.5, 0.5, 1.],
+                base_color_texture: Some(TextureSlot {
+                    image: 0,
+                    texcoord: 0,
+                    sampler: Sampler::default(),
+                    scale: 1.,
+                }),
+                ..PbrMaterial::default()
+            }],
+            meshes: vec![GltfMesh {
+                name: None,
+                primitives: vec![Primitive {
+                    positions: vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]],
+                    normals: vec![[0., 0., 1.]; 3],
+                    indices: vec![0, 1, 2],
+                    texcoords: vec![[0.25, 0.5], [0.75, 0.5], [0.25, 0.5]],
+                    colors: vec![[0.5; 3]; 3],
+                    material: Some(0),
+                    ..Primitive::default()
+                }],
+            }],
+            ..GltfScene::default()
+        };
+        let mesh = triangles(&scene, 0)?;
+        assert!((mesh.colors[0][0] - 0.05397).abs() < 0.0001);
+        assert!((mesh.colors[1][1] - 0.25).abs() < 0.0001);
+        assert!(mesh.colors[1][0] < 0.0001);
+        Ok(())
+    }
 
     #[test]
     fn a_shared_crown_keeps_its_rotation_and_leaves_editable_draws_alone() -> Result<(), String> {

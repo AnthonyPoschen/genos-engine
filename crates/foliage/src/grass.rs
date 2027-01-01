@@ -1,11 +1,19 @@
 //! World-space paint strokes that regenerate static roots on resident ground.
 
 mod terrain;
+mod litter;
 pub use terrain::{Edge, EdgePattern, Ground, Material, TerrainLayer};
+mod plant_zone;
+mod plants;
+mod rocks;
+pub use plants::planted_instances;
+pub use rocks::RockFormation;
 mod canopy;
 pub use canopy::{CanopyPatch, SHRUB_RADIUS_M, TREE_RADIUS_M};
 mod clumps;
+mod models;
 pub use clumps::Clump;
+pub use models::planted_models;
 mod exclusion;
 mod forest;
 mod index;
@@ -65,6 +73,8 @@ pub struct Grass {
     library: terrain::Library,
     stamps: BTreeMap<usize, terrain::Stamp>,
     strokes: Vec<Stroke>,
+    formations: BTreeMap<usize, RockFormation>,
+    plants: BTreeMap<usize, Arc<[[f32; 6]]>>,
     polygons: BTreeMap<usize, Vec<[f32; 2]>>,
     mixes: BTreeMap<usize, palette::Palette>,
     tree_meshes: std::collections::BTreeSet<String>,

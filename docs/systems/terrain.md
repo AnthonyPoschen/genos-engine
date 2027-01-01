@@ -190,7 +190,7 @@ Keep landscape brush centers within ±131,072 m on both axes. Static grass field
 Choose a terrain level whose active height range covers the whole flight.
 The [foliage system](foliage.md) owns the brush format and simulation.
 
-Open **Flora Studio** from the toolbar or start with `--flora-studio`.
+Choose **Modes → Flora Studio** or start with `--flora-studio`.
 Select a terrain and add the plants you want. Set **Grass density** and
 **Shrubs/trees density** independently from 0% to 100%. For a meadow without
 shrubs or trees, set **Shrubs/trees density** to 0%. For a sparse understory
@@ -235,7 +235,9 @@ The shared weight and clump controls update every zone using that group
 when you choose **Apply**. Use **Bring to front** and **Apply** to give a
 zone priority over earlier paint. **Save scene** preserves the links.
 
-Press **B** or click **Flora** in the terrain viewport, including while Cells is open. Click painted terrain to edit the top zone. An eraser hides earlier paint from a normal click.
+Choose **Modes → Flora** or press **B** in the terrain viewport. Click painted terrain to edit an isolated ground zone or list overlapping layers. An eraser hides earlier paint from a normal click.
+
+* For [plant layers](foliage.md#edit-surveyed-plant-layers), drag an edge out and click **Apply** to fill the added area. Choose **+ New with this group** to draw another bed. The editor keeps existing roots, checks for obstacles and applies both group and local density.
 
 * **Shift-click** a point to list overlapping zones, newest first. Pick a row to edit an underlying zone. Later strokes still take precedence on the ground. **All zones** clears the point filter.
 * Scroll the list or use **Prev** and **Next** to browse by distance to each zone centre. **Polygons** filters out circular brush strokes. Hover over a row to highlight its boundary. At altitude, the overview prioritises larger zones.
@@ -668,7 +670,7 @@ The far plane spans 3328 sample intervals. At 1 m spacing it reaches 3328 m. At 
 
 ### Grade local terrain
 
-Use **Terrain** next to Flora. Choose a row or click inside a polygon.
+Choose **Modes → Terrain**. Choose a row or click inside a polygon.
 At an overlap the highest priority wins. Use **Frame** to look down at the
 footprint, then drag corners to adjust it. **Save modifier** updates the
 scene's `.grades.json` file and replaces the nearby terrain in the open

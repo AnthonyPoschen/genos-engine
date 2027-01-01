@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 
 #[derive(Clone, PartialEq, Default)]
 pub(super) struct Library {
+    pub litter: Vec<super::litter::Rule>,
     pub materials: Vec<(String, Material)>,
     pub terrains: Vec<Terrain>,
     pub groups: Vec<Group>,
@@ -19,6 +20,7 @@ pub(super) struct Terrain {
     coverage: Coverage,
     pub plants: Vec<Plant>,
     detail: Option<Value>,
+    formation: Option<Value>,
     pub edge: Edge,
     pub edges: BTreeMap<usize, Edge>,
 }
@@ -120,6 +122,7 @@ impl Terrain {
 
 #[derive(Clone, PartialEq)]
 pub(super) struct Group {
+    plant_layer: bool,
     pub name: String,
     pub rows: Vec<Row>,
 }
@@ -200,6 +203,7 @@ impl Library {
                         _ => Coverage::Shared(row.coverage),
                     },
                     plants: row.plants,
+                    formation: def.get("formation").cloned(),
                     detail: def.get("detail").cloned(),
                     edge,
                     edges,
@@ -226,12 +230,14 @@ impl Library {
                     })
                     .collect::<Result<_, String>>()?;
                 Ok(Group {
+                    plant_layer: grass.is_plant_template(name),
                     name: name.clone(),
                     rows,
                 })
             })
             .collect::<Result<_, String>>()?;
         Ok(Self {
+            litter: entries(&history, "litter").iter().map(super::litter::Rule::read).collect(),
             terrains,
             groups,
             materials: grass
@@ -289,6 +295,7 @@ impl Library {
             },
             plants: default_mix(),
             detail: None,
+            formation: None,
             edge: Edge::default(),
             edges: BTreeMap::new(),
         });
@@ -302,6 +309,7 @@ impl Library {
         let name = checked_name(name, self.groups.iter().map(|g| g.name.as_str()))?;
         let id = self.groups.len();
         self.groups.push(Group {
+            plant_layer: self.plant_layer(None, terrain),
             name,
             rows: vec![Row::new(terrain)],
         });
@@ -351,6 +359,9 @@ impl Library {
                             fields.push(("grass_density".into(), float(grass)));
                             fields.push(("plant_density".into(), float(plant)));
                         }
+                    }
+                    if let Some(formation) = &t.formation {
+                        fields.push(("formation".into(), formation.clone()));
                     }
                     if let Some(detail) = &t.detail {
                         fields.push(("detail".into(), detail.clone()));
@@ -424,13 +435,36 @@ impl Library {
         if !self.materials.is_empty() {
             fields.push(("materials".into(), self.materials_json()));
         }
+        if !self.litter.is_empty() {
+            fields.retain(|(key,_)| key != "litter");
+            fields.push(("litter".into(),Value::Object(self.litter.iter().map(super::litter::Rule::encode).collect())));
+        }
         fields.push(("terrains".into(), self.terrain_json()));
         let mut groups = Vec::new();
         for group in &self.groups {
             groups.push((group.name.clone(), self.group_json(&group.rows)?));
         }
         fields.push(("templates".into(), Value::Object(groups)));
+        fields.retain(|(key, _)| key != "plant_templates");
+        let planted: Vec<_> = self
+            .groups
+            .iter()
+            .filter(|g| g.plant_layer)
+            .map(|g| string(&g.name))
+            .collect();
+        if !planted.is_empty() {
+            fields.push(("plant_templates".into(), array(planted)));
+        }
         Ok(history)
+    }
+
+    pub fn plant_layer(&self, group: Option<usize>, terrain: usize) -> bool {
+        match group {
+            Some(i) => self.groups[i].plant_layer,
+            None => self.groups.iter().any(|g| {
+                g.plant_layer && g.rows.iter().any(|row| row.terrain == terrain)
+            }),
+        }
     }
 
     pub fn preview(
@@ -448,7 +482,7 @@ impl Library {
             ("Preview", self.group_json(&[Row::new(terrain)])?)
         };
         let corners = [[-16, -16], [16, -16], [16, 16], [-16, 16]];
-        let stroke = object([
+        let mut stroke = object([
             ("template", string(name)),
             (
                 "polygon",
@@ -462,7 +496,26 @@ impl Library {
             ),
             ("width", float(0.025)),
         ]);
+        if self.plant_layer(group, terrain) {
+            // Sample the same placement and size rolls at every edit. The map's
+            // individual sites never leave the saved stroke.
+            let mut sites = Vec::new();
+            for i in 0..25 {
+                let x = (i % 5 - 2) * 6;
+                let z = (i / 5 - 2) * 6;
+                let roll = |n| (f64::from((i * n) % 25) + 0.5) / 25.;
+                sites.push(array(vec![
+                    int(i64::from(x)), int(0), int(i64::from(z)),
+                    float(roll(3) * std::f64::consts::TAU),
+                    float(roll(7)), float(roll(11)),
+                ]));
+            }
+            if let Value::Object(fields) = &mut stroke {
+                fields.push(("plants".into(), array(sites)));
+            }
+        }
         Ok(object([
+            ("litter", Value::Object(self.litter.iter().map(super::litter::Rule::encode).collect())),
             ("materials", self.materials_json()),
             ("terrains", self.terrain_json()),
             ("templates", object([(name, rows)])),

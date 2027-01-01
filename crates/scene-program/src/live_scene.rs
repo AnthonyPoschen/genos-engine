@@ -405,6 +405,19 @@ impl LiveScene {
         Some(self.app.terrain.as_ref()?.cell_m())
     }
 
+    /// Height on the resident Flora floor where a new plant fits. The
+    /// caller also checks the brush history's explicit exclusion polygons.
+    #[must_use]
+    pub fn plant_ground(&self, x: f32, z: f32, radius: f32) -> Option<f32> {
+        let stream = self.app.terrain.as_ref()?;
+        let y = stream.foliage.plant_ground(&stream.ground, x, z, radius)?;
+        let point = genos_scene::water::WidePos::new(x.into(), y.into(), z.into());
+        if self.world().scene.water.sample(point, 0.).is_some_and(|w| w.surface_y >= point.y) {
+            return None;
+        }
+        Some(y)
+    }
+
     /// Resident patches and full brush history. Use `Grass::to_json` to save the paint.
     #[must_use]
     pub fn terrain_grass(&self) -> Option<&Grass> {
@@ -443,7 +456,7 @@ impl LiveScene {
     /// Reject invalid geometry, unavailable models and unloaded brush centers.
     pub fn paint_flora_json(&mut self, value: &genos_json::Value) -> Result<(), String> {
         let (stream, world) = self.app.terrain_mut()?;
-        stream.foliage.paint_json(&stream.ground, world, value)
+        stream.foliage.paint_json(&mut stream.ground, world, value)
     }
 
     /// Atomically replace the current scene's existing terrain-grass file.
@@ -460,7 +473,21 @@ impl LiveScene {
     /// The scene has no terrain or the history is invalid. Previous paint stays intact.
     pub fn restore_grass(&mut self, history: &genos_json::Value) -> Result<(), String> {
         let (stream, world) = self.app.terrain_mut()?;
-        stream.foliage.restore(&stream.ground, world, history)
+        stream.foliage.restore(&mut stream.ground, world, history)
+    }
+
+    /// Draw a draft planting zone without changing saved paint or collisions.
+    /// Pass an existing layer index to replace its visuals or omit the index
+    /// to preview a new layer. Passing no zone restores the committed plants.
+    ///
+    /// # Errors
+    /// The terrain, zone or referenced brush is unavailable or invalid.
+    pub fn preview_plants(
+        &mut self,
+        zone: Option<(Option<usize>, &genos_json::Value)>,
+    ) -> Result<(), String> {
+        let (stream, world) = self.app.terrain_mut()?;
+        stream.foliage.preview_plants(world, zone)
     }
 
     /// Return a stable scene index after the trees from the scene file.
@@ -898,6 +925,10 @@ mod terrain_tests {
             matches!(&o.kind, DrawKind::Mesh{pose,..} if (pose[12] - x).abs() < 0.001 && (o.bounds.center[0] - (x+2.)).abs() < 0.001))
         };
         assert!(blocked(&live, 111.) && !blocked(&live, 131.));
+        assert_eq!(live.plant_ground(111., 100., 0.25), None);
+        assert_eq!(live.plant_ground(111., 99.8, 0.25), None);
+        assert_eq!(live.plant_ground(111., 99.5, 0.25), Some(0.));
+        assert_eq!(live.plant_ground(-1., 99.5, 0.25), None);
         let mut edited = live.scene().clone();
         let handle = edited.models().next().unwrap().0;
         use genos_terrain::grade::{Grades, Modifier};
@@ -992,7 +1023,7 @@ mod terrain_tests {
             !object.hidden && matches!(object.kind, DrawKind::Mesh { .. } | DrawKind::SkinnedMesh { .. })
         }).count();
         let brush = Stroke {
-            center: [32., 32.], radius: 1., seed: 13, length: [0.25, 0.65], width: 0.025, density: 64,
+            center: [32., 32.], radius: 5., seed: 13, length: [0.25, 0.65], width: 0.025, density: 64,
         };
         let mut live = open()?;
         assert!(live.plant_tree(-4., 32., 5., 1).is_err());
@@ -1000,6 +1031,8 @@ mod terrain_tests {
         let grass = live.terrain_grass().ok_or("missing paint")?;
         let count = grass.root_count();
         assert!(count > 0);
+        // The draw check below requires at least one whole tuft inside the brush.
+        assert!(grass.clumps().next().is_some());
         assert!(grass.batches().flat_map(genos_foliage::strand::Batch::roots)
             .all(|root| (root.position.y - 12.).abs() < 0.001));
         let saved = grass.to_json();
@@ -1176,6 +1209,10 @@ mod terrain_tests {
         let mut live = LiveScene::open_catalog(&dir, "deck", genos_scene_lib::load_dir(&dir)?)?;
         let height = |y| live.terrain_height(Vec3::new(-131., y, -127.));
         assert_eq!(height(134.7), Some(133.), "walking eye");
+        assert_eq!(live.plant_ground(-131., -127., 0.25), None, "paved deck");
+        assert_eq!(live.plant_ground(-127., -127., 0.25), None, "dirt deck");
+        assert_eq!(live.plant_ground(-125., -127., 0.25), None, "edge of shoulder");
+        assert_eq!(live.plant_ground(-124., -127., 0.25), Some(125.));
         assert_eq!(height(133.47), Some(133.), "wheel hub");
         assert_eq!(height(132.75), Some(133.), "vehicle origin on the approach");
         assert_eq!(height(126.95), Some(125.25), "steps beneath the deck");

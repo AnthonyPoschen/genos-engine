@@ -1,5 +1,6 @@
 //! A separate render world keeps drafts off the map until the author saves.
 mod input;
+mod litter;
 mod library;
 mod patch;
 mod ui;
@@ -20,6 +21,8 @@ enum Slider {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Field {
+    Litter(usize),
+    DebrisWeight(usize),
     Weight,
     Variance,
     Region,
@@ -34,6 +37,7 @@ enum Field {
 }
 #[derive(Clone, Copy, PartialEq)]
 enum Action {
+    Litter(Option<usize>),
     Back,
     Discard,
     Save,
@@ -96,6 +100,7 @@ pub(super) struct Studio {
     seed: u32,
     density: u32,
     height: f32,
+    scene_dir: std::path::PathBuf,
     trees: Vec<String>,
     samples: Vec<(u32, u32, f32)>,
     patch: Option<Patch>,
@@ -106,6 +111,7 @@ pub(super) struct Studio {
     ground_only: bool,
     materials: bool,
     regions: bool,
+    litter: Option<usize>,
     edges: bool,
     edge_target: Option<usize>,
     sliding: Option<Slider>,
@@ -127,7 +133,7 @@ impl Studio {
         grass: &Grass,
         panel: &mut panel::Panel,
         selected: Option<usize>,
-        scene: &genos_scene::Scene,
+        live: &LiveScene,
     ) -> Result<Self, String> {
         let data = Library::load(grass)?;
         for terrain in &data.terrains {
@@ -166,7 +172,7 @@ impl Studio {
             terrain: 0,
             row: 0,
             plant: 0,
-            offset: [0; 4],
+            offset: [group.unwrap_or(0), 0, 0, 0],
             seed: 42,
             density: 180,
             height: 0.55,
@@ -179,10 +185,12 @@ impl Studio {
             ground_only: false,
             materials: false,
             regions: false,
+            litter: None,
             edges: false,
             edge_target: None,
             sliding: None,
-            daylight: Daylight::new(scene),
+            daylight: Daylight::new(live.scene()),
+            scene_dir: super::scene_dir(live).to_owned(),
             hide_overlay: false,
             edge_offset: 0,
             hits: vec![],
@@ -254,7 +262,7 @@ impl Studio {
             )
             .and_then(|history| match self.patch.as_mut() {
                 Some(p) => p.refresh(&history),
-                None => Patch::new(&history, self.trees.clone(), &self.daylight)
+                None => Patch::new(&history, self.trees.clone(), &self.daylight, &self.scene_dir)
                     .map(|p| self.patch = Some(p)),
             });
         if let Err(e) = result {
@@ -341,7 +349,7 @@ impl Brush {
             grass,
             &mut self.panel,
             self.draft.id,
-            live.scene(),
+            live,
         )?));
         self.active = true;
         Ok(())
@@ -426,10 +434,10 @@ impl Brush {
         let place = s
             .group
             .filter(|_| action == Action::Place)
-            .map(|g| (s.data.groups[g].name.clone(), s.seed, s.density, s.height));
+            .map(|g| (s.data.groups[g].name.clone(), s.density, s.height));
         self.studio = None;
         self.reset();
-        if let Some((name, seed, density, height)) = place {
+        if let Some((name, density, height)) = place {
             if let Some(grass) = live.terrain_grass() {
                 let link = match Link::load(grass, &name, 1.) {
                     Ok(link) => link,
@@ -440,8 +448,10 @@ impl Brush {
                 };
                 self.mode = Mode::Draw;
                 self.draft.link = Some(link);
-                self.draft.stroke.seed = seed;
-                self.draft.stroke.density = density;
+                self.draft.stroke.seed = super::zone_seed(Some(grass));
+                self.draft.plant_layer = grass.is_plant_template(&name);
+                self.draft.formation = grass.rock_formation(&name);
+                self.draft.stroke.density = if self.draft.plant_layer { density.min(100) } else { density };
                 self.draft.stroke.length = [height * 0.6, height];
             }
         }

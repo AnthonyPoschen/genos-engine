@@ -1,12 +1,8 @@
 //! The control rectangles used for drawing also drive hit testing.
-use super::{Mode, Point, gallery, LiveScene, PathBuf, Value, Plant, Grass, Picture, Path, Brush, Link, boundary, studio, EditorInput, ScreenRect, Draft, ScreenLine};
+use super::{Mode, Point, gallery, LiveScene, Value, Plant, Grass, Picture, Path, Brush, Link, boundary, studio, EditorInput, ScreenRect, Draft, ScreenLine};
 use genos_ui::{Rect, WorkspaceFont};
-fn toggle_rect() -> Rect {
-    rect(428., 14., 82., 46.)
-}
-fn studio_rect() -> Rect {
-    rect(740., 14., 136., 46.)
-}
+mod slider;
+use slider::Slider;
 type Colour = [f32; 3];
 const BG: Colour = [0.087, 0.165, 0.227];
 const ROW: Colour = [0.13, 0.23, 0.30];
@@ -24,11 +20,13 @@ const ROWS: usize = 8;
 #[derive(Clone, Copy)]
 enum Action {
     Block,
+    Slide(Slider, Rect),
     ClearMix,
     Toggle,
     Mode(Mode),
     Show,
     Select(usize),
+    EditGroup(usize),
     Locate(usize),
     Frame,
     Scroll(bool),
@@ -76,6 +74,13 @@ enum Field {
     Min,
     Max,
 }
+#[derive(Clone)]
+struct ZoneRow {
+    id: usize,
+    code: String,
+    label: String,
+    distance: Option<String>,
+}
 pub(super) struct Panel {
     pub enabled: bool,
     pub show: bool,
@@ -86,13 +91,14 @@ pub(super) struct Panel {
     page: usize,
     labels: std::collections::HashMap<String, String>,
     pub(super) library: Vec<String>,
-    nearby: Vec<(usize, String, String, String)>,
+    nearby: Vec<ZoneRow>,
     pub point: Option<Point>,
     pub offset: usize,
     pub polygons: bool,
     total: usize,
     hits: Vec<(Rect, Action)>,
     capture: bool,
+    drag: Option<(Slider, Rect)>,
     cursor: Point,
     pub(super) font: WorkspaceFont,
     pub(super) gallery: gallery::Gallery,
@@ -102,30 +108,29 @@ impl Panel {
         let mut labels = std::collections::HashMap::new();
         let mut library: Vec<_> = (0..8).map(|i| format!("grass:{i}")).collect();
         library.extend((0..8).map(|i| format!("grass:dense:{i}")));
-        if let Some(dir) = genos_scene_program::game_scenes_dir() {
-            let file = PathBuf::from(dir).join(format!("{}.flora.json", live.scene_name()));
-            if file.is_file() {
-                let json =
-                    genos_json::parse(&std::fs::read_to_string(&file).map_err(|e| e.to_string())?)?;
-                for entry in json
-                    .get("meshes")
-                    .and_then(Value::as_array)
-                    .ok_or("expected flora meshes")?
+        let dir = super::scene_dir(live);
+        let file = dir.join(format!("{}.flora.json", live.scene_name()));
+        if file.is_file() {
+            let json =
+                genos_json::parse(&std::fs::read_to_string(&file).map_err(|e| e.to_string())?)?;
+            for entry in json
+                .get("meshes")
+                .and_then(Value::as_array)
+                .ok_or("expected flora meshes")?
+            {
+                let id = entry
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or("invalid flora mesh")?;
+                if let Some(label) = json
+                    .get("labels")
+                    .and_then(|l| l.get(id))
+                    .and_then(Value::as_str)
                 {
-                    let id = entry
-                        .as_str()
-                        .filter(|s| !s.trim().is_empty())
-                        .ok_or("invalid flora mesh")?;
-                    if let Some(label) = json
-                        .get("labels")
-                        .and_then(|l| l.get(id))
-                        .and_then(Value::as_str)
-                    {
-                        labels.insert(id.to_owned(), label.to_owned());
-                    }
-                    if !library.iter().any(|name| name == id) {
-                        library.push(id.to_owned());
-                    }
+                    labels.insert(id.to_owned(), label.to_owned());
+                }
+                if !library.iter().any(|name| name == id) {
+                    library.push(id.to_owned());
                 }
             }
         }
@@ -148,9 +153,10 @@ impl Panel {
             point: None,
             hits: vec![],
             capture: false,
+            drag: None,
             cursor: [0.; 2],
             font: WorkspaceFont::new(&genos_ui::desktop_face()),
-            gallery: gallery::Gallery::default(),
+            gallery: gallery::Gallery::new(dir),
         })
     }
     pub(super) fn label(&self, id: &str) -> String {
@@ -187,6 +193,14 @@ impl Panel {
             .skip(self.offset)
             .take(ROWS)
             .map(|(i, d)| {
+                if let (Some(_), Some(name)) = (self.point, grass.template(i)) {
+                    return ZoneRow {
+                        id: i,
+                        code: if grass.is_plant_layer(i) { "Plants" } else { "Ground" }.into(),
+                        label: name.into(),
+                        distance: None,
+                    };
+                }
                 let kind = if grass.polygon(i).is_some() {
                     "Poly"
                 } else {
@@ -218,7 +232,12 @@ impl Panel {
                 } else {
                     format!("{d:.0} m")
                 };
-                (i, format!("#{}", i + 1), format!("{kind}   {label}"), range)
+                ZoneRow {
+                    id: i,
+                    code: format!("#{}", i + 1),
+                    label: format!("{kind}   {label}"),
+                    distance: Some(range),
+                }
             })
             .collect();
     }
@@ -348,6 +367,10 @@ impl Brush {
                 self.draft.plants_mut().clear();
                 self.panel.focus = 0;
             }
+            Action::Slide(slider, track) => {
+                self.panel.drag = Some((slider, track));
+                return Ok(());
+            }
             Action::Block => return Ok(()),
             Action::Toggle => {
                 self.toggle();
@@ -368,6 +391,9 @@ impl Brush {
                 }
                 self.mode = mode;
                 self.draft.id = None;
+                if self.draft.link.is_some() {
+                    self.draft.stroke.seed = super::zone_seed(live.terrain_grass());
+                }
                 self.draft.polygon.clear();
                 self.boundary = boundary::Boundary::default();
                 if mode == Mode::Paint {
@@ -402,11 +428,14 @@ impl Brush {
                 }
                 return Ok(());
             }
-            Action::Select(i) | Action::Locate(i) => {
+            Action::Select(i) | Action::Locate(i) | Action::EditGroup(i) => {
                 if let Some(g) = live.terrain_grass() {
                     if i < g.strokes().len() {
                         self.select(g, i);
                         self.frame_zone = matches!(a, Action::Locate(_));
+                        if matches!(a, Action::EditGroup(_)) && self.draft.id == Some(i) {
+                            return self.open_studio(live);
+                        }
                     }
                 }
                 return Ok(());
@@ -444,8 +473,13 @@ impl Brush {
                     None
                 } else {
                     let grass = live.terrain_grass().ok_or("No terrain")?;
-                    let names: Vec<_> = grass.template_names().collect();
+                    let names: Vec<_> = grass.template_names()
+                        .filter(|name| self.mode == Mode::Draw || !grass.is_plant_template(name))
+                        .collect();
                     let current = self.draft.link.as_ref();
+                    if current.is_none() && self.draft.id.is_none() {
+                        self.draft.stroke.seed = super::zone_seed(Some(grass));
+                    }
                     let index = current
                         .and_then(|l| names.iter().position(|&name| name == l.name))
                         .map_or(0, |i| {
@@ -454,6 +488,16 @@ impl Brush {
                     let name = names.get(index).ok_or("No templates in this scene")?;
                     Some(Link::load(grass, name, current.map_or(1., |l| l.scale))?)
                 };
+                let plants = self.draft.link.as_ref().is_some_and(|link| {
+                    live.terrain_grass().is_some_and(|g| g.is_plant_template(&link.name))
+                });
+                if plants && !self.draft.plant_layer {
+                    self.draft.stroke.density = 100;
+                }
+                self.draft.plant_layer = plants;
+                self.draft.formation = self.draft.link.as_ref().and_then(|link| {
+                    live.terrain_grass()?.rock_formation(&link.name)
+                });
                 self.panel.focus = 0;
             }
             Action::Studio => return self.open_studio(live),
@@ -586,6 +630,7 @@ impl Brush {
         let click = p.buttons[0] && !prev[0];
         if !p.buttons[0] {
             self.panel.capture = false;
+            self.panel.drag = None;
         }
         let target = self
             .panel
@@ -593,15 +638,13 @@ impl Brush {
             .iter()
             .rev()
             .find(|(r, _)| inside(r, self.panel.cursor))
-            .map(|(_, a)| *a)
-            .or_else(|| inside(&toggle_rect(), self.panel.cursor).then_some(Action::Toggle))
-            .or_else(|| inside(&studio_rect(), self.panel.cursor).then_some(Action::Studio));
+            .map(|(_, a)| *a);
         let modal = self.boundary.popup.is_some() || self.panel.browse || self.confirming_delete;
         if target.is_none() && !modal && !self.panel.capture {
             return false;
         }
         self.boundary.hover = match target {
-            Some(Action::Select(id) | Action::Locate(id)) => Some(id),
+            Some(Action::Select(id) | Action::Locate(id) | Action::EditGroup(id)) => Some(id),
             _ => None,
         };
         if click {
@@ -625,9 +668,26 @@ impl Brush {
                 self.panel.browse = false;
             }
         }
-        if !modal && p.wheel != 0. {
+        if let Some((slider, track)) = self.panel.drag {
+            if self.active && self.draft.plant_layer && !modal {
+                let fraction = ((p.x - track.x) / track.w).clamp(0., 1.);
+                if slider.set(&mut self.draft, fraction) {
+                    self.dirty = true;
+                    self.note.clear();
+                }
+            } else {
+                self.panel.drag = None;
+            }
+        } else if !modal && p.wheel != 0. {
             if self.mode == Mode::Select && self.draft.id.is_none() && p.y >= TOP {
                 self.panel.scroll(p.wheel < 0.);
+            } else if let Some(Action::Slide(slider, _)) = target {
+                let delta = p.wheel.signum() * if p.ctrl { 0.1 } else { 0.01 };
+                let fraction = slider.fraction(&self.draft) + delta;
+                if slider.set(&mut self.draft, fraction) {
+                    self.dirty = true;
+                    self.note.clear();
+                }
             } else if let Some(Action::Change(f, _)) = target {
                 let _ = self.action(live, Action::Change(f, p.wheel > 0.), p.ctrl);
             }
@@ -877,6 +937,21 @@ impl Ui<'_> {
             bg,
         );
     }
+    fn slider(&mut self, x: f32, y: f32, w: f32, slider: Slider, draft: &Draft) {
+        let row = rect(x, y, w, 30.);
+        let track = rect(x + 149., y, w - 160., 30.);
+        let hit = rect(track.x - 9., y, track.w + 18., track.h);
+        self.panel.hits.push((hit, Action::Slide(slider, track)));
+        self.fill(row, ROW);
+        self.text(rect(x + 7., y, 133., 30.), &slider.label(draft), TEXT, ROW);
+        let filled = track.w * slider.fraction(draft);
+        self.fill(rect(track.x, y + 13., track.w, 4.), KEY);
+        if filled > 0. {
+            self.fill(rect(track.x, y + 13., filled, 4.), MINT);
+        }
+        let active = self.panel.drag.is_some_and(|(s, _)| s == slider) || inside(&hit, self.panel.cursor);
+        self.fill(rect(track.x + filled - 5., y + 4., 10., 22.), if active { MINT } else { TEXT });
+    }
     fn step(&mut self, x: f32, y: f32, w: f32, label: &str, f: Field) {
         self.fill(rect(x, y, w, 30.), ROW);
         self.text(rect(x + 7., y, w - 70., 30.), label, TEXT, ROW);
@@ -1004,8 +1079,6 @@ impl Brush {
             out,
             panel: &mut self.panel,
         };
-        ui.button(toggle_rect(), "Flora [B]", Action::Toggle, self.active);
-        ui.button(studio_rect(), "Flora Studio", Action::Studio, false);
         if !self.active {
             return;
         }
@@ -1024,7 +1097,7 @@ impl Brush {
             Mode::Select => d.id.map_or_else(
                 || {
                     if ui.panel.point.is_some() {
-                        "Zones at point".into()
+                        "Flora layers".into()
                     } else {
                         "Flora zones".into()
                     }
@@ -1132,12 +1205,12 @@ impl Brush {
             }
             ui.text(
                 rect(x, y + 438., w, 26.),
-                "Click terrain to edit. Shift-click for overlaps.",
+                "Click terrain to see overlapping layers.",
                 DIM,
                 BG,
             );
             for i in 0..ui.panel.nearby.len() {
-                let (id, code, label, range) = ui.panel.nearby[i].clone();
+                let ZoneRow { id, code, label, distance } = ui.panel.nearby[i].clone();
                 let top = y + 119. + number(i) * 34.;
                 let row = rect(x, top, w - 64., 30.);
                 let active = self.boundary.hover == Some(id);
@@ -1151,23 +1224,77 @@ impl Brush {
                     bg,
                 );
                 ui.text(
-                    rect(x + 66., top, 143., 30.),
+                    rect(x + 66., top, if distance.is_some() { 143. } else { 206. }, 30.),
                     &label,
                     if active { BG } else { TEXT },
                     bg,
                 );
-                ui.text(
-                    rect(x + 211., top, 64., 30.),
-                    &range,
-                    if active { BG } else { DIM },
-                    bg,
-                );
+                let button = rect(x + w - 60., top, 60., 30.);
+                if let Some(range) = distance {
+                    ui.text(
+                        rect(x + 211., top, 64., 30.),
+                        &range,
+                        if active { BG } else { DIM },
+                        bg,
+                    );
+                    ui.button(button, "Frame", Action::Locate(id), false);
+                } else {
+                    ui.button(button, "Studio", Action::EditGroup(id), false);
+                }
+            }
+        } else if let Some(link) = d.link.as_ref().filter(|_| d.plant_layer) {
+            if self.mode == Mode::Draw {
+                ui.step(x, y + 41., w, &link.name, Field::Template);
+                ui.button(rect(x, y + 77., w, 30.), "Undo corner", Action::Pop, false);
+            } else {
+                ui.text(rect(x, y + 41., w, 30.), &link.name, GOLD, BG);
                 ui.button(
-                    rect(x + w - 60., top, 60., 30.),
-                    "Frame",
-                    Action::Locate(id),
-                    false,
+                    rect(x, y + 77., w, 30.),
+                    "Open group in Flora Studio",
+                    Action::Studio,
+                    true,
                 );
+            }
+            ui.slider(x, y + 115., w, Slider::Density, d);
+            ui.step(
+                x,
+                y + 151.,
+                w,
+                &format!("Zone seed   {}", d.stroke.seed),
+                Field::Seed,
+            );
+            if d.formation.is_some() {
+                for (i, slider) in [Slider::Gap, Slider::Exposure, Slider::Clumping, Slider::Slope].into_iter().enumerate() {
+                    ui.slider(x, y + 187. + number(i) * 36., w, slider, d);
+                }
+                ui.text(rect(x, y + 339., w, 30.), "Slope increases cover on steep faces.", DIM, BG);
+                ui.text(rect(x, y + 371., w, 30.), "Exposed sets the height above ground.", DIM, BG);
+            } else {
+                ui.text(
+                    rect(x, y + 195., w, 30.),
+                    if self.mode == Mode::Draw {
+                        "Click to draw a new planting bed."
+                    } else {
+                        "Expand the outline to add plants."
+                    },
+                    DIM,
+                    BG,
+                );
+                ui.text(
+                    rect(x, y + 228., w, 30.),
+                    "The ground layer stays in place.",
+                    DIM,
+                    BG,
+                );
+                for (i, row) in link.rows.iter().take(5).enumerate() {
+                    let label = format!("{}   /   {} variants", row.terrain, row.plants.len());
+                    ui.text(
+                        rect(x, y + 270. + number(i) * 32., w, 30.),
+                        &label,
+                        TEXT,
+                        BG,
+                    );
+                }
             }
         } else if let Some(row) = d.link.as_ref().and_then(Link::editing) {
             ui.text(
@@ -1333,7 +1460,7 @@ impl Brush {
             }
             ui.button(
                 rect(x, y + 451., 200., 28.),
-                "+ New with this mix",
+                if d.plant_layer { "+ New with this group" } else { "+ New with this mix" },
                 Action::Mode(Mode::Draw),
                 false,
             );
@@ -1350,6 +1477,8 @@ impl Brush {
             "Apply updates all uses of this terrain"
         } else if d.link.as_ref().is_some_and(Link::changed) {
             "Apply updates every zone with this template"
+        } else if d.plant_layer && self.dirty && (d.id.is_some() || d.polygon.len() >= 3) {
+            if d.id.is_some() { "Live preview   /   Apply to keep" } else { "Live preview   /   Create zone to keep" }
         } else if self.mode == Mode::Draw {
             "Create zone closes the outline."
         } else if self.dirty {

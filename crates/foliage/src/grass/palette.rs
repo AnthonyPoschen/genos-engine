@@ -198,7 +198,17 @@ impl Grass {
     pub fn mesh_ids(&self) -> impl Iterator<Item = &str> {
         self.mixes
             .values()
-            .flat_map(|mix| mix.entries.iter().map(|(id, _, _)| id.as_ref()))
+            .flat_map(Palette::meshes)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+    }
+
+    /// Meshes used for procedural ground or canopy, excluding authored sites.
+    pub fn procedural_mesh_ids(&self) -> impl Iterator<Item = &str> {
+        self.mixes
+            .iter()
+            .filter(|(id, _)| !self.is_plant_layer(**id))
+            .flat_map(|(_, palette)| palette.meshes())
             .collect::<BTreeSet<_>>()
             .into_iter()
     }

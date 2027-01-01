@@ -52,7 +52,9 @@ impl NaniteWorldCompiler {
             .and_then(|slot| world.plants.get(&slot))
             .map_or(BatchKind::Plant, |b| b.kind);
         // The two bits select surface detail and thin-sheet lighting independently.
-        if !matches!(kind, BatchKind::Rigid) {
+        if kind == BatchKind::Rock {
+            material.extra_flags[1] = 4;
+        } else if kind != BatchKind::Rigid {
             let detail = crate::gate::guard(crate::gate::LEAF_DETAIL);
             let light = crate::gate::guard(crate::gate::LEAF_LIGHT);
             material.extra_flags[1] = u32::from(detail) | (u32::from(light) << 1);
@@ -182,7 +184,7 @@ impl NaniteWorldCompiler {
                 height,
                 cos_yaw,
                 sin_yaw,
-                settled: kind == BatchKind::Rigid || (kind == BatchKind::Grass && dist > 260.),
+                settled: matches!(kind, BatchKind::Rigid | BatchKind::Rock) || (kind == BatchKind::Grass && dist > 260.),
                 wind_base: wind_bucket_base(root, cos_yaw, sin_yaw),
             };
             // Both views share these placements. The active scope contributes

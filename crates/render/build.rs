@@ -47,6 +47,7 @@ fn main() {
     write_shader_glue(&out, &raster, &media, &denoise, &lighting, &reflection_spv);
     rerun_shader_pieces();
     println!("cargo:rerun-if-changed=shaders/blade.glsl");
+    println!("cargo:rerun-if-changed=shaders/rock.glsl");
     println!("cargo:rerun-if-changed=shaders/leaf_light.glsl");
 }
 

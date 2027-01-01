@@ -433,6 +433,7 @@ vec3 perturb_normal_cotangent(vec3 n, vec3 dp1, vec3 dp2, vec2 duv1, vec2 duv2, 
 }
 
 #include "blade.glsl"
+#include "rock.glsl"
 void main() {
     uint gid = gl_GlobalInvocationID.x;
     uint total = bin_offsets[pc.material_count];
@@ -646,7 +647,8 @@ void main() {
     vec3 albedo = mat.base_color_factor.rgb * vertex_color;
     vec3 shading_normal = vertex_normal;
     bool plant = (inst_flags & NANITE_INST_FLAG_WIND_MAT4) != 0u;
-    bool green = plant && mat.extra_flags.y != 0u && albedo.g > max(albedo.r * 1.06, albedo.b * 1.12);
+    bool rock = plant && (mat.extra_flags.y & 4u) != 0u;
+    bool green = plant && (mat.extra_flags.y & 3u) != 0u && albedo.g > max(albedo.r * 1.06, albedo.b * 1.12);
     bool detail = green && (mat.extra_flags.y & 1u) != 0u;
     float transmission = 0.72;
     const float plant_detail_distance_squared = 1600.;
@@ -659,7 +661,11 @@ void main() {
     }
     // Sample the undeformed mesh so bark and leaf grain follow the wind.
     // Ignore short ground cover. Fade each octave as its footprint goes subpixel.
-    if (!detail && plant && dot(from_eye, from_eye) < plant_detail_distance_squared) {
+    if (rock) {
+        vec3 p = (v0.pos_u.xyz * bary.x + v1.pos_u.xyz * bary.y + v2.pos_u.xyz * bary.z);
+        mat3 basis = mat3(inst.col0.xyz, inst.col1.xyz, inst.col2.xyz);
+        rock_finish(basis * p, max(length(ddx_pos), length(ddy_pos)), albedo, shading_normal, roughness);
+    } else if (!detail && plant && dot(from_eye, from_eye) < plant_detail_distance_squared) {
         float height = length(inst.col1.xyz);
         const float min_bark_height = 1.5;
         if (height > min_bark_height) {

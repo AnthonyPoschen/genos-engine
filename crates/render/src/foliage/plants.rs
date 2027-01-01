@@ -214,7 +214,7 @@ fn placements(vertices: &[[f32; 3]], plants: &[Plant]) -> Result<(Bounds, Vec<Pl
     ))
 }
 
-pub(super) fn replant(world: &mut World, object: usize, plants: &[Plant]) {
+pub(crate) fn replant(world: &mut World, object: usize, plants: &[Plant]) {
     let obj = &mut world.objects[object];
     let DrawKind::Mesh {
         vertices,
@@ -228,7 +228,9 @@ pub(super) fn replant(world: &mut World, object: usize, plants: &[Plant]) {
         .unwrap_or_else(|error| unreachable!("invalid placements for object {object}: {error}"));
     obj.bounds = bounds;
     obj.hidden = false;
-    world.plants.insert(*slot, Batch::new(*slot, data, [0.; 3]));
+    let mut batch = Batch::new(*slot, data, [0.; 3]);
+    batch.kind = world.plants[slot].kind;
+    world.plants.insert(*slot, batch);
 }
 
 /// Vertex order is [original forks, common limbs, alternate forks]. Each
@@ -249,7 +251,7 @@ pub(crate) fn append_visible(
     wind: PlantWind,
     records: &mut Vec<BoneDualQuat>,
 ) -> ((u32, u32), u32, u32) {
-    let wind = if batch.kind == super::spatial::BatchKind::Rigid {
+    let wind = if matches!(batch.kind, super::spatial::BatchKind::Rigid | super::spatial::BatchKind::Rock) {
         PlantWind::default()
     } else {
         wind
@@ -345,5 +347,29 @@ fn the_lens_shares_replayable_wind_records_including_edge_plants() -> Result<(),
     assert_eq!(pack(&world), moving);
     world.set_plant_wind(2., 0.);
     assert_eq!(pack(&world), still);
+    Ok(())
+}
+
+#[test]
+fn cliff_rocks_keep_their_pose_in_wind_after_a_zone_edit() -> Result<(), String> {
+    use genos_scene::{Floor, Scene};
+    let mut world = World::from_scene(Scene::empty(Floor {
+        position: Vec3::ZERO, half_x: 5., half_z: 5., color: [0.; 3],
+    }));
+    let object = world.objects.len();
+    let slot = world.surfaces.len();
+    let mut rocks = [Plant { root: Vec3::new(0., 0., 0.5), height: 1., yaw: 0.2 }];
+    world.add_terrain_rocks(super::PlantMesh {
+        vertices: vec![[-0.1, 0., 0.], [0.1, 0., 0.], [0., 1., 0.]],
+        normals: vec![[0., 0., 1.]; 3], colors: vec![[1.; 3]; 3],
+    }, &rocks)?;
+    rocks[0].height = 1.3;
+    world.replant_terrain_plants(object, &rocks);
+    world.set_plant_wind(4., 1.);
+    let batch = &world.plants[&slot];
+    let mut records = Vec::new();
+    append_visible(batch, &batch.members, None, &identity_pose(), None, world.plant_wind, &mut records);
+    assert_eq!(records.len(), 1);
+    assert_eq!(&records[0].dual[2..], &[0., 0.]);
     Ok(())
 }

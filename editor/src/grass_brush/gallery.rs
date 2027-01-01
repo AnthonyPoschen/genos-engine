@@ -7,10 +7,14 @@ const SIDE: u16 = 48;
 
 #[derive(Default)]
 pub(super) struct Gallery {
+    dir: std::path::PathBuf,
     cache: HashMap<String, Vec<ScreenRect>>,
 }
 
 impl Gallery {
+    pub(super) fn new(dir: &std::path::Path) -> Self {
+        Self { dir: dir.to_owned(), ..Self::default() }
+    }
     pub(super) fn draw(
         &mut self,
         out: &mut Vec<ScreenRect>,
@@ -21,7 +25,7 @@ impl Gallery {
         h: f32,
     ) {
         if !self.cache.contains_key(id) {
-            let picture = match model(id) {
+            let picture = match model(&self.dir, id) {
                 Ok(mesh) => thumbnail(mesh),
                 Err(e) => {
                     eprintln!("Flora thumbnail {id}: {e}");
@@ -56,12 +60,11 @@ impl Gallery {
     }
 }
 
-fn model(id: &str) -> Result<PlantMesh, String> {
+fn model(dir: &std::path::Path, id: &str) -> Result<PlantMesh, String> {
     if id.starts_with("grass:") {
         return genos_render::foliage::bundle_preview(id).ok_or_else(|| "unknown grass form".into());
     }
-    let dir = genos_scene_program::game_scenes_dir().ok_or("missing scene directory")?;
-    genos_scene_program::brush_mesh(std::path::Path::new(&dir), id)
+    genos_scene_program::brush_mesh(dir, id)
 }
 
 fn thumbnail(mut mesh: PlantMesh) -> Vec<ScreenRect> {

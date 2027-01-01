@@ -133,7 +133,7 @@ pub struct TerrainLayer {
 
 // Sum four uniform bytes for an approximately normal corner value.
 // Normalise the interpolated variance so grid intersections do not stand out.
-fn noise(point: [f32; 2], size: f32, seed: u32) -> f32 {
+pub(super) fn noise(point: [f32; 2], size: f32, seed: u32) -> f32 {
     let grid = point.map(|x| x / size);
     let [x, z] = grid.map(|x| floor_i32(f64::from(x)).cast_unsigned());
     let [along, across] = grid.map(|x| {
@@ -190,9 +190,12 @@ struct Row {
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct Library {
+    pub litter: BTreeMap<String, super::litter::LitterRule>,
     definitions: Vec<(String, Value)>,
     materials: BTreeMap<String, Material>,
     groups: BTreeMap<String, Vec<Row>>,
+    formations: BTreeMap<String, super::RockFormation>,
+    plant_groups: std::collections::BTreeSet<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -210,7 +213,13 @@ fn fields<'a>(doc: &'a Value, key: &str) -> Result<&'a [(String, Value)], String
     }
 }
 
-fn number(doc: &Value, key: &str, min: f32, max: f32, default: Option<f32>) -> Result<f32, String> {
+pub(super) fn number(
+    doc: &Value,
+    key: &str,
+    min: f32,
+    max: f32,
+    default: Option<f32>,
+) -> Result<f32, String> {
     let Some(value) = doc.get(key) else {
         return default.ok_or_else(|| format!("missing {key}"));
     };
@@ -247,7 +256,7 @@ impl Detail {
 
 impl Library {
     pub fn read(doc: &Value) -> Result<Self, String> {
-        let mut library = Self::default();
+        let mut library = Self { litter: super::litter::read(fields(doc,"litter")?)?, ..Self::default() };
         for (name, value) in fields(doc, "materials")? {
             if name.trim().is_empty()
                 || matches!(name.as_str(), "grass" | "litter" | "dirt")
@@ -260,6 +269,7 @@ impl Library {
         }
         let mut terrains = BTreeMap::new();
         let mut rules = BTreeMap::new();
+        let mut rocks = BTreeMap::new();
         let definitions = fields(doc, "terrains")?;
         for (name, value) in definitions {
             let mut overrides = BTreeMap::new();
@@ -322,6 +332,9 @@ impl Library {
                 .map(Detail::parse)
                 .transpose()
                 .map_err(|e| format!("terrain {name} detail: {e}"))?;
+            if let Some(settings) = value.get("formation") {
+                rocks.insert(name.as_str(), super::RockFormation::from_json(settings)?);
+            }
             terrains.insert(name.clone(), (ground, coverage, palette, detail, split));
         }
         for (name, value) in fields(doc, "templates")? {
@@ -388,9 +401,35 @@ impl Library {
                 }
                 rows[i].layer.edges = edges;
             }
+            if let [row] = rows.as_slice() {
+                if let Some(settings) = rocks.get(row.name.as_str()) {
+                    library.formations.insert(name.clone(), *settings);
+                }
+            }
             library.groups.insert(name.clone(), rows);
         }
-        for key in ["materials", "terrains", "templates"] {
+        // Older maps identify plant templates only by their surveyed zones.
+        // Keep the classification even after the last zone is deleted.
+        let marked = doc
+            .get("plant_templates")
+            .and_then(Value::as_array)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(Value::as_str);
+        let surveyed = doc
+            .get("strokes")
+            .and_then(Value::as_array)
+            .unwrap_or_default()
+            .iter()
+            .filter(|v| v.get("plants").is_some())
+            .filter_map(|v| v.get("template").and_then(Value::as_str));
+        library.plant_groups = marked
+            .chain(surveyed)
+            .chain(library.formations.keys().map(String::as_str))
+            .filter(|name| library.groups.contains_key(*name))
+            .map(str::to_owned)
+            .collect();
+        for key in ["materials", "terrains", "templates", "litter"] {
             if let Some(value) = doc.get(key) {
                 library.definitions.push((key.into(), value.clone()));
             }
@@ -401,6 +440,18 @@ impl Library {
     pub fn write(&self, doc: &mut Value) {
         if let Value::Object(entries) = doc {
             entries.extend(self.definitions.iter().cloned());
+            if !self.plant_groups.is_empty() {
+                entries.push((
+                    "plant_templates".into(),
+                    array(
+                        self.plant_groups
+                            .iter()
+                            .cloned()
+                            .map(Value::String)
+                            .collect(),
+                    ),
+                ));
+            }
         }
     }
 }
@@ -442,6 +493,7 @@ impl Grass {
             .flatten()
             .filter_map(|row| row.layer.detail.as_ref())
             .flat_map(|detail| detail.palette.meshes())
+            .chain(self.library.litter.values().flat_map(|rule|rule.palette.meshes()))
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
     }
@@ -452,8 +504,23 @@ impl Grass {
             .flat_map(|stamp| &stamp.layers)
             .filter_map(|layer| layer.detail.as_ref())
             .flat_map(|detail| detail.palette.meshes())
+            .chain(self.library.litter.values().flat_map(|rule|rule.palette.meshes()))
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
+    }
+
+    #[must_use]
+    pub fn rock_formation(&self, name: &str) -> Option<super::RockFormation> {
+        self.library.formations.get(name).copied()
+    }
+
+    pub(super) fn rock_palette(&self, name: &str) -> &Palette {
+        self.library.groups[name][0].layer.planting(Stream::Trees).0
+    }
+
+    #[must_use]
+    pub fn is_plant_template(&self, name: &str) -> bool {
+        self.library.plant_groups.contains(name)
     }
 
     pub fn template_names(&self) -> impl Iterator<Item = &str> {

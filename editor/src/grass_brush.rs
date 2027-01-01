@@ -2,6 +2,7 @@
 mod boundary;
 mod gallery;
 mod panel;
+mod planting;
 mod template;
 mod studio;
 use template::Link;
@@ -17,6 +18,14 @@ use std::path::{Path, PathBuf};
 
 type Point = [f32; 2];
 
+fn scene_dir(live: &LiveScene) -> &Path {
+    live.entry()
+        .path
+        .as_deref()
+        .and_then(Path::parent)
+        .unwrap_or_else(|| Path::new("."))
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
     Select,
@@ -31,6 +40,8 @@ struct Plant {
 }
 #[derive(Clone, PartialEq)]
 struct Draft {
+    plant_layer: bool,
+    formation: Option<genos_foliage::grass::RockFormation>,
     id: Option<usize>,
     stroke: Stroke,
     polygon: Vec<Point>,
@@ -66,9 +77,24 @@ fn mix_json(plants: &[Plant]) -> Value {
     )
 }
 
+fn zone_seed(grass: Option<&Grass>) -> u32 {
+    use std::hash::{BuildHasher, RandomState};
+    let random = RandomState::new();
+    for nonce in 0_u64.. {
+        let bytes = random.hash_one(nonce).to_le_bytes();
+        let seed = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+        if seed != 0 && grass.is_none_or(|g| g.strokes().iter().all(|s| s.seed != seed)) {
+            return seed;
+        }
+    }
+    unreachable!()
+}
+
 impl Default for Draft {
     fn default() -> Self {
         Self {
+            plant_layer: false,
+            formation: None,
             id: None,
             stroke: Stroke {
                 center: [0.; 2],
@@ -103,6 +129,8 @@ impl Draft {
             plants = default_mix();
         }
         Ok(Self {
+            plant_layer: grass.is_plant_layer(id),
+            formation: grass.zone_formation(id).or_else(|| grass.rock_formation(grass.template(id)?)),
             id: Some(id),
             stroke: grass.strokes()[id],
             polygon: grass.polygon(id).unwrap_or_default().to_vec(),
@@ -137,6 +165,9 @@ impl Draft {
         if !erase {
             if let Some(link) = &self.link {
                 fields.push(("template".into(), Value::String(link.name.clone())));
+                if let Some(formation) = self.formation {
+                    fields.push(("formation".into(), formation.json()));
+                }
                 fields.push(("patch_scale".into(), float(link.scale.into())));
                 return Ok(value);
             }
@@ -159,6 +190,7 @@ pub(super) struct Brush {
     studio: Option<Box<studio::Studio>>,
     mode: Mode,
     draft: Draft,
+    plant_preview: planting::Preview,
     dirty: bool,
     frame_zone: bool,
     confirming_delete: bool,
@@ -178,6 +210,7 @@ impl Brush {
             studio:None,
             mode: if active { Mode::Paint } else { Mode::Select },
             draft: Draft::default(),
+            plant_preview: planting::Preview::default(),
             dirty: false,
             frame_zone: false,
             confirming_delete: false,
@@ -199,6 +232,7 @@ impl Brush {
     }
     pub fn close(&mut self) {
         self.studio=None;
+        self.plant_preview = planting::Preview::default();
         self.active = false;
         self.last = None;
         self.undo = None;
@@ -308,7 +342,12 @@ impl Brush {
         }
         let grass = live.terrain_grass().ok_or("No terrain")?;
         let old = grass.to_json();
-        let zone = self.draft.json(None, false)?;
+        let (zone, added) = if self.draft.plant_layer {
+            let (zone, added) = self.plant_preview.prepare(live, &self.draft)?;
+            (zone.clone(), Some(added))
+        } else {
+            (self.draft.json(None, false)?, None)
+        };
         let id = if let Some(i) = self.draft.id {
             let mut history = old.clone();
             if let Some(link) = &self.draft.link {
@@ -327,6 +366,9 @@ impl Brush {
         self.dirty = false;
         self.boundary = boundary::Boundary::default();
         self.export(live);
+        if let Some(n) = added {
+            self.note = format!("Added {n} plant sites. Save to keep.");
+        }
         Ok(())
     }
     fn export(&mut self, live: &LiveScene) {
@@ -357,9 +399,14 @@ impl Brush {
             .is_some_and(|g| g.template_names().next().is_some());
         self.boundary.lines.clear();
         if !p.buttons[0] && self.last.take().is_some() {
+            // Keep one continuous patch across all stamps of a drag.
+            if self.draft.link.is_some() {
+                self.draft.stroke.seed = zone_seed(live.terrain_grass());
+            }
             self.export(live);
         }
         if !enabled {
+            if !self.active { self.update_plants(live); }
             return;
         }
         if self.active {
@@ -386,6 +433,7 @@ impl Brush {
         }
         let menu = self.menu(live, p, prev);
         if !self.active {
+            self.update_plants(live);
             return;
         }
         if !menu && p.y > 60. {
@@ -402,6 +450,7 @@ impl Brush {
                 self.panel.scan(grass, pic);
             }
         }
+        self.update_plants(live);
         self.outlines(live, pic);
     }
     pub fn take_frame(&mut self, live: &LiveScene, pic: Picture) -> Option<Vec3> {

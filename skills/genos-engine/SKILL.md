@@ -85,6 +85,12 @@ Assets are organised by thing, not by file type. A **family** folder holds what 
 - After `sync`, check both the manifest and its main file. Binary mesh and map keys come from the registry. A mesh-only check can miss a stale key in the manifest. If the project check lists scratch copies under `genos-debug/`, compare against the baseline before changing any keys.
 - Use only licence-safe references and sources, and record each in the asset's `CREDITS.md`.
 
+For [Flora layers](../../docs/systems/foliage.md#edit-surveyed-plant-layers),
+check each distinct mesh with `genos_scene_program::brush_mesh` before a
+scene capture. A palm can load as scenery while its embedded bark texture
+fails in the Studio brush path. Compare the same camera with one plant
+group at zero and full density in a private preview.
+
 ## Load the skill for the task
 
 | Task | Skill |
