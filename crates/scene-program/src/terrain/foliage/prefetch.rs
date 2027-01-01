@@ -140,7 +140,7 @@ impl Prefetch {
                     grades: ground.grades.clone(),
                     spacing_m: ground.spacing_m,
                     tiles: ground.tiles.clone(),
-                    survey: Default::default(),
+                    survey: std::collections::BTreeMap::new(),
                 })
             });
             let request = Request {
@@ -156,7 +156,7 @@ impl Prefetch {
                         eye: next,
                         focal,
                         ready,
-                    })
+                    });
                 }
                 Err(mpsc::TrySendError::Disconnected(_)) => self.invalidate(),
                 Err(mpsc::TrySendError::Full(_)) => {}
@@ -207,7 +207,7 @@ mod tests {
             grades: Default::default(),
             spacing_m: 1.,
             tiles: [((0, [0, 0]), grid.into())].into(),
-            survey: Default::default(),
+            survey: std::collections::BTreeMap::new(),
         })
     }
 
