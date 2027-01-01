@@ -423,14 +423,24 @@ const ATMOSPHERE_SHADERS: [&str; 17] = [
     "beach.glsl",
 ];
 
+const CONE_INCLUDES: [&str; 13] = [
+    "cone_common.glsl",
+    "cone_directions.glsl",
+    "cone_shadow_range.glsl",
+    "cone_environment.glsl",
+    "cone_visibility.glsl",
+    "cone_weights.glsl",
+    "cone_lamp_on.glsl",
+    "cone_gather.glsl",
+    "cone_gather_layout.glsl",
+    "cone_lamp_word.glsl",
+    "cone_landscape_lamps.glsl",
+    "cone_landscape.glsl",
+    "cone_specular.glsl",
+];
+
 fn rerun_shader_pieces() {
     for piece in [
-        "cone_common.glsl",
-        "cone_shadow_range.glsl",
-        "cone_environment.glsl",
-        "cone_visibility.glsl",
-        "cone_weights.glsl",
-        "cone_lamp_on.glsl",
         "skin_dqs.glsl",
         "strands.glsl",
         "grass_tuft.glsl",
@@ -441,12 +451,6 @@ fn rerun_shader_pieces() {
         "terrain_morph.glsl",
         "curvature.glsl",
         "detail_height.glsl",
-        "cone_gather.glsl",
-        "cone_gather_layout.glsl",
-        "cone_lamp_word.glsl",
-        "cone_landscape_lamps.glsl",
-        "cone_landscape.glsl",
-        "cone_specular.glsl",
         "lighting_common.glsl",
         "lighting_screen_probe.glsl",
         "lighting_pack.glsl",
@@ -457,6 +461,7 @@ fn rerun_shader_pieces() {
         "lighting_sun_compose.comp",
     ]
     .into_iter()
+    .chain(CONE_INCLUDES)
     .chain(ATMOSPHERE_SHADERS)
     .chain([
         "lighting_check.comp",

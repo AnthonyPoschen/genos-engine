@@ -93,3 +93,33 @@ logarithmic energy at all three budgets, yet increased smooth error by
 itself. Score the integral directly. The latitude correction keeps the
 ray count unchanged. Compare against reference images and exercise
 parent and child interval matching before changing the shipping pattern.
+
+### Renderer trials on Veyra
+
+I tested each change separately against `659b981c` on an RTX 4070 at
+1920 × 1080. Each entry below is the median of the same-frame sum of
+`shade`, `resolve` and `fill` across 85 frames, in milliseconds.
+
+| View | Square grid | Staggered rows |
+|---|---:|---:|
+| Street | 4.13 | 4.03 |
+| Walk | 5.06 | 4.98 |
+| Flight | 4.28 | 4.33 |
+| Lounge | 4.72 | 4.47 |
+| Terminal | 4.52 | 4.68 |
+| Verge | 4.35 | 4.08 |
+
+The trial rounded the triangular grid to alternating two- and three-pixel
+horizontal gaps and shifted alternate rows by one pixel. It used 414,720
+sites instead of 518,400 at pitch two. On the walk, shading fell from
+1.62 to 1.28 ms but fill rose from 0.49 to 0.66 ms and resolve still
+took about 3 ms. Total lighting during flight rose from 12.53 to
+12.90 ms. Keep square sites and the exact same-frame fill.
+
+The latitude trial kept the same sample count and all bin boundaries.
+Total lighting during flight stayed at 12.53 ms. It went from 13.60 to
+13.95 ms on the street and from 11.96 to 11.54 ms in the lounge.
+The reason to use the corrected rows in
+[`cone_directions.glsl`](../../../../crates/render/shaders/cone_directions.glsl)
+is their lower integration error above. The changes in frame time vary
+by view. The previous table's “now” columns refer to the old midpoints.
