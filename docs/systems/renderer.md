@@ -1080,6 +1080,9 @@ The shader fades wave displacement between 130 and 280 m and keeps the curved ho
 Above the surface, the shader reuses sky samples for near water and shortens the first air path.
 Where the cache misses, it estimates lighting from the sky and extinction instead of tracing each ray.
 The coast buffer holds at most 880 tiles and a 65 × 65 height patch.
+At ocean intersections the shader blends the finished wash into the opaque scene
+over the last 3.5 to 7.5 cm of estimated water depth. Dense foam narrows that
+transition. Only partially covered pixels need the extra background lookup.
 See [tides and surf](water.md#tides-and-surf) for physics and limitations.
 
 Without a terrain patch, the GPU uses two grid axes with spacing from 0.5 m.

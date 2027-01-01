@@ -349,7 +349,8 @@ float shore_break(float column, float range) {
     return strength * wash * (0.095 + 0.9 * lace) * (1.0 - smoothstep(72.0, 180.0, range));
 }
 
-vec3 sampled_surface(vec2 uv, float depth, bool below) {
+vec3 sampled_surface(vec2 uv, float depth, bool below, out float coverage) {
+    coverage = 1.0;
     vec3 incident = normalize(v_pos);
     float range = length(v_pos);
     vec2 slope;
@@ -457,7 +458,9 @@ vec3 sampled_surface(vec2 uv, float depth, bool below) {
         }
         if (!below && water.sea.z < 0.0 && abs(v_shade - water.sea.z) < GRADE_HALF) {
             foam = max(foam, shore_break(column, range));
-            fresnel *= smoothstep(0.0, 0.075, column);
+            // Fade the entire wash into dry sand, including foam and caustics.
+            // Reuse the foam breakup so the fringe varies along the beach.
+            coverage = smoothstep(0.0, mix(0.075, 0.035, foam), column);
         }
         if (v_river.x > GRADE_HALF && !below) {
             const float shoreline = 0.09;
@@ -528,7 +531,11 @@ void main() {
         return;
     }
     if (v_shade < 0.0) {
-        out_color = vec4(sampled_surface(uv, depth, submerged), 1.0);
+        vec3 surface = sampled_surface(uv, depth, submerged, coverage);
+        if (coverage < 1.0) {
+            surface = mix(textureLod(scene_color, uv, 0.0).rgb, surface, coverage);
+        }
+        out_color = vec4(surface, 1.0);
         return;
     }
     vec3 eye = water.eye.xyz;
