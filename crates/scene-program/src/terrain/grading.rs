@@ -219,22 +219,28 @@ impl Grading {
             u = 1. - u;
             v = 1. - v;
         }
-        // u weights c, v weights b. Update barycentric coordinates in each child.
+        // u weights c and v weights b. A midpoint becomes a vertex, so
+        // carry its height with it as the triangle shrinks.
+        let (mut ha, mut hb, mut hc) = (None, None, None);
         loop {
             let p = mid(b, c);
-            if b[0].abs_diff(c[0]).max(b[1].abs_diff(c[1])) <= 1 || !self.samples.contains_key(&p) {
+            if b[0].abs_diff(c[0]).max(b[1].abs_diff(c[1])) <= 1 {
                 break;
             }
+            let Some(sample) = self.samples.get(&p) else { break };
             if v >= u {
+                (ha, hb, hc) = (Some(sample.height), ha, hb);
                 (a, b, c) = (p, a, b);
                 (u, v) = (v - u, 1. - u - v);
             } else {
+                (ha, hb, hc) = (Some(sample.height), hc, ha);
                 (a, b, c) = (p, c, a);
                 (u, v) = (1. - u - v, u - v);
             }
         }
-        let h = self.samples.get(&a)?.height;
-        Some(h + u * (self.samples.get(&c)?.height - h) + v * (self.samples.get(&b)?.height - h))
+        let height = |key| self.samples.get(&key).map(|sample| sample.height);
+        let h = ha.or_else(|| height(a))?;
+        Some(h + u * (hc.or_else(|| height(c))? - h) + v * (hb.or_else(|| height(b))? - h))
     }
 }
 
