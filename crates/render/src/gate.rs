@@ -143,6 +143,9 @@ pub const CONE_SPECULAR: &str = "cone_specular";
 /// volume boundary pops the presented frame.
 pub const CONE_CLIP_STABLE: &str = "cone_clip_stable";
 
+/// Run the independent field update beside geometry. Knockout keeps both on graphics.
+pub const CONE_ASYNC: &str = "cone_async";
+
 /// Rasterize the magnified field inside the moving optic.
 pub const NATIVE_SCOPE: &str = "native_scope";
 

@@ -837,9 +837,10 @@ const LIGHTING_TOGGLE_NAMES: [(&str, u32); 5] = [
 /// frame without a rebuild.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LightingExperimentSettings {
-    /// Key `cache_async`. Light cache rounds run on the async compute queue,
-    /// at most one in flight. Off keeps them in the frame. A failed async
-    /// submit turns it off for the rest of the run.
+    /// Key `cache_async`. Use a separate compute queue for a light cache
+    /// round or the cone field update when supported. The cone pass joins
+    /// the graphics queue before shading the same frame. Defaults to off.
+    /// A failed async submit disables that path for the rest of the run.
     pub cache_async: bool,
     /// Key `cache_hz`. Light cache rounds per second of wall time. `0` runs
     /// one every frame.

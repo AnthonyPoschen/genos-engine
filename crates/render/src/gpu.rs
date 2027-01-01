@@ -187,6 +187,7 @@ use times::{
 mod preview_materials;
 mod exposure;
 mod compute_batch;
+mod cone_queue;
 mod fog;
 mod weather_shadow;
 mod media_check;
@@ -2489,7 +2490,8 @@ struct Gpu {
     device: Handle,
     queue: Handle,
     queue_family: u32,
-    /// Gather queue. A graphics submit does not wait for this queue.
+    cone_flights: [cone_queue::ConeFlight; 2],
+    cone_parallel: bool,
     compute_queue: Handle,
     compute_family: u32,
     presentation: Option<Presentation>,
@@ -3552,6 +3554,9 @@ impl Gpu {
             } else if gfx_queues >= 2 {
                 get_device_queue(device, queue_family, 1, &mut compute_queue);
             }
+            let base = compute_family as usize * 24;
+            let cone_parallel = compute_queue != queue && timestamp_bits == 64
+                && u32::from_ne_bytes(families[base + 8..base + 12].try_into().unwrap()) == timestamp_bits;
             let mut present_queue = std::ptr::null_mut();
             if dedicated {
                 get_device_queue(device, queue_family, present_index, &mut present_queue);
@@ -3579,6 +3584,8 @@ impl Gpu {
                 queue_family,
                 compute_queue,
                 compute_family,
+                cone_parallel,
+                cone_flights: Default::default(),
                 presentation: startup.presentation,
                 presenter: presenter::Presenter::start(present_queue),
                 window_owned: false,
@@ -3795,10 +3802,10 @@ impl Gpu {
                     let name = String::from_utf8_lossy(&prop_bytes[20..276]);
                     let caps = nanite_enable.caps();
                     format!(
-                        "GPU model={:?} vendor_id={:04x} device_id={:04x} driver_raw={} vulkan_raw={} local_bytes={} timestamps={}\nNANITE_CAPS shader_int64={} atomic_int64_buffer={} atomic_int64_image={} mesh_shader={} subgroup_size={}\n",
+                        "GPU model={:?} vendor_id={:04x} device_id={:04x} driver_raw={} vulkan_raw={} local_bytes={} timestamps={}\nNANITE_CAPS shader_int64={} atomic_int64_buffer={} atomic_int64_image={} mesh_shader={} subgroup_size={}\nCONE_QUEUE graphics_family={queue_family} compute_family={compute_family} available={cone_parallel}\n",
                         name.trim_end_matches('\0'), word(8), word(12), word(4), word(0),
                         memory_props.device_local_bytes, timestamp_period > 0.0,
-                        caps.shader_int64, caps.atomic_int64_buffer, caps.atomic_int64_image, caps.mesh_shader, caps.subgroup_size
+                        caps.shader_int64, caps.atomic_int64_buffer, caps.atomic_int64_image, caps.mesh_shader, caps.subgroup_size,
                     )
                 }),
                 gpu_times: {
@@ -4629,6 +4636,10 @@ impl Gpu {
     /// `vkDestroyDevice`, so the quit stall grew with the frame count.
     fn begin_reused(&mut self, cmd: Handle) -> Result<(), String> {
         self.stage_reset(cmd);
+        self.begin_recording(cmd)
+    }
+
+    fn begin_recording(&self, cmd: Handle) -> Result<(), String> {
         #[repr(C)]
         struct BeginInfo {
             s_type: i32,
@@ -4654,10 +4665,10 @@ impl Gpu {
         if cmd.is_null() {
             return None;
         }
-        if cmd == self.cmds[0] {
+        if cmd == self.cmds[0] || self.cone_flights[0].stages(cmd) {
             return Some(0);
         }
-        if cmd == self.cmds[1] {
+        if cmd == self.cmds[1] || self.cone_flights[1].stages(cmd) {
             return Some(1);
         }
         if cmd == self.lighting.world_cmd {
@@ -4965,6 +4976,7 @@ impl Gpu {
             };
             check((self.fns.reset_cmd)(self.cmd, 0), "reset cmd")?;
             self.begin_reused(self.cmd)?;
+            self.begin_cone_flight(slot)?;
             let measure = self.lighting.settings.cone.enabled && !self.query_pool.is_null();
             self.cone.budget.work[slot] = None;
             if profiled || measure {
@@ -4995,6 +5007,7 @@ impl Gpu {
                 if lighting {
                     self.lighting_begin(slot)?;
                 }
+                self.begin_geometry(slot);
                 self.frame_stamp(slot, FrameStamp::Setup);
                 self.diagnostics.pass(self.cmd, "particles");
                 self.record_particle_compute()?;
@@ -5038,6 +5051,7 @@ impl Gpu {
                 }
                 self.color_layout[slot] = 6;
                 self.frame_stamp(slot, FrameStamp::Gbuffer);
+                self.cmd = self.cmds[slot];
                 self.froxel_wrote = false;
                 self.diagnostics.pass(self.cmd, "froxel");
                 self.record_froxel()?;
@@ -5099,45 +5113,7 @@ impl Gpu {
             self.signal_particle_depth(slot);
             check((self.fns.end_cmd)(self.cmd), "end cmd")?;
 
-            let wait_stage = [0x400u32, pass_sync::ATLAS_READERS];
-            #[repr(C)]
-            struct Submit {
-                s_type: i32,
-                next: *const c_void,
-                wait_count: u32,
-                waits: *const Handle,
-                stages: *const u32,
-                cmd_count: u32,
-                cmds: *const Handle,
-                signal_count: u32,
-                signals: *const Handle,
-            }
-            let wait_sem = [self.image_ready, self.transfer_done];
-            let first_wait = usize::from(swap.is_none());
-            let present_count = u32::from(swap.is_some());
-            let wait_count = present_count + u32::from(std::mem::take(&mut self.transfer_wait));
-            let signal_sem = [self.render_done];
-            let cmd = [self.cmd];
-            let submit = Submit {
-                s_type: 4,
-                next: std::ptr::null(),
-                wait_count,
-                waits: wait_sem[first_wait..].as_ptr(),
-                stages: wait_stage[first_wait..].as_ptr(),
-                cmd_count: 1,
-                cmds: cmd.as_ptr(),
-                signal_count: present_count,
-                signals: signal_sem.as_ptr(),
-            };
-            self.check_gpu(
-                (self.fns.queue_submit)(
-                    self.queue,
-                    1,
-                    &submit as *const Submit as *const u8,
-                    self.fence,
-                ),
-                "submit",
-            )?;
+            self.submit_frame(swap.is_some())?;
             self.flight_live[slot] = true;
             self.ray.submitted();
             self.history_submitted();
@@ -5252,6 +5228,11 @@ impl Gpu {
             [0; LIGHTING_STATS_WORDS]
         };
         self.collect_cone_profile(slot);
+        let field = if self.gpu_times.is_some() && self.cone_flights[slot].recorded && !self.cone.time_pool.is_null() {
+            self.landscape_times(slot, 0)
+        } else {
+            None
+        };
         let nanite_line = self.collect_nanite_live_times(slot);
         if let (Some(profile), Some(line)) = (&mut self.profile, &nanite_line) {
             profile.push_str(line);
@@ -5299,15 +5280,19 @@ impl Gpu {
         let spans = std::array::from_fn(|i| {
             tick_delta(raw[i], raw[i + 1], bits) as f64 * period / 1.0e6
         });
-        let p = pass_times(&spans);
+        let mut p = pass_times(&spans);
+        let geometry = (raw[FrameStamp::Setup.query_index() as usize], raw[FrameStamp::Gbuffer.query_index() as usize]);
+        let field = field.map_or_else(times::FieldTimes::default, |f| times::FieldTimes::measure(f, geometry, period));
+        field.charge(&mut p);
         if let Some(profile) = &mut self.profile {
             use std::fmt::Write;
             let _ = writeln!(profile,
-                "GPU_MS collected_at={} slot={slot} frame={:.3} setup={:.3} gbuffer={:.3} lighting={:.3} reflections={:.3} glass={:.3} aa({antialias:?})={:.3} overlay={:.3} copy={:.3} froxel={:.3} weather_sky={:.3} weather_shelter={:.3} weather_shadow={:.3} lighting_total={:.3}",
+                "GPU_MS collected_at={} slot={slot} frame={:.3} setup={:.3} gbuffer={:.3} lighting={:.3} reflections={:.3} glass={:.3} aa({antialias:?})={:.3} overlay={:.3} copy={:.3} froxel={:.3} weather_sky={:.3} weather_shelter={:.3} weather_shadow={:.3} lighting_total={:.3} async_field={:.3} async_overlap={:.3} async_tail={:.3}",
                 self.presented, p.frame, p.setup, p.gbuffer, p.lighting, p.reflections,
-                p.glass, p.aa, p.overlay, p.copy, p.froxel, p.weather_sky, p.weather_shelter, p.weather_shadow, p.lighting_total);
+                p.glass, p.aa, p.overlay, p.copy, p.froxel, p.weather_sky, p.weather_shelter, p.weather_shadow, p.lighting_total, field.elapsed, field.overlap, field.tail);
         }
         if times.print {
+            times.field.add(field);
             for (sum, ms) in times.frame.iter_mut().zip(spans) {
                 *sum += ms;
             }
@@ -5478,7 +5463,7 @@ impl Gpu {
         let f = times.frame.map(|v| v / n);
         let passes = pass_times(&f);
         eprintln!(
-            "GPU_MS frames={} size={}x{} present={} setup={:.3} gbuffer={:.3} aa({:?})={:.3} overlay={:.3} copy={:.3} nonlight={:.3} lighting={:.3} frame={:.3} hdr={:.3} reflections={:.3} glass={:.3} froxel={:.3} weather_sky={:.3} weather_shelter={:.3} weather_shadow={:.3} lighting_total={:.3} | fps={:.0}",
+            "GPU_MS frames={} size={}x{} present={} setup={:.3} gbuffer={:.3} aa({:?})={:.3} overlay={:.3} copy={:.3} nonlight={:.3} lighting={:.3} frame={:.3} hdr={:.3} reflections={:.3} glass={:.3} froxel={:.3} weather_sky={:.3} weather_shelter={:.3} weather_shadow={:.3} lighting_total={:.3} async_field={:.3} async_overlap={:.3} async_tail={:.3} | fps={:.0}",
             times.frames,
             self.extent_w,
             self.extent_h,
@@ -5499,7 +5484,8 @@ impl Gpu {
             passes.weather_sky,
             passes.weather_shelter,
             passes.weather_shadow,
-            passes.lighting_total,
+            passes.lighting_total + (times.field.elapsed - times.field.tail) / n,
+            times.field.elapsed / n, times.field.overlap / n, times.field.tail / n,
             n / seconds,
         );
         if let Some(line) = nanite_line {
@@ -6167,7 +6153,7 @@ impl Gpu {
         self.write_buffer(&self.page_readback, &[0, 0, 0, 0])?;
         // S70C: one resident scene, written by deltas in the frame's command stream.
         self.frame_scene[0] =
-            self.make_buffer(fog::frame_scene_bytes(), 0x20 | 0x2, Memory::Device)?;
+            self.make_buffer_queues(fog::frame_scene_bytes(), 0x20 | 0x2, Memory::Device, &share)?;
         self.frame_scene[1] = copy_buffer(&self.frame_scene[0]);
         self.scene_shadow.clear();
         self.weather_shadow = weather_shadow::Cache::default();
@@ -10233,6 +10219,7 @@ impl Gpu {
                     );
                 }
             }
+            self.destroy_cone_flights();
             if !self.compute_pool.is_null() {
                 (self.fns.destroy_pool)(self.device, self.compute_pool, std::ptr::null());
             }

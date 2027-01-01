@@ -178,7 +178,9 @@ impl Gpu {
         if raw.is_null() {
             return Err("vkGetBufferDeviceAddress unavailable".into());
         }
-        let allocation = self.make_buffer(size, usage | SHADER_DEVICE_ADDRESS, Memory::Device)?;
+        let allocation = self.make_buffer_queues(
+            size, usage | SHADER_DEVICE_ADDRESS, Memory::Device, &self.light_families(),
+        )?;
         // Match alloc_with_usage. A retry may evict unrelated texture pages,
         // so a before/after delta of the whole ledger can lose this charge.
         let charged = if self.last_memory_flags.get() & 1 != 0 {

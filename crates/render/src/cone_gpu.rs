@@ -140,7 +140,8 @@ const CONE_PIPE_NAMES: [&str; CONE_PIPES] = [
 /// one after each stage in [`CONE_STAGE_NAMES`].
 const CONE_STAGES: usize = 19;
 const RELIGHT_START: u32 = 20;
-const CONE_STAMPS: u32 = RELIGHT_START + 3;
+const CONE_RESUME: u32 = RELIGHT_START + 3;
+const CONE_STAMPS: u32 = CONE_RESUME + 1;
 /// The stages `cone_pass_ms` times, in frame order. `trace0`..`trace4` are
 /// the cascades' traces; `lamp_rays` is each cascade-0 probe's rays at its
 /// lamp targets; `shade` gathers the probes' light at one pixel of
@@ -662,6 +663,7 @@ use light_key::{cone_light_key, cone_sun_key};
 
 include!("cone_gpu/field_build.rs");
 include!("cone_gpu/landscape.rs");
+include!("cone_gpu/timing.rs");
 
 /// A field's build and upload time before one has been measured (seconds).
 const CONE_BUILD_SECONDS: f32 = 1.5;
@@ -1194,92 +1196,6 @@ impl Gpu {
         self.memory_barrier(0x800, 0x800 | 0x2, 0x40, 0x20 | 0x40 | 0x1);
     }
 
-    /// Write cone timestamp `index` of this frame (0 resets the frame's set).
-    fn cone_stamp(&self, index: u32) {
-        if index < RELIGHT_START { self.diagnostics.cone(self.cmd, index); }
-        if self.cone.time_pool.is_null() {
-            return;
-        }
-        let first = u32::try_from(self.flight).unwrap_or(0) * CONE_STAMPS;
-        unsafe {
-            if index == 0 {
-                (self.fns.cmd_reset_query)(self.cmd, self.cone.time_pool, first, CONE_STAMPS);
-            }
-            // After every earlier command has finished (the bottom of the pipe).
-            (self.fns.cmd_write_timestamp)(self.cmd, 0x2000, self.cone.time_pool, first + index);
-        }
-    }
-
-    /// Milliseconds each stage of the last recorded frame's cone passes took
-    /// on the GPU, by [`CONE_STAGE_NAMES`]. Waits for that frame. Empty when
-    /// cone mode has not run or the device has no timestamps.
-    pub(crate) fn cone_pass_ms(&mut self) -> Vec<(&'static str, f64)> {
-        let Some(flight) = self.cone.time_flight else {
-            return Vec::new();
-        };
-        if self.cone.time_pool.is_null() {
-            return Vec::new();
-        }
-        self.idle_device();
-        self.read_cone_times(flight, self.cone.ready)
-    }
-
-    // Called only after this slot's normal fence. No WAIT_BIT or device drain.
-    fn collect_cone_profile(&mut self, slot: usize) {
-        use std::fmt::Write;
-        let Some(ready) = self.cone.profile_ready[slot].take() else { return };
-        let times = self.read_cone_times(slot, ready);
-        if times.is_empty() {
-            return;
-        }
-        if let Some(log) = &mut self.profile {
-            let _ = write!(log, "CONE_MS collected_at={} slot={slot}", self.presented);
-            for (name, ms) in times {
-                let _ = write!(log, " {name}={ms:.4}");
-            }
-            log.push('\n');
-        }
-    }
-
-    fn read_cone_times(&self, flight: usize, ready: bool) -> Vec<(&'static str, f64)> {
-        let mut raw = [0u64; CONE_STAGES + 1];
-        let (names, stamps): (&[&str], u32) = if ready {
-            (&CONE_STAGE_NAMES, RELIGHT_START)
-        } else {
-            (&["startup_direct"], 2)
-        };
-        let got = unsafe {
-            (self.fns.get_query_results)(
-                self.device,
-                self.cone.time_pool,
-                u32::try_from(flight).unwrap_or(0) * CONE_STAMPS,
-                stamps,
-                std::mem::size_of_val(&raw),
-                raw.as_mut_ptr().cast::<c_void>(),
-                8,
-                0x1,
-            )
-        };
-        if got != 0 {
-            return Vec::new();
-        }
-        names
-            .iter()
-            .enumerate()
-            .map(|(k, name)| {
-                // A stage is well under the 4 s of ticks a u32 holds.
-                let ticks = u32::try_from(tick_delta(raw[k], raw[k + 1], self.timestamp_bits)).unwrap_or(u32::MAX);
-                (*name, f64::from(ticks) * f64::from(self.timestamp_period) * 1.0e-6)
-            })
-            .collect()
-    }
-
-    fn mark_cone_profile(&mut self, ready: bool) {
-        if self.profile.is_some() && !self.cone.time_pool.is_null() {
-            self.cone.profile_ready[self.flight] = Some(ready);
-        }
-    }
-
     /// The cascades for this frame, before compose: probes, chains, cones,
     /// merge and shade. Until the first upload finishes, trace direct light
     /// from the scene without reading the field or the probe buffers.
@@ -1295,6 +1211,9 @@ impl Gpu {
             return;
         }
         self.cone.time_flight = Some(self.flight);
+        if self.cone.ready {
+            self.begin_field();
+        }
         self.cone_stamp(0);
         let (w, h) = (self.lighting.dims[0], self.lighting.dims[1]);
         let seat = if crate::gate::guard(crate::gate::CONE_FIELD_SEAT) { 0 } else { CONE_PIXEL_SEAT };
@@ -1630,6 +1549,10 @@ impl Gpu {
         // (The lamps are not written into the field's hash: the cascade-0
         // probes take them from the light grid, cone_lamp.comp.)
         self.cone_stamp(2);
+        if self.cone_flights[self.flight].recorded {
+            self.cmd = self.cmds[self.flight];
+            self.cone_stamp(CONE_RESUME);
+        }
         // Cascade 0 from the pixels, then each cascade from the one below it
         // (its compact first, so its probes are numbered).
         // The starts and probe insertion write disjoint ranges and share

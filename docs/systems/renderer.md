@@ -1318,12 +1318,44 @@ root clears the geometry caches. Use the nested preview test in
 ## Measure total lighting cost
 
 In `--performance-profile`, use `GPU_MS lighting_total` for the combined GPU
-budget. It sums `lighting` (including fog), `reflections`, `glass`,
-`weather_sky` and `weather_shadow` for the same frame. It includes sky
-and sun transmission from setup. It excludes the rain shelter pass.
+budget. It includes `lighting` (including fog), `reflections`, `glass`,
+`weather_sky`, `weather_shadow` and the asynchronous cone field update.
+It excludes the rain shelter pass.
 Do not add the total to `frame` or `nonlight`. Those older counters
 already include some or all of its components. Use `CONE_MS` with the
 same `collected_at` to break down the opaque lighting work.
+
+### Check concurrent cone lighting
+
+`CONE_QUEUE` reports whether a second queue with 64-bit timestamps is
+available. The lighting experiment `cache_async` enables the parallel
+path. It defaults to off. The graphics queue uploads the current scene,
+light list, mesh field and clip data. A semaphore releases the compute
+queue after these uploads and the previous frame's reads. While graphics
+draws the G-buffer, compute updates the cone field and clears the lists.
+Another semaphore makes the results visible before fog, probe insertion
+and shading. The frame fence retires both branches. Startup direct
+lighting and devices without a suitable queue keep the serial path.
+
+Compare these `GPU_MS` fields in milliseconds on a moving route.
+
+- `async_field` spans the cone field update and clears on compute.
+- `async_overlap` measures the intersection with the graphics interval
+  from setup completion through the G-buffer. It shows concurrent queue
+  intervals. Contention can still increase frame time.
+- `async_tail` measures field time after the G-buffer. The graphics
+  interval for fog already includes that wait. The total adds only
+  `async_field - async_tail`. The frame counter measures elapsed time.
+
+Set `cache_async` on the same lighting settings for both paths. Compare
+`false` and `true` on the same route. A build with the `knockout` feature
+also accepts `GENOS_KNOCKOUT=cone_async` to isolate the cone branch while
+retaining other asynchronous light cache work. Verify actual use with
+`async_field`. On a 4070 running Veyra, the two queues overlapped but
+increased GPU frame time. Keep the faster path for the device.
+Compare frame times and presented images. Check the first frame after
+a lamp moves or disappears. Run the Vulkan synchronization checks on
+a device with a second queue. A single queue exercises only the fallback.
 
 ## Trace Nanite in a packaged game
 

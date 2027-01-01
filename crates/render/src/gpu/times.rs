@@ -236,7 +236,36 @@ pub(super) fn pass_times(span: &[f64; FRAME_SPANS]) -> PassTimes {
     }
 }
 
+#[derive(Default, Copy, Clone)]
+pub(super) struct FieldTimes {
+    pub(super) elapsed: f64,
+    pub(super) overlap: f64,
+    pub(super) tail: f64,
+}
+
+impl FieldTimes {
+    pub(super) fn measure(field: [u64; 3], geometry: (u64, u64), period: f64) -> Self {
+        let [start, _, end] = field;
+        let (elapsed, overlap) = overlap_ms(&[(start, end)], &[geometry], period);
+        let tail = ticks_to_f64(end.saturating_sub(start.max(geometry.1))) * period / 1.0e6;
+        Self { elapsed, overlap, tail }
+    }
+
+    pub(super) fn charge(&self, passes: &mut PassTimes) {
+        // The graphics interval from Gbuffer to Froxel already includes
+        // the wait for any field work that outlasted geometry.
+        passes.lighting_total += self.elapsed - self.tail;
+    }
+
+    pub(super) fn add(&mut self, field: Self) {
+        self.elapsed += field.elapsed;
+        self.overlap += field.overlap;
+        self.tail += field.tail;
+    }
+}
+
 pub(super) struct GpuTimes {
+    pub(super) field: FieldTimes,
     pub(super) pool: Handle,
     pub(super) every: u32,
     pub(super) print: bool,
@@ -331,6 +360,7 @@ pub(super) fn overlap_ms(spans: &[(u64, u64)], within: &[(u64, u64)], period: f6
 impl Default for GpuTimes {
     fn default() -> Self {
         Self {
+            field: FieldTimes::default(),
             pool: std::ptr::null_mut(),
             every: GPU_TIMES_FRAMES,
             print: true,
@@ -449,6 +479,22 @@ mod pass_time_tests {
         let nonlight = 0.20 + 1.50 + 2.00 + 0.40 + 0.30 + 0.15 + 0.15;
         assert!((times.nonlight - nonlight).abs() < 1e-9);
         assert!((times.frame - (nonlight + 8.0)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn async_field_charges_light_once_without_extending_the_frame() {
+        let mut span = [0.; super::FRAME_SPANS];
+        span[5] = 4.;
+        span[6] = 2.;
+        span[7] = 3.;
+        let mut passes = pass_times(&span);
+        let field = super::FieldTimes::measure([2000, 4500, 6000], (1000, 5000), 1000.);
+        field.charge(&mut passes);
+        assert_eq!(field.elapsed, 4.);
+        assert_eq!(field.overlap, 3.);
+        assert_eq!(field.tail, 1.);
+        assert_eq!(passes.lighting_total, 8.);
+        assert_eq!(passes.frame, 9.);
     }
 
     #[test]
