@@ -876,7 +876,9 @@ During motion the shader lowers history weight as each pixel moves farther
 across the screen. Lighting retains distance and object IDs until the next
 raster pass. When camera translation separates two depths by more than
 half a pixel, the filter rejects mismatched history. Newly exposed edges
-use a small spatial filter. Run `cargo test -p genos-render --test taa_motion`
+use a small spatial filter. When a camera cut or a new weather field
+invalidates the entire image, the same filter uses only this frame's
+neighbours. Tagged moving objects bypass the filter. Run `cargo test -p genos-render --test taa_motion`
 to compare shrub detail during a pan and a strafe with the stationary view.
 The renderer resets history when the mode changes. It reconstructs
 camera motion from the G-buffer distance and the last submitted camera,

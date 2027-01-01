@@ -52,7 +52,12 @@ vec4 cubic(float t) {
 }
 
 vec3 resolve(ivec2 p, uint i, float depth, vec3 current, vec3 neighbours) {
-    if (frame.delta.w == 0.0 || (depth > 0.0 && surface.words[i * STRIDE + 5u] != 0u)) return current;
+    if (depth > 0.0 && surface.words[i * STRIDE + 5u] != 0u) return current;
+    // A weather upload or a camera cut invalidates every history tap.
+    // Treat these pixels like disocclusions. Use this frame alone, even
+    // when a lamp disappears on the same tick as the weather update.
+    const float SPATIAL = 0.28;
+    if (frame.delta.w == 0.0) return mix(current, neighbours, SPATIAL);
     vec2 size = vec2(frame.size);
     vec2 uv = (vec2(p) + HALF - HALF * size) * (2.0 / size.y);
     vec3 dir = normalize(frame.forward.xyz + frame.right.w * (frame.right.xyz * uv.x - frame.up.xyz * uv.y));
@@ -89,7 +94,7 @@ vec3 resolve(ivec2 p, uint i, float depth, vec3 current, vec3 neighbours) {
     }
     // Newly exposed edges have no usable history. Give those pixels a
     // small spatial filter to soften single-sample stair steps during strafes.
-    if (total < HALF) return mix(current, neighbours, 0.28);
+    if (total < HALF) return mix(current, neighbours, SPATIAL);
     vec3 lo = current, hi = current;
     for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) {
         vec3 tap = read_color(src.pixels[index_at(p + ivec2(x,y))]);
