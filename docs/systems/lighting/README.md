@@ -127,8 +127,11 @@ Every valid gather sample writes its first lamp slot each frame.
 An empty first slot ends the list. On a patch without lamps or shadow
 edges, resolve skips lamp merging but still weights the four samples by
 distance and surface orientation. When all four normals match exactly,
-the receiver computes the facing weight once. It keeps each corner's
-plane distance and weight for the lamp filter. Moving beams and blockers
+the receiver computes the facing weight once. It shares a plane weight
+only if the corner positions also agree on each axis where the normal
+is nonzero. Each corner retains its own light and interpolation weight.
+An unlit neighbour still contributes to the ground filter denominator.
+Moving beams and blockers
 still use the current receiver. Compare `CONE_MS shade`, `resolve` and
 `fill` together.
 Run `cargo test -p genos-render --test gate_presented landscape_sun`

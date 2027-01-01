@@ -59,12 +59,14 @@ shared uvec4 sh_lamps[CONE_RESOLVE_CACHE];
 // recovers diffuse irradiance, including normal-map detail, without merging
 // four lamp lists per pixel. The shadow check stays at the gather sample.
 shared mat3 sh_flux[CONE_RESOLVE_CACHE];
-shared bool sh_shadow_edge[CONE_RESOLVE_CACHE];
+shared uint sh_mode[CONE_RESOLVE_CACHE];
 shared bool sh_per_pixel[CONE_RESOLVE_CACHE];
 const uint NO_LAMPS = 1u;
 const uint FLUX_ONLY = 2u;
 const uint SAME_LIGHT = 4u;
 const uint SAME_NORMAL = 8u;
+const uint SAME_PLANE = 16u;
+const uint SHADOW_EDGE = 32u;
 shared uint sh_patch[CONE_RESOLVE_CACHE];
 shared vec3 sh_light[CONE_RESOLVE_CACHE];
 
@@ -73,10 +75,13 @@ shared vec3 sh_light[CONE_RESOLVE_CACHE];
 uint corner_flags(uint index, uint first) {
     if (sh_word[index] == CONE_GATHER_NONE) return NO_LAMPS | FLUX_ONLY;
     uint flags = sh_n[index] == sh_n[first] ? SAME_NORMAL : 0u;
-    if (sh_per_pixel[index]) return flags;
-    flags |= FLUX_ONLY;
-    if (sh_lamps[index].x != 0u || sh_shadow_edge[index]) return flags;
-    return flags | NO_LAMPS | (sh_word[index] == sh_word[first] ? SAME_LIGHT : 0u);
+    // Equal coordinates on every axis used by the normal give identical
+    // plane distances, even after rounding at large world coordinates.
+    vec3 delta = sh_pos[index] - sh_pos[first];
+    if (delta * sh_n[first] == vec3(0.0)) flags |= SAME_PLANE;
+    uint mode = sh_mode[index];
+    if ((mode & NO_LAMPS) != 0u && sh_word[index] == sh_word[first]) flags |= SAME_LIGHT;
+    return flags | (mode & (FLUX_ONLY | NO_LAMPS));
 }
 
 mat3 landscape_flux(uint index, vec3 pos, vec3 n) {
@@ -228,18 +233,11 @@ vec3 cone_debug_lamp_map(vec3 from, vec3 n, bool two_sided) {
     return col * border;
 }
 
-mat3 filtered_flux(uint center) {
+mat3 filtered_flux(uint center, out bool shadow_edge) {
+    shadow_edge = false;
     const float CENTER_WEIGHT = 4.0;
     const float SIDE_WEIGHT = 2.0;
-    if (sh_lamps[center].x == 0u) {
-        uint lamps = 0u;
-        [[unroll]] for (uint row = 0u; row < 3u; ++row) {
-            uint i = center - CONE_RESOLVE_CACHE_SIDE - 1u + row * CONE_RESOLVE_CACHE_SIDE;
-            lamps |= sh_lamps[i].x | sh_lamps[i + 1u].x | sh_lamps[i + 2u].x;
-        }
-        if (lamps == 0u) return mat3(0.0);
-    }
-    mat3 sum = sh_flux[center] * CENTER_WEIGHT;
+    mat3 sum = sh_lamps[center].x == 0u ? mat3(0.0) : sh_flux[center] * CENTER_WEIGHT;
     float total = CENTER_WEIGHT;
     for (int j = -1; j <= 1; j++) {
         for (int i = -1; i <= 1; i++) {
@@ -249,14 +247,23 @@ mat3 filtered_flux(uint center) {
             if (dot(sh_n[other], sh_n[center]) < CONE_MATCH_FACING ||
                 abs(dot(sh_pos[other] - sh_pos[center], sh_n[center])) > CONE_MATCH_NEAR) continue;
             if (cone_lamp_word_id(sh_lamps[other].x) != cone_lamp_word_id(sh_lamps[center].x)) {
-                sh_shadow_edge[center] = true;
+                shadow_edge = true;
             }
             float w = (i == 0 || j == 0) ? SIDE_WEIGHT : 1.0;
-            sum += sh_flux[other] * w;
+            if (sh_lamps[other].x != 0u) sum += sh_flux[other] * w;
             total += w;
         }
     }
     return sum / total;
+}
+
+bool nearby_lamps(uint center) {
+    uint lamps = 0u;
+    [[unroll]] for (uint row = 0u; row < 3u; ++row) {
+        uint i = center - CONE_RESOLVE_CACHE_SIDE - 1u + row * CONE_RESOLVE_CACHE_SIDE;
+        lamps |= sh_lamps[i].x | sh_lamps[i + 1u].x | sh_lamps[i + 2u].x;
+    }
+    return lamps != 0u;
 }
 
 uint cache_index(uint lane, uint side) {
@@ -301,7 +308,11 @@ void main() {
                             cpos[c] = uintBitsToFloat(cwork.w[cache + (CONE_POSITION + c) * count]);
                             cn[c] = uintBitsToFloat(cwork.w[cache + (CONE_NORMAL + c) * count]);
                         }
-                        sh_flux[li] = landscape_flux(li, cpos + cn * CONE_SURFACE_LIFT, cn);
+                        if (sh_lamps[li].x != 0u) {
+                            sh_flux[li] = landscape_flux(li, cpos + cn * CONE_SURFACE_LIFT, cn);
+                        } else {
+                            sh_per_pixel[li] = false;
+                        }
                     } else {
                         lighting_pos_normal(cone_gather_pixel(uvec2(cell), scale), cpos, cn);
                     }
@@ -319,10 +330,17 @@ void main() {
             uint center = cache_index(lane, interior) + CONE_RESOLVE_CACHE_SIDE + 1u;
             const float GROUND_MIN_UP = 0.8;
             bool ground = lane < interior * interior && sh_word[center] != CONE_GATHER_NONE &&
-                !sh_per_pixel[center] && sh_n[center].y > GROUND_MIN_UP;
+                !sh_per_pixel[center] && sh_n[center].y > GROUND_MIN_UP &&
+                (sh_lamps[center].x != 0u || nearby_lamps(center));
             mat3 value;
-            if (lane < interior * interior) sh_shadow_edge[center] = false;
-            if (ground) value = filtered_flux(center);
+            bool edge = false;
+            if (ground) value = filtered_flux(center, edge);
+            if (lane < interior * interior && sh_word[center] != CONE_GATHER_NONE) {
+                uint mode = sh_per_pixel[center] ? 0u : FLUX_ONLY;
+                if (edge) mode |= SHADOW_EDGE;
+                else if (sh_lamps[center].x == 0u) mode |= NO_LAMPS;
+                sh_mode[center] = mode;
+            }
             barrier();
             // One lane classifies each cell for the whole patch. Read
             // the edge flags after the filtering barrier, before the
@@ -432,18 +450,24 @@ void main() {
             bool same_normal = (flags & SAME_NORMAL) != 0u;
             float common_facing = same_normal ? smoothstep(CONE_MATCH_FACING, CONE_MATCH_FACING_FULL,
                                                            dot(match_n, sh_n[patch_base])) : 0.0;
+            bool same_plane = same_normal && (flags & SAME_PLANE) != 0u && match_n == sh_n[patch_base];
+            float common_plane = same_plane ?
+                1.0 - clamp(abs(dot(sh_pos[patch_base] - pos, match_n)) / tolerance, 0.0, 1.0) : 0.0;
             bool project_flux = use_flux && (flags & NO_LAMPS) == 0u;
             [[unroll]] for (uint k = 0u; k < 4u; ++k) {
                 uint ci = patch_base + (k & 1u) + (k >> 1u) * CONE_RESOLVE_CACHE_SIDE;
                 vec2 near = mix(1.0 - f, f, vec2(k & 1u, k >> 1u));
                 float facing = same_normal ? common_facing :
                     smoothstep(CONE_MATCH_FACING, CONE_MATCH_FACING_FULL, dot(match_n, sh_n[ci]));
-                float plane = 1.0 - clamp(abs(dot(sh_pos[ci] - pos, match_n)) / tolerance, 0.0, 1.0);
+                float plane = same_plane ? common_plane :
+                    1.0 - clamp(abs(dot(sh_pos[ci] - pos, match_n)) / tolerance, 0.0, 1.0);
                 float w = (near.x * near.y + CONE_MATCH_LEAST) * facing * plane;
                 light += sh_light[ci] * w;
                 weight += w;
-                if (project_flux && w > 0.0 && !sh_per_pixel[ci]) {
-                    shadow_edge = shadow_edge || sh_shadow_edge[ci];
+                if (project_flux && w > 0.0 && (sh_mode[ci] & FLUX_ONLY) != 0u) {
+                    uint mode = sh_mode[ci];
+                    if ((mode & NO_LAMPS) != 0u) continue;
+                    shadow_edge = shadow_edge || (mode & SHADOW_EDGE) != 0u;
                     direct += max(sh_flux[ci] * n, vec3(0.0)) * w;
                 } else {
                     lamp_weights[k] = w;
