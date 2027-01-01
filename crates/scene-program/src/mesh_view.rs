@@ -3031,7 +3031,7 @@ impl MeshView {
                     continue;
                 };
                 let depth = w[0] * screen[0][2] + w[1] * screen[1][2] + w[2] * screen[2][2];
-                if best.as_ref().is_some_and(|b| b.depth <= depth) {
+                if best.as_ref().is_some_and(|b| b.depth >= depth) {
                     continue;
                 }
                 let mut point = [0.0f32; 3];
