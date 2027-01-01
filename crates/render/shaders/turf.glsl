@@ -184,3 +184,40 @@ void turf_material(vec2 p, float footprint, float mask, float dirt, PatchMap pat
         forest_floor(p, footprint, max(-mask, 0.), patches, albedo, normal);
     }
 }
+
+void painted_floor(vec2 p, vec3 turf, PatchMap patches, vec4 paint, inout vec3 albedo, inout vec3 normal) {
+    float footprint = turf.y;
+    float grade = 1. - smoothstep(.71, .99, normal.y);
+    float ground = max(abs(turf.x) + turf.z, max(0., patches.litter));
+    float amount = min(1., ground + paint.a * patches.relief);
+    turf.xz /= max(.0001, 1. - paint.a);
+    turf_material(p, footprint, turf.x, turf.z, patches, albedo, normal);
+    albedo = albedo * (1. - paint.a) + paint.rgb;
+    if (amount <= 0.) return;
+
+    float drainage = filtered_patch(patches.point, footprint, 9., 18343u);
+    float banks = filtered_patch(patches.point, footprint, 1.6, 875u);
+    float moisture = smoothstep(-.82, 1., .63 * drainage + .39 * banks - .83 * grade);
+    float grain = 0.;
+    vec2 relief = vec2(0.);
+    const vec3 rates = vec3(3., 15., 74.);
+    for (int i = 0; i < 3; ++i) {
+        float rate = rates[i];
+        float fade = 1. - smoothstep(.14, .84, footprint * rate);
+        if (fade == 0.) break;
+        vec4 field = terrain_noise(vec3(p * rate, float(i)));
+        grain += fade * field.w;
+        relief += fade * field.xy;
+    }
+    vec3 dry = mix(vec3(1.04, .98, .87), vec3(1.16, 1.12, 1.07), grade);
+    vec3 damp = mix(vec3(.68, .77, .68), vec3(.73, .86, .67), max(turf.x, 0.));
+    // Keep the warm mineral hue of bare earth distinct from cooler humus.
+    float mineral = turf.z + (patches.layers.y != 0u ? max(-turf.x, 0.) : 0.);
+    damp.r += .105 * clamp(mineral, 0., 1.);
+    dry.g += .07 * clamp(-turf.x, 0., 1.);
+    vec3 tint = mix(dry, damp, moisture) * (1. + .21 * grain + .06 * banks);
+    albedo *= mix(vec3(1.), max(tint, vec3(.22)), amount);
+    vec3 bump = vec3(relief.x, 0., relief.y);
+    bump -= normal * dot(normal, bump);
+    normal = normalize(normal - bump * amount * (.055 + .065 * grade));
+}

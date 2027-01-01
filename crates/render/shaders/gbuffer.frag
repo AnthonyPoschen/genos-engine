@@ -403,7 +403,7 @@ void main() {
     float rough = v_rough;
     float metal = v_metal;
     bool textured = v_uv.x >= 0.0 && v_atlas.z > 0.5;
-    PatchMap patches = PatchMap(uvec2(0), vec2(0.), 0.);
+    PatchMap patches = PatchMap(uvec2(0), vec2(0.), 0., 0.);
     vec3 turf = vec3(0.);
     vec4 paint = vec4(0.);
     if (v_grass_cover != 0u && (v_mat & MAT_TERRAIN) != 0u) {
@@ -470,9 +470,7 @@ void main() {
     uint i = p.y * gbuf.header.x + p.x;
     // Along the pixel's ray: from the eye, or in a parallel view
     // (scene.view_up.w > 0) from the plane through the eye.
-    turf.xz /= max(.0001, 1. - paint.a);
-    turf_material(from_eye.xz + mod(scene.eye.xz, 8.), turf.y, turf.x, turf.z, patches, albedo, n);
-    albedo = albedo * (1. - paint.a) + paint.rgb;
+    painted_floor(from_eye.xz + mod(scene.eye.xz, 8.), turf, patches, paint, albedo, n);
     float film = 0.0;
     if (!inside_out && (v_mat & MAT_VIEWMODEL) == 0u) {
         film = weather_surface(world, normalize(v_normal), v_cutoff > 0.0, v_mat, max(-v_cutoff, 0.0), albedo, n, rough, metal);

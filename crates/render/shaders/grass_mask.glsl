@@ -58,25 +58,41 @@ vec2 ground_weights(float kind) {
     return kind == DIRT_KIND ? vec2(0., 1.) : vec2(kind, 0.);
 }
 
-// Premultiply so either side of a seam can be a procedural swatch.
+float filtered_patch(vec2 point, float footprint, float scale, uint seed) {
+    if (footprint >= scale) return 0.;
+    return patch_noise(point, scale, seed) * (1. - smoothstep(.2, 1., footprint / scale));
+}
+
 vec4 swatch(vec2 point, float footprint, uint first, float kind) {
     if (kind >= DIRT_KIND) return vec4(0.);
     GrassNode m = cover_index.nodes[first - uint(DIRT_KIND - kind)];
+    vec3 low = m.bounds_or_disc.xyz;
+    vec3 high = uintBitsToFloat(m.links.xyz);
+    if (all(equal(low, high))) return vec4(low, 1.);
     float scale = m.bounds_or_disc.w;
-    float value = .5;
-    for (uint octave = 0u; octave < 3u; ++octave) {
-        if (footprint >= scale) break;
-        float grain = patch_noise(point, scale, 0x8e93bc61u + octave);
-        value += (.2 - .045 * float(octave)) * grain * (1. - smoothstep(.25, 1., footprint / scale));
-        scale *= .21;
+    float stone = 1. - smoothstep(.5, .8, scale);
+    float bed = filtered_patch(point, footprint, 6. * scale, 42731u);
+    vec2 p = point + vec2(.31, -.21) * bed * scale;
+    float field = filtered_patch(p, footprint, scale, 8017u);
+    float value = .5 + .11 * bed + .14 * field;
+    if (footprint < .46 * scale) {
+        vec2 along = mat2(.8, .6, -.6, .8) * p;
+        vec2 grain = along * mix(vec2(.65, 2.3), vec2(1.4, .88), stone);
+        float chips = filtered_patch(grain, footprint, .26 * scale, 9218u);
+        float seam = 1. - smoothstep(.04, .31, abs(field + .32 * chips));
+        float resolved = 1. - smoothstep(.08, .46, footprint / scale);
+        value += .14 * chips - stone * resolved * (.31 * seam - .04);
+        value += .115 * filtered_patch(p, footprint, .074 * scale, 563u);
+        value += .092 * filtered_patch(grain, footprint, .025 * scale, 773u);
     }
-    return vec4(mix(m.bounds_or_disc.xyz, uintBitsToFloat(m.links.xyz), clamp(value, 0., 1.)), 1.);
+    return vec4(mix(low, high, clamp(value, 0., 1.)), 1.);
 }
 
 struct PatchMap {
     uvec2 layers;
     vec2 point;
     float litter;
+    float relief;
 };
 
 uint edge_rule(uint end, uint row, uint column) {
@@ -150,9 +166,14 @@ vec2 terrain_weights(vec2 point, uint first, uint end, float footprint, out vec3
     float litter = -1.;
     uint index = first;
     if (end > first + 1u) index = surface_layer(point, first, end, column, gap, litter);
-    patches = PatchMap(litter >= 0. ? uvec2(first, end) : uvec2(0), point, litter);
+    patches = PatchMap(litter >= 0. ? uvec2(first, end) : uvec2(0), point, litter, 0.);
     GrassNode winner = cover_index.nodes[index];
     paint = swatch(point, footprint, first, winner.bounds_or_disc.w);
+    if (paint.a > 0.) {
+        GrassNode material = cover_index.nodes[first - uint(DIRT_KIND - winner.bounds_or_disc.w)];
+        vec3 contrast = abs(material.bounds_or_disc.xyz - uintBitsToFloat(material.links.xyz));
+        patches.relief = smoothstep(.0, .09, max(max(contrast.x, contrast.y), contrast.z));
+    }
     vec2 ground = ground_weights(winner.bounds_or_disc.w);
     canopy = unpackUnorm4x8(winner.links.y).yzw;
     if (end == first + 1u || index == first + column) return ground;
@@ -182,8 +203,36 @@ vec2 terrain_weights(vec2 point, uint first, uint end, float footprint, out vec3
     return mix(surface, vec2(0., 1.), dust);
 }
 
+// A 9 m cell stores four samples on each axis including its shared rim.
+// Search the small sorted tile directory only for paint with surveyed plants.
+vec2 deposit_sample(uint row, int col) {
+    uint code = row >> (8 * col);
+    return vec2(code & 15u, (code >> 4u) & 15u) / 15.;
+}
+vec2 root_deposits(uint first, vec2 point) {
+    ivec2 key = ivec2(floor(point / 9.));
+    uint lo = first;
+    uint hi = first + floatBitsToUint(cover_index.nodes[first].bounds_or_disc.z);
+    while (lo < hi) {
+        uint mid = lo + (hi-lo)/2u;
+        GrassNode tile = cover_index.nodes[mid];
+        ivec2 k = floatBitsToInt(tile.bounds_or_disc.xy);
+        if (all(equal(k,key))) {
+            vec2 uv = clamp((point - vec2(key)*9.) / 3., vec2(0.), vec2(2.99999));
+            ivec2 s = ivec2(uv);
+            vec2 t = fract(uv);
+            uint a = tile.links[s.y], b = tile.links[s.y+1];
+            return mix(mix(deposit_sample(a,s.x), deposit_sample(a,s.x+1),t.x),
+                       mix(deposit_sample(b,s.x), deposit_sample(b,s.x+1),t.x), t.y);
+        }
+        if (k.x < key.x || (k.x == key.x && k.y < key.y)) lo = mid + 1u;
+        else hi = mid;
+    }
+    return vec2(0.);
+}
+
 float grass_coverage(uint base, vec2 point, float footprint, out float turf, out float dirt, out vec3 canopy, out vec4 paint, out PatchMap patches) {
-    patches = PatchMap(uvec2(0), point, 0.);
+    patches = PatchMap(uvec2(0), point, 0., 0.);
     paint = vec4(0.);
     turf = 0.;
     dirt = 0.;
@@ -193,15 +242,21 @@ float grass_coverage(uint base, vec2 point, float footprint, out float turf, out
     if (base >= node_len) {
         return 0.0;
     }
-    uint end = min(cover_index.nodes[base].links.x, node_len - base);
+    uint skip = cover_index.nodes[base].links.x;
+    uint end = min(skip & 0x7fffffffu, node_len - base);
     uint newest = 0u;
+    uint prior = 0u;
+    uvec2 previous = uvec2(0);
+    uvec2 current = uvec2(0);
+    float previous_cover = 0.;
+    float margin = 1.;
     float cover = 0.0;
     uint i = 0u;
     while (i < end) {
         GrassNode node = cover_index.nodes[base + i];
         vec4 b = node.bounds_or_disc;
-        uint next = node.links.x;
-        if (node.links.y > newest || (legacy_litter && turf > -1.)) {
+        uint next = node.links.x & 0x7fffffffu;
+        if (node.links.y > (margin < 1. ? prior : newest) || (legacy_litter && turf > -1.)) {
             bool polygon = (node.links.w & 1u) != 0u;
             uint layers = (node.links.w & 2u) != 0u ? node.links.z : 0u;
             if (next == i + 1u || polygon || layers > 0u) {
@@ -218,16 +273,30 @@ float grass_coverage(uint base, vec2 point, float footprint, out float turf, out
                             continue;
                         }
                     }
+                    uvec2 range = uvec2(base + next) - uvec2(2u, 1u) * layers;
+                    if (node.links.y > newest) {
+                        prior = newest;
+                        previous = current;
+                        previous_cover = cover;
+                        current = range;
+                        margin = 1.;
+                    } else if (node.links.y > prior) {
+                        prior = node.links.y;
+                        previous = range;
+                        previous_cover = b.w;
+                    }
                     if (layers > 0u) {
                         if (node.links.y > newest) {
-                            vec2 weights = terrain_weights(point, base + next - 2u * layers, base + next - layers, footprint, canopy, paint, patches);
-                            float fade = smoothstep(0., min(fringe, .3), inside);
-                            turf = weights.x * fade;
-                            dirt = weights.y * fade;
-                            paint *= fade;
-                            canopy *= fade;
-                            cover = b.w * fade;
+                            margin = smoothstep(0., min(fringe,.3), inside);
+                            if (layers > 1u && inside < fringe) {
+                                float reach = inside / fringe;
+                                float drift = .27 * filtered_patch(point, footprint, 3.7, 951u)
+                                            + .18 * filtered_patch(point, footprint, .83, 187u)
+                                            + .09 * filtered_patch(point, footprint, .18, 3761u);
+                                margin = smoothstep(0., 1., reach + reach * (1. - reach) * 3. * drift);
+                            }
                             newest = node.links.y;
+                            cover = b.w;
                             legacy_litter = false;
                         }
                         i = next;
@@ -256,5 +325,41 @@ float grass_coverage(uint base, vec2 point, float footprint, out float turf, out
         }
         i = next;
     }
+    if (current.y == current.x) return cover;
+    vec2 weights = terrain_weights(point, current.x, current.y, footprint, canopy, paint, patches);
+    if (margin < 1.) {
+        vec2 under = vec2(0.);
+        vec3 crowns = vec3(0.);
+        vec4 tint = vec4(0.);
+        PatchMap bed = PatchMap(uvec2(0), point, 0., 0.);
+        if (previous.y > previous.x) {
+            under = terrain_weights(point, previous.x, previous.y, footprint, crowns, tint, bed);
+        }
+        cover = mix(previous_cover, cover, margin);
+        weights = mix(under, weights, margin);
+        canopy = mix(crowns, canopy, margin);
+        paint = mix(tint, paint, margin);
+        float litter = mix(max(0., bed.litter), max(0., patches.litter), margin);
+        float relief = mix(bed.relief, patches.relief, margin);
+        if (bed.litter * (1. - margin) > patches.litter * margin) patches = bed;
+        patches.litter = litter;
+        patches.relief = relief;
+    }
+    // Preserve the underlying floor and the trail overlay. The camera
+    // never determines which roots contribute to the overlapping bed.
+    if ((skip & 0x80000000u) != 0u && footprint < 5.) {
+        vec2 bed = root_deposits(base + end, point) * (1. - smoothstep(1., 5., footprint));
+        float grain = filtered_patch(point, footprint, .58, 52841u);
+        float leaf = clamp(bed.x * (1. + .43 * grain), 0., .87);
+        float grit = clamp(bed.y * (1. + .67 * grain), 0., .85);
+        vec3 humus = vec3(.058,.034,.016) * (1. + .32 * grain);
+        vec3 chips = vec3(.144,.111,.084) * (1. + .65 * grain);
+        paint = mix(paint, vec4(humus, 1.), .58 * leaf);
+        paint = mix(paint, vec4(chips, 1.), grit);
+        weights *= (1. - .58 * leaf) * (1. - grit);
+        patches.litter = mix(max(0.,patches.litter), 1., leaf) * (1. - grit);
+    }
+    turf = weights.x;
+    dirt = weights.y;
     return cover;
 }
