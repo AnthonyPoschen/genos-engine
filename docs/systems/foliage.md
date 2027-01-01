@@ -470,6 +470,14 @@ to compare the rendered ground with the placement sampler. The close view
 also checks for exposed soil inside litter and dark cover inside dirt.
 A correct planting mask alone can still leave a hard seam.
 
+Painted terrain samples grade-adjusted heights every 4 m. Each sample
+sends runoff downhill to its lower neighbours in proportion to grade.
+Flow diminishes by 9% per step. After 20 steps, incoming flow and local
+slope control damp colour and decay. The response fades between 42 and
+72 m from the eye. The grid follows the viewer in 64 m steps and refreshes
+after nearby height edits. This models likely damp ground under steady
+rain. It does not track weather, standing water or drains in meshes.
+
 ### Rigid ground detail
 
 For small rigid objects such as gravel, add an optional `detail` field to

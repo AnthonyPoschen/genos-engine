@@ -83,6 +83,15 @@ void forest_floor(vec2 p, float footprint, float mask, PatchMap patches, inout v
             float rib = (1.-smoothstep(.02,.09,abs(v))) * fine;
             float veins = cos((u - .4 * abs(v))*37.) * fine;
             colour *= .76 + .26 * v + .31 * grain * fine + .12 * veins + .65 * rib;
+            if (patches.wet >= 0. && fine > 0.) {
+                // Dark decomposed patches eat away the margins first.
+                float rot = soil_noise(p, 46.) + .54 * soil_noise(p, 103.) + .36 * patches.wet;
+                float damage = smoothstep(.34, .66, rot + .27 * shape) * fine;
+                if (!twig) alpha *= 1. - damage;
+                float vein = pow(.5 + .5 * cos(32. * (u - .45 * abs(v) + .07 * v*v)), 6.);
+                colour *= 1. + fine * (.36 * vein - .49 * rot) - .35 * damage;
+                colour += vec3(.053,.032,.009) * rib;
+            }
             duff *= .68 + .32 * smoothstep(.98,1.42,shape);
             duff = mix(duff,colour,alpha);
             slope = mix(slope,side * (.34 * sign(v) + .08 * veins) + axis * u * .13,alpha);
@@ -198,6 +207,10 @@ void painted_floor(vec2 p, vec3 turf, PatchMap patches, vec4 paint, inout vec3 a
     float drainage = filtered_patch(patches.point, footprint, 9., 18343u);
     float banks = filtered_patch(patches.point, footprint, 1.6, 875u);
     float moisture = smoothstep(-.82, 1., .63 * drainage + .39 * banks - .83 * grade);
+    if (patches.wet >= 0.) {
+        float routed = smoothstep(.05, .87, patches.wet + .16 * banks + .08 * drainage);
+        moisture = mix(moisture, routed, patches.runoff_weight);
+    }
     float grain = 0.;
     vec2 relief = vec2(0.);
     const vec3 rates = vec3(3., 15., 74.);
@@ -215,6 +228,17 @@ void painted_floor(vec2 p, vec3 turf, PatchMap patches, vec4 paint, inout vec3 a
     float mineral = turf.z + (patches.layers.y != 0u ? max(-turf.x, 0.) : 0.);
     damp.r += .105 * clamp(mineral, 0., 1.);
     dry.g += .07 * clamp(-turf.x, 0., 1.);
+    if (patches.wet >= 0.) {
+        float film = smoothstep(.46, .98, moisture + .36 * grain + .24 * banks);
+        vec3 stain = mix(vec3(.85,.90,.89), vec3(.55,.77,.58), film);
+        damp *= mix(vec3(1.), stain, patches.runoff_weight);
+        float fine = 1. - smoothstep(.002, .013, footprint);
+        if (fine > 0.) {
+            vec3 crumbs = litter_random(floor(p * 235.)) - .5;
+            grain += fine * (1.55 * crumbs.x + .64 * soil_noise(p, 85.));
+            relief += fine * crumbs.yz * 2.;
+        }
+    }
     vec3 tint = mix(dry, damp, moisture) * (1. + .21 * grain + .06 * banks);
     albedo *= mix(vec3(1.), max(tint, vec3(.22)), amount);
     vec3 bump = vec3(relief.x, 0., relief.y);

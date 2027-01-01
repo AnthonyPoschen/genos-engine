@@ -93,6 +93,8 @@ struct PatchMap {
     vec2 point;
     float litter;
     float relief;
+    float wet;
+    float runoff_weight;
 };
 
 uint edge_rule(uint end, uint row, uint column) {
@@ -166,7 +168,7 @@ vec2 terrain_weights(vec2 point, uint first, uint end, float footprint, out vec3
     float litter = -1.;
     uint index = first;
     if (end > first + 1u) index = surface_layer(point, first, end, column, gap, litter);
-    patches = PatchMap(litter >= 0. ? uvec2(first, end) : uvec2(0), point, litter, 0.);
+    patches = PatchMap(litter >= 0. ? uvec2(first, end) : uvec2(0), point, litter, 0., -1., 0.);
     GrassNode winner = cover_index.nodes[index];
     paint = swatch(point, footprint, first, winner.bounds_or_disc.w);
     if (paint.a > 0.) {
@@ -231,8 +233,28 @@ vec2 root_deposits(uint first, vec2 point) {
     return vec2(0.);
 }
 
-float grass_coverage(uint base, vec2 point, float footprint, out float turf, out float dirt, out vec3 canopy, out vec4 paint, out PatchMap patches) {
-    patches = PatchMap(uvec2(0), point, 0., 0.);
+// Matches the eight packed words per node in grass_cover/runoff.rs.
+float moisture_sample(uint base, uint i) {
+    GrassNode node = cover_index.nodes[base + i / 32u];
+    uint k = (i / 4u) % 8u;
+    uint word = k < 4u ? floatBitsToUint(node.bounds_or_disc[k]) : node.links[k - 4u];
+    return float((word >> (8u * (i % 4u))) & 255u) / 255.;
+}
+
+float runoff_at(uint start, vec2 point) {
+    vec4 header = cover_index.nodes[start].bounds_or_disc;
+    vec2 uv = (point - header.xy) / header.z;
+    if (any(lessThan(uv, vec2(0.))) || any(greaterThanEqual(uv, vec2(header.w - 1.)))) return -1.;
+    uint stride = uint(header.w);
+    uint i = uint(uv.x) + stride * uint(uv.y);
+    vec2 t = fract(uv);
+    uint base = start + 1u;
+    return mix(mix(moisture_sample(base,i), moisture_sample(base,i+1u), t.x),
+               mix(moisture_sample(base,i+stride), moisture_sample(base,i+stride+1u), t.x), t.y);
+}
+
+float grass_coverage(uint base, vec2 point, float footprint, float distance_m, out float turf, out float dirt, out vec3 canopy, out vec4 paint, out PatchMap patches) {
+    patches = PatchMap(uvec2(0), point, 0., 0., -1., 0.);
     paint = vec4(0.);
     turf = 0.;
     dirt = 0.;
@@ -243,7 +265,7 @@ float grass_coverage(uint base, vec2 point, float footprint, out float turf, out
         return 0.0;
     }
     uint skip = cover_index.nodes[base].links.x;
-    uint end = min(skip & 0x7fffffffu, node_len - base);
+    uint end = min(skip & 0x3fffffffu, node_len - base);
     uint newest = 0u;
     uint prior = 0u;
     uvec2 previous = uvec2(0);
@@ -255,7 +277,7 @@ float grass_coverage(uint base, vec2 point, float footprint, out float turf, out
     while (i < end) {
         GrassNode node = cover_index.nodes[base + i];
         vec4 b = node.bounds_or_disc;
-        uint next = node.links.x & 0x7fffffffu;
+        uint next = node.links.x & 0x3fffffffu;
         if (node.links.y > (margin < 1. ? prior : newest) || (legacy_litter && turf > -1.)) {
             bool polygon = (node.links.w & 1u) != 0u;
             uint layers = (node.links.w & 2u) != 0u ? node.links.z : 0u;
@@ -331,7 +353,7 @@ float grass_coverage(uint base, vec2 point, float footprint, out float turf, out
         vec2 under = vec2(0.);
         vec3 crowns = vec3(0.);
         vec4 tint = vec4(0.);
-        PatchMap bed = PatchMap(uvec2(0), point, 0., 0.);
+        PatchMap bed = PatchMap(uvec2(0), point, 0., 0., -1., 0.);
         if (previous.y > previous.x) {
             under = terrain_weights(point, previous.x, previous.y, footprint, crowns, tint, bed);
         }
@@ -358,6 +380,13 @@ float grass_coverage(uint base, vec2 point, float footprint, out float turf, out
         paint = mix(paint, vec4(chips, 1.), grit);
         weights *= (1. - .58 * leaf) * (1. - grit);
         patches.litter = mix(max(0.,patches.litter), 1., leaf) * (1. - grit);
+    }
+    if ((skip & 0x40000000u) != 0u && distance_m < 72.) {
+        uint start = base + end;
+        if ((skip & 0x80000000u) != 0u)
+            start += floatBitsToUint(cover_index.nodes[start].bounds_or_disc.z);
+        patches.wet = runoff_at(start, point);
+        patches.runoff_weight = 1. - smoothstep(42., 72., distance_m);
     }
     turf = weights.x;
     dirt = weights.y;

@@ -403,7 +403,7 @@ void main() {
     float rough = v_rough;
     float metal = v_metal;
     bool textured = v_uv.x >= 0.0 && v_atlas.z > 0.5;
-    PatchMap patches = PatchMap(uvec2(0), vec2(0.), 0., 0.);
+    PatchMap patches = PatchMap(uvec2(0), vec2(0.), 0., 0., -1., 0.);
     vec3 turf = vec3(0.);
     vec4 paint = vec4(0.);
     if (v_grass_cover != 0u && (v_mat & MAT_TERRAIN) != 0u) {

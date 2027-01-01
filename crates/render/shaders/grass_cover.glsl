@@ -97,7 +97,7 @@ void grass_cover(uint base, vec3 world, vec3 from_eye, vec3 dx, vec3 dy, inout v
     float footprint = max(min(span.x, span.y), max(span.x, span.y) * min_axis_ratio);
     turf.y = footprint;
     vec3 canopy;
-    float cover = grass_coverage(base, world.xz, footprint, turf.x, turf.z, canopy, paint, patches);
+    float cover = grass_coverage(base, world.xz, footprint, length(from_eye), turf.x, turf.z, canopy, paint, patches);
     if (cover <= 0.0 && !any(greaterThan(canopy, vec3(0.)))) {
         return;
     }

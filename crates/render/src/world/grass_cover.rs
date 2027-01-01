@@ -1,6 +1,7 @@
 //! One spatial index over the paint history, shared by all visible terrain
 //! draws. New paint wins even where discs on opposite sides of a split overlap.
 
+mod runoff;
 use super::{BoneDualQuat, Bounds, World};
 use genos_foliage::grass::{EdgePattern, Grass, Ground, Stroke, TerrainLayer};
 use genos_math::{f32_from_f64, floor_i32};
@@ -11,6 +12,7 @@ pub(crate) struct GrassCover {
     pub(crate) air: Option<BoneDualQuat>,
     pub(crate) nodes: Arc<[BoneDualQuat]>,
     extent: [f32; 4],
+    catchment: Option<[i32; 2]>,
 }
 
 impl World {
@@ -64,6 +66,7 @@ impl GrassCover {
             extent,
             air: None,
             nodes: nodes.into(),
+            catchment: None,
         }
     }
 

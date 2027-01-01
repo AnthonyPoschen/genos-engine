@@ -686,7 +686,7 @@ void main() {
     uint surface_normal = green && (mat.extra_flags.y & 2u) != 0u ? lighting_pack_leaf(transmission) : 0u;
     bool textured = color_rect.z > 0.5 && color_rect.w > 0.5 && uv.x >= 0.0;
     if (is_terrain) {
-        PatchMap patches = PatchMap(uvec2(0), vec2(0.), 0., 0.);
+        PatchMap patches = PatchMap(uvec2(0), vec2(0.), 0., 0., -1., 0.);
         vec3 turf = vec3(0.);
         vec4 paint = vec4(0.);
         if (skin_count == 0u && nanite_inst_skin_base(inst) != 0u) {

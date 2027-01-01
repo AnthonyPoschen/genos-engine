@@ -152,6 +152,14 @@ impl Foliage {
         {
             self.bind_grass(world);
         }
+        // Half of the drainage grid plus the maximum centre snap.
+        let intersects = regions.iter().any(|(lo, hi)| {
+            [self.eye[0], self.eye[2]].iter().enumerate()
+                .all(|(i, v)| *v + 224. >= lo[i] && *v - 224. <= hi[i])
+        });
+        if self.on_floor && intersects {
+            world.update_runoff(self.eye, true, |x, z| ground.terrain_height([x, self.floor, z]));
+        }
         self.project_trees(ground, world);
         self.project_forest(world, ground, true);
         Ok(())
@@ -162,7 +170,7 @@ impl Foliage {
         self.project_canopy(world, ground, true);
         self.forest.rebind(world);
         self.draw.reset_slots();
-        self.replant(world);
+        self.replant(world, ground);
         self.spare.clear();
         for state in self.trees.iter_mut().filter_map(|p| p.state.as_mut()) {
             if state.draw.is_some() {
@@ -183,6 +191,9 @@ impl Foliage {
             self.draw.set_hidden(world, !on_floor);
             self.canopy.set_hidden(world, !on_floor);
             self.set_cover(world);
+        }
+        if on_floor {
+            world.update_runoff(eye, false, |x, z| ground.terrain_height([x, self.floor, z]));
         }
         let before = self.grass.clump_revision();
         self.grass.follow(Vec3::new(eye[0], eye[1], eye[2]), |x, z| {
@@ -238,8 +249,9 @@ impl Foliage {
         }
     }
 
-    fn replant(&mut self, world: &mut World) {
+    fn replant(&mut self, world: &mut World, ground: &Ground) {
         self.set_cover(world);
+        world.update_runoff(self.eye, false, |x, z| ground.terrain_height([x, self.floor, z]));
         self.bind_grass(world);
     }
 
@@ -286,7 +298,7 @@ impl Foliage {
             super::imported_plants::brush_mesh(&self.scene_dir, id)
         })?;
         self.grass = grass;
-        self.replant(world);
+        self.replant(world, ground);
         self.project_forest(world, ground, true);
         Ok(())
     }
@@ -306,7 +318,7 @@ impl Foliage {
             })?;
         }
         self.grass.apply_json(value, |x, z| ground.height([x, self.floor, z]))?;
-        self.replant(world);
+        self.replant(world, ground);
         self.project_forest(world, ground, true);
         Ok(())
     }
@@ -326,7 +338,7 @@ impl Foliage {
         self.ensure_meshes(mix.iter().map(|(id, _)| id.as_str()))?;
         self.grass
             .apply_ground(stroke, mix, litter, |x, z| ground.height([x, self.floor, z]))?;
-        self.replant(world);
+        self.replant(world, ground);
         self.project_forest(world, ground, true);
         Ok(())
     }
@@ -469,7 +481,7 @@ impl Foliage {
                 });
             }
         }
-        self.replant(world);
+        self.replant(world, ground);
         self.project_forest(world, ground, true);
         self.project_trees(ground, world);
         Ok(())
