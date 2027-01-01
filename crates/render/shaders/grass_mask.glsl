@@ -221,18 +221,19 @@ vec2 terrain_weights(vec2 point, uint first, uint end, float footprint, out vec3
 }
 
 // A 9 m cell stores four samples on each axis including its shared rim.
-// Search the small sorted tile directory only for paint with surveyed plants.
+// A bucket head and a collision link share each record with its tile data.
 vec2 deposit_sample(uint row, int col) {
     uint code = row >> (8 * col);
     return vec2(code & 15u, (code >> 4u) & 15u) / 15.;
 }
 vec2 root_deposits(uint first, vec2 point) {
     ivec2 key = ivec2(floor(point / 9.));
-    uint lo = first;
-    uint hi = first + floatBitsToUint(cover_index.nodes[first].bounds_or_disc.z);
-    while (lo < hi) {
-        uint mid = lo + (hi-lo)/2u;
-        GrassNode tile = cover_index.nodes[mid];
+    uint count = floatBitsToUint(cover_index.nodes[first].bounds_or_disc.z) - 1u;
+    uint hash = uint(key.x) * 0x9e3779b1u ^ uint(key.y) * 0x85ebca77u;
+    uint bucket = first + 1u + hash % count;
+    uint link = floatBitsToUint(cover_index.nodes[bucket].bounds_or_disc.w);
+    while (link != 0u) {
+        GrassNode tile = cover_index.nodes[first + link];
         ivec2 k = floatBitsToInt(tile.bounds_or_disc.xy);
         if (all(equal(k,key))) {
             vec2 uv = clamp((point - vec2(key)*9.) / 3., vec2(0.), vec2(2.99999));
@@ -242,8 +243,7 @@ vec2 root_deposits(uint first, vec2 point) {
             return mix(mix(deposit_sample(a,s.x), deposit_sample(a,s.x+1),t.x),
                        mix(deposit_sample(b,s.x), deposit_sample(b,s.x+1),t.x), t.y);
         }
-        if (k.x < key.x || (k.x == key.x && k.y < key.y)) lo = mid + 1u;
-        else hi = mid;
+        link = floatBitsToUint(tile.bounds_or_disc.z);
     }
     return vec2(0.);
 }

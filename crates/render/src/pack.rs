@@ -821,11 +821,18 @@ pub(crate) fn pack_frame_with_lens(
                     }
                     Some(_) if matches!(&draw, PackedDraw::Shape { material_flags, .. } if material_flags & crate::MAT_TERRAIN != 0) => {
                         let patch = world.grass_cover.for_patch(&world.objects[object_index].bounds);
-                        let offset = patch.map_or(0, |records| *cover_base.get_or_insert_with(|| {
-                            let offset = u32::try_from(bones.len() + 1).unwrap_or(0);
-                            bones.extend_from_slice(records);
-                            offset
-                        }));
+                        let offset = patch.map_or(0, |records| {
+                            if raster.batch_terrain && matches!(&draw, PackedDraw::Shape { material_flags, cutoff, .. }
+                                if crate::nanite_world::packed_shape_is_nanite_eligible(*material_flags, *cutoff))
+                            {
+                                return 1;
+                            }
+                            *cover_base.get_or_insert_with(|| {
+                                let offset = u32::try_from(bones.len() + 1).unwrap_or(0);
+                                bones.extend_from_slice(records);
+                                offset
+                            })
+                        });
                         (offset, 0)
                     }
                     _ => (0, 0),

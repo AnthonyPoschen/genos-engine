@@ -408,7 +408,7 @@ pub(crate) struct NaniteFrameUpload {
     pub candidates: Vec<[u32; 2]>,
     pub voxel_bricks: Vec<GpuVoxelBrick>,
     pub bone_matrices: Vec<[f32; 16]>,
-    pub grass_cover: Vec<BoneDualQuat>,
+    pub grass_cover: Option<std::sync::Arc<[BoneDualQuat]>>,
     pub dyn_spheres: Vec<[f32; 4]>,
     pub has_work: bool,
     pub tracked_candidates: usize,
@@ -442,7 +442,7 @@ impl NaniteFrameUpload {
         self.candidates.clear();
         self.voxel_bricks.clear();
         self.bone_matrices.clear();
-        self.grass_cover.clear();
+        self.grass_cover = None;
         self.dyn_spheres.clear();
         self.has_work = false;
         self.tracked_candidates = 0;
@@ -486,7 +486,7 @@ pub(crate) struct NaniteWorldCompiler {
     frame_cooked: Vec<CookedSubmission>,
     frame_cooked_map: FastMap<(usize, [u32; 16]), usize>,
     frame_plants: Vec<PlantBatchSubmission>,
-    frame_grass_cover: Vec<BoneDualQuat>,
+    frame_grass_cover: Option<std::sync::Arc<[BoneDualQuat]>>,
     frame_materials: Vec<NaniteMaterialDesc>,
     frame_material_map: FastMap<[u32; 24], u32>,
     last_material: Option<([u32; 24], u32)>,
@@ -527,7 +527,7 @@ impl Default for NaniteWorldCompiler {
             frame_cooked: Vec::new(),
             frame_cooked_map: FastMap::default(),
             frame_plants: Vec::new(),
-            frame_grass_cover: Vec::new(),
+            frame_grass_cover: None,
             frame_materials: Vec::new(),
             frame_material_map: FastMap::default(),
             last_material: None,
@@ -803,7 +803,7 @@ impl NaniteWorldCompiler {
         self.frame_cooked.clear();
         self.frame_cooked_map.clear();
         self.frame_plants.clear();
-        self.frame_grass_cover.clear();
+        self.frame_grass_cover = None;
         self.frame_materials.clear();
         self.frame_material_map.clear();
         self.last_material = None;
@@ -915,7 +915,7 @@ impl NaniteWorldCompiler {
         self.frame_cooked.clear();
         self.frame_cooked_map.clear();
         self.frame_plants.clear();
-        self.frame_grass_cover.clear();
+        self.frame_grass_cover = None;
         self.frame_materials.clear();
         self.frame_material_map.clear();
         self.last_material = None;
@@ -1232,9 +1232,8 @@ impl NaniteWorldCompiler {
 
     /// The cover index is shared by all terrain patches. Upload only that tree,
     /// not unrelated placements and skeletons sharing the legacy palette.
-    pub(crate) fn set_grass_cover(&mut self, nodes: &[BoneDualQuat]) {
-        self.frame_grass_cover.clear();
-        self.frame_grass_cover.extend_from_slice(nodes);
+    pub(crate) fn set_grass_cover(&mut self, nodes: &std::sync::Arc<[BoneDualQuat]>) {
+        self.frame_grass_cover = Some(std::sync::Arc::clone(nodes));
         for shape in &mut self.frame_shapes {
             if shape.grass_cover != 0 {
                 shape.grass_cover = 1;
@@ -2042,7 +2041,7 @@ impl NaniteWorldCompiler {
         out.has_color_override = has_color_override;
         out.lod_error_px = lod_error_px;
         out.sw_raster_tri_px = sw_raster_tri_px;
-        out.grass_cover.extend_from_slice(&self.frame_grass_cover);
+        out.grass_cover = self.frame_grass_cover.take();
         out.has_work = has_work;
         out.tracked_candidates = tracked_candidates;
         out.tracked_batches = self.frame_tracked_keys.len();

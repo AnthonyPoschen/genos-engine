@@ -1277,11 +1277,7 @@ impl Gpu {
             &frame.bone_matrices[..]
         };
         let dummy_grass = [BoneDualQuat { real: [0.0; 4], dual: [0.0; 4] }];
-        let grass = if frame.grass_cover.is_empty() {
-            &dummy_grass[..]
-        } else {
-            &frame.grass_cover[..]
-        };
+        let grass = frame.grass_cover.as_deref().unwrap_or(&dummy_grass);
         let dummy_sphere = [[0.0_f32; 4]];
         let spheres = if frame.dyn_spheres.is_empty() {
             &dummy_sphere[..]
@@ -1335,8 +1331,15 @@ impl Gpu {
         }
         ensure_buffer(self, &mut bufs.bone_matrices[slot], gen, bone_bytes, USAGE_STORAGE, Memory::Upload)?;
         self.write_buffer(&bufs.bone_matrices[slot], pod_slice(bones))?;
-        ensure_buffer(self, &mut bufs.grass_cover[slot], gen, grass_bytes, USAGE_STORAGE, Memory::Upload)?;
-        self.write_buffer(&bufs.grass_cover[slot], pod_slice(grass))?;
+        let cover = frame.grass_cover.as_ref().map(std::sync::Arc::downgrade);
+        let resident = bufs.uploaded_cover[slot].as_ref().zip(cover.as_ref())
+            .is_some_and(|(old, new)| old.ptr_eq(new));
+        if !resident {
+            bufs.uploaded_cover[slot] = None;
+            ensure_buffer(self, &mut bufs.grass_cover[slot], gen, grass_bytes, USAGE_STORAGE, Memory::Upload)?;
+            self.write_buffer(&bufs.grass_cover[slot], pod_slice(grass))?;
+            bufs.uploaded_cover[slot] = cover;
+        }
         ensure_buffer(self, &mut bufs.dyn_spheres[slot], gen, sphere_bytes, USAGE_STORAGE, Memory::Upload)?;
         self.write_buffer(&bufs.dyn_spheres[slot], pod_slice(spheres))?;
 

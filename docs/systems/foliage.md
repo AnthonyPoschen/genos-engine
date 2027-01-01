@@ -588,6 +588,13 @@ Overlapping crowns accumulate humus and rocks add mineral colour. The
 grid approximates boundaries. Use an exclusion and a surface overlay for
 a narrow worn path.
 
+The renderer groups these samples into 9 m tiles with a shared border.
+Each tile stores a hash bucket and a link to the next tile in its chain.
+Both raster paths compare the full tile coordinates before interpolation.
+The main Nanite view shares the paint data with the world. Each frame
+slot reuses its upload until paint or runoff replaces that data.
+Compare `RENDER_US palettes` across a stationary view and a fresh paint stroke.
+
 Run `cargo test -p genos-foliage --test litter_scatter` for placement,
 masking and replay. In Studio compare a zero chance with full chance,
 save the library and reopen the same preview seed.

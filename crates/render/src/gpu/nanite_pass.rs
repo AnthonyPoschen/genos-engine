@@ -488,6 +488,7 @@ impl Gpu {
         ensure_buffer(self, &mut pass.bufs.bone_matrices[0], gen, 64, USAGE_STORAGE, Memory::Upload)?;
         self.write_buffer(&pass.bufs.bone_matrices[0], pod_slice(&default_bone))?;
         let dummy_grass = [crate::world::BoneDualQuat { real: [0.0; 4], dual: [0.0; 4] }];
+        pass.bufs.uploaded_cover[0] = None;
         ensure_buffer(self, &mut pass.bufs.grass_cover[0], gen, 32, USAGE_STORAGE, Memory::Upload)?;
         self.write_buffer(&pass.bufs.grass_cover[0], pod_slice(&dummy_grass))?;
         let dummy_skin = [crate::world::BoneDualQuat::IDENTITY];
