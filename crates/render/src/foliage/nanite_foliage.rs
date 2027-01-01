@@ -2,6 +2,7 @@
 //! Skeletal Dynamic Wind (zero WPO), and distant 4x4x4 Nanite Voxel bricks.
 
 pub(crate) mod reduced;
+pub(crate) mod visibility;
 use genos_math::floor_i32;
 
 use crate::foliage::plants::PlantWind;
@@ -36,6 +37,13 @@ pub struct CachedFoliageMesh {
     pub voxel_brick: VoxelBrick,
     pub voxel_cluster: GpuClusterRecord,
     pub avg_color: [f32; 3],
+}
+
+impl CachedFoliageMesh {
+    pub(crate) fn with_visibility(mut self) -> Self {
+        self.indices = visibility::pack(&mut self.clusters, &self.vertices, &self.indices);
+        self
+    }
 }
 
 /// Build `128v/128t` Nanite foliage clusters with 4-bone bottom-up skeletal wind weights

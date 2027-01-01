@@ -268,7 +268,7 @@ impl NaniteWorldCompiler {
                 .precomputed
                 .plants
                 .remove(&cache_key)
-                .unwrap_or_else(generate);
+                .unwrap_or_else(|| generate().with_visibility());
             if built.clusters.is_empty() {
                 return;
             }
@@ -403,6 +403,7 @@ fn zoom_changes_triangle_cost_without_removing_painted_roots() {
         real: [0., 0., z, 1.],
         dual: [1., 0., 0., 0.],
     };
+    let mut clusters = Vec::new();
     let mut submit = |key, kind, vertices: &[[f32; 3]], focal, zoom| {
         let roots = if kind == BatchKind::Shrub {
             vec![30., 999., 1000., 2000., 4000.]
@@ -419,12 +420,18 @@ fn zoom_changes_triangle_cost_without_removing_painted_roots() {
             ),
             roots.len()
         );
+        if let Some(delta) = compiler.pending_writes.take_delta(0, 0, 0) {
+            clusters.extend(delta.clusters);
+        }
         let mut result = Vec::new();
         for batch in compiler.frame_plants.drain(..) {
-            let triangles = compiler.pool_map[&PoolKey::FoliageTri(batch.cache_key)]
-                .index_span
-                .len
-                / 3;
+            let slice = compiler.pool_map[&PoolKey::FoliageTri(batch.cache_key)].slice;
+            let start = usize::try_from(slice.cluster_base).unwrap_or(0);
+            let count = usize::try_from(slice.cluster_count).unwrap_or(0);
+            let triangles: u32 = clusters[start..start + count]
+                .iter()
+                .map(crate::nanite_vis::GpuClusterRecord::triangle_count)
+                .sum();
             for placement in batch.tri_placements {
                 result.push((placement.root[2], triangles));
             }

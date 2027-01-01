@@ -130,19 +130,28 @@ fn software_plants_keep_coverage_and_depth_in_mixed_queues() -> Result<(), Strin
     let mut renderer = Renderer::open_offscreen(128, 128)?;
     let mut pass = std::mem::take(&mut renderer.gpu.nanite_pass);
     let mut cluster = test_cluster();
-    cluster.tri_and_vert_count = 2 | (4 << 16);
-    let vertices = [[-0.25, -0.25], [0.25, -0.25], [0.25, 0.25], [-0.25, 0.25]].map(|[x, y]| {
+    cluster.tri_and_vert_count = 2 | (6 << 16);
+    let mut vertices = [
+        [-0.25, -0.25], [0.25, -0.25], [0.25, 0.25],
+        [-0.25, -0.25], [0.25, 0.25], [-0.25, 0.25],
+    ].map(|[x, y]| {
         let mut v = NaniteClusterVertex::new([x, y, 0.], [0., 0., 1.], [0.; 2]);
         v.color_skin[3] = 255;
         v
     });
+    for v in &mut vertices[3..] {
+        v.color_skin[0] = 0xff00_ff00;
+    }
+    let indices = crate::foliage::nanite_foliage::visibility::pack(
+        std::slice::from_mut(&mut cluster), &vertices, &[0, 1, 2, 3, 4, 5],
+    );
     let input = NaniteFullFrameInput {
         width: 128,
         height: 128,
         instances: &[],
         clusters: &[cluster],
         vertices: &vertices,
-        indices: &[0, 1, 2, 0, 2, 3],
+        indices: &indices,
         materials: &[],
         color_atlas_rgba: None,
         view_proj: perspective_reversed_z(90_f32.to_radians(), 1., 0.1),

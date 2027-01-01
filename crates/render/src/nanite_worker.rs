@@ -573,7 +573,7 @@ pub(crate) fn prepare_visible_clusters(
                     normals,
                     colors,
                 } => {
-                    let built = build_foliage_clusters(vertices, normals, colors, 0);
+                    let built = build_foliage_clusters(vertices, normals, colors, 0).with_visibility();
                     local.push(VisibleJobOut::Plant(job.key, built));
                 }
             }

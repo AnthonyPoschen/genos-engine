@@ -1419,6 +1419,17 @@ The reported software count includes both. Run
 `cargo test -p genos-render --lib software_plants_keep_coverage_and_depth_in_mixed_queues`
 to compare the resulting surface and depth words with the general path.
 
+The [plant cache](../../crates/render/src/foliage/nanite_foliage/visibility.rs)
+appends a visibility stream after each cluster's ordinary indices.
+It groups corners with identical position bits, wind joints and weights.
+Different normals, colours and UVs can share one wind transform.
+Each triangle uses one word of local indices in this stream.
+Four columns hold the original X, Y, Z and packed wind inputs.
+The material pass and hardware draws still use the original corners.
+The extra storage belongs to the species and detail level. Compare
+`pool_mb` and `strm_mb` alongside the two raster times. Use the
+cluster header for triangle counts because the index span includes both streams.
+
 ## Warm geometry before a turn
 
 In a terrain world, Nanite scans nearby objects in all directions at rest.

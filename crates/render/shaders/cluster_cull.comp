@@ -480,7 +480,7 @@ void main() {
                 bool occluded;
                 is_sw = uint(visible_samples(inst, center, radius, rec.bounds_center_radius.xyz, occluded, depth_only));
                 const uint plant_flags = NANITE_INST_FLAG_WIND_BOUNDS | NANITE_INST_FLAG_WIND_MAT4 | NANITE_INST_FLAG_TWO_SIDED;
-                if (depth_only && inst_flags == plant_flags) {
+                if (depth_only && inst_flags == plant_flags && rec.cone_axis_cutoff.x == 2.0) {
                     plant = is_sw;
                     is_sw = 0u;
                 }

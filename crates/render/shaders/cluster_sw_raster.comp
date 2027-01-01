@@ -172,8 +172,14 @@ void raster_wide(ivec2 a, ivec2 b, ivec2 c, ivec3 bias, ivec2 lo, ivec2 hi, uvec
     }
 }
 
-uvec3 triangle_at(uint ib) {
+uvec3 triangle_at(uint base, uint tri) {
+#ifdef GENOS_PLANT_DEPTH
+    uint corners = indices[base + tri];
+    return (uvec3(corners) >> uvec3(0u, 8u, 16u)) & 255u;
+#else
+    uint ib = base + tri * 3u;
     return uvec3(indices[ib], indices[ib + 1u], indices[ib + 2u]);
+#endif
 }
 
 void main() {
@@ -238,16 +244,32 @@ void main() {
     uint max_avail = (rec.vertex_offset < pos_len) ? (pos_len - rec.vertex_offset) : 0u;
     uint vertex_count = min(min(cluster_vert_count(rec), 128u), max_avail);
 
+    uint triangle_base = rec.index_offset;
+    if (plant) {
+        vertex_count = uint(rec.cone_axis_cutoff.y);
+        triangle_base += 3u * tri_count;
+    }
     uvec3 first = uvec3(128u);
     uvec3 second = uvec3(128u);
-    if (lane < tri_count) first = triangle_at(rec.index_offset + lane * 3u);
+    if (lane < tri_count) first = triangle_at(triangle_base, lane);
     if (lane + gl_WorkGroupSize.x < tri_count) {
-        second = triangle_at(rec.index_offset + (lane + gl_WorkGroupSize.x) * 3u);
+        second = triangle_at(triangle_base, lane + gl_WorkGroupSize.x);
     }
 
     // Phase 1: Transform each cluster vertex once into shared memory.
     for (uint v = lane; v < vertex_count; v += gl_WorkGroupSize.x) {
-        ClusterVertex vert = vertices[rec.vertex_offset + v];
+        ClusterVertex vert;
+#ifdef GENOS_PLANT_DEPTH
+        // visibility::pack stores four contiguous columns after the packed corners.
+        uint x = triangle_base + tri_count + v;
+        uint y = x + vertex_count;
+        uint z = y + vertex_count;
+        uint skin = indices[z + vertex_count];
+        vert.pos_u.xyz = uintBitsToFloat(uvec3(indices[x], indices[y], indices[z]));
+        vert.color_skin = uvec4(0u, ((skin >> 16u) & 3u) | ((skin >> 18u) << 16u), 0u, skin & 65535u);
+#else
+        vert = vertices[rec.vertex_offset + v];
+#endif
         vec3 local_pos = vert.pos_u.xyz;
         uint skin_count = nanite_inst_skin_count(inst);
         if ((inst_flags & NANITE_INST_FLAG_SKIN_DQS) != 0u) {
@@ -302,7 +324,7 @@ void main() {
     // Phase 2: Read cached vertices, cull backfacing/sub-pixel triangles, and rasterize.
     for (uint tri = lane; tri < tri_count; tri += gl_WorkGroupSize.x) {
         uvec3 corner = tri == lane ? first : second;
-        if (tri >= 2u * gl_WorkGroupSize.x) corner = triangle_at(rec.index_offset + tri * 3u);
+        if (tri >= 2u * gl_WorkGroupSize.x) corner = triangle_at(triangle_base, tri);
         uint li0 = corner.x;
         uint li1 = corner.y;
         uint li2 = corner.z;
