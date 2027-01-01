@@ -153,7 +153,10 @@ void project_sphere(inout vec3 center, inout float radius, vec3 eye) {
 
 // Only the software rasterizer samples a known 1/16 pixel grid. Expand
 // the projected cluster for wind, curvature and half a snap interval.
-bool misses_samples(GpuInstanceTransform inst, vec3 center, float radius, vec3 local_center) {
+bool visible_samples(GpuInstanceTransform inst, vec3 center, float radius, vec3 local_center,
+                     out bool occluded, out bool depth_only) {
+    depth_only = false;
+    occluded = false;
     vec2 wind = uintBitsToFloat(inst.meta.zw);
     radius += nanite_inst_scale(inst) * (wind.x * length(local_center - vec3(0.0, 0.5, 0.0)) + wind.y);
     // Include rounding of wind, world translations and the view transform.
@@ -162,15 +165,46 @@ bool misses_samples(GpuInstanceTransform inst, vec3 center, float radius, vec3 l
     vec4 clip = u.view_proj * vec4(center, 1.0);
     mat4 rows = transpose(u.view_proj);
     float depth = clip.w - radius * length(rows[3].xyz);
-    if (depth <= u.cam_pos_and_near.w) return false;
+    if (depth <= u.cam_pos_and_near.w) return true;
+    depth_only = u.prev_cam_and_far.w <= 0.0 ||
+        length(center - u.cam_pos_and_near.xyz) + radius < u.prev_cam_and_far.w;
     vec2 ndc = clip.xy / clip.w;
     vec2 half_size = vec2(u.raster_size.xy) * 0.5;
     // Bound each perspective divide by subtracting the centre's NDC
     // first, then dividing by the nearest possible homogeneous depth.
-    vec2 extent = vec2(length(rows[0].xyz - ndc.x * rows[3].xyz),
-                       length(rows[1].xyz - ndc.y * rows[3].xyz)) * (radius / depth) * half_size;
-    vec2 delta = abs(fract((ndc + 1.0) * half_size) - 0.5);
-    return any(greaterThan(delta, extent + 0.04));
+    vec3 gx = rows[0].xyz - ndc.x * rows[3].xyz;
+    vec3 gy = rows[1].xyz - ndc.y * rows[3].xyz;
+    vec2 scale = (radius / depth) * half_size;
+    vec2 extent = vec2(length(gx), length(gy)) * scale + 0.04;
+    vec2 pixel = (ndc + 1.0) * half_size - 0.5;
+    vec2 lo = ceil(max(pixel - extent, vec2(0.0)));
+    vec2 hi = floor(min(pixel + extent, vec2(u.raster_size.xy) - 1.0));
+    if (any(greaterThan(lo, hi))) return false;
+
+    if (all(equal(lo, hi))) {
+        vec2 delta = max(abs(pixel - lo) - 0.04, vec2(0.0));
+        vec2 axis = delta * scale * sign(lo - pixel);
+        vec3 support = axis.x * gx + axis.y * gy;
+        if (dot(delta, delta) > length(support)) return false;
+    }
+
+    // The previous pyramid is a scheduling hint only. Every deferred
+    // cluster repeats the same test on the new frame before rejection.
+    if (u.counts_and_hiz.y == 0u || u.counts_and_hiz.z == 0u) return true;
+    float nearest = (clip.z + radius * length(rows[2].xyz)) / depth;
+    float span = max(hi.x - lo.x, hi.y - lo.y);
+    int mip = clamp(findMSB(int(span)) - 1, 0, textureQueryLevels(hiz_pyramid) - 1);
+    // scene_hiz folds the last odd row and column into the final texel.
+    ivec2 last = textureSize(hiz_pyramid, mip) - 1;
+    ivec2 first = min(ivec2(lo) >> mip, last);
+    ivec2 end = min(ivec2(hi) >> mip, last);
+    for (int y = first.y; y <= end.y; ++y) {
+        for (int x = first.x; x <= end.x; ++x) {
+            if (texelFetch(hiz_pyramid, ivec2(x, y), mip).r <= nearest) return true;
+        }
+    }
+    occluded = true;
+    return false;
 }
 
 bool sphere_in_frustum(vec3 center, float radius) {
@@ -303,6 +337,7 @@ void main() {
     uint is_hw = 0u;
     uint is_sw = 0u;
     uint is_post = 0u;
+    bool depth_only = false;
     uint is_tracked = 0u;
     uint tri_count = 0u;
     uint index_offset = 0u;
@@ -346,13 +381,7 @@ void main() {
         bool draw_cluster = false;
 
         if (pass_mode == 2u) {
-            // Pass 2 (Post Pass): candidate already passed LOD, residency, frustum, cone,
-            // and far-clip in Pass 1. Re-test against current frame's Hi-Z pyramid only.
-            vec3 center = nanite_transform_point(inst, rec.bounds_center_radius.xyz);
-            float radius = rec.bounds_center_radius.w * scale;
-            if (!hiz_occluded_with(center, radius, u.view_proj, u.cam_pos_and_near.xyz, false)) {
-                draw_cluster = true;
-            }
+            draw_cluster = true;
         } else if ((inst_flags & NANITE_INST_FLAG_TERRAIN_BOUNDS) == 0u || !subpixel_terrain(inst)) {
             bool skip_viewmodel = ((u.inst_and_residency.w & 1u) != 0u)
                 && ((inst_flags & NANITE_INST_FLAG_VIEWMODEL) != 0u);
@@ -428,17 +457,6 @@ void main() {
                         }
                     }
                 }
-
-                if (draw_cluster) {
-                    if (pass_mode == 1u) {
-                        if (hiz_occluded_with(center, radius, u.prev_view_proj, u.prev_cam_and_far.xyz, true)) {
-                            is_post = 1u;
-                            draw_cluster = false;
-                        }
-                    } else if (hiz_occluded_with(center, radius, u.view_proj, u.cam_pos_and_near.xyz, false)) {
-                        draw_cluster = false;
-                    }
-                }
             }
         }
 
@@ -455,15 +473,24 @@ void main() {
             float proj_r_px = (radius * u.viewport_and_lod.x) / (2.0 * d * max(u.viewport_and_lod.y, 1e-5));
             float tri_area_px = (PI * proj_r_px * proj_r_px) / max(float(tri_count), 1.0);
 
-            if (!near_clip && tri_area_px <= u.viewport_and_lod.w) {
-                if ((inst_flags & NANITE_INST_FLAG_WIND_BOUNDS) == 0u ||
-                    !misses_samples(inst, center, radius, rec.bounds_center_radius.xyz)) {
-                    is_sw = 1u;
-                }
+            bool software = !near_clip && tri_area_px <= u.viewport_and_lod.w;
+            if (software && (inst_flags & NANITE_INST_FLAG_WIND_BOUNDS) != 0u) {
+                bool occluded;
+                is_sw = uint(visible_samples(inst, center, radius, rec.bounds_center_radius.xyz, occluded, depth_only));
+                is_post = uint(occluded && pass_mode == 1u);
             } else {
-                is_hw = 1u;
-                index_offset = rec.index_offset;
-                vertex_offset = rec.vertex_offset;
+                bool occluded = pass_mode == 1u
+                    ? hiz_occluded_with(center, radius, u.prev_view_proj, u.prev_cam_and_far.xyz, true)
+                    : hiz_occluded_with(center, radius, u.view_proj, u.cam_pos_and_near.xyz, false);
+                if (occluded) {
+                    is_post = uint(pass_mode == 1u);
+                } else if (software) {
+                    is_sw = 1u;
+                } else {
+                    is_hw = 1u;
+                    index_offset = rec.index_offset;
+                    vertex_offset = rec.vertex_offset;
+                }
             }
             if ((inst_flags & NANITE_INST_FLAG_STAT_TRACKED) != 0u) {
                 is_tracked = 1u;
@@ -561,7 +588,7 @@ void main() {
     } else if (is_sw != 0u) {
         uint sw_slot = s_sw_base + (s_sw_flag[lane] - 1u);
         if (sw_slot < uint(u.scale_and_capacities.w)) {
-            sw_cluster_ids[sw_slot] = vis_slot;
+            sw_cluster_ids[sw_slot] = vis_slot | (depth_only ? NANITE_SW_DEPTH_ONLY : 0u);
         }
     }
 }

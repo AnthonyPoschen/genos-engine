@@ -76,9 +76,9 @@ fn software_clusters_keep_pixel_hits_wind_and_zoom() -> Result<(), String> {
     let clusters = [test_cluster()];
     // At 90 degrees and 256 m depth, each pixel is 4 m wide. The
     // optical axis passes through the corner shared by four pixels.
-    let mut check = |xy: f32, fov: f32, shift: f32, sw: f32| {
+    let mut check = |[x, y]: [f32; 2], fov: f32, shift: f32, sw: f32| {
         let mut instance = GpuInstanceTransform {
-            col3: [xy, xy, -256., 1.],
+            col3: [x, y, -256., 1.],
             ..Default::default()
         };
         instance.col1[3] = f32::from_bits(NANITE_INST_FLAG_WIND_BOUNDS << 16);
@@ -100,15 +100,23 @@ fn software_clusters_keep_pixel_hits_wind_and_zoom() -> Result<(), String> {
                 .execute_cull_only(&mut pass, &input, &[instance], 1, String::new());
         report.map(|r| r.hw_draw_count + r.sw_cluster_count)
     };
-    let counts = [
-        check(0., 90., 0., 16.),
-        check(2., 90., 0., 16.),
-        check(1.4, 90., 0., 16.), // snap to 1/16 pixel can reach the centre
-        check(0., 90., 2., 16.),
-        check(0., 10., 0., 16.),
-        check(0., 90., 0., 0.),
-    ];
+    for (xy, fov, shift, sw, expected) in [
+        ([0.; 2], 90., 0., 16., 0),
+        ([2.; 2], 90., 0., 16., 1),
+        ([1.4, 2.], 90., 0., 16., 1),
+        ([1.4; 2], 90., 0., 16., 0),
+        ([1.4; 2], 90., 0.4, 16., 1),
+        ([1.55; 2], 90., 0., 16., 1),
+        ([0.; 2], 90., 2., 16., 1),
+        ([0.; 2], 10., 0., 16., 1),
+        ([0.; 2], 90., 0., 0., 1),
+    ] {
+        assert_eq!(
+            check(xy, fov, shift, sw),
+            Ok(expected),
+            "centre {xy:?}, fov {fov}, wind {shift}, split {sw}",
+        );
+    }
     renderer.gpu.nanite_pass = pass;
-    assert_eq!(counts, [Ok(0), Ok(1), Ok(1), Ok(1), Ok(1), Ok(1)]);
     Ok(())
 }

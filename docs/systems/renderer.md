@@ -1386,6 +1386,22 @@ in 32 bits for spans up to 32,767 sixteenths of a pixel and switches to
 `cargo test -p genos-render --test nanite_gpu software_raster_keeps_shared_edges`
 to check coverage on both sides of that threshold.
 
+For wind-driven plants, compare `sw_cnt`, `post`, `p2_sw`, `sw` and `p2_rast`
+on the same camera path. The software queue uses the pixel centres inside
+the projected sphere, including wind, curvature and vertex rounding. If
+only one centre remains, a diagonal reach test can reject a corner miss.
+The depth test covers those centres even at odd pyramid dimensions. In
+two-pass mode, previous depth can defer work. The second pass checks
+current depth before dropping a cluster. Plants fully inside the clip
+range skip the per-vertex clipping data. The software rasterizer uses
+64 lanes per cluster. Each lane loads its first triangle before the
+vertex barrier and processes another vertex or triangle when needed.
+This keeps the 128-vertex limit and the same triangle IDs. Shadows
+still use the original world geometry.
+
+Run `cargo test -p genos-render --lib software_clusters_keep_pixel_hits_wind_and_zoom`
+to check a corner miss, a hit after rounding, wind and magnification.
+
 ## Warm geometry before a turn
 
 In a terrain world, Nanite scans nearby objects in all directions at rest.

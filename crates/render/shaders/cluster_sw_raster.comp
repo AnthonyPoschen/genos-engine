@@ -12,7 +12,7 @@
 #include "nanite_common.glsl"
 #include "nanite_atlas.glsl"
 
-layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
 const uint MAT_TERRAIN = 1u << 24u;
 
@@ -85,6 +85,7 @@ layout(binding = 13) uniform sampler2D material_color;
 
 #include "nanite_skin_dqs.glsl"
 
+bool depth_only;
 bool is_viewmodel;
 bool is_masked;
 float mat_cutoff;
@@ -117,7 +118,7 @@ void sample_pixel(ivec2 pixel, vec2 weights, uvec3 ids, uint vis_id) {
     if (packed <= vis_buffer[index]) return;
 
     bool portal = is_viewmodel && u.circle_mask.w == 0.0 && shade_u.scope_portal_a.w > 0.0;
-    bool far_clip = shade_u.cam_pos_and_pad.w > 0.0
+    bool far_clip = !depth_only && shade_u.cam_pos_and_pad.w > 0.0
         && (s_far_exceeded[ids.x] || s_far_exceeded[ids.y] || s_far_exceeded[ids.z]);
     if (portal || far_clip || is_masked) {
         float pw0 = w0 * (1.0 / s_clip_w[ids.x]);
@@ -171,13 +172,19 @@ void raster_wide(ivec2 a, ivec2 b, ivec2 c, ivec3 bias, ivec2 lo, ivec2 hi, uvec
     }
 }
 
+uvec3 triangle_at(uint ib) {
+    return uvec3(indices[ib], indices[ib + 1u], indices[ib + 2u]);
+}
+
 void main() {
     uint queue_idx = gl_WorkGroupID.x;
     if (queue_idx >= u.viewport_and_count.z) {
         return;
     }
 
-    uint vis_slot = sw_cluster_ids[queue_idx];
+    uint entry = sw_cluster_ids[queue_idx];
+    uint vis_slot = entry & ~NANITE_SW_DEPTH_ONLY;
+    depth_only = (entry & NANITE_SW_DEPTH_ONLY) != 0u;
     uvec2 vc = visible_clusters[vis_slot];
     uint inst_idx = vc.x;
     uint cluster_idx = vc.y;
@@ -203,6 +210,7 @@ void main() {
     bool cull_backface = (u.viewport_and_count.w != 0u) && ((inst_flags & 1u) == 0u);
     bool mirrored = cull_backface && dot(inst.col0.xyz, cross(inst.col1.xyz, inst.col2.xyz)) < 0.0;
     is_viewmodel = (inst_flags & NANITE_INST_FLAG_VIEWMODEL) != 0u;
+    depth_only = depth_only && !is_viewmodel;
     bool is_terrain = false;
     float terrain_blend = 0.0;
     is_masked = false;
@@ -222,9 +230,12 @@ void main() {
     uint max_avail = (rec.vertex_offset < pos_len) ? (pos_len - rec.vertex_offset) : 0u;
     uint vertex_count = min(min(cluster_vert_count(rec), 128u), max_avail);
 
+    uvec3 first = uvec3(128u);
+    if (lane < tri_count) first = triangle_at(rec.index_offset + lane * 3u);
+
     // Phase 1: Transform each cluster vertex once into shared memory.
-    if (lane < vertex_count) {
-        ClusterVertex vert = vertices[rec.vertex_offset + lane];
+    for (uint v = lane; v < vertex_count; v += gl_WorkGroupSize.x) {
+        ClusterVertex vert = vertices[rec.vertex_offset + v];
         vec3 local_pos = vert.pos_u.xyz;
         uint skin_count = nanite_inst_skin_count(inst);
         if ((inst_flags & NANITE_INST_FLAG_SKIN_DQS) != 0u) {
@@ -248,38 +259,40 @@ void main() {
         vec3 world_pos = nanite_transform_point(inst, local_pos);
         world_pos = nanite_projected_point(world_pos, shade_u.cam_pos_and_pad.xyz,
             shade_u.world_origin_and_pad.w, shade_u.view_forward_and_ortho.w);
-        if (is_viewmodel || shade_u.cam_pos_and_pad.w > 0.0) {
-            s_world_pos[lane] = world_pos;
-        }
-        if (is_masked) {
-            s_uv[lane] = vec2(vert.pos_u.w, vert.normal_v.w);
-        }
-        if (shade_u.cam_pos_and_pad.w > 0.0) {
-            vec3 from_eye = world_pos - shade_u.cam_pos_and_pad.xyz;
-            float dist_m = (shade_u.view_forward_and_ortho.w > 0.0)
-                ? dot(from_eye, shade_u.view_forward_and_ortho.xyz)
-                : length(from_eye);
-            s_far_exceeded[lane] = dist_m > shade_u.cam_pos_and_pad.w;
+        if (!depth_only) {
+            if (is_viewmodel || shade_u.cam_pos_and_pad.w > 0.0) {
+                s_world_pos[v] = world_pos;
+            }
+            if (is_masked) {
+                s_uv[v] = vec2(vert.pos_u.w, vert.normal_v.w);
+            }
+            if (shade_u.cam_pos_and_pad.w > 0.0) {
+                vec3 from_eye = world_pos - shade_u.cam_pos_and_pad.xyz;
+                float dist_m = (shade_u.view_forward_and_ortho.w > 0.0)
+                    ? dot(from_eye, shade_u.view_forward_and_ortho.xyz)
+                    : length(from_eye);
+                s_far_exceeded[v] = dist_m > shade_u.cam_pos_and_pad.w;
+            }
         }
         vec4 clip = u.view_proj * vec4(world_pos, 1.0);
-        s_clip_w[lane] = clip.w;
-        if (clip.w > 1e-6) {
+        if (!depth_only) s_clip_w[v] = clip.w;
+        if (depth_only || clip.w > 1e-6) {
             float inv_w = 1.0 / clip.w;
-            s_screen_pos[lane] = (clip.xy * inv_w * 0.5 + 0.5) * vec2(wf, hf);
-            s_depth[lane] = clip.z * inv_w;
+            s_screen_pos[v] = (clip.xy * inv_w * 0.5 + 0.5) * vec2(wf, hf);
+            s_depth[v] = clip.z * inv_w;
         } else {
-            s_screen_pos[lane] = vec2(0.0);
-            s_depth[lane] = 0.0;
+            s_screen_pos[v] = vec2(0.0);
+            s_depth[v] = 0.0;
         }
     }
     barrier();
 
     // Phase 2: Read cached vertices, cull backfacing/sub-pixel triangles, and rasterize.
-    for (uint tri = lane; tri < tri_count; tri += 128u) {
-        uint ib = rec.index_offset + tri * 3u;
-        uint li0 = indices[ib];
-        uint li1 = indices[ib + 1u];
-        uint li2 = indices[ib + 2u];
+    for (uint tri = lane; tri < tri_count; tri += gl_WorkGroupSize.x) {
+        uvec3 corner = tri == lane ? first : triangle_at(rec.index_offset + tri * 3u);
+        uint li0 = corner.x;
+        uint li1 = corner.y;
+        uint li2 = corner.z;
         if (li0 >= vertex_count || li1 >= vertex_count || li2 >= vertex_count) {
             continue;
         }
@@ -303,7 +316,7 @@ void main() {
             continue;
         }
 
-        if (s_clip_w[li0] <= 1e-6 || s_clip_w[li1] <= 1e-6 || s_clip_w[li2] <= 1e-6) {
+        if (!depth_only && (s_clip_w[li0] <= 1e-6 || s_clip_w[li1] <= 1e-6 || s_clip_w[li2] <= 1e-6)) {
             continue;
         }
         float area = edge_fn(s0, s1, s2);

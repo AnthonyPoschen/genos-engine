@@ -17,6 +17,7 @@ vec3 nanite_projected_point(vec3 p, vec3 eye, float relative_z, float ortho) {
 }
 
 const uint NANITE_INVALID_ID = 0xFFFFFFFFu;
+const uint NANITE_SW_DEPTH_ONLY = 1u << 31u;
 const uint NANITE_VOXEL_PRIM_FLAG = 0x80u;
 const uint NANITE_INST_FLAG_TWO_SIDED = 1u;
 const uint NANITE_INST_FLAG_WIND_MAT4 = 2u;
