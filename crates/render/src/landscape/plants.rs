@@ -1,6 +1,6 @@
 use crate::{DrawKind, Object, World, foliage::spatial::Batch};
 
-fn batch<'a>(world: &'a World, object: &Object) -> Option<&'a Batch> {
+pub(super) fn batch<'a>(world: &'a World, object: &Object) -> Option<&'a Batch> {
     let DrawKind::Mesh { surface: Some(slot), .. } = &object.kind else {
         return None;
     };
@@ -64,6 +64,7 @@ impl World {
         // Shadows read poses from the batch. Retain their local mesh trees
         // across tuning edits and only resize the placement list.
         let mut kept = 0;
+        let previous = self.landscape.len();
         self.landscape.retain(|part| {
             if let Some(id) = part.plant.filter(|_| part.object == object) {
                 if id >= count {
@@ -73,6 +74,9 @@ impl World {
             }
             true
         });
+        if previous != self.landscape.len() {
+            self.scenery_revision = Default::default();
+        }
         if plants.is_empty() {
             self.objects[object].hidden = true;
         } else {
@@ -100,6 +104,7 @@ impl World {
     /// Trace up to 2048 of the tallest placements at least half a metre high.
     pub fn refresh_plant_shadows(&mut self) {
         const LIMIT: usize = 2048;
+        self.scenery_revision = Default::default();
         self.landscape.retain(|part| part.plant.is_none());
         let mut tall = Vec::new();
         for (index, object) in self.objects.iter().enumerate() {
@@ -208,6 +213,27 @@ fn terrain_shadows_include_small_shrubs_beyond_the_preview_budget() -> Result<()
         .map(|pose| crate::world::transform_pose(&pose, [1., 1., 0.]));
     assert!(tips.any(|tip| tip == [1., 0.25, 3.25]));
     assert_eq!(scene.caster_count(), 2049);
+    let mut cache = super::InstanceTrees::default();
+    let mut sync = |world: &World| {
+        let view = super::Landscape::new(world);
+        let (key, geometry) = cache.keys(view, 1);
+        let checked = cache.checked_count();
+        cache.update(view, geometry, false, |_, _| {});
+        (key, checked)
+    };
+    let (original, _) = sync(&world);
+    assert_eq!(sync(&world), (original, 0));
+    world.objects[slot].hidden = true;
+    assert_ne!(sync(&world).0, original);
+    world.objects[slot].hidden = false;
+    assert_eq!(sync(&world).0, original);
+    let mut shifted = trees.clone();
+    shifted[99].root.z += 1.;
+    world.replant_terrain_plants(slot, &shifted);
+    let (new_key, checked) = sync(&world);
+    assert_ne!(new_key, original);
+    assert_eq!(checked, trees.len());
+    assert_eq!(sync(&world), (new_key, 0));
     world.replant_terrain_plants(slot, &trees[100..102]);
     let moved = super::Landscape::new(&world);
     assert_eq!(moved.caster_count(), 3);

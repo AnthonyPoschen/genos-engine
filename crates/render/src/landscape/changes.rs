@@ -1,6 +1,34 @@
 //! The public object vector can change without notifying the renderer.
 //! Fixed scenery is immutable for its stream revision. Check only live poses.
 use super::{DefaultHasher, Hash, Hasher, Landscape};
+use crate::foliage::spatial::Index;
+use std::sync::{Arc, Weak};
+
+struct Run {
+    slots: std::ops::Range<usize>,
+    index: Option<Weak<Index>>,
+}
+
+impl Run {
+    fn visible_index<'a>(scene: Landscape<'a>, start: usize) -> Option<&'a Arc<Index>> {
+        let object = scene.world.objects.get(scene.parts[start].object)?;
+        if object.hidden {
+            return None;
+        }
+        Some(&super::plants::batch(scene.world, object)?.index)
+    }
+
+    fn unchanged(&self, scene: Landscape<'_>) -> bool {
+        if scene.parts[self.slots.start].plant.is_none() {
+            return false;
+        }
+        match (&self.index, Self::visible_index(scene, self.slots.start)) {
+            (None, None) => true,
+            (Some(old), Some(now)) => std::ptr::eq(old.as_ptr(), Arc::as_ptr(now)),
+            _ => false,
+        }
+    }
+}
 
 type Pose = Option<[u32; 16]>;
 
@@ -20,8 +48,9 @@ fn combined(fields: u64, geometry: u64, placements: u64) -> (u64, u64) {
 #[derive(Default)]
 pub(super) struct Changes {
     layout: Vec<(u64, bool)>,
-    scenery_revision: std::sync::Arc<()>,
-    live: Vec<usize>,
+    scenery_revision: Arc<()>,
+    live: Vec<Run>,
+    refresh: bool,
     checked: usize,
     poses: Vec<Pose>,
     placements: u64,
@@ -41,10 +70,25 @@ impl Changes {
     fn watch(&mut self, scene: Landscape<'_>) {
         self.scenery_revision = scene.world.scenery_revision.clone();
         self.live.clear();
-        self.live.extend(scene.parts.iter().enumerate().filter_map(|(i, part)| {
+        self.refresh = false;
+        for (i, part) in scene.parts.iter().enumerate() {
             let fixed = scene.world.fixed_scenery.get(part.object).is_some_and(Option::is_some);
-            (!fixed && !scene.world.dormant_fragment(part.object)).then_some(i)
-        }));
+            if fixed || scene.world.dormant_fragment(part.object) {
+                continue;
+            }
+            if let Some(run) = self.live.last_mut() {
+                let first = &scene.parts[run.slots.start];
+                let group = |caster: &super::Caster| caster.plant.map(|_| caster.object);
+                if run.slots.end == i && group(first) == group(part) {
+                    run.slots.end += 1;
+                    continue;
+                }
+            }
+            self.live.push(Run {
+                slots: i..i + 1,
+                index: part.plant.and_then(|_| Run::visible_index(scene, i)).map(Arc::downgrade),
+            });
+        }
     }
 
     pub(super) fn keys(&mut self, scene: Landscape<'_>, geometry: u64, fields: u64) -> (u64, u64) {
@@ -58,11 +102,14 @@ impl Changes {
         }
         self.next = self.placements;
         let same = std::sync::Arc::ptr_eq(&self.scenery_revision, &scene.world.scenery_revision);
-        if same {
-            self.checked = self.live.len();
-        }
-        for slot in 0..self.checked {
-            let index = if same { self.live[slot] } else { slot };
+        self.refresh = !same;
+        self.checked = 0;
+        // A batch shares one immutable placement index. Wind never moves its rest shadows.
+        let full = [Run { slots: 0..scene.parts.len(), index: None }];
+        let runs = if same { &self.live[..] } else { &full };
+        for index in runs.iter().filter(|run| !same || !run.unchanged(scene)).flat_map(|run| run.slots.clone()) {
+            self.checked += 1;
+            self.refresh |= scene.parts[index].plant.is_some();
             let part = &scene.parts[index];
             let old = &self.poses[index];
             if (part.key, part.detail) != self.layout[index] {
@@ -77,7 +124,7 @@ impl Changes {
         }
         // On replacement, even fixed poses may have changed. Reuse the
         // short list only after keys match the resident tree again.
-        if !same && self.pending.is_empty() {
+        if self.refresh && self.pending.is_empty() {
             self.watch(scene);
         }
         combined(fields, geometry, self.next)
@@ -105,7 +152,7 @@ impl Changes {
     }
 
     pub(super) fn apply(&mut self, scene: Landscape<'_>) -> impl Iterator<Item = usize> + '_ {
-        if !std::sync::Arc::ptr_eq(&self.scenery_revision, &scene.world.scenery_revision) {
+        if self.refresh {
             self.watch(scene);
         }
         self.placements = self.next;

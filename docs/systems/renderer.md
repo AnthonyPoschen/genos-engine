@@ -1222,6 +1222,11 @@ replacement meshes. Check `atlas` again on the frame that installs them.
 and changed placements in `changed`. The renderer checks only mutable poses
 after the first pass over a terrain stream. Replacing the stream checks
 every placement again, even when mesh IDs and caster counts match.
+For plants, an unchanged placement index and visibility let the renderer
+skip a whole batch. Wind bends the drawn foliage but leaves its resting
+shadow poses unchanged. Hiding or replacing the batch triggers a new check.
+Run `cargo test -p genos-render --lib terrain_shadows_include_small_shrubs`
+to check stationary frames, visibility and replacement at the same count.
 Run `cargo test -p genos-render --lib shadow_checks_skip_fixed_poses`
 to check a moving object among 999 fixed copies across two streams.
 
