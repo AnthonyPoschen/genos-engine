@@ -543,3 +543,25 @@ For repeatable overload tests put three stereo 48 kHz signed little-endian
 `cargo test -p genos-audio --lib replay_shared_output -- --ignored --nocapture`
 and measure `protected.raw` in that directory. This path replaces the hardware
 clock with a held device so each stream starts at frame zero.
+
+## Push-to-talk voice
+
+Use one `genos_audio::voice::VoiceChat` per client session. On Linux,
+`set_transmitting(true)` opens the default ALSA input on a worker.
+Drain `capture()` each tick for normalized mono frames of 320 samples at
+16 kHz. Releasing the button must call `set_transmitting(false)` to discard
+pending samples immediately and signal the worker to close the microphone.
+Read `error()` for worker failures. A fresh press retries capture. Other
+platforms report an unsupported input and can still play received speech.
+
+The game chooses recipients and transports the frames. Keep the server
+headless. Live speech follows arrival time and stays outside simulation
+rollback. Feed decoded frames in order to `play(speaker, frame)`. Up to
+32 speakers share one stereo output lane. Each speaker starts with 20 ms
+of buffering and retains at most five frames. An empty queue goes silent.
+Device failures throttle playback retries to once per second.
+
+Run `cargo run -p genos-audio-debug -- --scene voice` for two synthetic
+talkers with staggered starts and stops. The JSON reports peak levels for
+each 20 ms interval. The center third should contain both tones and the
+last interval should be silent. The probe opens no microphone or speakers.

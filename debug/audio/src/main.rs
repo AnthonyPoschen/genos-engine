@@ -9,6 +9,7 @@ mod peaks;
 mod spatial;
 mod studio;
 mod threads;
+mod voice;
 
 use std::process::ExitCode;
 use std::time::Instant;
@@ -24,6 +25,7 @@ const HELP: &str = "genos-audio-debug [--scene NAME] [--view NAME] [--out DIR]
                  start, cold, drive, grove and boat run the field sounds through the game mixer.
                  spatial plays six stereo directions then six headphone cues. Answers are in spatial.json.
                  studio exercises the effects rack, signal routing and meters.
+                 voice mixes two synthetic talkers without opening the microphone.
                  peaks checks batch rejection, stereo limiting and recovery with two simultaneous bursts.
                  revs plays the running engine alone at idle, light revs and climbing load.
   --view NAME    dip, open, deck, under, dive or aboard (default for boat, otherwise dip).
@@ -135,7 +137,11 @@ fn run() -> Result<(), String> {
 }
 
 fn render_scene(output: &DebugSettings, scene: String, view: Option<&str>) -> Result<(), String> {
-    if matches!(scene.as_str(), "echo" | "peaks" | "spatial" | "studio") && view.is_some() {
+    if matches!(
+        scene.as_str(),
+        "echo" | "peaks" | "spatial" | "studio" | "voice"
+    ) && view.is_some()
+    {
         return Err("--view needs a boat scene".into());
     }
     if scene == "spatial" {
@@ -145,6 +151,10 @@ fn render_scene(output: &DebugSettings, scene: String, view: Option<&str>) -> Re
     if scene == "studio" {
         let (samples, metrics) = studio::run()?;
         return save(&output.out, "studio", &samples, metrics);
+    }
+    if scene == "voice" {
+        let (samples, metrics) = voice::run();
+        return save(&output.out, "voice", &samples, metrics);
     }
     if scene == "peaks" {
         let (samples, metrics) = peaks::run()?;

@@ -23,6 +23,8 @@
 
 #[cfg(target_os = "linux")]
 pub use alsa::AlsaDevice;
+#[cfg(target_os = "linux")]
+pub(crate) use alsa::Microphone;
 #[cfg(target_os = "macos")]
 pub use core_audio::CoreAudioDevice;
 #[cfg(target_os = "windows")]
@@ -54,11 +56,62 @@ mod alsa {
             soft_resample: i32,
             latency: u32,
         ) -> i32;
+        fn snd_pcm_readi(pcm: *mut c_void, buffer: *mut c_void, size: usize) -> isize;
         fn snd_pcm_writei(pcm: *mut c_void, buffer: *const c_void, size: u64) -> i64;
         fn snd_pcm_recover(pcm: *mut c_void, err: i32, silent: i32) -> i32;
         fn snd_pcm_drain(pcm: *mut c_void) -> i32;
         fn snd_pcm_close(pcm: *mut c_void) -> i32;
         fn snd_strerror(err: i32) -> *const c_char;
+    }
+
+    pub(crate) struct Microphone(*mut c_void);
+
+    impl Microphone {
+        pub fn open() -> Result<Self, String> {
+            const CAPTURE: i32 = 1;
+            const NONBLOCK: i32 = 1;
+            let mut pcm = std::ptr::null_mut();
+            // SAFETY: ALSA fills a writable handle on success. The worker owns it until drop.
+            unsafe {
+                let rc = snd_pcm_open(&raw mut pcm, c"default".as_ptr(), CAPTURE, NONBLOCK);
+                if rc < 0 {
+                    return Err(format!("ALSA microphone: {}", error_text(rc)));
+                }
+                let mic = Self(pcm);
+                let rc = snd_pcm_set_params(pcm, S16_LE, RW_INTERLEAVED, 1, 16_000, 1, 40_000);
+                if rc < 0 {
+                    return Err(format!("ALSA capture format: {}", error_text(rc)));
+                }
+                Ok(mic)
+            }
+        }
+
+        pub fn read(&mut self, samples: &mut [i16]) -> Result<usize, String> {
+            // SAFETY: each mono frame fits one i16 and the capture handle is live.
+            unsafe {
+                let rc = snd_pcm_readi(self.0, samples.as_mut_ptr().cast(), samples.len());
+                match rc {
+                    -11 => Ok(0),
+                    n if n < 0 => {
+                        let code = i32::try_from(n).map_err(|_| "invalid capture error")?;
+                        if snd_pcm_recover(self.0, code, 1) < 0 {
+                            return Err(format!("ALSA capture: {}", error_text(code)));
+                        }
+                        Ok(0)
+                    }
+                    n => usize::try_from(n).map_err(|_| "invalid capture length".into()),
+                }
+            }
+        }
+    }
+
+    impl Drop for Microphone {
+        fn drop(&mut self) {
+            // SAFETY: this handle has one owner and was opened successfully.
+            unsafe {
+                snd_pcm_close(self.0);
+            }
+        }
     }
 
     pub struct AlsaDevice {

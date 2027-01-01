@@ -14,6 +14,7 @@
 
 mod bus;
 mod device;
+pub mod voice;
 mod disk;
 mod engine;
 pub mod dsp;
