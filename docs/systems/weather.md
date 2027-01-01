@@ -1035,7 +1035,7 @@ records the same fields. Match results to submissions two frames earlier.
 
 | Field | GPU work |
 | --- | --- |
-| `weather_sky` | Regional sky and, when enabled, both legs of the sea reflection |
+| `weather_sky` | Regional sky, plus any grids for glass and both legs of the sea reflection |
 | `weather_shelter` | Rain shelter above the camera neighbourhood |
 | `weather_shadow` | Sun transmission for ground and elevated receivers |
 
@@ -1337,9 +1337,9 @@ samples span at least 0.22, trace the sky ray directly. A trial at
 0.40 on Low left visible rectangular patches above the coastal cloud
 bank. Both grids use the same threshold. Direct tracing
 targets sharp cloud edges that otherwise follow the grid in visible
-steps. The sea keeps its existing interpolation. Other camera origins
-and out-of-view directions keep the direct trace. Set `GENOS_FULL_SKY=1` before the renderer opens
-to trace the sky, sea and distant surfaces directly for comparison.
+steps. The sea keeps its existing interpolation. The view grid excludes
+other camera origins and directions outside the view. Set `GENOS_FULL_SKY=1` before the renderer opens
+to trace the sky, sea, glass and distant surfaces directly for comparison.
 
 On an RTX 4070, two High runs at Veyra's snowy ridge took 8.38 and
 9.21 ms per frame at the median with the old 0.08 threshold. At 0.22
@@ -1450,6 +1450,22 @@ ray. Treat the path from the eye to the pane separately. The background
 already contains scattered light, so the glass pass scales both its
 premultiplied colour and opacity by transmission to the pane. This is
 a display-space approximation. It avoids adding foreground fog twice.
+
+Reflections in nearby glass can show clouds behind the camera.
+When a visible pane's bounds reach within 128 m, the sky pass can
+trace 96 × 80 directions around the eye. The samples concentrate near
+the horizon. The grid uses 120 KiB of spare scene space. If the
+space runs out or an authored cloud sheet is active, glass keeps direct
+tracing. With `GENOS_SCENE_DELTA=1`, look for
+`weather_glass_grid samples=96x80` on each refresh.
+
+The grid approximates the reflection origin with the eye, so nearby
+banks can shift relative to a direct trace from the pane. Solar and
+lunar discs, sharp cloud edges and fragments at least 128 m away
+keep the trace from the pane. Each fragment retains its own Fresnel
+weight and transmission from the eye. The `passing_cloud` check below
+also compares the reflected halo with direct rays. It hides and restores
+the nearby pane under fixed weather to check the grid refresh.
 
 Run `cargo test --locked -p genos-render --test froxel_gpu moving_bank -- --nocapture`
 to check the solar reflection. A 96 m bank crosses the reflected ray

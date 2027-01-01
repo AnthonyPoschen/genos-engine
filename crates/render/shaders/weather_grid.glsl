@@ -638,10 +638,10 @@ vec4 weather_grid_depth(uint at, vec3 eye, vec3 ray, float limit, bool solar, fl
     return tau;
 }
 
-// Bits 31 and 30 mark the surface grid and reduced sky respectively.
-// Keep the same row stride, angular bounds and sea offsets on both presets.
+// The high bits mark surface air, reduced sky and reflected sky for glass.
 const uint SKY_LOW = 0x40000000u;
-const uint SKY_INDEX_MASK = 0x3fffffffu;
+const uint SKY_GLASS = 0x20000000u;
+const uint SKY_INDEX_MASK = 0x1fffffffu;
 #if defined(GENOS_HDR_COMPOSE) || defined(GENOS_AIR_BUILD)
 const uvec2 AIR_DIMS = uvec2(328,184);
 uint air_stride(uvec2 dims) {
@@ -653,6 +653,9 @@ uint air_stride(uvec2 dims) {
 const uvec2 LOW_SKY_DIMS = uvec2(96,56);
 const uvec2 SKY_DIMS = uvec2(176,104);
 const uvec2 SEA_DIMS = uvec2(96,56);
+const uvec2 GLASS_DIMS = uvec2(96,80);
+const uint GLASS_OFFSET = SKY_DIMS.x*SKY_DIMS.y + 2u*SEA_DIMS.x*SEA_DIMS.y;
+const float GLASS_TURN = 6.28318530718;
 // The raster forward vector contains subpixel jitter. Keep the grid
 // fixed in world directions and project each jittered ray into it.
 vec3 sky_forward() {
@@ -695,11 +698,42 @@ vec4 sky_filter(uint a, uint b, uint stride, vec2 f, out vec4 lighting, out floa
 }
 #endif
 
+#ifdef GENOS_GLASS
+bool glass_weather(vec3 point, vec3 ray, vec3 sun, out vec4 depth, out vec4 lighting) {
+    const float MAX_DISTANCE_M = 128.0;
+    const float DISC_COSINE = 0.99995;
+    uint config = scene.tail[scene.weather_at-4u].x;
+    if ((config & SKY_GLASS) == 0u || distance(point,scene.eye.xyz) >= MAX_DISTANCE_M)
+        return false;
+    if (dot(ray,sun) > DISC_COSINE) return false;
+    if (scene.night_at != 0u && sun.y < -0.06 &&
+        dot(ray,uintBitsToFloat(scene.tail[scene.night_at].xyz)) > DISC_COSINE)
+        return false;
+
+    float angle = ray.x == 0.0 ? sign(ray.z)*0.25 : atan(ray.z,ray.x)/GLASS_TURN;
+    float tilt = asin(clamp(ray.y,-1.0,1.0)) / (0.25*GLASS_TURN);
+    vec2 p = vec2(fract(angle),0.5 + 0.5*sign(tilt)*sqrt(abs(tilt))) * vec2(GLASS_DIMS-uvec2(0,1));
+    uvec2 cell = min(uvec2(p),GLASS_DIMS-uvec2(1,2));
+    uint row = (config & SKY_INDEX_MASK) + GLASS_OFFSET + cell.y*GLASS_DIMS.x;
+    float contrast;
+    depth = sky_filter(row+cell.x,row+(cell.x+1u)%GLASS_DIMS.x,
+                       GLASS_DIMS.x,p-vec2(cell),lighting,contrast);
+    return contrast < 0.22;
+}
+#endif
+
 vec4 weather_path(vec3 eye, vec3 ray, float limit, bool solar, vec3 sun, out vec4 lighting) {
     const float SKY_FILTER_CONTRAST_LIMIT = 0.22;
     lighting = vec4(0.0);
     uint at = scene.weather_at;
 #ifndef GENOS_SHADOW_BUILD
+#ifdef GENOS_GLASS
+    if (!solar && limit > 1e25) {
+        vec4 depth;
+        if (glass_weather(eye,ray,sun,depth,lighting)) return depth;
+        lighting = vec4(0.0);
+    }
+#endif
     if (!solar && limit > 1e25 && all(equal(eye,scene.eye.xyz))) {
         uint base = scene.tail[at-4u].x;
         uvec2 dims = (base & SKY_LOW) != 0u ? LOW_SKY_DIMS : SKY_DIMS;

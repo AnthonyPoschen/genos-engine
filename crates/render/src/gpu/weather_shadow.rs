@@ -20,6 +20,8 @@ const SKY: [u32; 2] = [176, 104];
 // retain the same addresses when switching presets.
 const LOW_SKY: [u32; 2] = [96, 56];
 const SEA: [u32; 2] = [96, 56];
+const GLASS: [u32; 2] = [96, 80];
+const GLASS_BYTES: usize = (GLASS[0] * GLASS[1]) as usize * 16;
 const AIR: [u32; 2] = [328, 184];
 const AIR_START: usize = SKY_START - (AIR[0] * AIR[1]) as usize * 16;
 const SKY_START: usize = SHELTER_START - (SKY[0] * SKY[1] + 2 * SEA[0] * SEA[1]) as usize * 16;
@@ -75,7 +77,27 @@ struct Sky {
     scoped: bool,
     dims: [u32; 2],
     sea: bool,
+    glass: bool,
     field: Arc<[u8]>,
+}
+
+impl Sky {
+    fn start(&self) -> usize {
+        SKY_START - usize::from(self.glass) * GLASS_BYTES
+    }
+}
+
+fn nearby_glass(pack: &Pack) -> bool {
+    const RADIUS_M: f32 = 128.;
+    pack.glass.as_chunks::<3>().0.iter().any(|triangle| {
+        let mut distance_sq = 0.;
+        for (axis, eye) in pack.eye.into_iter().enumerate() {
+            let [a, b, c] = triangle.each_ref().map(|vertex| vertex.pos[axis]);
+            let nearest = eye.max(a.min(b).min(c)).min(a.max(b).max(c));
+            distance_sq += (nearest - eye).powi(2);
+        }
+        distance_sq < RADIUS_M * RADIUS_M
+    })
 }
 
 #[derive(Default)]
@@ -114,11 +136,7 @@ impl Cache {
             return;
         };
         let mut sun = lamp.pos.map(|v| -v);
-        if bytes <= SKY_START
-            && pack.view_parallel == 0.0
-            && field.len() >= 65536
-            && !full_sky
-        {
+        if bytes <= SKY_START && pack.view_parallel == 0.0 && field.len() >= 65536 && !full_sky {
             // Looking across a ridge, most sight lines end nearby or in the sky.
             // Reserve the extra grid for elevated views looking down at terrain.
             self.air = bytes <= AIR_START
@@ -141,6 +159,9 @@ impl Cache {
                 scoped: pack.scope_mask.is_some_and(|s| s.zoom > 1.),
                 dims: SKY,
                 sea: false,
+                glass: bytes + GLASS_BYTES <= if self.air { AIR_START } else { SKY_START }
+                    && pack.clouds[3] <= 0.
+                    && nearby_glass(pack),
                 field: field.clone(),
             });
         }
@@ -218,6 +239,7 @@ impl Gpu {
         let mut sky = self.weather_shadow.sky.clone().filter(|_| active);
         if let Some(next) = &mut sky {
             next.sea = self.reflection.water_on;
+            next.glass &= self.glass_span.1 != 0;
             if self.lighting.settings.preset == genos_scene::LightingPreset::Low {
                 next.dims = LOW_SKY;
             }
@@ -269,10 +291,10 @@ impl Gpu {
         let start = self.weather_shadow.header_at;
         let mut words = [0u32; 16];
         if let Some(light) = &sky {
-            words[0] = u32::try_from((SKY_START - SCENE_TAIL) / 16).unwrap_or(0);
-            // The scene is 8 MiB. Its tail indices leave both high bits free.
+            words[0] = u32::try_from((light.start() - SCENE_TAIL) / 16).unwrap_or(0);
             words[0] |= u32::from(self.weather_shadow.air) << 31;
             words[0] |= u32::from(light.dims == LOW_SKY) << 30;
+            words[0] |= u32::from(light.glass) << 29;
             words[1..4].copy_from_slice(&light.sun.map(f32::to_bits));
         }
         let header = &mut words[4..];
@@ -298,11 +320,11 @@ impl Gpu {
             if self.weather_shadow.resident_sky.as_ref() == Some(&next) {
                 self.weather_shadow.sky_age = self.weather_shadow.sky_age.saturating_add(1);
             } else {
-                let rows = if next.sea { 2 * SEA[1] } else { 0 };
+                let rows = u32::from(next.sea) * 2 * SEA[1] + u32::from(next.glass) * GLASS[1];
                 self.project_weather(
                     slot,
                     self.lighting.weather_sky_pipe,
-                    SKY_START,
+                    next.start(),
                     [w, h + rows],
                 );
                 self.weather_shadow.resident_sky = Some(next);
@@ -311,6 +333,14 @@ impl Gpu {
             if crate::scene_delta_trace() {
                 if self.weather_shadow.sky_age == 0 {
                     eprintln!("weather_sky_grid samples={w}x{h}");
+                    if self
+                        .weather_shadow
+                        .resident_sky
+                        .as_ref()
+                        .is_some_and(|s| s.glass)
+                    {
+                        eprintln!("weather_glass_grid samples={}x{}", GLASS[0], GLASS[1]);
+                    }
                 }
                 eprintln!("weather_sky age_frames={}", self.weather_shadow.sky_age);
             }
@@ -369,7 +399,17 @@ impl Gpu {
                 self.lighting.dims.as_ptr().cast(),
             );
         }
-        self.project_weather(slot, self.lighting.weather_air_pipe, AIR_START, AIR);
+        let start = self
+            .weather_shadow
+            .resident_sky
+            .as_ref()
+            .map_or(SKY_START, Sky::start);
+        self.project_weather(
+            slot,
+            self.lighting.weather_air_pipe,
+            start - (SKY_START - AIR_START),
+            AIR,
+        );
     }
 
     fn project_weather(&mut self, slot: usize, pipe: super::Handle, start: usize, dims: [u32; 2]) {

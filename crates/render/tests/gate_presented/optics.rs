@@ -253,6 +253,48 @@ fn passing_cloud_dims_the_sun_reflected_by_glass() -> Result<(), String> {
             assert!(contrast(i) < 20, "sunlight leaked through the cloud at {i}");
         }
     }
+
+    // Keep the bank behind the eye. Move the pane close and look five
+    // degrees off the solar disc so the broad reflection uses the grid.
+    camera.set_pose(Vec3::new(0., 1., 4.), 0., 45_f32.to_radians());
+    world.objects[pane_index] = card::card(0, 0., 5., 0., 4., 1.);
+    world.surfaces[0].glass = Some(Glass { ior: 2.4, ..Glass::pane(0.) });
+    world.scene.light_mut(0).direction = sun_direction(180., 50., 1.);
+    world.scene.light_mut(0).color = [5.; 3];
+    world.scene.sky = Some(Sky { color: [0.08; 3] });
+    world.scene.lighting.clouds[3] = 0.;
+    world.scene.hdr.bloom = false;
+    let mut halo = |width, cloudy, hidden| -> Result<_, String> {
+        let mut columns = vec![Column::new(0., 12., 4., [0.; 2]); width * 32];
+        if cloudy {
+            for column in &mut columns[4 * width..10 * width] {
+                column.layers[3].liquid_g_kg = 0.5;
+            }
+        }
+        let bank = WeatherGrid::new([-512., 64.], [width, 32], 64., columns)?;
+        world.set_weather(Some(&bank))?;
+        world.objects[pane_index].hidden = hidden;
+        let frame = PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+        Ok((frame.pixels[4 * (64 * 129 + 64) + 1], owner.device.weather_sky_age()))
+    };
+    // Extra columns outside the view raise the upload above 64 KiB.
+    // With weather fixed, only a change in pane visibility resets the grid age.
+    let (direct_clear, small_clear) = halo(16, false, false)?;
+    let (direct_shade, small_shade) = halo(16, true, false)?;
+    assert_eq!([small_clear, small_shade], [None, None]);
+    let (shade, first) = halo(32, true, false)?;
+    let (clear, cleared) = halo(32, false, false)?;
+    // The cloud can dim the reflection to within two codes of the bare sky.
+    // Hold clear weather for the removal and restoration check.
+    let (steady, reused) = halo(32, false, false)?;
+    let (bare, removed) = halo(32, false, true)?;
+    let (restored, rebuilt) = halo(32, false, false)?;
+    eprintln!("glass halo direct={direct_shade} -> {direct_clear} regional={shade} -> {clear} bare={bare} restored={restored}");
+    assert_eq!([first, cleared, reused, removed, rebuilt], [Some(0), Some(0), Some(1), Some(0), Some(0)]);
+    assert!(clear > shade.saturating_add(10), "cloud missed the reflected halo");
+    assert!(clear.abs_diff(direct_clear) <= 3 && shade.abs_diff(direct_shade) <= 3);
+    assert!(clear > bare.saturating_add(10), "removal left the reflected halo");
+    assert!(steady.abs_diff(clear) <= 2 && restored.abs_diff(clear) <= 2);
     Ok(())
 }
 

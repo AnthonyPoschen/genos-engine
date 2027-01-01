@@ -1,10 +1,12 @@
 #version 450
 #extension GL_EXT_control_flow_attributes : require
 #extension GL_GOOGLE_include_directive : require
+#define GENOS_GLASS
 #include "scene_data.glsl"
 #include "atmosphere.glsl"
 #include "reflections.glsl"
 #include "scope_portal.glsl"
+layout(early_fragment_tests) in;
 layout(location = 0) in vec3 v_pos;
 layout(location = 1) in vec3 tint;
 layout(location = 2) in vec3 v_normal;
@@ -40,9 +42,11 @@ void main() {
         Lamp lamp = scene_lamp(grid_word(scene.grid_at.z + i));
         if (weather && i == 0u) {
             vec3 sun = -normalize(lamp.pos.xyz);
-            vec3 light = reflected_air(point, reflected, sun, lamp.color.rgb, scene.sky,
-                                       scene.fire_color.w, scene.clouds, 1.0-blur);
-            environment = mix(scene.floor_data.yzw, light, sky);
+            if (sky > 0.0) {
+                vec3 light = reflected_air(point, reflected, sun, lamp.color.rgb, scene.sky,
+                                           scene.fire_color.w, scene.clouds, 1.0-blur);
+                environment = mix(scene.floor_data.yzw, light, sky);
+            }
             float cloud_trans;
             cloud_integral(scene.clouds, scene.eye.xyz, ray, distance(point,scene.eye.xyz),
                            vec3(0.0), vec3(0.0), vec3(0.0), sun, cloud_trans);

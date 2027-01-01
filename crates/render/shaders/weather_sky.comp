@@ -21,16 +21,25 @@ void main() {
     float limit = 1e30;
     uint dest = config.x & SKY_INDEX_MASK;
     uvec2 dims = (config.x & SKY_LOW) != 0u ? LOW_SKY_DIMS : SKY_DIMS;
-    bool ocean = p.y >= dims.y;
+    uint sea_row = dims.y + ((config.x & SKY_GLASS) != 0u ? GLASS_DIMS.y : 0u);
+    bool ocean = p.y >= sea_row;
     uint leg = 0u;
-    if (!ocean) {
+    if (p.y < dims.y) {
         vec2 uv = (vec2(p)/vec2(dims-1u)*2.0-1.0)*sky_scale();
         ray = normalize(sky_forward()+uv.x*scene.view_right.xyz+uv.y*scene.view_up.xyz);
         dest += p.y*SKY_DIMS.x+p.x;
-    } else if (sea_in_view_space() && p.y < dims.y+SEA_DIMS.y) {
+    } else if (!ocean) {
+        p.y -= dims.y;
+        if (p.x >= GLASS_DIMS.x) return;
+        dest += GLASS_OFFSET + p.y*GLASS_DIMS.x+p.x;
+        float angle = float(p.x)*(GLASS_TURN/float(GLASS_DIMS.x));
+        float u = 2.0*float(p.y)/float(GLASS_DIMS.y-1u)-1.0;
+        float pitch = u*abs(u)*(0.25*GLASS_TURN);
+        ray = vec3(cos(pitch)*cos(angle),sin(pitch),cos(pitch)*sin(angle));
+    } else if (sea_in_view_space() && p.y < sea_row+SEA_DIMS.y) {
         // On descent, sample the eye leg in view space so distant cloud
         // silhouettes line up with land. Keep the reflected leg polar.
-        p.y -= dims.y;
+        p.y -= sea_row;
         if (p.x >= SEA_DIMS.x) return;
         dest += SKY_DIMS.x*SKY_DIMS.y + p.y*SEA_DIMS.x+p.x;
         vec2 uv = (vec2(p)/vec2(SEA_DIMS-1u)*2.0-1.0)*sky_scale();
@@ -49,7 +58,7 @@ void main() {
     } else {
         // A logarithmic grid keeps the shoreline dense. Trace the incoming
         // and reflected segments from the same mean sea surface.
-        p.y -= dims.y;
+        p.y -= sea_row;
         if (p.x >= SEA_DIMS.x) return;
         leg = p.y/SEA_DIMS.y;
         dest += SKY_DIMS.x*SKY_DIMS.y + p.y*SEA_DIMS.x+p.x;
