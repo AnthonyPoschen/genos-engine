@@ -182,9 +182,15 @@ void main() {
         return;
     }
 
+#ifdef GENOS_PLANT_DEPTH
+    const bool plant = true;
+#else
+    const bool plant = false;
+#endif
+    if (plant) queue_idx = uint(sw_cluster_ids.length()) - 1u - queue_idx;
     uint entry = sw_cluster_ids[queue_idx];
     uint vis_slot = entry & ~NANITE_SW_DEPTH_ONLY;
-    depth_only = (entry & NANITE_SW_DEPTH_ONLY) != 0u;
+    depth_only = plant || (entry & NANITE_SW_DEPTH_ONLY) != 0u;
     uvec2 vc = visible_clusters[vis_slot];
     uint inst_idx = vc.x;
     uint cluster_idx = vc.y;
@@ -206,7 +212,9 @@ void main() {
 
     uint lane = gl_LocalInvocationIndex;
     GpuInstanceTransform inst = instances[inst_idx];
-    uint inst_flags = nanite_inst_flags(inst);
+    uint inst_flags = plant
+        ? NANITE_INST_FLAG_WIND_BOUNDS | NANITE_INST_FLAG_WIND_MAT4 | NANITE_INST_FLAG_TWO_SIDED
+        : nanite_inst_flags(inst);
     bool cull_backface = (u.viewport_and_count.w != 0u) && ((inst_flags & 1u) == 0u);
     bool mirrored = cull_backface && dot(inst.col0.xyz, cross(inst.col1.xyz, inst.col2.xyz)) < 0.0;
     is_viewmodel = (inst_flags & NANITE_INST_FLAG_VIEWMODEL) != 0u;
@@ -231,7 +239,11 @@ void main() {
     uint vertex_count = min(min(cluster_vert_count(rec), 128u), max_avail);
 
     uvec3 first = uvec3(128u);
+    uvec3 second = uvec3(128u);
     if (lane < tri_count) first = triangle_at(rec.index_offset + lane * 3u);
+    if (lane + gl_WorkGroupSize.x < tri_count) {
+        second = triangle_at(rec.index_offset + (lane + gl_WorkGroupSize.x) * 3u);
+    }
 
     // Phase 1: Transform each cluster vertex once into shared memory.
     for (uint v = lane; v < vertex_count; v += gl_WorkGroupSize.x) {
@@ -289,7 +301,8 @@ void main() {
 
     // Phase 2: Read cached vertices, cull backfacing/sub-pixel triangles, and rasterize.
     for (uint tri = lane; tri < tri_count; tri += gl_WorkGroupSize.x) {
-        uvec3 corner = tri == lane ? first : triangle_at(rec.index_offset + tri * 3u);
+        uvec3 corner = tri == lane ? first : second;
+        if (tri >= 2u * gl_WorkGroupSize.x) corner = triangle_at(rec.index_offset + tri * 3u);
         uint li0 = corner.x;
         uint li1 = corner.y;
         uint li2 = corner.z;
@@ -306,12 +319,11 @@ void main() {
         ivec2 iv0 = ivec2(floor(s0 * 16.0 + 0.5));
         ivec2 iv1 = ivec2(floor(s1 * 16.0 + 0.5));
         ivec2 iv2 = ivec2(floor(s2 * 16.0 + 0.5));
-        // Fixed-point pixel centres are 16*n+8. Cull before reading attributes
-        // or setting up edge equations for triangles with no candidate sample.
+        // Top-left fill excludes the maximum on each axis. Centres are 16*n+8.
         ivec2 bb_min = min(iv0, min(iv1, iv2));
         ivec2 bb_max = max(iv0, max(iv1, iv2));
         ivec2 lo = max((bb_min + 7) >> 4, ivec2(sc_x0, sc_y0));
-        ivec2 hi = min((bb_max - 8) >> 4, ivec2(sc_x1, sc_y1));
+        ivec2 hi = min((bb_max - 9) >> 4, ivec2(sc_x1, sc_y1));
         if (any(greaterThan(lo, hi))) {
             continue;
         }

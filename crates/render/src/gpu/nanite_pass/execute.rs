@@ -12,7 +12,7 @@ use super::graphics::record_hw_vis_pass;
 use super::pipelines::PersistentPipelines;
 use super::vk_ops::{
     cmd_copy_buffer, cmd_copy_buffer_to_image, cmd_image_layout, cmd_image_layout_range,
-    cmd_memory_barrier, BOTTOM_OF_PIPE_STAGE, COMPUTE_STAGE, DRAW_INDIRECT_STAGE, FRAGMENT_STAGE,
+    cmd_buffer_barriers, cmd_memory_barrier, BOTTOM_OF_PIPE_STAGE, COMPUTE_STAGE, DRAW_INDIRECT_STAGE, FRAGMENT_STAGE,
     HOST_READ, HOST_STAGE, HOST_WRITE, INDEX_READ, INDIRECT_READ, SHADER_READ, SHADER_WRITE,
     TOP_OF_PIPE_STAGE, TRANSFER_READ, TRANSFER_STAGE, TRANSFER_WRITE, UNIFORM_READ,
     VERTEX_ATTR_READ, VERTEX_INPUT_STAGE, VERTEX_SHADER_STAGE,
@@ -84,6 +84,26 @@ pub(super) fn bind_compute(gpu: &Gpu, cmd: Handle, stage: &super::pipelines::Com
     bind_compute_set(gpu, cmd, stage, stage.desc_set);
 }
 
+pub(super) fn raster_software(
+    gpu: &Gpu,
+    cmd: Handle,
+    pipes: &PersistentPipelines,
+    bufs: &PersistentBuffers,
+    slot: usize,
+) {
+    bind_compute_set(gpu, cmd, &pipes.sw_raster, pipes.sw_raster.desc_sets[slot]);
+    // SAFETY: Both pipelines use the same layout. Culling writes dispatches at offsets 0 and 28.
+    unsafe {
+        (gpu.fns.cmd_dispatch_indirect)(cmd, bufs.queue_cnt.buffer, 0);
+        cmd_buffer_barriers(
+            gpu, cmd, COMPUTE_STAGE, COMPUTE_STAGE, SHADER_WRITE,
+            SHADER_READ | SHADER_WRITE, &[bufs.vis_buffer.buffer],
+        );
+        (gpu.fns.cmd_bind_pipe)(cmd, 1, pipes.plant_depth);
+        (gpu.fns.cmd_dispatch_indirect)(cmd, bufs.queue_cnt.buffer, super::PLANT_DISPATCH);
+    }
+}
+
 fn write_ts(gpu: &Gpu, cmd: Handle, pool: Handle, stage: u32, query: u32) {
     if !pool.is_null() {
         // SAFETY: `cmd` is recording and `query` is within `pool` capacity.
@@ -107,7 +127,7 @@ pub(super) fn record_and_submit_cull(
 ) -> Result<(), String> {
     let cmd = pipes.cmd;
     let groups = total_work.div_ceil(64).max(1);
-    let init_queue_cnt: [u32; 8] = [0, 1, 1, 0, 0, max_vis_clusters, 0, 0];
+    let init_queue_cnt = super::initial_queues(max_vis_clusters);
     gpu.begin_reused(cmd)?;
 
     if !bufs.hiz_ready {
@@ -135,7 +155,7 @@ pub(super) fn record_and_submit_cull(
         for iter in 0..dispatches {
             (gpu.fns.cmd_fill_buffer)(cmd, bufs.req_seen.buffer, 0, residency_bytes, 0);
             (gpu.fns.cmd_fill_buffer)(cmd, bufs.feedback_cnt.buffer, 0, 16, 0);
-            (gpu.fns.cmd_update_buffer)(cmd, bufs.queue_cnt.buffer, 0, 32, pod_bytes(&init_queue_cnt).as_ptr().cast());
+            (gpu.fns.cmd_update_buffer)(cmd, bufs.queue_cnt.buffer, 0, super::QUEUE_BYTES, pod_bytes(&init_queue_cnt).as_ptr().cast());
             cmd_memory_barrier(gpu, cmd, TRANSFER_STAGE | COMPUTE_STAGE, COMPUTE_STAGE, TRANSFER_WRITE | SHADER_WRITE, SHADER_READ | SHADER_WRITE);
             write_ts(gpu, cmd, pipes.query_pool, TOP_OF_PIPE_STAGE, iter * 2);
             (gpu.fns.cmd_dispatch)(cmd, groups, 1, 1);
@@ -143,7 +163,8 @@ pub(super) fn record_and_submit_cull(
             cmd_memory_barrier(gpu, cmd, COMPUTE_STAGE, TRANSFER_STAGE | COMPUTE_STAGE, SHADER_WRITE, TRANSFER_READ | TRANSFER_WRITE | SHADER_READ | SHADER_WRITE);
         }
         cmd_copy_buffer(gpu, cmd, bufs.queue_cnt.buffer, 0, bufs.counts_readback.buffer, 0, 16);
-        cmd_copy_buffer(gpu, cmd, bufs.feedback_cnt.buffer, 0, bufs.counts_readback.buffer, 16, 16);
+        cmd_copy_buffer(gpu, cmd, bufs.feedback_cnt.buffer, 0, bufs.counts_readback.buffer, 16, 12);
+        cmd_copy_buffer(gpu, cmd, bufs.queue_cnt.buffer, super::PLANT_DISPATCH, bufs.counts_readback.buffer, 28, 4);
         cmd_memory_barrier(gpu, cmd, TRANSFER_STAGE, HOST_STAGE, TRANSFER_WRITE, HOST_READ);
         check((gpu.fns.end_cmd)(cmd), "nanite cull end cmd")?;
     }
@@ -160,7 +181,7 @@ pub(super) fn record_and_submit_full(
     let cull_groups = p.total_work.div_ceil(64).max(1);
     let classify_x = p.width.div_ceil(8).max(1);
     let classify_y = p.height.div_ceil(8).max(1);
-    let init_queue_cnt: [u32; 8] = [0, 1, 1, 0, 0, p.max_vis_clusters, 0, 0];
+    let init_queue_cnt = super::initial_queues(p.max_vis_clusters);
     let gbuf_header: [u32; 4] = [p.width, p.height, 0, 0];
     let bin_counts_bytes = u64::from(p.material_count).saturating_mul(4).max(4);
     let classify_count_push = ClassifyPush {
@@ -249,7 +270,7 @@ pub(super) fn record_and_submit_full(
             }
             (gpu.fns.cmd_fill_buffer)(cmd, bufs.gbuf.buffer, GBUF_HEADER_BYTES, p.gbuf_bytes.saturating_sub(GBUF_HEADER_BYTES), u32::MAX);
             (gpu.fns.cmd_update_buffer)(cmd, bufs.gbuf.buffer, 0, GBUF_HEADER_BYTES, pod_bytes(&gbuf_header).as_ptr().cast());
-            (gpu.fns.cmd_update_buffer)(cmd, bufs.queue_cnt.buffer, 0, 32, pod_bytes(&init_queue_cnt).as_ptr().cast());
+            (gpu.fns.cmd_update_buffer)(cmd, bufs.queue_cnt.buffer, 0, super::QUEUE_BYTES, pod_bytes(&init_queue_cnt).as_ptr().cast());
             cmd_memory_barrier(gpu, cmd, TRANSFER_STAGE | COMPUTE_STAGE, COMPUTE_STAGE | DRAW_INDIRECT_STAGE, TRANSFER_WRITE | SHADER_WRITE, SHADER_READ | SHADER_WRITE | INDIRECT_READ);
 
             // Stage 1: Cluster Cull
@@ -290,9 +311,7 @@ pub(super) fn record_and_submit_full(
             );
             cmd_memory_barrier(gpu, cmd, FRAGMENT_STAGE, COMPUTE_STAGE, SHADER_WRITE, SHADER_READ | SHADER_WRITE);
 
-            // Stage 2b: SW Compute Raster (GPU-driven indirect dispatch via queue_cnt[0..12])
-            bind_compute(gpu, cmd, &pipes.sw_raster);
-            (gpu.fns.cmd_dispatch_indirect)(cmd, bufs.queue_cnt.buffer, 0);
+            raster_software(gpu, cmd, pipes, bufs, 0);
             cmd_memory_barrier(gpu, cmd, COMPUTE_STAGE, COMPUTE_STAGE, SHADER_WRITE, SHADER_READ);
             write_ts(gpu, cmd, pipes.query_pool, BOTTOM_OF_PIPE_STAGE, qbase + 2);
 
@@ -332,7 +351,8 @@ pub(super) fn record_and_submit_full(
         }
 
         cmd_copy_buffer(gpu, cmd, bufs.queue_cnt.buffer, 0, bufs.counts_readback.buffer, 0, 16);
-        cmd_copy_buffer(gpu, cmd, bufs.feedback_cnt.buffer, 0, bufs.counts_readback.buffer, 16, 16);
+        cmd_copy_buffer(gpu, cmd, bufs.feedback_cnt.buffer, 0, bufs.counts_readback.buffer, 16, 12);
+        cmd_copy_buffer(gpu, cmd, bufs.queue_cnt.buffer, super::PLANT_DISPATCH, bufs.counts_readback.buffer, 28, 4);
         cmd_copy_buffer(gpu, cmd, bufs.bin_counts.buffer, 0, bufs.counts_readback.buffer, 32, bin_counts_bytes);
         if p.readback_gbuf {
             cmd_copy_buffer(gpu, cmd, bufs.gbuf.buffer, 0, bufs.gbuf_readback.buffer, 0, p.gbuf_bytes);

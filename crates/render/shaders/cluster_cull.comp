@@ -82,7 +82,9 @@ layout(std430, binding = 8) buffer QueueCounts {
     uint visible_count;         // offset 16
     uint max_visible_clusters;  // offset 20
     uint tracked_visible_count; // offset 24
-    uint pad2;                  // offset 28
+    uint plant_count;           // offset 28 -> VkDispatchIndirectCommand.x
+    uint plant_dispatch_y;
+    uint plant_dispatch_z;
 };
 
 layout(binding = 9) uniform sampler2D hiz_pyramid;
@@ -118,13 +120,12 @@ layout(std430, binding = 15) buffer PostDispatch {
     uint max_post_candidates;
 };
 
-shared uint s_vis_flag[64];
-shared uint s_hw_flag[64];
-shared uint s_sw_flag[64];
-shared uint s_post_flag[64];
+// Each count fits in one byte, including a full 64-lane workgroup.
+shared uint s_queue_prefix[64];
 shared uint s_vis_base;
 shared uint s_hw_base;
 shared uint s_sw_base;
+shared uint s_plant_base;
 shared uint s_post_base;
 
 // A single decision for the entire rigid placement, before LOD or page requests.
@@ -336,6 +337,7 @@ void main() {
     uint cluster_idx = 0u;
     uint is_hw = 0u;
     uint is_sw = 0u;
+    uint plant = 0u;
     uint is_post = 0u;
     bool depth_only = false;
     uint is_tracked = 0u;
@@ -477,6 +479,11 @@ void main() {
             if (software && (inst_flags & NANITE_INST_FLAG_WIND_BOUNDS) != 0u) {
                 bool occluded;
                 is_sw = uint(visible_samples(inst, center, radius, rec.bounds_center_radius.xyz, occluded, depth_only));
+                const uint plant_flags = NANITE_INST_FLAG_WIND_BOUNDS | NANITE_INST_FLAG_WIND_MAT4 | NANITE_INST_FLAG_TWO_SIDED;
+                if (depth_only && inst_flags == plant_flags) {
+                    plant = is_sw;
+                    is_sw = 0u;
+                }
                 is_post = uint(occluded && pass_mode == 1u);
             } else {
                 bool occluded = pass_mode == 1u
@@ -498,86 +505,51 @@ void main() {
         }
     }
 
-    // Optional Pass-1 compaction of Hi-Z occluded candidates into post_candidates[].
-    if (pass_mode == 1u) {
-        s_post_flag[lane] = is_post;
-        barrier();
-        for (uint stride = 1u; stride < 64u; stride <<= 1u) {
-            uint post_add = (lane >= stride) ? s_post_flag[lane - stride] : 0u;
-            barrier();
-            s_post_flag[lane] += post_add;
-            barrier();
-        }
-        if (lane == 63u) {
-            uint total_post = s_post_flag[63];
-            s_post_base = (total_post > 0u) ? atomicAdd(post_count, total_post) : 0u;
-        }
-        barrier();
-        if (is_post != 0u) {
-            uint post_slot = s_post_base + (s_post_flag[lane] - 1u);
-            if (post_slot < max_post_candidates) {
-                post_candidates[post_slot] = uvec2(inst_idx, cluster_idx);
-            }
-        }
-    }
-
-    // Stage 1 prefix-sum: allocate vis_slot for every surviving cluster.
-    uint is_vis = (is_hw != 0u || is_sw != 0u) ? 1u : 0u;
-    s_vis_flag[lane] = is_vis;
+    bool visible = (is_hw | is_sw | plant) != 0u;
+    // Each count is at most 64, so the four byte sums never carry.
+    uint prefix = is_hw | (is_sw << 8u) | (is_post << 16u) | (plant << 24u);
+    s_queue_prefix[lane] = prefix;
     barrier();
-
     for (uint stride = 1u; stride < 64u; stride <<= 1u) {
-        uint vis_add = (lane >= stride) ? s_vis_flag[lane - stride] : 0u;
+        if (lane >= stride) prefix += s_queue_prefix[lane - stride];
         barrier();
-        s_vis_flag[lane] += vis_add;
+        s_queue_prefix[lane] = prefix;
         barrier();
     }
-
+    uint hw_rank = prefix & 255u;
+    uint sw_rank = (prefix >> 8u) & 255u;
+    uint post_rank = (prefix >> 16u) & 255u;
+    uint plant_rank = prefix >> 24u;
+    uint vis_rank = hw_rank + sw_rank + plant_rank;
     if (lane == 63u) {
-        uint total_vis = s_vis_flag[63];
-        s_vis_base = (total_vis > 0u) ? atomicAdd(visible_count, total_vis) : 0u;
+        s_vis_base = vis_rank > 0u ? atomicAdd(visible_count, vis_rank) : 0u;
+        s_post_base = post_rank > 0u ? atomicAdd(post_count, post_rank) : 0u;
     }
     barrier();
 
+    if (is_post != 0u) {
+        uint post_slot = s_post_base + post_rank - 1u;
+        if (post_slot < max_post_candidates) post_candidates[post_slot] = uvec2(inst_idx, cluster_idx);
+    }
     uint max_vis_cap = min(max(max_visible_clusters, 1u), 0x00FFFFFFu);
-    uint vis_slot = 0u;
-    if (is_vis != 0u) {
-        vis_slot = s_vis_base + (s_vis_flag[lane] - 1u);
-        if (vis_slot < max_vis_cap) {
-            visible_clusters[vis_slot] = uvec2(inst_idx, cluster_idx);
-            if (is_tracked != 0u) {
-                atomicAdd(tracked_visible_count, 1u);
-            }
-        } else {
-            is_hw = 0u;
-            is_sw = 0u;
-        }
-    }
+    uint vis_slot = s_vis_base + vis_rank - 1u;
+    bool emit = visible && vis_slot < max_vis_cap;
+    if (emit) visible_clusters[vis_slot] = uvec2(inst_idx, cluster_idx);
 
-    // Stage 2 prefix-sum: compact valid surviving clusters into HW / SW queues.
-    s_hw_flag[lane] = is_hw;
-    s_sw_flag[lane] = is_sw;
-    barrier();
-
-    for (uint stride = 1u; stride < 64u; stride <<= 1u) {
-        uint hw_add = (lane >= stride) ? s_hw_flag[lane - stride] : 0u;
-        uint sw_add = (lane >= stride) ? s_sw_flag[lane - stride] : 0u;
-        barrier();
-        s_hw_flag[lane] += hw_add;
-        s_sw_flag[lane] += sw_add;
-        barrier();
-    }
-
-    if (lane == 63u) {
-        uint total_hw = s_hw_flag[63];
-        uint total_sw = s_sw_flag[63];
-        s_hw_base = (total_hw > 0u) ? atomicAdd(hw_draw_count, total_hw) : 0u;
-        s_sw_base = (total_sw > 0u) ? atomicAdd(sw_cluster_count, total_sw) : 0u;
+    // Only the final admitted lane reserves queue space, including a partially full group.
+    uint totals = s_queue_prefix[63];
+    uint total_visible = (totals & 255u) + ((totals >> 8u) & 255u) + (totals >> 24u);
+    if (emit && (vis_rank == total_visible || vis_slot + 1u == max_vis_cap)) {
+        s_hw_base = hw_rank > 0u ? atomicAdd(hw_draw_count, hw_rank) : 0u;
+        s_sw_base = sw_rank > 0u ? atomicAdd(sw_cluster_count, sw_rank) : 0u;
+        s_plant_base = plant_rank > 0u ? atomicAdd(plant_count, plant_rank) : 0u;
     }
     barrier();
+    if (!emit) return;
+    if (is_tracked != 0u) atomicAdd(tracked_visible_count, 1u);
 
     if (is_hw != 0u) {
-        uint hw_slot = s_hw_base + (s_hw_flag[lane] - 1u);
+        uint hw_slot = s_hw_base + hw_rank - 1u;
         if (hw_slot < uint(u.scale_and_capacities.z)) {
             hw_cmds[hw_slot].index_count = tri_count * 3u;
             hw_cmds[hw_slot].instance_count = 1u;
@@ -585,8 +557,11 @@ void main() {
             hw_cmds[hw_slot].vertex_offset = int(vertex_offset);
             hw_cmds[hw_slot].first_instance = vis_slot;
         }
+    } else if (plant != 0u) {
+        // The two queues grow toward each other. Together they cannot exceed the visible slots.
+        sw_cluster_ids[uint(sw_cluster_ids.length()) - s_plant_base - plant_rank] = vis_slot;
     } else if (is_sw != 0u) {
-        uint sw_slot = s_sw_base + (s_sw_flag[lane] - 1u);
+        uint sw_slot = s_sw_base + sw_rank - 1u;
         if (sw_slot < uint(u.scale_and_capacities.w)) {
             sw_cluster_ids[sw_slot] = vis_slot | (depth_only ? NANITE_SW_DEPTH_ONLY : 0u);
         }

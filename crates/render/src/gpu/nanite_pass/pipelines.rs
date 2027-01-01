@@ -101,6 +101,7 @@ pub(super) struct PersistentPipelines {
     pub(super) cull: ComputeStage,
     pub(super) post_args: ComputeStage,
     pub(super) sw_raster: ComputeStage,
+    pub(super) plant_depth: Handle,
     pub(super) voxel_raster: ComputeStage,
     pub(super) classify: ComputeStage,
     pub(super) shade_args: ComputeStage,
@@ -124,6 +125,7 @@ impl Default for PersistentPipelines {
             cull: ComputeStage::default(),
             post_args: ComputeStage::default(),
             sw_raster: ComputeStage::default(),
+            plant_depth: null_mut(),
             voxel_raster: ComputeStage::default(),
             classify: ComputeStage::default(),
             shade_args: ComputeStage::default(),
@@ -165,6 +167,7 @@ impl PersistentPipelines {
         self.depth_resolve.destroy(gpu);
         self.cull.destroy(gpu);
         self.post_args.destroy(gpu);
+        destroy_pipe(gpu, null_mut(), self.plant_depth, null_mut(), null_mut(), null_mut());
         self.sw_raster.destroy(gpu);
         self.voxel_raster.destroy(gpu);
         self.classify.destroy(gpu);
@@ -406,6 +409,13 @@ pub(super) fn ensure_full_pipelines(
         ];
         let (stage, _) = build_stage_n(gpu, &bindings, 0, CLUSTER_SW_RASTER_SPV, 2, "nanite sw raster")?;
         pipes.sw_raster = stage;
+    }
+    if pipes.plant_depth.is_null() {
+        pipes.plant_depth = gpu.make_compute_pipe(
+            include_bytes!(concat!(env!("OUT_DIR"), "/cluster_plant_depth.comp.spv")),
+            pipes.sw_raster.pipe_layout,
+            "nanite plant depth",
+        )?;
     }
     if pipes.voxel_raster.pipeline.is_null() {
         let bindings = [

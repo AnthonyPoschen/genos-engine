@@ -120,3 +120,65 @@ fn software_clusters_keep_pixel_hits_wind_and_zoom() -> Result<(), String> {
     renderer.gpu.nanite_pass = pass;
     Ok(())
 }
+
+#[test]
+fn software_plants_keep_coverage_and_depth_in_mixed_queues() -> Result<(), String> {
+    use super::{NaniteClusterVertex, NaniteFullFrameInput};
+    use crate::foliage::nanite_foliage::{NANITE_INST_FLAG_TWO_SIDED, NANITE_INST_FLAG_WIND_MAT4};
+    use crate::nanite_world::NANITE_INST_FLAG_WIND_BOUNDS;
+
+    let mut renderer = Renderer::open_offscreen(128, 128)?;
+    let mut pass = std::mem::take(&mut renderer.gpu.nanite_pass);
+    let mut cluster = test_cluster();
+    cluster.tri_and_vert_count = 2 | (4 << 16);
+    let vertices = [[-0.25, -0.25], [0.25, -0.25], [0.25, 0.25], [-0.25, 0.25]].map(|[x, y]| {
+        let mut v = NaniteClusterVertex::new([x, y, 0.], [0., 0., 1.], [0.; 2]);
+        v.color_skin[3] = 255;
+        v
+    });
+    let input = NaniteFullFrameInput {
+        width: 128,
+        height: 128,
+        instances: &[],
+        clusters: &[cluster],
+        vertices: &vertices,
+        indices: &[0, 1, 2, 0, 2, 3],
+        materials: &[],
+        color_atlas_rgba: None,
+        view_proj: perspective_reversed_z(90_f32.to_radians(), 1., 0.1),
+        eye: [0.; 3],
+        lod_error_px: 1.,
+        sw_raster_tri_px: 1.0e9,
+        readback_gbuf: true,
+    };
+    let mut draw = |bounded: [bool; 3]| {
+        let positions = [(-0.75, -4.), (0.75, -4.), (0.375, -2.)];
+        let instances: [_; 3] = std::array::from_fn(|i| {
+            let (x, z) = positions[i];
+            let mut instance = GpuInstanceTransform {
+                col3: [x, 0., z, 1.],
+                ..Default::default()
+            };
+            let mut flags = NANITE_INST_FLAG_TWO_SIDED | NANITE_INST_FLAG_WIND_MAT4;
+            if bounded[i] {
+                flags |= NANITE_INST_FLAG_WIND_BOUNDS;
+            }
+            instance.col1[3] = f32::from_bits(flags << 16);
+            instance.meta[2] = 0;
+            instance.with_skin(0, 1)
+        });
+        renderer
+            .gpu
+            .execute_full_chain(&mut pass, &input, &instances, 1, String::new())
+    };
+    // The near 16 x 16 square hides the right 8 x 8 square. The left square stays visible.
+    let reference = draw([false; 3])?;
+    assert_eq!(reference.shaded_gbuf_pixels, 8 * 8 + 16 * 16);
+    for bounded in [[true; 3], [true, true, false], [false, false, true]] {
+        let result = draw(bounded)?;
+        assert_eq!(result.sw_cluster_count, 3);
+        assert!(result.gbuf_words == reference.gbuf_words, "wind bounds {bounded:?}");
+    }
+    renderer.gpu.nanite_pass = pass;
+    Ok(())
+}

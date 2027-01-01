@@ -13,7 +13,7 @@ layout(std430, binding = 0) buffer QueueCounts {
     uint visible_count;
     uint max_visible_clusters;
     uint tracked_visible_count;
-    uint pad2;
+    uint plant_count;
 };
 
 layout(std430, binding = 1) buffer PostDispatch {
@@ -33,8 +33,9 @@ void main() {
     post_groups_y = 1u;
     post_groups_z = 1u;
     pass1_hw_count = hw_draw_count;
-    pass1_sw_count = sw_cluster_count;
+    pass1_sw_count = sw_cluster_count + plant_count;
     pass2_post_count = clamped_post;
     sw_cluster_count = 0u;
+    plant_count = 0u;
     hw_draw_count = 0u;
 }

@@ -328,6 +328,11 @@ fn write_shader_glue(
             &["--target-env=vulkan1.3"],
         );
     }
+    let _ = compile_args(
+        "shaders/cluster_sw_raster.comp",
+        &out.join("cluster_plant_depth.comp.spv"),
+        &["--target-env=vulkan1.3", "-DGENOS_PLANT_DEPTH=1", "-O"],
+    );
     std::fs::write(&glue, glue_text).unwrap();
 }
 

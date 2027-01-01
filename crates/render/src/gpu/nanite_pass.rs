@@ -38,6 +38,15 @@ use pipelines::{
 };
 use vk_ops::read_u32s;
 
+// QueueCounts in cluster_cull.comp. The two dispatch commands start at
+// words 0 and 7. Both need Y and Z set to one even on empty passes.
+const QUEUE_BYTES: u64 = 40;
+const PLANT_DISPATCH: u64 = 28;
+
+fn initial_queues(visible_capacity: u32) -> [u32; 10] {
+    [0, 1, 1, 0, 0, visible_capacity, 0, 0, 1, 1]
+}
+
 /// 48-byte interleaved cluster vertex matching `ClusterVertex` in `nanite_common.glsl`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -344,7 +353,7 @@ impl Gpu {
         ensure_buffer(self, &mut pass.bufs.feedback_cnt, gen, 16, USAGE_STORAGE | USAGE_TRANSFER_DST | USAGE_TRANSFER_SRC, Memory::Device)?;
         ensure_buffer(self, &mut pass.bufs.hw_indirect, gen, max_hw_cap * DRAW_INDIRECT_BYTES, USAGE_STORAGE | USAGE_INDIRECT | USAGE_TRANSFER_DST, Memory::Device)?;
         ensure_buffer(self, &mut pass.bufs.sw_queue, gen, max_sw_cap * 4, USAGE_STORAGE, Memory::Device)?;
-        ensure_buffer(self, &mut pass.bufs.queue_cnt, gen, 32, USAGE_STORAGE | USAGE_INDIRECT | USAGE_TRANSFER_DST | USAGE_TRANSFER_SRC, Memory::Device)?;
+        ensure_buffer(self, &mut pass.bufs.queue_cnt, gen, QUEUE_BYTES, USAGE_STORAGE | USAGE_INDIRECT | USAGE_TRANSFER_DST | USAGE_TRANSFER_SRC, Memory::Device)?;
         ensure_buffer(self, &mut pass.bufs.candidates[0], gen, 16, USAGE_STORAGE, Memory::Upload)?;
         ensure_buffer(self, &mut pass.bufs.visible_clusters, gen, max_vis_cap * 8, USAGE_STORAGE, Memory::Device)?;
         ensure_buffer(self, &mut pass.bufs.post_candidates, gen, 16, USAGE_STORAGE, Memory::Device)?;
@@ -406,7 +415,7 @@ impl Gpu {
             cull_gpu_ms,
             total_gpu_ms,
             hw_draw_count: counts[3],
-            sw_cluster_count: counts[0],
+            sw_cluster_count: counts[0] + counts[7],
             page_request_count: counts[4],
             dispatches_run: dispatches,
         })
@@ -563,7 +572,7 @@ impl Gpu {
             shade_ms: timings.shade_ms,
             total_gpu_ms: timings.total_gpu_ms,
             hw_draw_count: counts[3],
-            sw_cluster_count: counts[0],
+            sw_cluster_count: counts[0] + counts[7],
             page_request_count: counts[4],
             visible_pixels,
             shaded_gbuf_pixels,

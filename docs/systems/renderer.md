@@ -1409,6 +1409,16 @@ still use the original world geometry.
 Run `cargo test -p genos-render --lib software_clusters_keep_pixel_hits_wind_and_zoom`
 to check a corner miss, a hit after rounding, wind and magnification.
 
+The culler adds hardware draws, general software work, deferred
+clusters and opaque plant clusters in a single scan. Each count fits in
+one byte for a group of 64 lanes. The two software queues share a buffer
+and grow from opposite ends. Only two-sided plants with wind bounds
+fully inside the clip range can take the smaller raster pipeline. Both
+pipelines use the same wind deformation, visibility IDs and depth test.
+The reported software count includes both. Run
+`cargo test -p genos-render --lib software_plants_keep_coverage_and_depth_in_mixed_queues`
+to compare the resulting surface and depth words with the general path.
+
 ## Warm geometry before a turn
 
 In a terrain world, Nanite scans nearby objects in all directions at rest.

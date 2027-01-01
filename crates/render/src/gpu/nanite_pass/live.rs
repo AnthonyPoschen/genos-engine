@@ -20,7 +20,7 @@ use super::buffers::{
     MAX_RETAINED_STAGE_BYTES, STAGE_IDLE_RELEASE_FRAMES, USAGE_INDEX, USAGE_INDIRECT,
     USAGE_STORAGE, USAGE_TRANSFER_DST, USAGE_TRANSFER_SRC, USAGE_UNIFORM, USAGE_VERTEX,
 };
-use super::execute::{bind_compute, bind_compute_set};
+use super::execute::{bind_compute, bind_compute_set, raster_software};
 use super::graphics::{
     ensure_depth_resolve_framebuffer, ensure_hiz_pyramid, ensure_hw_vis_framebuffer,
     record_depth_resolve_pass, record_hiz_build, record_hw_vis_pass,
@@ -204,7 +204,8 @@ impl Gpu {
             + nan_cls
             + nan_shd;
         let total_hw = post[4].saturating_add(counts[3]);
-        let total_sw = post[5].saturating_add(counts[0]);
+        let pass_sw = counts[0] + counts[7];
+        let total_sw = post[5].saturating_add(pass_sw);
         let bufs = &self.nanite_pass.bufs;
         let pool_used_mb = u64_to_f64(
             bufs.pool_cluster_bytes
@@ -241,7 +242,7 @@ impl Gpu {
             total_sw,
             post[6],
             if meta.hiz_mode == 2 { counts[3] } else { 0 },
-            if meta.hiz_mode == 2 { counts[0] } else { 0 },
+            if meta.hiz_mode == 2 { pass_sw } else { 0 },
             meta.voxels,
             meta.instances,
             meta.materials,
@@ -654,7 +655,7 @@ impl Gpu {
         ensure_buffer(self, &mut pass.bufs.feedback_cnt, gen, 16, USAGE_STORAGE | USAGE_TRANSFER_DST | USAGE_TRANSFER_SRC, Memory::Device)?;
         ensure_buffer(self, &mut pass.bufs.hw_indirect, gen, hw_alloc, USAGE_STORAGE | USAGE_INDIRECT | USAGE_TRANSFER_DST, Memory::Device)?;
         ensure_buffer(self, &mut pass.bufs.sw_queue, gen, sw_alloc, USAGE_STORAGE, Memory::Device)?;
-        ensure_buffer(self, &mut pass.bufs.queue_cnt, gen, 32, USAGE_STORAGE | USAGE_INDIRECT | USAGE_TRANSFER_DST | USAGE_TRANSFER_SRC, Memory::Device)?;
+        ensure_buffer(self, &mut pass.bufs.queue_cnt, gen, super::QUEUE_BYTES, USAGE_STORAGE | USAGE_INDIRECT | USAGE_TRANSFER_DST | USAGE_TRANSFER_SRC, Memory::Device)?;
         ensure_buffer(self, &mut pass.bufs.visible_clusters, gen, vis_cluster_alloc, USAGE_STORAGE, Memory::Device)?;
         ensure_buffer(self, &mut pass.bufs.post_candidates, gen, vis_cluster_alloc, USAGE_STORAGE, Memory::Device)?;
         ensure_buffer(self, &mut pass.bufs.post_dispatch, gen, 32, USAGE_STORAGE | USAGE_INDIRECT | USAGE_TRANSFER_DST | USAGE_TRANSFER_SRC, Memory::Device)?;
@@ -1478,7 +1479,7 @@ impl Gpu {
         let pipes = &pass.pipes;
         let slot = d.slot;
         let cull_groups = d.total_work.div_ceil(64).max(1);
-        let init_queue_cnt: [u32; 8] = [0, 1, 1, 0, 0, d.max_vis_clusters, 0, 0];
+        let init_queue_cnt = super::initial_queues(d.max_vis_clusters);
         let init_post_dispatch: [u32; 8] = [0, 1, 1, 0, 0, 0, 0, d.max_vis_clusters];
         let bin_counts_bytes = u64::from(d.material_count).saturating_mul(4).max(4);
         let qpool = if d.profile_live { pipes.live_query_pool } else { std::ptr::null_mut() };
@@ -1659,7 +1660,7 @@ impl Gpu {
                     cmd,
                     bufs.queue_cnt.buffer,
                     0,
-                    32,
+                    super::QUEUE_BYTES,
                     pod_bytes(&init_queue_cnt).as_ptr().cast(),
                 );
                 (self.fns.cmd_update_buffer)(
@@ -1775,8 +1776,7 @@ impl Gpu {
                     }
 
                     // Stage 2b: SW Compute Raster (micro-triangles via indirect dispatch)
-                    bind_compute_set(self, cmd, &pipes.sw_raster, pipes.sw_raster.desc_sets[slot]);
-                    (self.fns.cmd_dispatch_indirect)(cmd, bufs.queue_cnt.buffer, 0);
+                    raster_software(self, cmd, pipes, bufs, slot);
                     if !vqpool.is_null() {
                         (self.fns.cmd_write_timestamp)(cmd, BOTTOM_OF_PIPE_STAGE, vqpool, qbase + 4);
                     }
@@ -1890,8 +1890,7 @@ impl Gpu {
                             &[bufs.vis_buffer.buffer],
                         );
 
-                        bind_compute_set(self, cmd, &pipes.sw_raster, pipes.sw_raster.desc_sets[slot]);
-                        (self.fns.cmd_dispatch_indirect)(cmd, bufs.queue_cnt.buffer, 0);
+                        raster_software(self, cmd, pipes, bufs, slot);
                         if !vqpool.is_null() {
                             (self.fns.cmd_write_timestamp)(cmd, BOTTOM_OF_PIPE_STAGE, vqpool, qbase + 13);
                         }
