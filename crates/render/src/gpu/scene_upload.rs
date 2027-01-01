@@ -13,6 +13,7 @@ impl Gpu {
                 pack.weather.as_ref().map_or(0, |w| w.len()), pack.night_sky, self.lighting.exposure_scale,
                 self.lighting.last_ev100, self.hdr_output);
         }
+        self.cone.beams = u32::try_from(pack.spotlights.len()).unwrap_or(0);
         self.frame_bytes = pack::encode_scene(pack, std::mem::take(&mut self.frame_bytes));
         self.weather_shadow.prepare(pack, self.frame_bytes.len(), self.full_sky);
         self.lighting.light_scene = lighting_scene_key(pack, &self.frame_bytes);

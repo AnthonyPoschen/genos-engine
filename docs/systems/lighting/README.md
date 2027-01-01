@@ -308,14 +308,32 @@ Run `cargo test -p genos-render --lib foreground_rises` to check that
 the road brightens continuously from the bumper into the beam.
 
 The game supplies the aim at runtime. The scene file stores the original
-point lamp. The cone renderer evaluates each spotlight directly on
-visible surfaces every frame. Moving beams cast shadows and leave the
-cached bounce field and probe slots to static lamps. Use a small number
-of beams since resolve checks each beam per pixel.
-The independent fog and particle lighting paths still use point lamps.
+point lamp. The cone renderer evaluates the direct beam at each visible
+receiver. With three or more beams, a 16 × 16 horizontal grid selects
+possible sources. Each cell has as many 32-bit masks as needed. If the
+scene buffer has too little room, the shader checks the full list.
 
-Run `cargo test -p genos-render --lib spotlight` to check the reference
-light and the GPU input after a lamp moves and turns.
+With bounce enabled, five rays sample the centre and main lobe of each
+beam every frame. The first surfaces return diffuse light to receivers
+within 8 m, with a smooth cutoff over the last 2 m. A visible mesh hit
+uses the current surface colour when depth and normal agree. Other mesh
+hits use a neutral reflectance of 0.35. Analytic hits supply their own
+colour. Small reflectors can fall between rays. The broad headlight spill
+contributes to direct lighting. Fog and particles still use point lamps.
+
+Beam samples never enter the retained multi-bounce field. The first
+rendered picture after a change uses current direct and bounced light.
+TAA rejects mismatched history within both the old and the new reach.
+A point lamp edit can affect the whole field, so TAA checks the whole
+view. Moving shadow maps update immediately. Refinement of a stationary
+shadow edge can blend for at most 33 ms. A frame longer than 33 ms can
+still delay presentation.
+
+The old beam test could pass while the wall beside a red floor received
+no reflected light. Run `cargo test -p genos-render --test gate_presented
+landscape_sun -- --test-threads=1 --nocapture` to check the direct target
+and reflected wall. The wall test puts 34 other beams ahead of the one
+being switched, redirected, blocked and removed.
 
 ## Moving projectors
 

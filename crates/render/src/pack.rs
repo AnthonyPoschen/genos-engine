@@ -67,6 +67,8 @@
 mod cloud_noise;
 mod fog_billboard;
 use fog_billboard::push_fog_billboard;
+mod beams;
+pub(crate) use beams::BEAM_PAD;
 mod scene;
 pub use scene::scene_bytes;
 pub(crate) use scene::{encode_scene, sky_scale};
@@ -148,7 +150,7 @@ pub struct GpuObject {
     pub color: [f32; 3],
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct GpuLamp {
     pub pos: [f32; 3],
     pub color: [f32; 3],

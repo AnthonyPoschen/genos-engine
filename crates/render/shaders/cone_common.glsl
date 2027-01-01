@@ -1759,7 +1759,9 @@ const float CONE_MAP_EDGE_WIDE = 0.02;
 const float CONE_MAP_OPEN = 60000.0;
 // A finer level's tile is blended in over this long once it is kept
 // current, so a shadow sharpens and never jumps.
-const float CONE_MAP_FADE_MS = 150.0;
+// This is the upper bound for stationary shadow refinement. Moving
+// lights bypass it entirely (cone_map_trace), as do beam hit samples.
+const float CONE_MAP_FADE_MS = 33.0;
 // The sphere's square root of area over a side's cells: a cell's angle.
 const float CONE_MAP_SPAN = 3.5449;
 // A map cell this many screen pixels wide at the pixel is fine enough, and

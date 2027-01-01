@@ -6,10 +6,16 @@ layout(local_size_x = 32) in;
 #include "lighting_common.glsl"
 #include "cone_common.glsl"
 #include "landscape_sun.glsl"
+#include "cone_beams.glsl"
+#include "cone_beam_hits.glsl"
 
 const float BLOCKER_REACH = 8.0;
 
 void main() {
+    if (pc.dims.w != 0u) {
+        beam_hit(gl_GlobalInvocationID.x);
+        return;
+    }
     uint id = gl_GlobalInvocationID.x / CONE_BLOCKERS;
     if (id >= scene.lamp_count || id >= CONE_INDEXED_LAMPS) return;
     uint root = mesh_field.words[4];

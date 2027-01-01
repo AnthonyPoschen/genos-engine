@@ -1,5 +1,8 @@
 // A frame becomes the history owner only after its queue submission succeeds.
+include!("temporal/lamps.rs");
+
 struct Temporal {
+    lamps: TemporalLamps,
     pipe: Handle,
     native: Option<NativeAa>,
     mode: Antialias,
@@ -14,6 +17,7 @@ struct Temporal {
 impl Temporal {
     fn new() -> Self {
         Self {
+            lamps: TemporalLamps::default(),
             pipe: std::ptr::null_mut(),
             native: None,
             mode: Antialias::Off,
@@ -90,6 +94,7 @@ impl Temporal {
 
     fn submitted(&mut self, camera: &Camera, weather: u64) {
         if self.active {
+            self.lamps.submitted();
             self.previous = Some(camera.clone());
             self.previous_weather = weather;
             self.phase = (self.phase + 1) % self.pattern().0.len();
@@ -98,6 +103,12 @@ impl Temporal {
 }
 
 impl Gpu {
+    fn track_temporal_lamps(&mut self, pack: &Pack) {
+        if self.temporal.active && self.lighting.settings.cone.enabled {
+            self.temporal.lamps.begin(pack, &self.cone.moving_occluders, self.cone.occluders_changed);
+        }
+    }
+
     fn prepare_temporal(&mut self, slot: usize) -> Result<(), String> {
         for index in 0..2 {
             if self.temporal.history[index].buffer.is_null() {

@@ -278,7 +278,7 @@ fn moving_spotlights_reach_the_new_target_on_the_first_frame() {
         assert!(stationary[1] > stationary[0] + 40. && aimed[0] > aimed[1] + 40.);
         for (first, stable) in [(moved, stationary), (turned, aimed)] {
             assert!(
-                first.into_iter().zip(stable).all(|(a, b)| (a - b).abs() <= 5.),
+                first.into_iter().zip(stable).all(|(a, b)| (a - b).abs() <= 2.),
                 "{name} first frame {first:?}, settled {stable:?}"
             );
         }
@@ -330,7 +330,7 @@ fn removing_a_point_lamp_clears_direct_and_bounced_light_on_the_first_frame() {
             );
         }
         assert!(lit[0] > dim[0] + 20 && dim[0] > 8);
-        let tolerance = if mode == ViewMode::Full { 5 } else { 2 };
+        let tolerance = 2;
         assert!(
             removed.into_iter().zip(dim).all(|(a, b)| a.abs_diff(b) <= tolerance),
             "{mode:?} first frame {removed:?}, surviving lamp alone {dim:?}"
@@ -573,4 +573,80 @@ fn a_visible_reserve_lamp_replaces_four_blocked_lamps_without_history() {
     assert!(sample(&world) > 60., "removing the blocker must reveal the four lamps immediately");
     world.objects[caster].hidden = false;
     assert!(sample(&world) < 6., "restoring the blocker must close all four paths");
+}
+
+#[test]
+fn beam_bounce_follows_the_floor_hit_and_clears_on_the_next_picture() {
+    use genos_scene::{Light, Scene, Vec3};
+    let (_gpu, mut owner) = open();
+    let mut world = super::ground_bounce_scene(0., 0., super::BounceScene::Open);
+    world.scene.sky = None;
+    // Put the local beam beyond the first 32 entries in the cluster.
+    for i in 0..34_u16 {
+        let id = world.scene.light_len();
+        world.scene.push_light(Light {
+            position: Vec3::new(50. + f32::from(i), 3., 2.),
+            direction: Vec3::ZERO,
+            color: [0.5; 3],
+        });
+        assert!(world.scene.aim_spotlight(id, -Vec3::Y, 15., 10.));
+    }
+    let id = world.scene.light_len();
+    let mut camera = Camera::opening();
+    camera.set_pose(Vec3::new(0., 1., 3.), 0., -0.27);
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    renderer.set_antialias(genos_render::Antialias::Taa);
+    for mode in [ViewMode::Bounce, ViewMode::Full] {
+        let view = DebugView { mode, ..DebugView::default() };
+        let dark = super::wall_rgb(&settled(window, renderer, &world, &camera, view));
+        for (label, aim) in ["flashlight", "headlight"].into_iter().zip([Scene::aim_spotlight, Scene::aim_headlight]) {
+            world.scene.push_light(Light {
+                position: Vec3::new(0., 2., 1.3),
+                direction: Vec3::ZERO,
+                color: [0.7; 3],
+            });
+            let mut read = |world: &World| {
+                let frame = super::PresentedFrame::from_draw(window, renderer, world, &camera);
+                super::wall_rgb(&frame)
+            };
+            assert!(aim(&mut world.scene, id, -Vec3::Y, 18., 10.));
+            let on = read(&world);
+            for _ in 0..8 {
+                read(&world);
+            }
+            let lit = read(&world);
+            world.moving_occluders.push(genos_render::MovingOccluder {
+                pose: genos_scene::Mat4::from_translation(Vec3::new(0., 1., 1.3)).cols,
+                half: [0.7, 0.1, 0.7],
+                cylinder: false,
+            });
+            let blocked = read(&world);
+            world.moving_occluders.clear();
+            let clear = read(&world);
+            assert!(aim(&mut world.scene, id, Vec3::Y, 18., 10.));
+            let away = read(&world);
+            assert!(aim(&mut world.scene, id, -Vec3::Y, 18., 10.));
+            let back = read(&world);
+            world.scene.light_mut(id).color = [0.; 3];
+            let off = read(&world);
+            world.scene.light_mut(id).color = [0.7; 3];
+            let again = read(&world);
+            world.scene.remove_light(id);
+            let gone = read(&world);
+            let later = read(&world);
+            eprintln!("{label} {mode:?} dark {dark:?}, on {on:?}, held {lit:?}, blocked {blocked:?}, clear {clear:?}, \
+                away {away:?}, back {back:?}, off {off:?}, again {again:?}, destroyed {gone:?} then {later:?}");
+            assert!(lit[0] > dark[0] + 15, "missing floor bounce (guard {})", genos_render::BOUNCE_IN_COMPOSE);
+            if mode == ViewMode::Bounce {
+                assert!(lit[0] > lit[1] + 10 && blocked[0].abs_diff(dark[0]) <= 2, "{label} leaked through blocker");
+            }
+            for first in [on, back, clear, again] {
+                assert!(first[0].abs_diff(lit[0]) <= 2, "{label} took more than one frame to brighten");
+            }
+            for sample in [away, off, gone, later] {
+                assert!(sample.into_iter().zip(dark).all(|(a, b)| a.abs_diff(b) <= 2), "{label} left a glow");
+            }
+        }
+    }
 }

@@ -56,14 +56,13 @@ pub(super) fn cone_light_key(
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     let mut sun = None;
-    scene.light_len().hash(&mut h);
     for i in 0..scene.light_len() {
         let light = scene.light(i);
-        // Moving beams are evaluated at resolve and never enter the bounce field.
+        // The direct beam and its first bounce are solved independently.
         if scene.spotlight(i).is_some() {
-            i.hash(&mut h);
             continue;
         }
+        i.hash(&mut h);
         let mut direction = light.direction;
         if world.weather.is_some() && sun.is_none() && genos_scene::is_sun(light) {
             let unit = direction.normalize();
@@ -171,6 +170,8 @@ fn moving_spotlight_preserves_cached_lamps() {
     world.scene.light_mut(1).position = Vec3::Z;
     world.scene.light_mut(1).color = [0.; 3];
     assert!(world.scene.aim_spotlight(1, Vec3::Z, 25., 30.));
+    assert_eq!(cached, key(&world));
+    world.scene.remove_light(1);
     assert_eq!(cached, key(&world));
     assert_eq!(rays, point_positions(&world));
     world.scene.light_mut(0).position = Vec3::Z;

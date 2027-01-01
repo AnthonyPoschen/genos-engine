@@ -38,7 +38,10 @@ pub(crate) fn encode_scene(pack: &Pack, mut bytes: Vec<u8>) -> Vec<u8> {
         occ_count = occ_count.min((room - lamp_count * 2) / 4);
     }
     let spots = &pack.spotlights[..pack.spotlights.partition_point(|(i, _)| *i < lamp_count)];
-    let words = tail_words(lamp_count, occ_count, grid.words.len()) + spots.len() * 2;
+    let room_for_grid = (room - tail_words(lamp_count, occ_count, 0)) * 4 - grid.words.len();
+    let beams = super::beams::beam_grid(pack, spots.len(), room_for_grid);
+    let beam_table = if beams.is_empty() { 0 } else { u32::try_from(grid.words.len() + 1).unwrap_or(0) };
+    let words = tail_words(lamp_count, occ_count, grid.words.len() + beams.len()) + spots.len() * 2;
     bytes.clear();
     bytes.reserve(SCENE_TAIL + (words + projectors * 3) * 16 + weather.len());
     let mut lamp_grid = grid.lamp;
@@ -171,9 +174,10 @@ pub(crate) fn encode_scene(pack: &Pack, mut bytes: Vec<u8>) -> Vec<u8> {
         }
         push_u32(&mut bytes, u32::try_from(index).unwrap_or(u32::MAX));
         push_u32(&mut bytes, u32::from(spot.soft_spill));
-        bytes.extend_from_slice(&[0; 8]);
+        push_u32(&mut bytes, beam_table);
+        push_u32(&mut bytes, 0);
     }
-    for word in &grid.words {
+    for word in grid.words.iter().chain(&beams) {
         push_u32(&mut bytes, *word);
     }
     while !bytes.len().is_multiple_of(16) {

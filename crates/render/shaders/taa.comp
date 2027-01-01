@@ -32,6 +32,12 @@ uint index_at(ivec2 p) {
     return uint(p.y) * frame.size.x + uint(p.x);
 }
 
+bool relit(vec3 offset) {
+    float half_side = frame.old_forward.w;
+    vec3 center = vec3(frame.up.w, frame.forward.w, frame.old_up.w);
+    return half_side > 0.0 && all(lessThanEqual(abs(offset - center), vec3(half_side)));
+}
+
 uvec3 shifts() {
     return uvec3(frame.red, frame.bits, 2u * frame.bits - frame.red);
 }
@@ -101,7 +107,12 @@ vec3 resolve(ivec2 p, uint i, float depth, vec3 current, vec3 neighbours) {
         lo = min(lo, tap);
         hi = max(hi, tap);
     }
-    vec3 prior = clamp(sum / total, lo - CLIP_PAD, hi + CLIP_PAD);
+    // A moving light can leave a bright edge inside the usual 3x3 clamp.
+    // Reject changed lighting on this picture. Keep matching subpixel taps
+    // and the ordinary reconstruction for every steady frame.
+    vec3 prior = sum / total;
+    if (depth > 0.0 && relit(dir * depth) && any(greaterThan(abs(prior - current), vec3(1.0 / HISTORY_SCALE)))) return current;
+    prior = clamp(prior, lo - CLIP_PAD, hi + CLIP_PAD);
     // Repeated resampling softens fine detail in a pan. Shorten history
     // as the surface travels across the screen, keeping subpixel AA at rest.
     float speed = max(0.0, length(old - vec2(p)) - 0.01);
@@ -126,7 +137,7 @@ void main() {
     // A stationary camera can keep the last clean background through one
     // frame of coverage. This preserves the accumulated dither on dim walls.
     // Never pin a stale background behind a long-lived effect or a camera cut.
-    if (flags != 0u && frame.delta.w > 0.0 && frame.delta.xyz == vec3(0)
+    if (flags != 0u && frame.old_forward.w == 0.0 && frame.delta.w > 0.0 && frame.delta.xyz == vec3(0)
         && frame.right == frame.old_right && frame.up.xyz == frame.old_up.xyz
         && frame.forward.xyz == frame.old_forward.xyz) {
         uvec2 previous = history.pixel[i];

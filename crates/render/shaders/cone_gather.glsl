@@ -1,6 +1,8 @@
 #include "cone_landscape_lamps.glsl"
 #define CONE_GATHER_STARTS
 #include "landscape_sun.glsl"
+#include "cone_beams.glsl"
+#include "cone_beam_bounce.glsl"
 // Cone-traced cascades: the probe light a pixel gathers. Included by the
 // gather pass (cone_shade.comp, a share of the pixels) and the fill pass
 // (cone_fill.comp, the pixels the resolve found no match for), after
@@ -451,6 +453,9 @@ vec3 cone_pixel_gather(uint pixel, vec3 pos, vec3 n, vec3 surface_n, bool two_si
         if (next < CONE_PIXEL_LAMPS) gather_lamp[next] = 0u;
     }
     irradiance = landscape.rgb + irradiance * (1.0 - landscape.w);
+    if (cone_bounce_on() && beam_count() != 0u && cone_view() != CONE_VIEW_DIRECT) {
+        irradiance += beam_bounce(pos, n, surface_n, two_sided);
+    }
     cone_pick_at = 0u;
     if (picked) {
         cone_put3(CONE_PICK + 12u, irradiance);

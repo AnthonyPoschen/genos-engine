@@ -795,6 +795,13 @@ impl Gpu {
         pc[..4].copy_from_slice(&[self.extent_w, self.extent_h, bits, red_shift]);
         if !self.temporal.active {
             pc[4] = self.defocus.to_bits();
+        } else {
+            // The TAA colour resolve uses only xyz of the up and forward
+            // vectors. Keep jitter and clip distances intact for native AA.
+            let bounds = if self.lighting.settings.cone.enabled { self.temporal.lamps.changed } else { [0.; 4] };
+            for (word, value) in [11, 15, 23, 27].into_iter().zip(bounds) {
+                pc[word] = value.to_bits();
+            }
         }
         self.run_aa_pipe(slot, pipe, &pc);
     }

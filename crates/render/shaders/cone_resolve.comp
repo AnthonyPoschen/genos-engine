@@ -27,6 +27,7 @@ layout(local_size_x = 8, local_size_y = 8) in;
 #define CONE_SUN_BLOCKERS
 #include "landscape_sun.glsl"
 #include "cone_landscape_lamps.glsl"
+#include "cone_beams.glsl"
 
 // A gathered pixel matches when its normal is within about 25 degrees of
 // this pixel's (full weight within 18) and it lies within this share of the
@@ -553,24 +554,29 @@ void main() {
     }
     // Evaluate moving beams on the actual receiver. Probe slots and cached
     // bounce stay available to stationary lamps when a vehicle turns.
-    if (want_lamps) {
-        uint spots = scene.tail_at.y + scene.occ_count * 4u;
-        for (uint at = spots; at < scene.tail_at.z; at += 2u) {
-            Lamp spot = scene_lamp(scene.tail[at + 1u].x);
-            vec3 target;
-            vec3 beam = lamp_light(spot, from, n, two_sided, target);
-            if (!any(greaterThan(beam, vec3(0.0)))) continue;
-            vec3 delta = target - from;
-            float dist = max(length(delta), CONE_TINY);
-            vec3 dir = delta / dist;
-            if (!cone_shadow_off()) {
-                if (scene.occ_count > 0u && cone_segment_blocked(from, target)) continue;
-                beam *= landscape_lamp_visibility(from, target, false);
+    if (want_lamps && beam_count() != 0u) {
+        uint beams = beam_count();
+        BeamCell cell = beam_cell(from, beams);
+        for (uint w = 0u; w < cell.words; ++w) {
+            uint mask = beam_mask(cell, w, beams);
+            while (mask != 0u) {
+                Lamp spot = beam_lamp(w * 32u + uint(findLSB(mask)));
+                mask &= mask - 1u;
+                vec3 target;
+                vec3 beam = lamp_light(spot, from, n, two_sided, target);
                 if (!any(greaterThan(beam, vec3(0.0)))) continue;
-                beam *= cone_moving_visibility(from, surface_n, dir, true, dist);
+                vec3 delta = target - from;
+                float dist = max(length(delta), CONE_TINY);
+                vec3 dir = delta / dist;
+                if (!cone_shadow_off()) {
+                    if (scene.occ_count > 0u && cone_segment_blocked(from, target)) continue;
+                    beam *= landscape_lamp_visibility(from, target, false);
+                    if (!any(greaterThan(beam, vec3(0.0)))) continue;
+                    beam *= cone_moving_visibility(from, surface_n, dir, true, dist);
+                }
+                irradiance += beam;
+                if (shiny) specular += cone_metal_direct(metal, dir, beam);
             }
-            irradiance += beam;
-            if (shiny) specular += cone_metal_direct(metal, dir, beam);
         }
     }
     uint emitted = g.w;

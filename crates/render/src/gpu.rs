@@ -1868,6 +1868,7 @@ impl Renderer {
             self.gpu.cone.eye_velocity = [0.; 3];
         }
         self.gpu.sync_cone(world, eye, preparing)?;
+        self.gpu.track_temporal_lamps(&pack);
         self.gpu.set_froxel_frame(&world.scene, camera, aspect);
         checkpoint("scene");
         if !self.gpu.record_and_submit(world, &matrix, eye, preparing)? {

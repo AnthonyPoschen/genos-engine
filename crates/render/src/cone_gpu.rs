@@ -236,6 +236,8 @@ const CONE_INDEXED_LAMPS: u32 = 2048;
 // Two words per directional blocker (instance and triangle), plus eight starts.
 const CONE_BLOCKERS: u32 = 16 * 16;
 const CONE_START_GROUP: u32 = 32;
+// Five diffuse hits per beam. Each holds a position, normal, flux and squared footprint.
+const BEAM_WORDS: u64 = 5 * 8 * crate::pack::MAX_LAMPS as u64;
 const CONE_START_WORDS: u64 = CONE_INDEXED_LAMPS as u64 * (8 + 2 * CONE_BLOCKERS as u64);
 /// Exact gather light, lamp shares, world position and geometric normal.
 const CONE_REUSE_WORDS: u64 = 13;
@@ -336,7 +338,7 @@ fn cone_layout(theta: u32, count: u32, pixels: u64, probe_px: u32, screen: ConeS
     l.half_words = at - CONE_TABLE_START;
     at += l.half_words;
     l.sun_at = at;
-    at += screen.pixels();
+    at += screen.pixels() + BEAM_WORDS;
     if ranked {
         at += CONE_START_WORDS;
     }
@@ -475,6 +477,7 @@ struct ConeGpu {
     lamps_frozen: bool,
     /// Lights in the scene, suns included: the lamp pass's lamp count.
     scene_lights: u32,
+    beams: u32,
     /// Active top-level `ViewMode` (after compose-guard overrides).
     debug_view_mode: crate::ViewMode,
     layout: ConeLayout,
@@ -598,6 +601,7 @@ impl ConeGpu {
             map_started: None,
             lamps_frozen: false,
             scene_lights: 0,
+            beams: 0,
             debug_view_mode: crate::ViewMode::Full,
             layout: ConeLayout::default(),
             report: String::new(),
@@ -1545,6 +1549,11 @@ impl Gpu {
             let lights = self.cone.scene_lights.min(CONE_INDEXED_LAMPS);
             self.cone_dispatch(7, push(0), (lights * (CONE_BLOCKERS / CONE_START_GROUP), 1));
         }
+        if cone.bounce && self.cone.beams != 0 {
+            let mut beam = push(0);
+            beam[3] = 1;
+            self.cone_dispatch(7, beam, ((self.cone.beams * 5).div_ceil(CONE_START_GROUP), 1));
+        }
         self.cone_dispatch(0, push(0), pixels);
         compute(self);
         self.cone_stamp(3);
@@ -1938,13 +1947,13 @@ mod cone_field_tests {
             let screen = ConeScreen::new([1921, 1081, 0, 0], scale);
             let first = cone_layout(2, 5, screen.pixels(), 12, screen, true, CONE_WORLD_CAP);
             let small = cone_layout(2, 5, screen.pixels(), 12, screen, false, CONE_WORLD_CAP);
-            assert_eq!(small.sun_at + screen.pixels(), small.gather_at);
+            assert_eq!(small.sun_at + screen.pixels() + super::BEAM_WORDS, small.gather_at);
             assert_eq!(small.fill_at - small.gather_at, screen.cells() * CONE_GATHER_WORDS);
             let second = first.shifted(first.half_words);
             assert_eq!(first.seen_at + first.cap[0] * CONE_TARGETS, second.hash_at[0]);
             assert_eq!(second.seen_at + second.cap[0] * CONE_TARGETS, first.sun_at);
             for frame in [first, second] {
-                assert_eq!(frame.sun_at + screen.pixels() + CONE_START_WORDS, frame.gather_at);
+                assert_eq!(frame.sun_at + screen.pixels() + super::BEAM_WORDS + CONE_START_WORDS, frame.gather_at);
                 let extra = if scale > 1 { CONE_REUSE_WORDS } else { 0 };
                 assert_eq!(frame.gather_at + screen.cells() * (CONE_GATHER_WORDS + extra), frame.fill_at);
                 assert_eq!(frame.header()[25..27], [0, 0]);

@@ -83,6 +83,7 @@ tests=(
   "gate_presented:a_near_lamp_survives_a_crowded_landscape_and_still_casts_shadows:landscape_sun"
   "gate_presented:landscape_sun::a_visible_reserve_lamp_replaces_four_blocked_lamps_without_history:landscape_sun"
   "gate_presented:landscape_sun::moving_spotlights_reach_the_new_target_on_the_first_frame:direct_in_compose"
+  "gate_presented:landscape_sun::beam_bounce_follows_the_floor_hit_and_clears_on_the_next_picture:bounce_in_compose"
   "gate_presented:landscape_sun::removing_a_point_lamp_clears_direct_and_bounced_light_on_the_first_frame:bounce_in_compose"
   "gate_presented:billows::billows_resolve_finer_edges_than_smooth_clouds:billows"
   "gate_presented:translucent_streaks_obey_depth_and_share_the_particle_pass:streaks"
