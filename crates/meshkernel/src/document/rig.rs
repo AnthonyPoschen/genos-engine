@@ -9,6 +9,104 @@ use crate::skin::WeightMethod;
 #[allow(clippy::wildcard_imports, reason = "handlers share the parent's helpers")]
 use super::*;
 
+fn handle(mesh: &mut Mesh, name: &str, command: &Value, _lookup: &super::registry::Lookup<'_>) -> Result<Value, String> {
+    run(mesh, name, command)?.ok_or_else(|| format!("{name} is not a native command"))
+}
+
+const ADD_BONE_PARAMS: &[super::registry::Param] = &[
+    super::registry::Param { name: "command", ty: super::registry::ParamType::Text, required: true },
+    super::registry::Param { name: "name", ty: super::registry::ParamType::Text, required: false },
+    super::registry::Param { name: "parent", ty: super::registry::ParamType::Text, required: false },
+    super::registry::Param { name: "position", ty: super::registry::ParamType::Vec3, required: false },
+    super::registry::Param { name: "tail", ty: super::registry::ParamType::Vec3, required: false },
+    super::registry::Param { name: "dqs_blend", ty: super::registry::ParamType::Number, required: false },
+];
+const SET_BONE_PARENT_PARAMS: &[super::registry::Param] = &[
+    super::registry::Param { name: "command", ty: super::registry::ParamType::Text, required: true },
+    super::registry::Param { name: "name", ty: super::registry::ParamType::Text, required: false },
+    super::registry::Param { name: "parent", ty: super::registry::ParamType::Text, required: false },
+];
+const MOVE_BONE_PARAMS: &[super::registry::Param] = &[
+    super::registry::Param { name: "command", ty: super::registry::ParamType::Text, required: true },
+    super::registry::Param { name: "name", ty: super::registry::ParamType::Text, required: false },
+    super::registry::Param { name: "position", ty: super::registry::ParamType::Vec3, required: false },
+    super::registry::Param { name: "tail", ty: super::registry::ParamType::Vec3, required: false },
+];
+const RENAME_BONE_PARAMS: &[super::registry::Param] = &[
+    super::registry::Param { name: "command", ty: super::registry::ParamType::Text, required: true },
+    super::registry::Param { name: "name", ty: super::registry::ParamType::Text, required: false },
+    super::registry::Param { name: "to", ty: super::registry::ParamType::Text, required: false },
+];
+const SET_WEIGHTS_PARAMS: &[super::registry::Param] = &[
+    super::registry::Param { name: "command", ty: super::registry::ParamType::Text, required: true },
+    super::registry::Param { name: "vertices", ty: super::registry::ParamType::Ids, required: false },
+    super::registry::Param { name: "weights", ty: super::registry::ParamType::Any, required: false },
+];
+const TRANSFER_WEIGHTS_PARAMS: &[super::registry::Param] = &[
+    super::registry::Param { name: "command", ty: super::registry::ParamType::Text, required: true },
+    super::registry::Param { name: "from", ty: super::registry::ParamType::Text, required: false },
+    super::registry::Param { name: "to", ty: super::registry::ParamType::Text, required: false },
+];
+const AUTO_WEIGHTS_PARAMS: &[super::registry::Param] = &[
+    super::registry::Param { name: "command", ty: super::registry::ParamType::Text, required: true },
+    super::registry::Param { name: "vertices", ty: super::registry::ParamType::Ids, required: false },
+    super::registry::Param { name: "count", ty: super::registry::ParamType::Number, required: false },
+    super::registry::Param { name: "method", ty: super::registry::ParamType::Text, required: false },
+];
+const SMOOTH_WEIGHTS_PARAMS: &[super::registry::Param] = &[
+    super::registry::Param { name: "command", ty: super::registry::ParamType::Text, required: true },
+    super::registry::Param { name: "vertices", ty: super::registry::ParamType::Ids, required: false },
+    super::registry::Param { name: "steps", ty: super::registry::ParamType::Number, required: false },
+    super::registry::Param { name: "strength", ty: super::registry::ParamType::Number, required: false },
+];
+const LOCK_PART_BONE_PARAMS: &[super::registry::Param] = &[
+    super::registry::Param { name: "command", ty: super::registry::ParamType::Text, required: true },
+    super::registry::Param { name: "part", ty: super::registry::ParamType::Text, required: false },
+    super::registry::Param { name: "bone", ty: super::registry::ParamType::Text, required: false },
+    super::registry::Param { name: "descendants", ty: super::registry::ParamType::Bool, required: false },
+];
+const ADD_TWIST_BONES_PARAMS: &[super::registry::Param] = &[
+    super::registry::Param { name: "command", ty: super::registry::ParamType::Text, required: true },
+];
+const ADD_CORRECTIVE_SHAPE_PARAMS: &[super::registry::Param] = &[
+    super::registry::Param { name: "command", ty: super::registry::ParamType::Text, required: true },
+    super::registry::Param { name: "name", ty: super::registry::ParamType::Text, required: false },
+    super::registry::Param { name: "driver", ty: super::registry::ParamType::Any, required: false },
+    super::registry::Param { name: "bone", ty: super::registry::ParamType::Text, required: false },
+    super::registry::Param { name: "axis", ty: super::registry::ParamType::Text, required: false },
+    super::registry::Param { name: "axis_index", ty: super::registry::ParamType::Integer, required: false },
+    super::registry::Param { name: "trigger_deg", ty: super::registry::ParamType::Number, required: false },
+    super::registry::Param { name: "falloff_deg", ty: super::registry::ParamType::Number, required: false },
+    super::registry::Param { name: "deltas", ty: super::registry::ParamType::Any, required: false },
+    super::registry::Param { name: "base", ty: super::registry::ParamType::Text, required: false },
+];
+const RECORD_SLOT_SHAPE_PARAMS: &[super::registry::Param] = &[
+    super::registry::Param { name: "command", ty: super::registry::ParamType::Text, required: true },
+    super::registry::Param { name: "name", ty: super::registry::ParamType::Text, required: false },
+    super::registry::Param { name: "base", ty: super::registry::ParamType::Text, required: false },
+];
+const CORRECTIVES_PARAMS: &[super::registry::Param] = &[
+    super::registry::Param { name: "command", ty: super::registry::ParamType::Text, required: true },
+];
+
+/// Rig commands.
+pub(super) static COMMANDS: &[super::registry::Command] = &[
+    super::registry::Command { name: "add_bone", params: ADD_BONE_PARAMS, kind: super::registry::Kind::Create, lock: super::registry::LockRule::Subject, doc: "Add a bone at rest.", handler: handle },
+    super::registry::Command { name: "set_bone_parent", params: SET_BONE_PARENT_PARAMS, kind: super::registry::Kind::Edit, lock: super::registry::LockRule::Subject, doc: "Give a bone a new parent.", handler: handle },
+    super::registry::Command { name: "move_bone", params: MOVE_BONE_PARAMS, kind: super::registry::Kind::Edit, lock: super::registry::LockRule::Subject, doc: "Move a bone's rest position or tail.", handler: handle },
+    super::registry::Command { name: "rename_bone", params: RENAME_BONE_PARAMS, kind: super::registry::Kind::Edit, lock: super::registry::LockRule::Subject, doc: "Rename a bone and keep its weights.", handler: handle },
+    super::registry::Command { name: "set_weights", params: SET_WEIGHTS_PARAMS, kind: super::registry::Kind::Edit, lock: super::registry::LockRule::Subject, doc: "Set explicit skin weights.", handler: handle },
+    super::registry::Command { name: "transfer_weights", params: TRANSFER_WEIGHTS_PARAMS, kind: super::registry::Kind::Edit, lock: super::registry::LockRule::Subject, doc: "Transfer weights from one part to another.", handler: handle },
+    super::registry::Command { name: "auto_weights", params: AUTO_WEIGHTS_PARAMS, kind: super::registry::Kind::Edit, lock: super::registry::LockRule::Subject, doc: "Compute automatic skin weights.", handler: handle },
+    super::registry::Command { name: "smooth_weights", params: SMOOTH_WEIGHTS_PARAMS, kind: super::registry::Kind::Edit, lock: super::registry::LockRule::Subject, doc: "Smooth skin weights.", handler: handle },
+    super::registry::Command { name: "lock_part_bone", params: LOCK_PART_BONE_PARAMS, kind: super::registry::Kind::Edit, lock: super::registry::LockRule::Subject, doc: "Lock a part to one bone.", handler: handle },
+    super::registry::Command { name: "add_twist_bones", params: ADD_TWIST_BONES_PARAMS, kind: super::registry::Kind::Create, lock: super::registry::LockRule::Subject, doc: "Add humanoid twist bones.", handler: handle },
+    super::registry::Command { name: "add_corrective_shape", params: ADD_CORRECTIVE_SHAPE_PARAMS, kind: super::registry::Kind::Edit, lock: super::registry::LockRule::Subject, doc: "Add a corrective shape.", handler: handle },
+    super::registry::Command { name: "record_slot_shape", params: RECORD_SLOT_SHAPE_PARAMS, kind: super::registry::Kind::Edit, lock: super::registry::LockRule::Subject, doc: "Record a slot shape from a sculpt.", handler: handle },
+    super::registry::Command { name: "correctives", params: CORRECTIVES_PARAMS, kind: super::registry::Kind::Read, lock: super::registry::LockRule::Subject, doc: "List corrective shapes and their drivers.", handler: handle },
+];
+
+
 pub(super) fn run(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Value>, String> {
     Ok(Some(match name {
         "add_bone" => add_bone_cmd(mesh, command)?,
