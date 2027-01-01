@@ -5077,7 +5077,9 @@ impl Gpu {
                 };
                 let maint_pipe = self.lighting.compose_maint_pipe;
                 // World mode 3 gathered in pass 9. Other modes still write here.
-                if pass == 7 && !sun_compose && !maint_pipe.is_null() && self.lighting.settings.world_mode() != 3 {
+                if pass == 7 && !sun_compose && !maint_pipe.is_null()
+                    && !self.lighting.settings.cone.enabled && self.lighting.settings.world_mode() != 3
+                {
                     // #142: the cache writes compose used to make, over the same
                     // pixels, before compose reads the cache.
                     (self.fns.cmd_bind_pipe)(self.cmd, 1, maint_pipe);
@@ -5096,6 +5098,11 @@ impl Gpu {
                 // blends this level with the next coarser footprint level.
                 if pass == 7 {
                     self.record_cone();
+                    // Cone dispatches use the same push range. Restore the
+                    // compose flags, including the following AgX pass.
+                    if self.lighting.settings.cone.enabled {
+                        (self.fns.cmd_push)(self.cmd, self.lighting.layout, 0x20, 0, LIGHTING_PC_BYTES, cur_pc.as_ptr().cast());
+                    }
                 }
                 if pass == 7 && self.lighting.cache_full {
                     self.dispatch_cascade_upper();
