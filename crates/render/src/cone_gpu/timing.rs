@@ -29,6 +29,26 @@ impl Gpu {
         self.read_cone_times(flight, self.cone.ready)
     }
 
+    // Keep the public stage totals and async resume marker unchanged.
+    // Only the performance profile needs the breakdown within light.
+    fn field_stamp(&self, index: u32) {
+        if self.profile.is_some() {
+            self.cone_stamp(FIELD_START + index);
+        }
+    }
+
+    fn field_costs(&self, slot: usize) -> Option<[f64; 5]> {
+        let [start, end] = self.landscape_times(slot, 0)?;
+        let [a, b, c, d] = self.landscape_times(slot, FIELD_START)?;
+        Some([
+            self.landscape_ms(start, a)?,
+            self.landscape_ms(a, b)?,
+            self.landscape_ms(b, c)?,
+            self.landscape_ms(c, d)?,
+            self.landscape_ms(d, end)?,
+        ])
+    }
+
     // Called only after this slot's normal fence. No WAIT_BIT or device drain.
     fn collect_cone_profile(&mut self, slot: usize) {
         use std::fmt::Write;
@@ -37,7 +57,11 @@ impl Gpu {
         if times.is_empty() {
             return;
         }
+        let field = ready.then(|| self.field_costs(slot)).flatten();
         if let Some(log) = &mut self.profile {
+            if let Some([setup, next, resident, voxels, apron]) = field {
+                let _ = writeln!(log, "FIELD_MS collected_at={} slot={slot} setup={setup:.4} next={next:.4} resident={resident:.4} voxels={voxels:.4} apron={apron:.4}", self.presented);
+            }
             let _ = write!(log, "CONE_MS collected_at={} slot={slot}", self.presented);
             for (name, ms) in times {
                 let _ = write!(log, " {name}={ms:.4}");

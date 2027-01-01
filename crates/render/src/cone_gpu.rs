@@ -141,7 +141,8 @@ const CONE_PIPE_NAMES: [&str; CONE_PIPES] = [
 const CONE_STAGES: usize = 19;
 const RELIGHT_START: u32 = 20;
 const CONE_RESUME: u32 = RELIGHT_START + 3;
-const CONE_STAMPS: u32 = CONE_RESUME + 1;
+const FIELD_START: u32 = CONE_RESUME + 1;
+const CONE_STAMPS: u32 = FIELD_START + 4;
 /// The stages `cone_pass_ms` times, in frame order. `trace0`..`trace4` are
 /// the cascades' traces; `lamp_rays` is each cascade-0 probe's rays at its
 /// lamp targets; `shade` gathers the probes' light at one pixel of
@@ -1409,12 +1410,14 @@ impl Gpu {
         let inputs = (self.cone.light_key, self.cone.map_field);
         let relight = self.cone.light_flush == CONE_LIGHT_FLUSH_FRAMES || (fresh && flushing);
         let prepared = self.cone.prepared.take() == Some(inputs) && !geometry_changed;
+        self.field_stamp(0);
         if !self.cone.next.is_empty() && self.cone.pending.is_empty() && !self.cone.next_full {
             self.cone.next_full = !cone.bounce || self.prepare_next_light(push(0), ground, inputs, geometry_changed);
             if self.cone.next_full {
                 self.finish_cone_build();
             }
         }
+        self.field_stamp(1);
         if !cone.bounce {
             self.cone.visibility_pairs = 0;
         }
@@ -1438,6 +1441,18 @@ impl Gpu {
         let reuse_points = self.cone.landscape_points == points;
         let resident = !fresh && cone.bounce && start == LANDSCAPE_PAIRS;
         let incremental = resident && (!relight || self.cone.sun_step.small);
+        if let Some(log) = &mut self.profile {
+            use std::fmt::Write;
+            let regions = self.cone.dispatch.distant.regions.len();
+            let gradual = self.cone.sun_step.small;
+            let _ = writeln!(
+                log,
+                "FIELD_WORK frame={} slot={} fresh={fresh} prepared={prepared} relight={relight} \
+                 gradual={gradual} changed={geometry_changed} pairs={start} surfaces={surfaces} \
+                 voxels={light_voxels} regions={regions} reuse_points={reuse_points}",
+                self.presented, self.flight,
+            );
+        }
         let work = &mut self.cone.resident_relight;
         if incremental && (relight || work.active()) {
             work.request(relight, geometry_changed, self.cone.point_key);
@@ -1488,8 +1503,10 @@ impl Gpu {
                 }
             }
         }
+        self.field_stamp(2);
         self.cone_dispatch(9, light_push, cone_line(light_voxels));
         self.memory_barrier(0x800, 0x800, 0x40, 0x20 | 0x40);
+        self.field_stamp(3);
         let mut apron_push = light_push;
         apron_push[3] = 1;
         self.cone_dispatch(9, apron_push, cone_line(coarse_bricks * CONE_APRON_VOXELS));

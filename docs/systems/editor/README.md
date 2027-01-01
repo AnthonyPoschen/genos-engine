@@ -189,6 +189,16 @@ This remainder includes composition and other lighting work. It does
 not isolate atmospheric scattering. Compare the same camera and weather
 tick with atmospheric rendering disabled to measure the total difference.
 
+For long frames, match `FIELD_MS` by the same collection number and slot.
+Its five times split the `light` stage of `CONE_MS` into setup, replacement
+field work (`next`), active landscape lighting (`resident`), voxel lighting
+and brick borders (`apron`). Count this time only once. Match `FIELD_WORK`
+by submission frame to see the number of receivers and regions, how many
+visibility pairs are ready, whether the field changed and whether the
+renderer could keep the point lamp contributions. A daylight update
+eligible for the gradual path has `gradual=true`. Startup direct lighting
+has no field times.
+
 ### Capture terrain after a camera jump
 
 For a headless capture with opening `--drive` commands, the editor checks
