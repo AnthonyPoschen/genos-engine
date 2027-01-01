@@ -17,6 +17,7 @@
 #include "weather_surface.glsl"
 #include "beach.glsl"
 #include "lighting_pack.glsl"
+#define NANITE_WIND_BINDING 13
 #include "nanite_common.glsl"
 #include "nanite_atlas.glsl"
 #include "material_moments.glsl"
@@ -92,10 +93,6 @@ layout(binding = 11) uniform sampler2D material_normal;
 
 layout(std430, binding = 12) readonly buffer VisibleClusters {
     uvec2 visible_clusters[];
-};
-
-layout(std430, binding = 13) readonly buffer BoneMatrices {
-    mat4 bone_matrices[];
 };
 
 struct GrassNode {
@@ -564,12 +561,12 @@ void main() {
     ClusterVertex v1 = vertices[rec.vertex_offset + indices[idx_base + 1u]];
     ClusterVertex v2 = vertices[rec.vertex_offset + indices[idx_base + 2u]];
 
-    vec3 lp0 = v0.pos_u.xyz;
-    vec3 lp1 = v1.pos_u.xyz;
-    vec3 lp2 = v2.pos_u.xyz;
-    vec3 ln0 = v0.normal_v.xyz;
-    vec3 ln1 = v1.normal_v.xyz;
-    vec3 ln2 = v2.normal_v.xyz;
+    vec3 p0 = v0.pos_u.xyz;
+    vec3 p1 = v1.pos_u.xyz;
+    vec3 p2 = v2.pos_u.xyz;
+    vec3 n0 = v0.normal_v.xyz;
+    vec3 n1 = v1.normal_v.xyz;
+    vec3 n2 = v2.normal_v.xyz;
     vec3 vc0 = nanite_vertex_color(v0);
     vec3 vc1 = nanite_vertex_color(v1);
     vec3 vc2 = nanite_vertex_color(v2);
@@ -577,50 +574,34 @@ void main() {
     bool is_terrain = (high_flags & 1u) != 0u;
     uint inst_flags = nanite_inst_flags(inst);
     uint skin_count = nanite_inst_skin_count(inst);
-    if ((inst_flags & NANITE_INST_FLAG_SKIN_DQS) != 0u) {
-        nanite_apply_dqs_skin(inst, v0.color_skin, lp0, ln0);
-        nanite_apply_dqs_skin(inst, v1.color_skin, lp1, ln1);
-        nanite_apply_dqs_skin(inst, v2.color_skin, lp2, ln2);
-    } else if ((inst_flags & NANITE_INST_FLAG_WIND_MAT4) != 0u && skin_count > 0u) {
-        uint skin_base = nanite_inst_skin_base(inst);
-        uint bone_len = max(uint(bone_matrices.length()), 1u);
-        uint j00 = v0.color_skin.y & 0xFFFFu;
-        uint j01 = v0.color_skin.y >> 16u;
-        nanite_apply_wind_mat4_blend(inst,
-            lp0, ln0, v0.color_skin,
-            bone_matrices[min(skin_base + min(j00, skin_count - 1u), bone_len - 1u)],
-            bone_matrices[min(skin_base + min(j01, skin_count - 1u), bone_len - 1u)]
-        );
-        uint j10 = v1.color_skin.y & 0xFFFFu;
-        uint j11 = v1.color_skin.y >> 16u;
-        nanite_apply_wind_mat4_blend(inst,
-            lp1, ln1, v1.color_skin,
-            bone_matrices[min(skin_base + min(j10, skin_count - 1u), bone_len - 1u)],
-            bone_matrices[min(skin_base + min(j11, skin_count - 1u), bone_len - 1u)]
-        );
-        uint j20 = v2.color_skin.y & 0xFFFFu;
-        uint j21 = v2.color_skin.y >> 16u;
-        nanite_apply_wind_mat4_blend(inst,
-            lp2, ln2, v2.color_skin,
-            bone_matrices[min(skin_base + min(j20, skin_count - 1u), bone_len - 1u)],
-            bone_matrices[min(skin_base + min(j21, skin_count - 1u), bone_len - 1u)]
-        );
-    } else if (is_terrain) {
-        float terrain_blend = -mat.normal_atlas_rect.w;
-        if (terrain_blend > 0.0) {
-            nanite_apply_terrain_morph(v0, terrain_blend, lp0, ln0, vc0);
-            nanite_apply_terrain_morph(v1, terrain_blend, lp1, ln1, vc1);
-            nanite_apply_terrain_morph(v2, terrain_blend, lp2, ln2, vc2);
+    if (nanite_generated_plant(inst_flags)) {
+        nanite_transform_plant(inst, v0.color_skin, p0, n0);
+        nanite_transform_plant(inst, v1.color_skin, p1, n1);
+        nanite_transform_plant(inst, v2.color_skin, p2, n2);
+    } else {
+        if ((inst_flags & NANITE_INST_FLAG_SKIN_DQS) != 0u) {
+            nanite_apply_dqs_skin(inst, v0.color_skin, p0, n0);
+            nanite_apply_dqs_skin(inst, v1.color_skin, p1, n1);
+            nanite_apply_dqs_skin(inst, v2.color_skin, p2, n2);
+        } else if ((inst_flags & NANITE_INST_FLAG_WIND_MAT4) != 0u && skin_count > 0u) {
+            nanite_apply_wind_mat4_blend(inst, p0, n0, v0.color_skin);
+            nanite_apply_wind_mat4_blend(inst, p1, n1, v1.color_skin);
+            nanite_apply_wind_mat4_blend(inst, p2, n2, v2.color_skin);
+        } else if (is_terrain) {
+            float terrain_blend = -mat.normal_atlas_rect.w;
+            if (terrain_blend > 0.0) {
+                nanite_apply_terrain_morph(v0, terrain_blend, p0, n0, vc0);
+                nanite_apply_terrain_morph(v1, terrain_blend, p1, n1, vc1);
+                nanite_apply_terrain_morph(v2, terrain_blend, p2, n2, vc2);
+            }
         }
+        p0 = nanite_transform_point(inst, p0);
+        p1 = nanite_transform_point(inst, p1);
+        p2 = nanite_transform_point(inst, p2);
+        n0 = nanite_transform_normal(inst, n0);
+        n1 = nanite_transform_normal(inst, n1);
+        n2 = nanite_transform_normal(inst, n2);
     }
-
-    vec3 p0 = nanite_transform_point(inst, lp0);
-    vec3 p1 = nanite_transform_point(inst, lp1);
-    vec3 p2 = nanite_transform_point(inst, lp2);
-
-    vec3 n0 = nanite_transform_normal(inst, ln0);
-    vec3 n1 = nanite_transform_normal(inst, ln1);
-    vec3 n2 = nanite_transform_normal(inst, ln2);
 
     // Resolve the same triangle as both visibility passes. Keep the original
     // positions for world-space terrain sampling and material derivatives.

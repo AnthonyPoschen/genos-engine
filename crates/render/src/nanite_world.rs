@@ -1725,9 +1725,13 @@ impl NaniteWorldCompiler {
         let runs = self.frame_shapes.len() + self.frame_skinned.len()
             + self.frame_cooked.len() + self.frame_plants.len();
         out.candidates.reserve(total_cands, runs, exp_cands);
+        let windy = world.plant_wind.strength.is_finite() && world.plant_wind.strength > 0.;
         if has_plants {
             out.bone_matrices
                 .extend_from_slice(&build_wind_bone_palettes(world.plant_wind));
+            if windy && self.frame_plants.iter().any(|sub| sub.tri_placements.iter().any(|p| !p.settled)) {
+                crate::foliage::nanite_foliage::append_wind_blends(&mut out.bone_matrices);
+            }
         }
 
         let instances = &mut out.instances;
@@ -1870,7 +1874,7 @@ impl NaniteWorldCompiler {
                     let model = plant_model_matrix(p.root, p.height, p.cos_yaw, p.sin_yaw);
                     let mut xform =
                         make_instance_transform(model, sub.object_id, true, eye, relative_z)
-                            .with_skin(p.wind_base, if p.settled { 1 } else { wind_chain_len })
+                            .with_skin(p.wind_base, if p.settled || !windy { 1 } else { wind_chain_len })
                             .with_material(mat_idx, 0);
                     xform.col1[3] =
                         f32::from_bits(plant_flags_hi | (xform.col1[3].to_bits() & 0xFFFF));

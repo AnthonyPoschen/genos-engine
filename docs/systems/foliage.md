@@ -147,6 +147,28 @@ This is cosmetic movement with a fixed prevailing direction. Individual
 branches follow the stem. It has no collision response or replicated pose.
 A headless server can omit the meshes and wind entirely.
 
+### Shared wind on Nanite plants
+
+Each tuft or tree selects one of 16 wind phases from its root and yaw.
+The first four transforms per phase anchor the root and bend the plant
+at three heights. Triangle plants in active wind share a table of blends
+for each adjacent pair of transforms and each of 256 possible weights.
+The renderer prepares this table once per frame. It adds 768 KiB to
+the wind upload when a moving triangle plant is present. Distant voxel
+crowns still use the original 64 transforms.
+
+Hardware and software rasterization and surface shading read the same
+blend. Rotation and height put each vertex in world axes before the wind
+moves it. Roots, calm plants and settled grass skip the bend. If the two
+stored weights round to a sum other than 255, the shader evaluates the
+original blend. Each stage still transforms positions. The table only
+shares the calculation of the bend, so the engine can light the moving
+surface from the current frame.
+
+Run `cargo test -p genos-render --lib shared_wind` for the position and
+normal comparison. Run `cargo test -p genos-render --test nanite_presented -- nanite_mown_grass nanite_foliage_assemblies --test-threads=1`
+for the presented wind, tuft and crown checks.
+
 ### Plant visibility
 
 Each plant family shares one binary tree across its four mesh levels.

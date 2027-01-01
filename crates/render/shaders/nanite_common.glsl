@@ -158,22 +158,80 @@ void nanite_apply_terrain_morph(
     albedo = mix(albedo, coarse_albedo, blend);
 }
 
+#ifdef NANITE_WIND_BINDING
+layout(std430, binding = NANITE_WIND_BINDING) readonly buffer BoneMatrices {
+    mat4 bone_matrices[];
+};
+
+bool nanite_generated_plant(uint flags) {
+    const uint plant = NANITE_INST_FLAG_WIND_BOUNDS | NANITE_INST_FLAG_WIND_MAT4;
+    return (flags & (plant | NANITE_INST_FLAG_SKIN_DQS)) == plant;
+}
+
+mat4 nanite_blend_wind_bones(GpuInstanceTransform inst, uvec4 color_skin) {
+    uint base = nanite_inst_skin_base(inst);
+    uint count = nanite_inst_skin_count(inst);
+    uint capacity = uint(bone_matrices.length());
+    if (count == 0u || base >= capacity) return mat4(1.0);
+    uint last_joint = min(count, capacity - base) - 1u;
+    uint j0 = min(color_skin.y & 0xffffu, last_joint);
+    uint j1 = min(color_skin.y >> 16u, last_joint);
+    vec2 w = unpackUnorm4x8(color_skin.w).xy;
+    float total = w.x + w.y;
+    if (total == 0.0) return mat4(1.0);
+    mat4 lower = bone_matrices[base + j0];
+    if (w.y == 0.0) return lower;
+    mat4 upper = bone_matrices[base + j1];
+    return (w.x / total) * lower + (w.y / total) * upper;
+}
+
+// Generated plants have only uniform scale and yaw. Bend in world axes
+// around the root, before adding its (potentially large) translation.
+void nanite_transform_plant(
+    GpuInstanceTransform inst,
+    uvec4 color_skin,
+    inout vec3 pos,
+    inout vec3 nrm
+) {
+    mat2 yaw_scale = mat2(inst.col0.xz, inst.col2.xz);
+    float height = inst.col1.y;
+    pos.xz = yaw_scale * pos.xz;
+    pos.y *= height;
+    nrm.xz = yaw_scale * nrm.xz;
+    nrm.y *= height;
+    uint segment = color_skin.y & 0xffffu;
+    uint weight = (color_skin.w >> 8u) & 255u;
+    uint count = nanite_inst_skin_count(inst);
+    if (count > 1u && (segment | weight) != 0u) {
+        // append_wind_blends groups three 256-entry segments per phase.
+        // A half-step can round both weights up. Preserve that exact ratio.
+        mat4 m;
+        uint base = nanite_inst_skin_base(inst);
+        uint index = 64u + (((base >> 2u) * 3u + segment) << 8u) + weight;
+        bool chain = count == 4u && (base & ~60u) == 0u;
+        bool packed = (color_skin.w & 255u) + weight == 255u && segment < 3u;
+        bool stored = index < uint(bone_matrices.length());
+        if (chain && packed && stored) {
+            m = bone_matrices[index];
+        } else {
+            m = nanite_blend_wind_bones(inst, color_skin);
+        }
+        pos = (m * vec4(pos, height)).xyz;
+        nrm = mat3(m) * nrm;
+    }
+    pos += inst.col3.xyz;
+    float len2 = dot(nrm, nrm);
+    nrm = len2 > 1e-20 ? nrm * inversesqrt(len2) : vec3(0.0, 1.0, 0.0);
+}
+
 void nanite_apply_wind_mat4_blend(
     GpuInstanceTransform inst,
     inout vec3 pos,
     inout vec3 nrm,
-    uvec4 color_skin,
-    mat4 b0,
-    mat4 b1
+    uvec4 color_skin
 ) {
-    vec4 w = unpackUnorm4x8(color_skin.w);
-    float wsum = w.x + w.y;
-    if (wsum <= 1e-5) {
-        return;
-    }
-    mat4 m = (w.y <= 1e-5)
-        ? b0
-        : ((w.x / wsum) * b0 + (w.y / wsum) * b1);
+    if ((color_skin.w & 0xffffu) == 0u) return;
+    mat4 m = nanite_blend_wind_bones(inst, color_skin);
     // Bone rotations follow world wind even when clumps have different yaw.
     vec2 cs = normalize(inst.col0.xz);
     mat2 yaw = mat2(cs, vec2(-cs.y, cs.x));
@@ -186,6 +244,7 @@ void nanite_apply_wind_mat4_blend(
     float len2 = dot(wn, wn);
     nrm = (len2 > 1e-20) ? (wn * inversesqrt(len2)) : nrm;
 }
+#endif
 
 bool nanite_scope_reject(vec2 px_center, vec4 circle_mask) {
     if (circle_mask.w == 0.0) {

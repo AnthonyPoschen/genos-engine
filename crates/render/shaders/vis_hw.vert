@@ -6,6 +6,7 @@
 // cluster vertices into world space, projects with reversed-Z view-projection,
 // and forwards vis_slot to the fragment pass.
 
+#define NANITE_WIND_BINDING 3
 #include "nanite_common.glsl"
 
 layout(location = 0) in vec4 in_pos_u;
@@ -28,10 +29,6 @@ layout(std430, binding = 1) readonly buffer InstanceTransforms {
 
 layout(std430, binding = 2) readonly buffer VisibleClusters {
     uvec2 visible_clusters[];
-};
-
-layout(std430, binding = 3) readonly buffer BoneMatrices {
-    mat4 bone_matrices[];
 };
 
 layout(std430, binding = 4) readonly buffer SkinBones {
@@ -73,34 +70,30 @@ void main() {
     uint cluster_idx = vc.y;
     GpuInstanceTransform inst = instances[inst_idx];
     uint mat_id = nanite_resolve_material_id(inst, clusters[cluster_idx]);
-    vec3 local_pos = in_pos_u.xyz;
+    vec3 world_pos = in_pos_u.xyz;
     uint flags = nanite_inst_flags(inst);
-    uint skin_count = nanite_inst_skin_count(inst);
-    if ((flags & NANITE_INST_FLAG_SKIN_DQS) != 0u) {
-        vec3 dummy_nrm = vec3(0.0, 1.0, 0.0);
-        nanite_apply_dqs_skin(inst, in_color_skin, local_pos, dummy_nrm);
-    } else if ((flags & NANITE_INST_FLAG_WIND_MAT4) != 0u && skin_count > 0u) {
-        uint skin_base = nanite_inst_skin_base(inst);
-        uint bone_len = max(uint(bone_matrices.length()), 1u);
-        uint j0 = in_color_skin.y & 0xFFFFu;
-        uint j1 = in_color_skin.y >> 16u;
-        uint idx0 = min(skin_base + min(j0, skin_count - 1u), bone_len - 1u);
-        uint idx1 = min(skin_base + min(j1, skin_count - 1u), bone_len - 1u);
-        vec3 dummy_nrm = vec3(0.0, 1.0, 0.0);
-        nanite_apply_wind_mat4_blend(inst, local_pos, dummy_nrm, in_color_skin, bone_matrices[idx0], bone_matrices[idx1]);
+    vec3 dummy_nrm = vec3(0.0, 1.0, 0.0);
+    if (nanite_generated_plant(flags)) {
+        nanite_transform_plant(inst, in_color_skin, world_pos, dummy_nrm);
     } else {
-        uint mat_len = uint(materials.length());
-        if (mat_len > 0u) {
-            NaniteMaterialDesc mat = materials[min(mat_id, mat_len - 1u)];
-            if ((mat.extra_flags.x & NANITE_MAT_TERRAIN) != 0u) {
-                float blend = -mat.normal_atlas_rect.w;
-                if (blend > 0.0) {
-                    local_pos.y = (blend == 1.0) ? in_uv_v : fma(in_uv_v - local_pos.y, blend, local_pos.y);
+        if ((flags & NANITE_INST_FLAG_SKIN_DQS) != 0u) {
+            nanite_apply_dqs_skin(inst, in_color_skin, world_pos, dummy_nrm);
+        } else if ((flags & NANITE_INST_FLAG_WIND_MAT4) != 0u && nanite_inst_skin_count(inst) > 0u) {
+            nanite_apply_wind_mat4_blend(inst, world_pos, dummy_nrm, in_color_skin);
+        } else {
+            uint mat_len = uint(materials.length());
+            if (mat_len > 0u) {
+                NaniteMaterialDesc mat = materials[min(mat_id, mat_len - 1u)];
+                if ((mat.extra_flags.x & NANITE_MAT_TERRAIN) != 0u) {
+                    float blend = -mat.normal_atlas_rect.w;
+                    if (blend > 0.0) {
+                        world_pos.y = (blend == 1.0) ? in_uv_v : fma(in_uv_v - world_pos.y, blend, world_pos.y);
+                    }
                 }
             }
         }
+        world_pos = nanite_transform_point(inst, world_pos);
     }
-    vec3 world_pos = nanite_transform_point(inst, local_pos);
     world_pos = nanite_projected_point(world_pos, shade_u.cam_pos_and_pad.xyz,
         shade_u.world_origin_and_pad.w, shade_u.view_forward_and_ortho.w);
     gl_Position = pc.view_proj * vec4(world_pos, 1.0);

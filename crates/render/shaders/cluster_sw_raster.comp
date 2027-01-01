@@ -9,6 +9,7 @@
 // performs backface + sub-pixel + scissor + scope-circle culling, and writes reversed-Z
 // depth and visibility ID into the shared 64-bit Visibility Buffer via 64-bit atomicMax.
 
+#define NANITE_WIND_BINDING 8
 #include "nanite_common.glsl"
 #include "nanite_atlas.glsl"
 
@@ -53,10 +54,6 @@ layout(std430, binding = 6) readonly buffer InstanceTransforms {
 
 layout(std430, binding = 7) readonly buffer VisibleClusters {
     uvec2 visible_clusters[];
-};
-
-layout(std430, binding = 8) readonly buffer BoneMatrices {
-    mat4 bone_matrices[];
 };
 
 layout(std430, binding = 9) readonly buffer SkinBones {
@@ -270,33 +267,29 @@ void main() {
         uint x = triangle_base + tri_count + v;
         uint y = x + vertex_count;
         uint z = y + vertex_count;
-        uint skin = indices[z + vertex_count];
+        uint skin = nanite_inst_skin_count(inst) > 1u ? indices[z + vertex_count] : 0u;
         vert.pos_u.xyz = uintBitsToFloat(uvec3(indices[x], indices[y], indices[z]));
         vert.color_skin = uvec4(0u, ((skin >> 16u) & 3u) | ((skin >> 18u) << 16u), 0u, skin & 65535u);
 #else
         vert = vertices[rec.vertex_offset + v];
 #endif
-        vec3 local_pos = vert.pos_u.xyz;
-        uint skin_count = nanite_inst_skin_count(inst);
-        if ((inst_flags & NANITE_INST_FLAG_SKIN_DQS) != 0u) {
-            vec3 dummy_nrm = vec3(0.0, 1.0, 0.0);
-            nanite_apply_dqs_skin(inst, vert.color_skin, local_pos, dummy_nrm);
-        } else if ((inst_flags & NANITE_INST_FLAG_WIND_MAT4) != 0u && skin_count > 0u) {
-            uint skin_base = nanite_inst_skin_base(inst);
-            uint bone_len = max(uint(bone_matrices.length()), 1u);
-            uint j0 = vert.color_skin.y & 0xFFFFu;
-            uint j1 = vert.color_skin.y >> 16u;
-            uint idx0 = min(skin_base + min(j0, skin_count - 1u), bone_len - 1u);
-            uint idx1 = min(skin_base + min(j1, skin_count - 1u), bone_len - 1u);
-            vec3 dummy_nrm = vec3(0.0, 1.0, 0.0);
-            nanite_apply_wind_mat4_blend(inst, local_pos, dummy_nrm, vert.color_skin, bone_matrices[idx0], bone_matrices[idx1]);
-        } else if (terrain_blend > 0.0) {
-            float coarse_y = vert.normal_v.w;
-            local_pos.y = (terrain_blend == 1.0)
-                ? coarse_y
-                : fma(coarse_y - local_pos.y, terrain_blend, local_pos.y);
+        vec3 world_pos = vert.pos_u.xyz;
+        vec3 dummy_nrm = vec3(0.0, 1.0, 0.0);
+        if (nanite_generated_plant(inst_flags)) {
+            nanite_transform_plant(inst, vert.color_skin, world_pos, dummy_nrm);
+        } else {
+            if ((inst_flags & NANITE_INST_FLAG_SKIN_DQS) != 0u) {
+                nanite_apply_dqs_skin(inst, vert.color_skin, world_pos, dummy_nrm);
+            } else if ((inst_flags & NANITE_INST_FLAG_WIND_MAT4) != 0u && nanite_inst_skin_count(inst) > 0u) {
+                nanite_apply_wind_mat4_blend(inst, world_pos, dummy_nrm, vert.color_skin);
+            } else if (terrain_blend > 0.0) {
+                float coarse_y = vert.normal_v.w;
+                world_pos.y = (terrain_blend == 1.0)
+                    ? coarse_y
+                    : fma(coarse_y - world_pos.y, terrain_blend, world_pos.y);
+            }
+            world_pos = nanite_transform_point(inst, world_pos);
         }
-        vec3 world_pos = nanite_transform_point(inst, local_pos);
         world_pos = nanite_projected_point(world_pos, shade_u.cam_pos_and_pad.xyz,
             shade_u.world_origin_and_pad.w, shade_u.view_forward_and_ortho.w);
         if (!depth_only) {

@@ -206,6 +206,24 @@ pub(crate) fn build_wind_bone_palettes(wind: PlantWind) -> Vec<[f32; 16]> {
     out
 }
 
+/// Append one transform per phase, adjacent bone pair and UNORM8 weight.
+/// The first 64 matrices remain the source for voxel motion and culling.
+pub(crate) fn append_wind_blends(bones: &mut Vec<[f32; 16]>) {
+    debug_assert_eq!(bones.len(), WIND_BONE_TABLE_LEN);
+    bones.reserve(WIND_PHASE_BUCKETS * (WIND_BONES_PER_CHAIN - 1) * 256);
+    for phase in 0..WIND_PHASE_BUCKETS {
+        for segment in 0..WIND_BONES_PER_CHAIN - 1 {
+            let base = phase * WIND_BONES_PER_CHAIN + segment;
+            let (lower, upper) = (bones[base], bones[base + 1]);
+            for weight in 0..=u8::MAX {
+                let a = f32::from(u8::MAX - weight) / 255.;
+                let b = f32::from(weight) / 255.;
+                bones.push(std::array::from_fn(|i| lower[i] * a + upper[i] * b));
+            }
+        }
+    }
+}
+
 /// Map a plant root position and yaw to its starting bone index (`0, 4, 8, ..., 60`)
 /// in the shared [`build_wind_bone_palettes`] table.
 #[must_use]
@@ -372,6 +390,38 @@ mod tests {
                 assert_eq!((j0, j1), (2, 3));
                 assert_eq!(w0, 0);
                 assert_eq!(w1, 255);
+            }
+        }
+    }
+
+    #[test]
+    fn shared_wind_keeps_two_bone_positions_and_normals() {
+        use genos_math::{Mat4, Vec3};
+
+        let chain = build_wind_bone_palettes(PlantWind {
+            strength: 1.,
+            direction: [0.6, -0.8],
+            wave: (0.6, 0.8),
+            ripple: (0.8, -0.6),
+        });
+        let mut palette = chain.clone();
+        append_wind_blends(&mut palette);
+        assert_eq!(&palette[..WIND_BONE_TABLE_LEN], chain);
+        let p = Vec3::new(0.31, 0.94, -0.17);
+        let n = Vec3::new(-0.48, 0.6, 0.64);
+        for (phase, bones) in chain.chunks_exact(WIND_BONES_PER_CHAIN).enumerate() {
+            for (joint, pair) in bones.windows(2).enumerate() {
+                let lo = Mat4::from_cols(pair[0]);
+                let hi = Mat4::from_cols(pair[1]);
+                for weight in 0..=u8::MAX {
+                    let t = f32::from(weight) / 255.;
+                    let position = lo.transform_point(p).lerp(hi.transform_point(p), t);
+                    let normal = lo.transform_vector(n).lerp(hi.transform_vector(n), t);
+                    let slot = 64 + (phase * 3 + joint) * 256 + usize::from(weight);
+                    let sway = Mat4::from_cols(palette[slot]);
+                    assert!((sway.transform_point(p) - position).length() < 1e-6, "position {slot}");
+                    assert!((sway.transform_vector(n) - normal).length() < 1e-6, "normal {slot}");
+                }
             }
         }
     }
