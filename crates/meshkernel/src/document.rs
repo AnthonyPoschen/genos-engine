@@ -981,6 +981,23 @@ fn handle_inspect(mesh: &mut Mesh, name: &str, command: &Value, _lookup: &regist
             only(command, &["command"])?;
             Ok(settings_reply(mesh.settings))
         }
+        "command_schema" => {
+            only(command, &["command", "name"])?;
+            let lines = match command.get("name").and_then(Value::as_str) {
+                Some(name) => registry::schema()
+                    .into_iter()
+                    .filter(|line| line.starts_with(&format!("{name} ")))
+                    .collect::<Vec<_>>(),
+                None => registry::schema(),
+            };
+            if command.get("name").is_some() && lines.is_empty() {
+                return Err(format!(
+                    "{} is not a native command",
+                    command.get("name").and_then(Value::as_str).unwrap_or("")
+                ));
+            }
+            Ok(object([("commands", array(lines.into_iter().map(string).collect()))]))
+        }
         "set_mesh_settings" => {
             only(command, &["command", "max_faces"])?;
             let mut next = mesh.settings;
@@ -1044,6 +1061,10 @@ const SET_MESH_SETTINGS_PARAMS: &[registry::Param] = &[
     registry::Param { name: "command", ty: registry::ParamType::Text, required: true },
     registry::Param { name: "max_faces", ty: registry::ParamType::Integer, required: false },
 ];
+const COMMAND_SCHEMA_PARAMS: &[registry::Param] = &[
+    registry::Param { name: "command", ty: registry::ParamType::Text, required: true },
+    registry::Param { name: "name", ty: registry::ParamType::Text, required: false },
+];
 
 /// Document inspect and create commands.
 pub(super) static INSPECT: &[registry::Command] = &[
@@ -1057,6 +1078,7 @@ pub(super) static INSPECT: &[registry::Command] = &[
     registry::Command { name: "subdivide", params: SUBDIVIDE_PARAMS, kind: registry::Kind::Edit, lock: registry::LockRule::Subject, doc: "Subdivide the mesh or named parts.", light: false, history: registry::History::None, handler: handle_inspect },
     registry::Command { name: "mesh_settings", params: COMMAND_ONLY, kind: registry::Kind::Read, lock: registry::LockRule::Subject, doc: "Read mesh settings.", light: true, history: registry::History::None, handler: handle_inspect },
     registry::Command { name: "set_mesh_settings", params: SET_MESH_SETTINGS_PARAMS, kind: registry::Kind::Edit, lock: registry::LockRule::Subject, doc: "Write mesh settings.", light: false, history: registry::History::None, handler: handle_inspect },
+    registry::Command { name: "command_schema", params: COMMAND_SCHEMA_PARAMS, kind: registry::Kind::Read, lock: registry::LockRule::Subject, doc: "List registered commands, or one command's schema.", light: true, history: registry::History::None, handler: handle_inspect },
 ];
 
 fn run_clips(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Value>, String> {

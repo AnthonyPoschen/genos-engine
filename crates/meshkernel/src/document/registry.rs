@@ -219,6 +219,12 @@ fn param_type_name(ty: ParamType) -> &'static str {
     }
 }
 
+/// Every live command name, in registration order.
+#[must_use]
+pub fn names() -> Vec<&'static str> {
+    registered().map(|command| command.name).collect()
+}
+
 /// One-line schema of every registered command, for tests and later queries.
 #[must_use]
 pub fn schema() -> Vec<String> {

@@ -10,6 +10,8 @@ Counts below are unique source locations from `cargo clippy --workspace --all-ta
 
 ## Repository tools
 
+`lint-mesh-tools` checks that the `## Registry` table in `skills/mesh-editing/TOOLS.md` lists every live mesh command and no extra name.
+
 Run `cargo test -p genos-tools --test toolchain`. The engine, build, asset pipeline and CI must run without Python.
 Only standalone authoring scripts in `tools/mesh/` may use Python sources and shell launchers.
 The check rejects Python bytecode and package manifests everywhere. It checks shell scripts,
