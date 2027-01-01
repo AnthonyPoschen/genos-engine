@@ -244,7 +244,6 @@ struct CachedFoliageMeta {
     tri_slice: PoolSlice,
     voxel_cluster_idx: Option<u32>,
     voxel_brick: crate::nanite_raster::VoxelBrick,
-    avg_color: [f32; 3],
 }
 
 struct CachedExplicit {
@@ -1861,9 +1860,10 @@ impl NaniteWorldCompiler {
             let Some(meta) = self.foliage_meta_cache.get(&sub.cache_key) else {
                 continue;
             };
-            let mat_idx = intern_material(materials, &mut self.frame_material_map, sub.material);
-
             if !sub.tri_placements.is_empty() && meta.tri_slice.cluster_count > 0 {
+                let mut tri_mat = sub.material;
+                tri_mat.extra_flags[2..].fill(0);
+                let mat_idx = intern_material(materials, &mut self.frame_material_map, tri_mat);
                 let first = u32::try_from(instances.len()).unwrap_or(0);
                 candidates.append(first, sub.tri_placements.len(), meta.tri_slice);
                 for p in &sub.tri_placements {
@@ -1883,12 +1883,7 @@ impl NaniteWorldCompiler {
             if !sub.voxel_placements.is_empty() {
                 if let Some(voxel_cluster_idx) = meta.voxel_cluster_idx {
                     let mut voxel_mat = sub.material;
-                    voxel_mat.base_color_factor = [
-                        sub.material.base_color_factor[0] * meta.avg_color[0],
-                        sub.material.base_color_factor[1] * meta.avg_color[1],
-                        sub.material.base_color_factor[2] * meta.avg_color[2],
-                        0.0,
-                    ];
+                    voxel_mat.extra_flags[1] |= 8;
                     let voxel_mat_idx =
                         intern_material(materials, &mut self.frame_material_map, voxel_mat);
                     voxel_bricks.reserve(sub.voxel_placements.len());

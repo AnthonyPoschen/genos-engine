@@ -112,6 +112,7 @@ pub(crate) enum BatchKind {
 pub(crate) struct Batch {
     pub(crate) family: usize,
     pub(crate) kind: BatchKind,
+    pub(crate) albedo: super::plants::Albedo,
     pub(crate) index: Arc<Index>,
     pub(crate) members: Vec<u16>,
 }
@@ -147,6 +148,7 @@ impl Batch {
         Self {
             family,
             kind: BatchKind::Plant,
+            albedo: super::plants::Albedo::default(),
             index: Arc::new(index),
             members,
         }

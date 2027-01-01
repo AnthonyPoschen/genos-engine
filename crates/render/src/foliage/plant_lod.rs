@@ -120,32 +120,34 @@ impl PlantLods {
         let mut sorted = ordered(false).collect::<Vec<_>>();
         let split = sorted.len();
         sorted.extend(ordered(true));
-        let lengths = levels
-            .each_ref()
-            .map(|[_, original, other]| (original.vertices.len(), other.vertices.len()));
-        let meshes = levels.map(|[common, mut original, other]| {
+        let levels = levels.map(|[common, mut original, other]| {
+            let head = original.vertices.len();
+            let tail = other.vertices.len();
             for part in [common, other] {
                 original.vertices.extend(part.vertices);
                 original.normals.extend(part.normals);
                 original.colors.extend(part.colors);
             }
-            PlantMesh {
+            let mesh = PlantMesh {
                 vertices: original.vertices,
                 normals: original.normals,
                 colors: original.colors,
-            }
+            };
+            let range = super::plants::BranchRange {
+                original_count: 0,
+                head: u32::try_from(head).unwrap_or_default(),
+                tail: u32::try_from(tail).unwrap_or_default(),
+                voxel_colors: super::plants::Albedo::forks(&mesh.vertices, &mesh.colors, head, tail),
+            };
+            (mesh, range)
         });
+        let mut variants = levels.each_ref().map(|(_, range)| *range);
+        variants[0].original_count = split;
+        let meshes = levels.map(|(mesh, _)| mesh);
         let mut batch = Self::add(world, meshes, &sorted, errors)?;
         batch.branch_start = Some(split);
-        for (level, (head, tail)) in lengths.into_iter().enumerate() {
-            world.plant_branches.insert(
-                batch.slots[level],
-                super::plants::BranchRange {
-                    original_count: if level == 0 { split } else { 0 },
-                    head: u32::try_from(head).unwrap_or_default(),
-                    tail: u32::try_from(tail).unwrap_or_default(),
-                },
-            );
+        for (slot, range) in batch.slots.into_iter().zip(variants) {
+            world.plant_branches.insert(slot, range);
         }
         Ok(batch)
     }

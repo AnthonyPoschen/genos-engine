@@ -7,6 +7,30 @@ use super::{
 use crate::foliage::nanite_foliage::{CachedFoliageMesh, reduced};
 use crate::foliage::spatial::BatchKind;
 
+fn plant_material(input: &NanitePlantInput<'_>, kind: BatchKind) -> NaniteMaterialDesc {
+    let mut material = NaniteMaterialDesc::from_world_surface(
+        input.color,
+        input.emission,
+        [0.0; 4],
+        [0.0; 4],
+        input.roughness,
+        input.metallic,
+        input.material_flags | MAT_BASE | MAT_PBR,
+        true,
+        0.0,
+    );
+
+    // The two bits select surface detail and thin-sheet lighting independently.
+    if kind == BatchKind::Rock {
+        material.extra_flags[1] = 4;
+    } else if kind != BatchKind::Rigid {
+        let detail = crate::gate::guard(crate::gate::LEAF_DETAIL);
+        let light = crate::gate::guard(crate::gate::LEAF_LIGHT);
+        material.extra_flags[1] = u32::from(detail) | (u32::from(light) << 1);
+    }
+    material
+}
+
 impl NaniteWorldCompiler {
     /// Push one instanced foliage/plant species batch into Nanite (near/mid `128v/128t`
     /// clusters with 4-bone skeletal dynamic wind + distant 4x4x4 `GpuVoxelBrick`s).
@@ -36,32 +60,17 @@ impl NaniteWorldCompiler {
             return 0;
         }
 
-        let mut material = NaniteMaterialDesc::from_world_surface(
-            input.color,
-            input.emission,
-            [0.0; 4],
-            [0.0; 4],
-            input.roughness,
-            input.metallic,
-            input.material_flags | MAT_BASE | MAT_PBR,
-            true,
-            0.0,
-        );
-
-        let kind = surface
-            .and_then(|slot| world.plants.get(&slot))
-            .map_or(BatchKind::Plant, |b| b.kind);
-        // The two bits select surface detail and thin-sheet lighting independently.
-        if kind == BatchKind::Rock {
-            material.extra_flags[1] = 4;
-        } else if kind != BatchKind::Rigid {
-            let detail = crate::gate::guard(crate::gate::LEAF_DETAIL);
-            let light = crate::gate::guard(crate::gate::LEAF_LIGHT);
-            material.extra_flags[1] = u32::from(detail) | (u32::from(light) << 1);
-        }
+        let batch = surface.and_then(|slot| world.plants.get(&slot));
+        let kind = batch.map_or(BatchKind::Plant, |b| b.kind);
+        let mut material = plant_material(input, kind);
         let is_branched = input.branches.head > 0 || input.branches.tail > 0;
         let total = input.placements.len();
         if !is_branched {
+            let albedo = batch.map_or_else(
+                || crate::foliage::plants::Albedo::from_faces(vertices, colors),
+                |b| b.albedo,
+            );
+            material.extra_flags[2..].copy_from_slice(&albedo.halves);
             return self.push_plant_slice(
                 input.key,
                 vertices,
@@ -88,9 +97,15 @@ impl NaniteWorldCompiler {
             .unwrap_or(0)
             .min(vertices.len());
         let orig_end = vertices.len().saturating_sub(tail);
+        let [original, alternate] = surface.and_then(|slot| world.plant_branches.get(&slot))
+            .map_or_else(
+                || crate::foliage::plants::Albedo::forks(vertices, colors, head, tail),
+                |branches| branches.voxel_colors,
+            );
 
         let mut accepted = 0_usize;
         if orig_count > 0 && orig_end > 0 {
+            material.extra_flags[2..].copy_from_slice(&original);
             accepted += self.push_plant_slice(
                 input.key ^ 0x51A0_0001,
                 &vertices[..orig_end],
@@ -106,6 +121,7 @@ impl NaniteWorldCompiler {
             );
         }
         if alt_count > 0 && head < vertices.len() {
+            material.extra_flags[2..].copy_from_slice(&alternate);
             accepted += self.push_plant_slice(
                 input.key ^ 0x51A0_0002,
                 &vertices[head..],
@@ -319,11 +335,57 @@ impl NaniteWorldCompiler {
                     tri_slice: tri_alloc.slice,
                     voxel_cluster_idx,
                     voxel_brick: built.voxel_brick,
-                    avg_color: built.avg_color,
                 },
             );
         }
     }
+}
+
+#[test]
+fn distant_forks_use_only_their_own_brick_bounds_and_colors() {
+    use crate::{cache_probe::unpack_rgb9e5, foliage::{Plant, PlantLods}, pack::CopyRanges};
+    use genos_foliage::procedural::PlantGeometry;
+    use genos_math::Vec3;
+    let mut world = World::from_scene(genos_scene::Scene::empty(genos_scene::Floor {
+        position: Vec3::ZERO, half_x: 1., half_z: 1., color: [0.; 3],
+    }));
+    let layer = |y, color| PlantGeometry {
+        vertices: [[0., y, 0.], [0.25, y, 0.], [0., y, 0.25]].repeat(128),
+        normals: vec![[0., 1., 0.]; 384],
+        colors: vec![color; 384],
+    };
+    let base = [0.25, 0., 0.];
+    let green = [0., 1., 0.];
+    let blue = [0., 0., 1.];
+    let levels = std::array::from_fn(|_| {
+        [layer(0., base), layer(0.25, green), layer(1., blue)]
+    });
+    let roots = [0., 1.].map(|x| Plant {
+        root: Vec3::new(x, 0., 1000.), height: 1., yaw: 0.,
+    });
+    let lods = PlantLods::add_branched(
+        &mut world, levels, &roots, &[false, true], [0., 1., 2., 3.],
+    ).unwrap();
+    let index = lods.objects()[0];
+    let DrawKind::Mesh { surface: Some(slot), .. } = world.objects[index].kind else {
+        panic!("missing planted mesh");
+    };
+    let placements = world.plants[&slot].iter().map(|p| p.record).collect::<Vec<_>>();
+    let mut compiler = NaniteWorldCompiler::default();
+    compiler.begin_frame();
+    compiler.push_plant_batch(&world, &NanitePlantInput {
+        magnification: 1., focal_px: 500., key: 1, object_id: 1,
+        color: [1.; 3], emission: [0.; 3], roughness: 0.9, metallic: 0.,
+        material_flags: 0, obj_index: Some(index), placements: &placements,
+        branches: CopyRanges { head: 384, tail: 384, alternate: 1, ..Default::default() },
+        eye: [0.; 3],
+    });
+    let frame = compiler.finish_frame(&world, [0.; 3], 0., 0., [0., 0., 1.], None);
+    let colors = frame.voxel_bricks.iter().map(|brick| {
+        let mat = &frame.materials[usize::try_from(brick.meta[1]).unwrap()];
+        [mat.extra_flags[2], mat.extra_flags[3]].map(unpack_rgb9e5)
+    }).collect::<Vec<_>>();
+    assert_eq!(colors, [[base, green], [base, blue]]);
 }
 
 #[test]

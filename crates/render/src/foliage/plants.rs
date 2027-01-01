@@ -4,6 +4,9 @@ use super::spatial::{Batch, Visibility};
 use super::{BoneDualQuat, Bounds, DrawKind, Object, Surface, Vec3, World, identity_pose};
 use crate::world::in_view;
 
+mod albedo;
+pub(crate) use albedo::Albedo;
+
 #[derive(Clone, Copy, Debug)]
 pub struct Plant {
     pub root: Vec3,
@@ -140,8 +143,9 @@ impl World {
             roughness: 0.9,
             ..Surface::default()
         });
-        self.plants
-            .insert(slot, Batch::new(slot, placements, extra));
+        let mut batch = Batch::new(slot, placements, extra);
+        batch.albedo = Albedo::from_faces(&vertices, &colors);
+        self.plants.insert(slot, batch);
         let index = self.objects.len();
         self.objects.push(Object {
             hidden: false,
@@ -230,6 +234,7 @@ pub(super) fn install(world: &mut World, object: usize, (bounds, mut batch): (Bo
         unreachable!("missing planted surface {}", batch.family);
     };
     batch.kind = old.kind;
+    batch.albedo = old.albedo;
     *old = batch;
 }
 
@@ -281,6 +286,7 @@ pub(crate) struct BranchRange {
     pub(crate) original_count: usize,
     pub(crate) head: u32,
     pub(crate) tail: u32,
+    pub(crate) voxel_colors: [[u32; 2]; 2],
 }
 
 pub(crate) fn append_visible(
