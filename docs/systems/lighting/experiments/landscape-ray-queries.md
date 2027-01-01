@@ -52,6 +52,15 @@ The build runs on the frame queue. It can cause a hitch on large edits.
 The previous submission retains its buffers until its fence signals.
 The build inputs and scratch space also retire behind a fence.
 
+A placement change retires the old instance structure after the last
+frame fence. The renderer holds one set of bottom-level structures when
+the geometry revision matches. The worker reuses the mesh directory,
+and the GPU builds only the new top level. The current software trees
+answer rays in the meantime. A changed mesh revision discards the set.
+Check `reused_meshes` and `vertex_bytes` in `SHADOW_RAYS` after moving,
+hiding or restoring an instance. When all meshes carry over, the vertex
+upload should be zero.
+
 A geometry or placement revision change invalidates the structure before
 the next draw. So does moving more than 2,048 m along any axis from
 its anchor. Subtract the anchor before applying the receiver offset to

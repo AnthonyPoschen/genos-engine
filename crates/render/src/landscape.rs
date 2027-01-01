@@ -643,6 +643,7 @@ fn cached_landscape_keys_follow_live_edits_and_visibility() {
     }
     let mut resident = Vec::new();
     let mut trees = InstanceTrees::default();
+    let mut resident_meshes = None;
     let mut sync = |world: &World, fields| {
         let scene = Landscape { world, parts: &world.landscape };
         let (key, geometry) = trees.keys(scene, fields);
@@ -656,9 +657,14 @@ fn cached_landscape_keys_follow_live_edits_and_visibility() {
         // Hardware and software must agree after dragging, hiding or
         // reclassifying a caster. Mesh references remain shared.
         let anchor = [15., 2., 1.];
-        let rays = trees.ray_input(anchor)().expect("static copies remain visible");
-        assert_eq!(rays.vertices, [[0.; 3], [1., 0., 0.], [0., 1., 0.]]);
-        assert_eq!(rays.meshes.len(), 1);
+        let rays = trees.ray_input(anchor, resident_meshes.clone())().expect("static copies remain visible");
+        if resident_meshes.is_none() || world.landscape[0].detail {
+            assert_eq!(rays.vertices, [[0.; 3], [1., 0., 0.], [0., 1., 0.]]);
+            assert_eq!(rays.meshes.len(), 1);
+        } else {
+            assert!(rays.vertices.is_empty() && rays.meshes.is_empty());
+        }
+        resident_meshes = Some((rays.geometry, rays.indices));
         let mut instances = rays.placements.iter();
         for caster in scene.parts {
             if let Some(pose) = scene.pose(caster) {

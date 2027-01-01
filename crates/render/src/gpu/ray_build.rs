@@ -1,9 +1,10 @@
 //! Vulkan device builds for the landscape's shared triangle meshes and instances.
 
+use crate::landscape::RayScene;
 use std::ffi::{c_void, CStr};
 use std::mem::transmute;
-use std::ops::Range;
 use std::ptr::{from_mut, from_ref, null, null_mut};
+use std::{collections::HashMap, sync::Arc};
 
 use super::super::{check, pod_slice, ray_caps::RayBuffer, Buffer, Fn2, Gpu, Handle, Memory, Pfn};
 
@@ -125,6 +126,7 @@ type Create =
 type GetAddress = unsafe extern "system" fn(Handle, *const AddressInfo) -> u64;
 type CmdBuild = unsafe extern "system" fn(Handle, u32, *const BuildInfo, *const *const [u32; 4]);
 
+#[derive(Clone, Copy)]
 struct Commands {
     sizes: GetSizes,
     create: Create,
@@ -244,10 +246,30 @@ fn limits(gpu: &Gpu) -> Result<(Limits, u64), String> {
     Ok((limits, allocations.max_allocation))
 }
 
+pub(super) struct Meshes {
+    pub(super) geometry: u64,
+    pub(super) indices: Arc<HashMap<usize, usize>>,
+    pub(super) triangles: usize,
+    addresses: Vec<u64>,
+    handles: Vec<Handle>,
+    commands: Commands,
+    storage: RayBuffer,
+}
+
+impl Meshes {
+    pub(super) fn destroy(mut self, gpu: &Gpu) {
+        for handle in self.handles.drain(..) {
+            // SAFETY: The retired TLAS no longer references these meshes.
+            unsafe { (self.commands.destroy)(gpu.device, handle, null()) };
+        }
+        self.storage.release(gpu);
+    }
+}
+
 pub(super) struct Built {
     pub(super) address: u64,
-    handles: Vec<Handle>,
-    destroy_as: Fn2,
+    pub(super) meshes: Meshes,
+    top: Handle,
     storage: RayBuffer,
     staging: Buffer,
     inputs: RayBuffer,
@@ -256,7 +278,7 @@ pub(super) struct Built {
 
 impl Built {
     pub(super) fn bytes(&self) -> (u64, u64) {
-        let retained = self.storage.size();
+        let retained = self.storage.size() + self.meshes.storage.size();
         let total = retained + self.staging.size + self.inputs.size() + self.scratch.size();
         (retained, total)
     }
@@ -267,15 +289,18 @@ impl Built {
         self.scratch.release(gpu);
     }
 
-    pub(super) fn destroy(mut self, gpu: &Gpu) {
-        for handle in self.handles.drain(..).rev() {
-            // SAFETY: The caller has retired this build. The TLAS is released before its meshes.
-            unsafe {
-                (self.destroy_as)(gpu.device, handle, null());
-            }
+    pub(super) fn retire(mut self, gpu: &Gpu) -> Meshes {
+        if !self.top.is_null() {
+            // SAFETY: The flight fence has signaled or this build was never submitted.
+            unsafe { (self.meshes.commands.destroy)(gpu.device, self.top, null()) };
         }
         self.storage.release(gpu);
         self.release_inputs(gpu);
+        self.meshes
+    }
+
+    pub(super) fn destroy(self, gpu: &Gpu) {
+        self.retire(gpu).destroy(gpu);
     }
 }
 
@@ -288,44 +313,57 @@ fn align(value: u64, alignment: u64) -> Result<u64, String> {
     Ok(add(value, alignment - 1)? & !(alignment - 1))
 }
 
-type Placement = ([f32; 12], usize, u8);
-
 pub(super) fn build(
     gpu: &Gpu,
-    vertices: &[[f32; 3]],
-    meshes: &[Range<u32>],
-    placements: &[Placement],
+    scene: &RayScene,
+    resident: Option<Meshes>,
 ) -> Result<Built, String> {
-    let commands = Commands::load(gpu)?;
+    let meshes = match resident {
+        Some(meshes) if Arc::ptr_eq(&meshes.indices, &scene.indices) => meshes,
+        other => {
+            if let Some(unused) = other {
+                unused.destroy(gpu);
+            }
+            if scene.meshes.is_empty() {
+                return Err("ray mesh references expired".into());
+            }
+            Meshes {
+                geometry: scene.geometry,
+                indices: scene.indices.clone(),
+                triangles: scene.vertices.len() / 3,
+                addresses: Vec::with_capacity(scene.meshes.len()),
+                handles: Vec::with_capacity(scene.meshes.len()),
+                commands: Commands::load(gpu)?,
+                storage: RayBuffer::empty(),
+            }
+        }
+    };
     let mut built = Built {
         address: 0,
-        handles: Vec::new(),
-        destroy_as: commands.destroy,
+        meshes,
+        top: null_mut(),
         storage: RayBuffer::empty(),
         staging: Buffer::empty(),
         inputs: RayBuffer::empty(),
         scratch: RayBuffer::empty(),
     };
-    if let Err(err) = prepare(gpu, &commands, &mut built, vertices, meshes, placements) {
+    if let Err(err) = prepare(gpu, &mut built, scene) {
         built.destroy(gpu);
         return Err(err);
     }
     Ok(built)
 }
 
-fn prepare(
-    gpu: &Gpu,
-    commands: &Commands,
-    built: &mut Built,
-    vertices: &[[f32; 3]],
-    meshes: &[Range<u32>],
-    placements: &[Placement],
-) -> Result<(), String> {
+fn prepare(gpu: &Gpu, built: &mut Built, scene: &RayScene) -> Result<(), String> {
+    let commands = built.meshes.commands;
+    let vertices = &scene.vertices;
+    let meshes = &scene.meshes;
+    let placements = &scene.placements;
     let (limits, max_allocation) = limits(gpu)?;
     let count = u32::try_from(placements.len()).map_err(|_| "too many ray instances")?;
     let vertices_len = u32::try_from(vertices.len()).map_err(|_| "too many ray vertices")?;
     let mesh_count = u32::try_from(meshes.len()).map_err(|_| "too many ray meshes")?;
-    if count == 0 || mesh_count == 0 || u64::from(count) > limits.instances {
+    if count == 0 || u64::from(count) > limits.instances {
         return Err("empty ray scene or instance limit exceeded".into());
     }
     let vertex_offset = u64::from(count) * 64;
@@ -390,6 +428,7 @@ fn prepare(
     let mut builds = Vec::with_capacity(geometries.len());
     let mut layout = Vec::with_capacity(geometries.len());
     let mut storage_bytes = 0;
+    let mut top_bytes = 0;
     let mut scratch_bytes = 0;
     for (geometry, range) in geometries.iter().zip(&ranges) {
         let top = geometry.kind == INSTANCES;
@@ -426,8 +465,13 @@ fn prepare(
         if sizes.storage == 0 {
             return Err("invalid acceleration structure size".into());
         }
-        layout.push((storage_bytes, sizes.storage));
-        storage_bytes = align(add(storage_bytes, sizes.storage)?, AS_ALIGNMENT)?;
+        if top {
+            top_bytes = sizes.storage;
+            layout.push((0, top_bytes));
+        } else {
+            layout.push((storage_bytes, sizes.storage));
+            storage_bytes = align(add(storage_bytes, sizes.storage)?, AS_ALIGNMENT)?;
+        }
         if sizes.scratch == 0 {
             info.scratch = 0;
         }
@@ -435,21 +479,27 @@ fn prepare(
         builds.push(info);
     }
     let padded = add(scratch_bytes.max(1), alignment - 1)?;
-    if storage_bytes.max(padded) > max_allocation {
-        return Err(format!("acceleration structure exceeds device allocation limit: storage={storage_bytes} scratch={padded}"));
+    if storage_bytes.max(top_bytes).max(padded) > max_allocation {
+        return Err(format!("acceleration structure exceeds device allocation limit: meshes={storage_bytes} instances={top_bytes} scratch={padded}"));
     }
-    built.storage = gpu.ray_buffer(storage_bytes, AS_STORAGE)?.0;
+    if mesh_count != 0 {
+        built.meshes.storage = gpu.ray_buffer(storage_bytes, AS_STORAGE)?.0;
+    }
+    built.storage = gpu.ray_buffer(top_bytes, AS_STORAGE)?.0;
     let (scratch, address) = gpu.ray_buffer(padded, 0x20)?;
     built.scratch = scratch;
     let start = align(address, alignment)?;
     add(start, scratch_bytes)?;
-    let mut addresses = Vec::with_capacity(builds.len());
     for (info, (offset, size)) in builds.iter_mut().zip(layout) {
         let create = CreateInfo {
             s_type: 1_000_150_017,
             next: null(),
             flags: 0,
-            buffer: built.storage.handle(),
+            buffer: if info.kind == TOP_LEVEL {
+                built.storage.handle()
+            } else {
+                built.meshes.storage.handle()
+            },
             offset,
             size,
             kind: info.kind,
@@ -463,7 +513,11 @@ fn prepare(
                 "create acceleration structure",
             )?;
         }
-        built.handles.push(handle);
+        if info.kind == TOP_LEVEL {
+            built.top = handle;
+        } else {
+            built.meshes.handles.push(handle);
+        }
         info.destination = handle;
         info.scratch += start;
         let query = AddressInfo {
@@ -476,14 +530,19 @@ fn prepare(
         if address == 0 {
             return Err("null acceleration structure address".into());
         }
-        addresses.push(address);
+        if info.kind == TOP_LEVEL {
+            built.address = address;
+        } else {
+            built.meshes.addresses.push(address);
+        }
     }
-    built.address = addresses
-        .pop()
-        .ok_or("missing top-level acceleration structure")?;
     let mut packed = Vec::with_capacity(placements.len());
     for &(transform, index, mask) in placements {
-        let reference = *addresses.get(index).ok_or("missing ray mesh")?;
+        let reference = *built
+            .meshes
+            .addresses
+            .get(index)
+            .ok_or("missing ray mesh")?;
         packed.push(Instance {
             transform,
             index_mask: u32::from(mask) << 24,
@@ -493,7 +552,9 @@ fn prepare(
     }
     built.staging = gpu.make_buffer(bytes, 1, Memory::Staging)?;
     gpu.write_buffer(&built.staging, pod_slice(&packed))?;
-    gpu.write_buffer_at(&built.staging, vertex_offset, pod_slice(vertices))?;
+    if !vertices.is_empty() {
+        gpu.write_buffer_at(&built.staging, vertex_offset, pod_slice(vertices))?;
+    }
     let pointers: Vec<_> = ranges.iter().map(from_ref).collect();
     let top = meshes.len();
     let copy = [0, 0, bytes];
@@ -509,7 +570,9 @@ fn prepare(
             copy.as_ptr().cast(),
         );
         gpu.oracle_barrier(gpu.cmd, TRANSFER, AS_BUILD, TRANSFER_WRITE, SHADER_READ);
-        (commands.build)(gpu.cmd, mesh_count, builds.as_ptr(), pointers.as_ptr());
+        if mesh_count != 0 {
+            (commands.build)(gpu.cmd, mesh_count, builds.as_ptr(), pointers.as_ptr());
+        }
         gpu.oracle_barrier(gpu.cmd, AS_BUILD, AS_BUILD, AS_WRITE, AS_READ | AS_WRITE);
         (commands.build)(gpu.cmd, 1, builds[top..].as_ptr(), pointers[top..].as_ptr());
         gpu.oracle_barrier(gpu.cmd, AS_BUILD, COMPUTE, AS_WRITE, AS_READ);
