@@ -173,7 +173,7 @@ fn replanted_crowns_keep_their_colors_for_voxels_and_beam_hits() -> Result<(), S
     compiler.begin_frame();
     let record = batch(&world, &world.objects[index]).unwrap().index.plants[0].record;
     compiler.push_plant_batch(&world, &NanitePlantInput {
-        magnification: 1., focal_px: 500., key: 1, object_id: 1,
+        forward: [0., 0., 1.], magnification: 1., focal_px: 500., key: 1, object_id: 1,
         color: [1.; 3], emission: [0.; 3], roughness: 0.9, metallic: 0.,
         material_flags: 0, obj_index: Some(index), placements: &[record],
         branches: Default::default(), eye: [0.; 3],

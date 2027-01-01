@@ -221,7 +221,7 @@ impl Gpu {
         let free_mb = u64_to_f64(meta.pool_free_bytes) / (1024.0 * 1024.0);
         let strm_mb = u64_to_f64(meta.stream_bytes) / (1024.0 * 1024.0);
         Some(format!(
-            "NANITE_MS total={:.3} legacy={:.3} setup={:.3} cull={:.3} hw={:.3} sw={:.3} hiz1={:.3} p2_cull={:.3} p2_rast={:.3} vox={:.3} depth={:.3} hiz={:.3} cls={:.3} shade={:.3} | cand={} cand_bytes={} vis={} hw_cnt={} sw_cnt={} post={} p2_hw={} p2_sw={} vox_cnt={} inst={} mats={} pool_cl={} pool_mb={:.1}/{:.1} free_mb={:.1} evict={} bg={} reqs={} strm_mb={:.1} hiz_on={} | leg_d={} strand={} cut={} occ={} det={} fin={} oth={} frame={frame}",
+            "NANITE_MS total={:.3} legacy={:.3} setup={:.3} cull={:.3} hw={:.3} sw={:.3} hiz1={:.3} p2_cull={:.3} p2_rast={:.3} vox={:.3} depth={:.3} hiz={:.3} cls={:.3} shade={:.3} | cand={} cand_bytes={} vis={} hw_cnt={} sw_cnt={} post={} p2_hw={} p2_sw={} vox_cnt={} inst={} mats={} pool_cl={} pool_mb={:.1}/{:.1} free_mb={:.1} evict={} bg={} reqs={} strm_mb={:.1} hiz_on={} | leg_d={} strand={} cut={} occ={} det={} fin={} oth={} plant_cand={} branches={} plant_full={} plant_mid={} plant_far={} frame={frame}",
             nan_tot,
             legacy_ms,
             nan_setup,
@@ -263,6 +263,11 @@ impl Gpu {
             meta.legacy_detail_tris,
             meta.legacy_finish_tris,
             meta.legacy_other_tris,
+            meta.plant_work.candidates,
+            meta.plant_work.branches,
+            meta.plant_work.trees[0],
+            meta.plant_work.trees[1],
+            meta.plant_work.trees[2],
         ))
     }
 
@@ -783,6 +788,7 @@ impl Gpu {
             let leg = pass.bufs.next_legacy_meta;
             pass.bufs.live_profile_meta[slot] = LiveProfileMeta {
                 frame: self.presented + 1,
+                plant_work: frame.plant_work,
                 candidates: total_work,
                 candidate_bytes: size_of_val(frame.candidates.data.as_slice()),
                 instances: instance_count,

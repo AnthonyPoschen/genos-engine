@@ -7,6 +7,86 @@ use super::{
 use crate::foliage::nanite_foliage::{CachedFoliageMesh, reduced};
 use crate::foliage::spatial::BatchKind;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TreeLevel {
+    Full,
+    Reduced(usize),
+    Crown,
+}
+
+fn tree_level(
+    root: [f32; 3], distance: f32, extent: f32, focal_px: f32, crown: bool, clusters: u32,
+) -> TreeLevel {
+    if distance <= 48. || extent <= 0. || focal_px <= 0. {
+        return TreeLevel::Full;
+    }
+    let seed = root[0].to_bits().rotate_left(13) ^ root[2].to_bits();
+    let rank = f32::from(
+        u16::try_from(seed.wrapping_mul(0x9e37_79b9) >> 16).unwrap_or_default(),
+    ) / 65535.;
+    let projected = extent * focal_px;
+    if crown && projected < distance * (8. + 6. * rank) {
+        return TreeLevel::Crown;
+    }
+    // Keep the nearest possible edge in the finer level. Both eyes and
+    // the scope use the highest requested pixel density for this root.
+    let nearest = (distance - extent).max(0.);
+    if clusters >= 12 && projected < nearest * (60. + 16. * rank) {
+        TreeLevel::Reduced(1)
+    } else if clusters >= 12 && projected < nearest * (180. + 40. * rank) {
+        TreeLevel::Reduced(0)
+    } else {
+        TreeLevel::Full
+    }
+}
+
+struct TreeSource<'a> {
+    source: &'a DrawKind,
+    first: usize,
+    forward: [f32; 3],
+}
+
+pub(super) struct TreeJob {
+    key: u64,
+    handle: std::thread::JoinHandle<CachedFoliageMesh>,
+}
+
+impl NaniteWorldCompiler {
+    fn request_tree_level(&mut self, key: u64, source: &TreeSource<'_>, count: usize, level: usize) {
+        const MAX_TREE_JOBS: usize = 2;
+        if self.tree_jobs.len() >= MAX_TREE_JOBS || self.tree_jobs.iter().any(|job| job.key == key) {
+            return;
+        }
+        let DrawKind::Mesh { vertices, normals, colors, .. } = source.source else {
+            return;
+        };
+        let (vertices, normals, colors) = (vertices.clone(), normals.clone(), colors.clone());
+        let start = source.first;
+        let end = start + count;
+        if let Ok(handle) = std::thread::Builder::new().name("nanite-tree".into()).spawn(move || {
+            reduced::tree(
+                &vertices[start..end],
+                &normals[start.min(normals.len())..end.min(normals.len())],
+                &colors[start.min(colors.len())..end.min(colors.len())],
+                level,
+            ).with_visibility()
+        }) {
+            self.tree_jobs.push(TreeJob { key, handle });
+        }
+    }
+
+    pub(super) fn accept_tree_level(&mut self) {
+        // Limit uploads to one completed level per frame. Until then the
+        // full tree preserves gaps, silhouettes and all of its placements.
+        if let Some(slot) = self.tree_jobs.iter().position(|job| job.handle.is_finished()) {
+            let job = self.tree_jobs.swap_remove(slot);
+            if let Ok(built) = job.handle.join() {
+                self.install_plant(job.key, BatchKind::Plant, built);
+            }
+        }
+    }
+}
+
 fn plant_material(input: &NanitePlantInput<'_>, kind: BatchKind) -> NaniteMaterialDesc {
     let mut material = NaniteMaterialDesc::from_world_surface(
         input.color,
@@ -43,7 +123,7 @@ impl NaniteWorldCompiler {
         if input.placements.is_empty() {
             return 0;
         }
-        let Some(DrawKind::Mesh {
+        let Some(source @ DrawKind::Mesh {
             vertices,
             normals,
             colors,
@@ -83,6 +163,7 @@ impl NaniteWorldCompiler {
                 input.focal_px,
                 input.magnification,
                 kind,
+                Some(&TreeSource { source, first: 0, forward: input.forward }),
             );
         }
 
@@ -118,6 +199,7 @@ impl NaniteWorldCompiler {
                 input.focal_px,
                 input.magnification,
                 kind,
+                Some(&TreeSource { source, first: 0, forward: input.forward }),
             );
         }
         if alt_count > 0 && head < vertices.len() {
@@ -134,6 +216,7 @@ impl NaniteWorldCompiler {
                 input.focal_px,
                 input.magnification,
                 kind,
+                Some(&TreeSource { source, first: head, forward: input.forward }),
             );
         }
         accepted
@@ -157,8 +240,9 @@ impl NaniteWorldCompiler {
         focal_px: f32,
         magnification: f32,
         kind: BatchKind,
+        tree_source: Option<&TreeSource<'_>>,
     ) -> usize {
-        self.cache_plant(cache_key, || {
+        self.cache_plant(cache_key, kind, || {
             build_foliage_clusters(vertices, normals, colors, 0)
         });
         let Some(meta) = self.foliage_meta_cache.get(&cache_key) else {
@@ -182,19 +266,16 @@ impl NaniteWorldCompiler {
             let dy = root[1] - eye[1];
             let dz = root[2] - eye[2];
             let dist = (dx * dx + dy * dy + dz * dz).sqrt();
-            // Wide grass patches already have sparse, coarse triangle LODs.
-            // Cubic crown voxels would turn those blades into solid walls.
-            let use_voxel =
-                kind == BatchKind::Plant && has_voxels && meta.tri_slice.cluster_count > 1 && {
-                    // Stagger the handoff by root so adjacent crowns do not all
-                    // become 4³ bricks together. Preserve detail through zoom.
-                    let seed = root[0].to_bits().rotate_left(13) ^ root[2].to_bits();
-                    let rank = f32::from(
-                        u16::try_from(seed.wrapping_mul(0x9e37_79b9) >> 16).unwrap_or_default(),
-                    ) / 65535.;
-                    dist > 48.
-                        && height * meta.voxel_brick.extent * focal_px < dist * (8. + 6. * rank)
-                };
+            let tree = if kind == BatchKind::Plant && has_clusters && meta.tri_slice.cluster_count > 1 {
+                let depth = tree_source.map_or(dist, |source| {
+                    let [x, y, z] = source.forward;
+                    dx * x + dy * y + dz * z
+                });
+                tree_level(root, depth, height * meta.voxel_brick.extent, focal_px,
+                    has_voxels, meta.tri_slice.cluster_count)
+            } else {
+                TreeLevel::Full
+            };
             let item = PlantPlacement {
                 root,
                 height,
@@ -215,8 +296,10 @@ impl NaniteWorldCompiler {
                 && projected < dist * 26.
             {
                 reduced_placements[usize::from(projected < dist * 10.)].push(item);
-            } else if use_voxel {
+            } else if tree == TreeLevel::Crown {
                 voxel_placements.push(item);
+            } else if let TreeLevel::Reduced(level) = tree {
+                reduced_placements[level].push(item);
             } else if has_clusters {
                 tri_placements.push(item);
             } else if has_voxels {
@@ -229,7 +312,9 @@ impl NaniteWorldCompiler {
                 continue;
             }
             let key = cache_key
-                ^ if kind == BatchKind::Shrub {
+                ^ if kind == BatchKind::Plant {
+                    [0x5452_4545_0000_0100, 0x5452_4545_0000_0200][level]
+                } else if kind == BatchKind::Shrub {
                     [
                         0x5352_5542_0000_0001,
                         0x5352_5542_0000_0002,
@@ -238,7 +323,14 @@ impl NaniteWorldCompiler {
                 } else {
                     [0x4752_4153_0000_0001, 0x4752_4153_0000_0002][level]
                 };
-            self.cache_plant(key, || {
+            if kind == BatchKind::Plant && !self.foliage_meta_cache.contains_key(&key) {
+                if let Some(source) = tree_source {
+                    self.request_tree_level(key, source, vertices.len(), level);
+                }
+                tri_placements.extend(group);
+                continue;
+            }
+            self.cache_plant(key, kind, || {
                 if kind == BatchKind::Shrub {
                     reduced::shrub(vertices, normals, colors, level)
                 } else {
@@ -248,6 +340,7 @@ impl NaniteWorldCompiler {
             if self.foliage_meta_cache.contains_key(&key) {
                 accepted += group.len();
                 self.frame_plants.push(PlantBatchSubmission {
+                    tree_level: (kind == BatchKind::Plant).then_some(level + 1),
                     cache_key: key,
                     object_id,
                     material,
@@ -261,6 +354,7 @@ impl NaniteWorldCompiler {
         if !tri_placements.is_empty() || !voxel_placements.is_empty() {
             accepted += tri_placements.len() + voxel_placements.len();
             self.frame_plants.push(PlantBatchSubmission {
+                tree_level: (kind == BatchKind::Plant).then_some(0),
                 cache_key,
                 object_id,
                 material,
@@ -271,7 +365,7 @@ impl NaniteWorldCompiler {
         accepted
     }
 
-    fn cache_plant(&mut self, cache_key: u64, generate: impl FnOnce() -> CachedFoliageMesh) {
+    fn cache_plant(&mut self, cache_key: u64, kind: BatchKind, generate: impl FnOnce() -> CachedFoliageMesh) {
         if self.foliage_meta_cache.contains_key(&cache_key) {
             if let Some(entry) = self.pool_map.get_mut(&PoolKey::FoliageTri(cache_key)) {
                 entry.last_used_frame = self.frame_seq;
@@ -285,59 +379,72 @@ impl NaniteWorldCompiler {
                 .plants
                 .remove(&cache_key)
                 .unwrap_or_else(|| generate().with_visibility());
-            if built.clusters.is_empty() {
-                return;
-            }
-            let tri_alloc = self.append_clusters_to_pool(
-                &built.clusters,
-                &built.vertices,
-                &built.indices,
-                false,
-            );
-            let voxel_alloc = if built.voxel_brick.occupied_count() > 0 {
-                Some(self.append_clusters_to_pool(&[built.voxel_cluster], &[], &built.voxel_sky, false))
-            } else {
-                None
-            };
-            let tri_bytes = cluster_payload_bytes(
-                built.clusters.len(),
-                built.vertices.len(),
-                built.indices.len(),
-            );
+            self.install_plant(cache_key, kind, built);
+        }
+    }
+
+    fn install_plant(&mut self, cache_key: u64, kind: BatchKind, mut built: CachedFoliageMesh) {
+        if built.clusters.is_empty() {
+            return;
+        }
+        let mut branches = if kind == BatchKind::Plant {
+            super::branches::partition(&mut built.clusters)
+        } else {
+            Box::default()
+        };
+        let tri_alloc = self.append_clusters_to_pool(
+            &built.clusters,
+            &built.vertices,
+            &built.indices,
+            false,
+        );
+        for branch in &mut branches {
+            branch.cluster_base += tri_alloc.slice.cluster_base;
+        }
+        let voxel_alloc = if built.voxel_brick.occupied_count() > 0 {
+            Some(self.append_clusters_to_pool(&[built.voxel_cluster], &[], &built.voxel_sky, false))
+        } else {
+            None
+        };
+        let tri_bytes = cluster_payload_bytes(
+            built.clusters.len(),
+            built.vertices.len(),
+            built.indices.len(),
+        );
+        self.pool_map.insert(
+            PoolKey::FoliageTri(cache_key),
+            PoolEntry {
+                slice: tri_alloc.slice,
+                vertex_span: tri_alloc.vertex_span,
+                index_span: tri_alloc.index_span,
+                bytes: tri_bytes,
+                last_used_frame: self.frame_seq,
+                pinned: false,
+            },
+        );
+        let voxel_cluster_idx = voxel_alloc.map(|va| {
             self.pool_map.insert(
-                PoolKey::FoliageTri(cache_key),
+                PoolKey::FoliageVoxel(cache_key),
                 PoolEntry {
-                    slice: tri_alloc.slice,
-                    vertex_span: tri_alloc.vertex_span,
-                    index_span: tri_alloc.index_span,
-                    bytes: tri_bytes,
+                    slice: va.slice,
+                    vertex_span: va.vertex_span,
+                    index_span: va.index_span,
+                    bytes: cluster_payload_bytes(1, 0, built.voxel_sky.len()),
                     last_used_frame: self.frame_seq,
                     pinned: false,
                 },
             );
-            let voxel_cluster_idx = voxel_alloc.map(|va| {
-                self.pool_map.insert(
-                    PoolKey::FoliageVoxel(cache_key),
-                    PoolEntry {
-                        slice: va.slice,
-                        vertex_span: va.vertex_span,
-                        index_span: va.index_span,
-                        bytes: cluster_payload_bytes(1, 0, built.voxel_sky.len()),
-                        last_used_frame: self.frame_seq,
-                        pinned: false,
-                    },
-                );
-                va.slice.cluster_base
-            });
-            self.foliage_meta_cache.insert(
-                cache_key,
-                CachedFoliageMeta {
-                    tri_slice: tri_alloc.slice,
-                    voxel_cluster_idx,
-                    voxel_brick: built.voxel_brick,
-                },
-            );
-        }
+            va.slice.cluster_base
+        });
+        self.foliage_meta_cache.insert(
+            cache_key,
+            CachedFoliageMeta {
+                tri_slice: tri_alloc.slice,
+                branches,
+                voxel_cluster_idx,
+                voxel_brick: built.voxel_brick,
+            },
+        );
     }
 }
 
@@ -374,7 +481,7 @@ fn distant_forks_use_only_their_own_brick_bounds_and_colors() {
     let mut compiler = NaniteWorldCompiler::default();
     compiler.begin_frame();
     compiler.push_plant_batch(&world, &NanitePlantInput {
-        magnification: 1., focal_px: 500., key: 1, object_id: 1,
+        forward: [0., 0., 1.], magnification: 1., focal_px: 500., key: 1, object_id: 1,
         color: [1.; 3], emission: [0.; 3], roughness: 0.9, metallic: 0.,
         material_flags: 0, obj_index: Some(index), placements: &placements,
         branches: CopyRanges { head: 384, tail: 384, alternate: 1, ..Default::default() },
@@ -408,7 +515,7 @@ fn distant_crowns_share_wind_and_keep_sky_gaps_in_the_lighting_upload() {
         compiler.begin_frame();
         compiler.push_plant_slice(
             1, &leaves, &green, &green, 1, NaniteMaterialDesc::default(), &roots,
-            [0.; 3], 500., 1., BatchKind::Plant,
+            [0.; 3], 500., 1., BatchKind::Plant, None,
         );
         compiler.finish_frame(&world, [0.; 3], 0., 0., [0., 0., 1.], None)
     };
@@ -467,6 +574,7 @@ fn zoom_refines_the_same_distant_crown_and_grass_keeps_its_gaps() {
                 focal,
                 1.,
                 kind,
+                None,
             ),
             1
         );
@@ -523,7 +631,7 @@ fn zoom_changes_triangle_cost_without_removing_painted_roots() {
         let normals = vec![[0., 1., 0.]; vertices.len()];
         assert_eq!(
             compiler.push_plant_slice(
-                key, vertices, &normals, &normals, 1, material, &roots, [0.; 3], focal, zoom, kind,
+                key, vertices, &normals, &normals, 1, material, &roots, [0.; 3], focal, zoom, kind, None,
             ),
             roots.len()
         );
@@ -575,3 +683,6 @@ fn zoom_changes_triangle_cost_without_removing_painted_roots() {
         [(10., 112), (30., 112), (100., 112)]
     );
 }
+
+#[cfg(test)]
+mod tree_levels;

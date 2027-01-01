@@ -198,3 +198,39 @@ fn software_plants_keep_coverage_and_depth_in_mixed_queues() -> Result<(), Strin
     renderer.gpu.nanite_pass = pass;
     Ok(())
 }
+
+#[test]
+fn crown_detail_tracks_the_first_frame_after_turning_around() -> Result<(), String> {
+    use crate::{World, foliage::Plant};
+    use genos_scene::{Camera, Floor, Scene, Vec3};
+
+    let mut renderer = Renderer::open_offscreen(256, 128)?;
+    let mut world = World::from_scene(Scene::empty(Floor {
+        position: Vec3::ZERO,
+        half_x: 1.,
+        half_z: 1.,
+        color: [0.; 3],
+    }));
+    let vertices = [[0., 0., 0.], [1., 0., 0.], [0., 1., 1.]].repeat(256);
+    let count = vertices.len();
+    world.add_plants(
+        vertices,
+        vec![[0., 1., 0.]; count],
+        vec![[0.1, 0.6, 0.1]; count],
+        &[Plant { root: Vec3::ZERO, height: 3., yaw: 0. }],
+    )?;
+
+    // An uninitialised view points down -Z. That gives the right result
+    // from the first position but sends the far crown through as triangles
+    // when looking back at it from the opposite side.
+    let turn = std::f32::consts::PI;
+    for (z, yaw, crowns) in [(155., 0., 1), (-155., turn, 1), (-16., turn, 0)] {
+        renderer.draw(&world, &Camera::new(0., z, yaw), true)?;
+        let buffers = &renderer.gpu.nanite_pass.bufs;
+        assert_eq!(buffers.uploaded_voxel_count, crowns, "camera at z={z}");
+        if crowns == 0 {
+            assert!(buffers.uploaded_candidate_count > 0, "nearby tree lost its mesh");
+        }
+    }
+    Ok(())
+}

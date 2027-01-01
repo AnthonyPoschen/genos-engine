@@ -6,6 +6,7 @@
 //! once with multi-primitive deduplication, and merges them with explicit
 //! `world.nanite_batches` into a frame upload payload with geometry-hash caching.
 
+mod branches;
 mod candidates;
 mod plants;
 mod terrain;
@@ -242,8 +243,17 @@ struct CachedSkinnedMeta {
 
 struct CachedFoliageMeta {
     tri_slice: PoolSlice,
+    branches: Box<[PoolSlice]>,
     voxel_cluster_idx: Option<u32>,
     voxel_brick: crate::nanite_raster::VoxelBrick,
+}
+
+impl CachedFoliageMeta {
+    fn branch_runs(&self, placements: usize) -> usize {
+        // A sparse batch fits better in one repeated slice. Its children
+        // still share the same GPU bounds and placement.
+        if placements < 8 { 1 } else { self.branches.len().max(1) }
+    }
 }
 
 struct CachedExplicit {
@@ -308,6 +318,7 @@ struct PlantPlacement {
 }
 
 struct PlantBatchSubmission {
+    tree_level: Option<usize>,
     cache_key: u64,
     object_id: u32,
     material: NaniteMaterialDesc,
@@ -317,6 +328,7 @@ struct PlantBatchSubmission {
 
 /// Inputs for one instanced plant `PackedDraw::Shape` pushed into [`NaniteWorldCompiler`].
 pub(crate) struct NanitePlantInput<'a> {
+    pub forward: [f32; 3],
     pub magnification: f32,
     pub focal_px: f32,
     pub key: u64,
@@ -386,6 +398,13 @@ pub(crate) struct NaniteSkinnedInput<'a> {
     pub source: &'a ShapeSource,
 }
 
+#[derive(Default, Clone, Copy)]
+pub(crate) struct PlantWork {
+    pub(crate) candidates: usize,
+    pub(crate) branches: usize,
+    pub(crate) trees: [usize; 3],
+}
+
 /// Per-frame merged Nanite payload consumed by `Gpu::record_nanite_vis_and_depth`.
 #[derive(Default)]
 #[expect(clippy::struct_excessive_bools, reason = "frame upload carries independent pass feature flags")]
@@ -412,6 +431,7 @@ pub(crate) struct NaniteFrameUpload {
     pub dyn_spheres: Vec<[f32; 4]>,
     pub has_work: bool,
     pub tracked_candidates: usize,
+    pub plant_work: PlantWork,
     pub tracked_batches: usize,
     pub pool_free_bytes: u64,
     pub pool_evictions: u64,
@@ -446,6 +466,7 @@ impl NaniteFrameUpload {
         self.dyn_spheres.clear();
         self.has_work = false;
         self.tracked_candidates = 0;
+        self.plant_work = PlantWork::default();
         self.tracked_batches = 0;
         self.pool_free_bytes = 0;
         self.pool_evictions = 0;
@@ -478,6 +499,7 @@ pub(crate) struct NaniteWorldCompiler {
     stream: NaniteStreamManager,
     precomputed: PreparedVisibleClusters,
     warmup: NaniteWarmupWorker,
+    tree_jobs: Vec<plants::TreeJob>,
     growth_bytes: u64,
     prefetched_root_bytes: u64,
     frame_shapes: Vec<ShapeSubmission>,
@@ -519,6 +541,7 @@ impl Default for NaniteWorldCompiler {
             stream: NaniteStreamManager::default(),
             precomputed: PreparedVisibleClusters::default(),
             warmup: NaniteWarmupWorker::default(),
+            tree_jobs: Vec::new(),
             growth_bytes: u64::MAX,
             prefetched_root_bytes: 0,
             frame_shapes: Vec::new(),
@@ -797,6 +820,7 @@ impl NaniteWorldCompiler {
         self.precomputed.skinned.clear();
         self.precomputed.plants.clear();
         self.warmup.reset();
+        self.tree_jobs.clear();
         self.frame_shapes.clear();
         self.fixed_copies.clear();
         self.frame_skinned.clear();
@@ -923,6 +947,7 @@ impl NaniteWorldCompiler {
         self.precomputed.shapes.clear();
         self.precomputed.skinned.clear();
         self.precomputed.plants.clear();
+        self.accept_tree_level();
     }
 
     /// Rigid shapes that required runtime cluster construction this frame.
@@ -1701,29 +1726,30 @@ impl NaniteWorldCompiler {
             .iter()
             .map(|s| usize::try_from(s.slice.cluster_count).unwrap_or(0))
             .sum();
-        let plant_cands: usize = self
-            .frame_plants
-            .iter()
-            .map(|p| {
-                self.foliage_meta_cache.get(&p.cache_key).map_or(0, |m| {
-                    p.tri_placements
-                        .len()
-                        .saturating_mul(usize::try_from(m.tri_slice.cluster_count).unwrap_or(0))
-                })
-            })
-            .sum();
+        let mut plant_runs = 0;
+        for batch in &self.frame_plants {
+            if let Some(meta) = self.foliage_meta_cache.get(&batch.cache_key) {
+                let count = batch.tri_placements.len();
+                plant_runs += meta.branch_runs(count);
+                out.plant_work.candidates += count * usize::try_from(meta.tri_slice.cluster_count).unwrap_or(0);
+                out.plant_work.branches += count * meta.branches.len();
+                if let Some(level) = batch.tree_level {
+                    out.plant_work.trees[level] += count;
+                }
+            }
+        }
         let exp_cands = self.explicit_cache.as_ref().map_or(0, |e| e.candidates.len());
         let total_cands = shape_cands
             .saturating_add(skin_cands)
             .saturating_add(cooked_cands)
-            .saturating_add(plant_cands)
+            .saturating_add(out.plant_work.candidates)
             .saturating_add(exp_cands);
 
         out.instances.reserve(cap);
         out.materials.reserve(self.frame_materials.len().max(32));
         out.materials.extend_from_slice(&self.frame_materials);
         let runs = self.frame_shapes.len() + self.frame_skinned.len()
-            + self.frame_cooked.len() + self.frame_plants.len();
+            + self.frame_cooked.len() + plant_runs;
         out.candidates.reserve(total_cands, runs, exp_cands);
         let windy = world.plant_wind.strength.is_finite() && world.plant_wind.strength > 0.;
         if has_plants {
@@ -1869,7 +1895,13 @@ impl NaniteWorldCompiler {
                 tri_mat.extra_flags[2..].fill(0);
                 let mat_idx = intern_material(materials, &mut self.frame_material_map, tri_mat);
                 let first = u32::try_from(instances.len()).unwrap_or(0);
-                candidates.append(first, sub.tri_placements.len(), meta.tri_slice);
+                if meta.branch_runs(sub.tri_placements.len()) == 1 {
+                    candidates.append(first, sub.tri_placements.len(), meta.tri_slice);
+                } else {
+                    for &branch in &meta.branches {
+                        candidates.append(first, sub.tri_placements.len(), branch);
+                    }
+                }
                 for p in &sub.tri_placements {
                     let model = plant_model_matrix(p.root, p.height, p.cos_yaw, p.sin_yaw);
                     let mut xform =

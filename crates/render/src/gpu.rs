@@ -1361,7 +1361,8 @@ impl Renderer {
             / camera.view_tan.max(0.001);
         let raster = pack::PlantRaster { batch_terrain, viewport: [self.width, self.height], opaque, remote: monitor.is_some(), mirrors: &mirrors };
         checkpoint("setup");
-        let (pack, ranges, stats) = pack::pack_frame_with_lens(world, &matrix, eye, &mut self.memory, zoom.as_ref(), mask, raster);
+        let (mut pack, ranges, stats) = pack::pack_frame_with_lens(world, &matrix, eye, &mut self.memory, zoom.as_ref(), mask, raster);
+        pack::apply_view(&mut pack, camera, aspect);
         self.plant_stats = stats;
         for key in self.memory.take_dropped() {
             self.shapes.release(key);
@@ -1506,7 +1507,8 @@ impl Renderer {
                         nanite_plant_candidates += self.nanite_world.push_plant_batch(
                             world,
                             &crate::nanite_world::NanitePlantInput {
-                                focal_px: foliage_focal,
+                                forward: pack.view_forward,
+                                focal_px: if camera.parallel_half > 0. || !single_view { f32::INFINITY } else { foliage_focal },
                                 magnification: zoom_factor,
                                 key: *key,
                                 object_id,
@@ -1733,7 +1735,6 @@ impl Renderer {
             (crate::water_mesh::WaterDraw::default(), &[][..])
         };
         self.gpu.upload_parts(&dynamic, tail)?;
-        let mut pack = pack;
         pack.monitor = monitor.map(|frame| frame.words);
         pack.scope_mask = native.filter(|_| crate::gate::guard(crate::gate::SCOPE_LIGHTING));
         if crate::gate::guard(crate::gate::TERRAIN_DEPTH) {
@@ -1761,7 +1762,6 @@ impl Renderer {
             self.gpu.upload_image(&bytes)?;
             self.memory.clear_image_upload();
         }
-        pack::apply_view(&mut pack, camera, aspect);
         if temporal {
             // Raster moved right/down, so a pixel centre sees the ray to its left/up.
             let scale = 2. * camera.view_tan / height.max(1) as f32;

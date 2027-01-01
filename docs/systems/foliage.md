@@ -777,12 +777,52 @@ Run `cargo test -p genos-render --lib zoom_changes_triangle_cost` to
 verify counts at the thresholds and with an 8× scope. Check the same
 road at ground level for rounded shapes on the verge.
 
-The renderer shares each species mesh. [Plant submission](../../crates/render/src/nanite_world.rs)
-still creates an [80-byte transform](../../crates/render/src/nanite_vis.rs)
-per submitted instance and an 8-byte candidate for every cluster in its
-slice. At two bundles per square metre, submitting an entire square
-kilometre of near grass would need 160 MB of transforms per frame before
-cluster candidates. This example assumes all two million placements pass culling.
+### Tree detail and branch visibility
+
+Beyond 48 m of view depth, trees with at least 12 clusters can use two
+intermediate meshes. The renderer projects the extent at its nearest edge.
+The switch to medium falls between 180 and 220 pixels. The next switch
+falls between 60 and 76 pixels. Each root sets stable thresholds within
+these ranges. Magnification brings finer meshes back. Orthographic views
+and views that also draw a mirror keep the full tree.
+
+The reducer targets 60% and 30% of the original triangle count. It stops
+early to keep at least 94% of the summed projected area along each axis.
+It preserves leaf boundaries, stem colour, hard edges and the original
+wind and sky coordinates. Up to two background jobs build levels on
+demand. The renderer installs one completed level per frame. It draws
+the full mesh while waiting.
+
+The [branch hierarchy](../../crates/render/src/nanite_world/branches.rs)
+groups the clusters of a dense tree by position. Each branch holds up
+to 16 clusters and shares the root's transform and wind. These spatial
+groups can span more than one botanical fork. This works on imported
+trees without a skeleton. In the second visibility pass, one lane in
+eight tests the branch against the current frame's depth pyramid. Only
+clusters in that branch on that instance can share a rejection. Mixed
+groups and uncertain visibility still get individual checks.
+
+[Plant submission](../../crates/render/src/nanite_world.rs) stores an
+[80-byte transform](../../crates/render/src/nanite_vis.rs) per triangle
+placement. It [packs repeated slices](../../crates/render/src/nanite_world/candidates.rs)
+in blocks of 32 candidates, with literal pairs at boundaries. Fewer than
+eight placements share a single slice for the whole tree. Larger batches
+repeat each branch across the placements.
+
+Run the editor with `--performance-profile` and check `NANITE_MS`.
+`plant_cand` counts cluster candidates on the plant path, including rigid
+ground detail. `branches` counts instanced groups. `plant_full`, `plant_mid`
+and `plant_far` count tree placements using triangles at each level.
+`vox_cnt` counts voxel bricks. `cand_bytes` measures the packed stream for
+all geometry. Splitting runs can increase its size even as `cand` falls.
+
+If distant crowns disappear from the counters when looking toward +Z,
+check that submission uses the current camera basis. A default -Z view
+once sent all those trees through the full mesh path. Run
+`cargo test -p genos-render --lib crown_detail_tracks_the_first_frame`
+to check both directions and a near approach. Run
+`cargo test -p genos-render --lib streaming_both_levels` to check that
+each fork keeps its own mesh when zooming.
 
 ### How painted vegetation reaches the horizon
 
