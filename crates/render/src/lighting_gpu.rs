@@ -3993,7 +3993,9 @@ impl Gpu {
             );
             (self.fns.cmd_dispatch)(self.cmd, groups, 1, 1);
         }
-        self.memory_barrier(0x800, 0x1000, 0x40, 0x1000);
+        // The copy reads both bins written by the meter and untouched bins
+        // zeroed by the transfer. Make both writers visible to transfer reads.
+        self.memory_barrier(0x800 | 0x1000, 0x1000, 0x40 | 0x1000, 0x800);
         #[repr(C)]
         struct Region {
             src: u64,
