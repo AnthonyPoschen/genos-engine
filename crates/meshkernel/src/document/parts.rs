@@ -3,6 +3,107 @@
 #[allow(clippy::wildcard_imports, reason = "handlers share the parent's helpers")]
 use super::*;
 
+fn handle(mesh: &mut Mesh, name: &str, command: &Value, _lookup: &super::registry::Lookup<'_>) -> Result<Value, String> {
+    run_parts(mesh, name, command)?.ok_or_else(|| format!("{name} is not a native command"))
+}
+
+const ADD_PART_PARAMS: &[super::registry::Param] = &[
+    super::registry::Param { name: "command", ty: super::registry::ParamType::Text, required: true },
+    super::registry::Param { name: "name", ty: super::registry::ParamType::Text, required: false },
+    super::registry::Param { name: "parent", ty: super::registry::ParamType::Text, required: false },
+    super::registry::Param { name: "vertices", ty: super::registry::ParamType::Ids, required: false },
+    super::registry::Param { name: "faces", ty: super::registry::ParamType::Ids, required: false },
+];
+const PART_ADD_VERTS_PARAMS: &[super::registry::Param] = &[
+    super::registry::Param { name: "command", ty: super::registry::ParamType::Text, required: true },
+    super::registry::Param { name: "name", ty: super::registry::ParamType::Text, required: false },
+    super::registry::Param { name: "vertices", ty: super::registry::ParamType::Ids, required: false },
+];
+const SEAM_ADD_PARAMS: &[super::registry::Param] = &[
+    super::registry::Param { name: "command", ty: super::registry::ParamType::Text, required: true },
+    super::registry::Param { name: "name", ty: super::registry::ParamType::Text, required: false },
+    super::registry::Param { name: "a", ty: super::registry::ParamType::Text, required: false },
+    super::registry::Param { name: "b", ty: super::registry::ParamType::Text, required: false },
+    super::registry::Param { name: "ring", ty: super::registry::ParamType::Text, required: false },
+];
+const SEAM_REMOVE_PARAMS: &[super::registry::Param] = &[
+    super::registry::Param { name: "command", ty: super::registry::ParamType::Text, required: true },
+    super::registry::Param { name: "name", ty: super::registry::ParamType::Text, required: false },
+];
+const SEAM_CHECK_PARAMS: &[super::registry::Param] = &[
+    super::registry::Param { name: "command", ty: super::registry::ParamType::Text, required: true },
+];
+const SEAM_SELECT_PARAMS: &[super::registry::Param] = &[
+    super::registry::Param { name: "command", ty: super::registry::ParamType::Text, required: true },
+    super::registry::Param { name: "name", ty: super::registry::ParamType::Text, required: false },
+];
+const RENAME_PART_PARAMS: &[super::registry::Param] = &[
+    super::registry::Param { name: "command", ty: super::registry::ParamType::Text, required: true },
+    super::registry::Param { name: "name", ty: super::registry::ParamType::Text, required: false },
+    super::registry::Param { name: "to", ty: super::registry::ParamType::Text, required: false },
+];
+const SET_PART_PARENT_PARAMS: &[super::registry::Param] = &[
+    super::registry::Param { name: "command", ty: super::registry::ParamType::Text, required: true },
+    super::registry::Param { name: "name", ty: super::registry::ParamType::Text, required: false },
+    super::registry::Param { name: "parent", ty: super::registry::ParamType::Text, required: false },
+];
+const SET_PART_RELATION_PARAMS: &[super::registry::Param] = &[
+    super::registry::Param { name: "command", ty: super::registry::ParamType::Text, required: true },
+    super::registry::Param { name: "name", ty: super::registry::ParamType::Text, required: false },
+    super::registry::Param { name: "relation", ty: super::registry::ParamType::Any, required: false },
+    super::registry::Param { name: "of", ty: super::registry::ParamType::Text, required: false },
+    super::registry::Param { name: "axis", ty: super::registry::ParamType::Text, required: false },
+    super::registry::Param { name: "w", ty: super::registry::ParamType::Number, required: false },
+];
+const SET_PART_COLOR_PARAMS: &[super::registry::Param] = &[
+    super::registry::Param { name: "command", ty: super::registry::ParamType::Text, required: true },
+    super::registry::Param { name: "name", ty: super::registry::ParamType::Text, required: false },
+    super::registry::Param { name: "color", ty: super::registry::ParamType::Any, required: false },
+];
+const SET_PART_MATERIAL_PARAMS: &[super::registry::Param] = &[
+    super::registry::Param { name: "command", ty: super::registry::ParamType::Text, required: true },
+    super::registry::Param { name: "name", ty: super::registry::ParamType::Text, required: false },
+    super::registry::Param { name: "material", ty: super::registry::ParamType::Any, required: false },
+];
+const REMOVE_PART_PARAMS: &[super::registry::Param] = &[
+    super::registry::Param { name: "command", ty: super::registry::ParamType::Text, required: true },
+    super::registry::Param { name: "name", ty: super::registry::ParamType::Text, required: false },
+];
+const PARTS_PARAMS: &[super::registry::Param] = &[
+    super::registry::Param { name: "command", ty: super::registry::ParamType::Text, required: true },
+];
+const PART_PARAMS: &[super::registry::Param] = &[
+    super::registry::Param { name: "command", ty: super::registry::ParamType::Text, required: true },
+    super::registry::Param { name: "name", ty: super::registry::ParamType::Text, required: false },
+    super::registry::Param { name: "descendants", ty: super::registry::ParamType::Text, required: false },
+    super::registry::Param { name: "vertices", ty: super::registry::ParamType::Bool, required: false },
+];
+const INFLATE_PART_PARAMS: &[super::registry::Param] = &[
+    super::registry::Param { name: "command", ty: super::registry::ParamType::Text, required: true },
+    super::registry::Param { name: "name", ty: super::registry::ParamType::Text, required: false },
+    super::registry::Param { name: "amount", ty: super::registry::ParamType::Number, required: false },
+];
+
+/// Part commands.
+pub(super) static COMMANDS: &[super::registry::Command] = &[
+    super::registry::Command { name: "add_part", params: ADD_PART_PARAMS, kind: super::registry::Kind::Create, lock: super::registry::LockRule::Subject, doc: "Add a named part from vertices, faces, or the selection.", handler: handle },
+    super::registry::Command { name: "part_add_verts", params: PART_ADD_VERTS_PARAMS, kind: super::registry::Kind::Edit, lock: super::registry::LockRule::Subject, doc: "Add vertices to a named part.", handler: handle },
+    super::registry::Command { name: "seam_add", params: SEAM_ADD_PARAMS, kind: super::registry::Kind::Edit, lock: super::registry::LockRule::Subject, doc: "Record a seam between two parts.", handler: handle },
+    super::registry::Command { name: "seam_remove", params: SEAM_REMOVE_PARAMS, kind: super::registry::Kind::Edit, lock: super::registry::LockRule::Subject, doc: "Remove a recorded part seam.", handler: handle },
+    super::registry::Command { name: "seam_check", params: SEAM_CHECK_PARAMS, kind: super::registry::Kind::Read, lock: super::registry::LockRule::Subject, doc: "Check recorded part seams.", handler: handle },
+    super::registry::Command { name: "seam_select", params: SEAM_SELECT_PARAMS, kind: super::registry::Kind::Select, lock: super::registry::LockRule::Subject, doc: "Select the vertices of a recorded part seam.", handler: handle },
+    super::registry::Command { name: "rename_part", params: RENAME_PART_PARAMS, kind: super::registry::Kind::Edit, lock: super::registry::LockRule::Subject, doc: "Rename a part.", handler: handle },
+    super::registry::Command { name: "set_part_parent", params: SET_PART_PARENT_PARAMS, kind: super::registry::Kind::Edit, lock: super::registry::LockRule::Subject, doc: "Set a part's parent.", handler: handle },
+    super::registry::Command { name: "set_part_relation", params: SET_PART_RELATION_PARAMS, kind: super::registry::Kind::Edit, lock: super::registry::LockRule::Subject, doc: "Set a part relation: unique, mirror, or instance.", handler: handle },
+    super::registry::Command { name: "set_part_color", params: SET_PART_COLOR_PARAMS, kind: super::registry::Kind::Edit, lock: super::registry::LockRule::Subject, doc: "Set a part colour, or null to take the parent.", handler: handle },
+    super::registry::Command { name: "set_part_material", params: SET_PART_MATERIAL_PARAMS, kind: super::registry::Kind::Edit, lock: super::registry::LockRule::Subject, doc: "Set a part material recipe, or null to take the parent.", handler: handle },
+    super::registry::Command { name: "remove_part", params: REMOVE_PART_PARAMS, kind: super::registry::Kind::Edit, lock: super::registry::LockRule::Subject, doc: "Remove a named part.", handler: handle },
+    super::registry::Command { name: "parts", params: PARTS_PARAMS, kind: super::registry::Kind::Read, lock: super::registry::LockRule::Subject, doc: "List part names.", handler: handle },
+    super::registry::Command { name: "part", params: PART_PARAMS, kind: super::registry::Kind::Read, lock: super::registry::LockRule::Subject, doc: "Summarise one part.", handler: handle },
+    super::registry::Command { name: "inflate_part", params: INFLATE_PART_PARAMS, kind: super::registry::Kind::Edit, lock: super::registry::LockRule::Subject, doc: "Inflate a named part along its normals.", handler: handle },
+];
+
+
 #[expect(
     clippy::too_many_lines,
     reason = "each arm is one command in a dispatch table"

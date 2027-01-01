@@ -104,7 +104,9 @@ pub struct Culled {
 
 /// Live commands registered so far. Later PRs append each dispatcher family.
 fn registered() -> impl Iterator<Item = &'static Command> {
-    std::iter::once(&super::groups::COMMAND).chain(super::SURFACE.iter())
+    std::iter::once(&super::groups::COMMAND)
+        .chain(super::SURFACE.iter())
+        .chain(super::parts::COMMANDS.iter())
 }
 
 /// Old names. A call with one of these errors `culled; use X`.
