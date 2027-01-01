@@ -219,6 +219,126 @@ fn panel(x: f32, y: f32, z: f32, half: f32) -> [[f32; 3]; 4] {
     ]
 }
 
+fn add_distant_lamps(world: &mut World, centre: genos_scene::Vec3) {
+    use genos_scene::{Light, Vec3};
+    for x in -10_i16..10 {
+        world.scene.push_light(Light {
+            position: centre + Vec3::new(f32::from(x), 2., -80.),
+            direction: Vec3::ZERO,
+            color: [0.1; 3],
+        });
+    }
+}
+
+#[test]
+fn moving_spotlights_reach_the_new_target_on_the_first_frame() {
+    use genos_scene::{Scene, Vec3};
+
+    let (_gpu, mut owner) = open();
+    let (mut world, camera, centre, _) = panel_scene(false);
+    add_distant_lamps(&mut world, centre);
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    renderer.set_antialias(genos_render::Antialias::Taa);
+    let lamp = world.scene.light_mut(0);
+    lamp.direction = Vec3::ZERO;
+    lamp.color = [1.; 3];
+
+    let width = usize::try_from(renderer.width()).expect("width");
+    let targets = |frame: super::PresentedFrame| {
+        let light = frame.luma();
+        let mid = light.len() / 2 + width / 2;
+        [light[mid], light[mid + width / 4]]
+    };
+    let view = DebugView::default();
+    for (name, aim) in ["flashlight", "headlight"]
+        .into_iter()
+        .zip([Scene::aim_spotlight, Scene::aim_headlight])
+    {
+        world.scene.light_mut(0).position = camera.position;
+        assert!(aim(&mut world.scene, 0, -Vec3::Z, 12., 25.));
+        let initial = targets(settled(window, renderer, &world, &camera, view));
+        assert!(
+            initial[0] > initial[1] + 40.,
+            "{name} at centre {initial:?} (guard {})",
+            genos_render::DIRECT_IN_COMPOSE
+        );
+
+        let mut measure = |world: &World| {
+            let first = super::PresentedFrame::from_draw(window, renderer, world, &camera);
+            let stable = settled(window, renderer, world, &camera, view);
+            (targets(first), targets(stable))
+        };
+        world.scene.light_mut(0).position.x += 1.5;
+        let (moved, stationary) = measure(&world);
+        let back = centre - world.scene.light(0).position;
+        assert!(aim(&mut world.scene, 0, back, 12., 25.));
+        let (turned, aimed) = measure(&world);
+        eprintln!("{name} [centre, right] {initial:?} moved {moved:?} -> {stationary:?} turned {turned:?} -> {aimed:?}");
+        assert!(stationary[1] > stationary[0] + 40. && aimed[0] > aimed[1] + 40.);
+        for (first, stable) in [(moved, stationary), (turned, aimed)] {
+            assert!(
+                first.into_iter().zip(stable).all(|(a, b)| (a - b).abs() <= 5.),
+                "{name} first frame {first:?}, settled {stable:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn removing_a_point_lamp_clears_direct_and_bounced_light_on_the_first_frame() {
+    use genos_scene::{Light, Vec3};
+
+    let (_gpu, mut owner) = open();
+    let mut world = super::ground_bounce_scene(0., 0., super::BounceScene::Open);
+    world.scene.sky = None;
+    add_distant_lamps(&mut world, Vec3::ZERO);
+    let first = world.scene.light_len();
+    let mut camera = Camera::opening();
+    camera.set_pose(Vec3::new(0., 1., 3.), 0., -0.27);
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    renderer.set_antialias(genos_render::Antialias::Taa);
+    for mode in [ViewMode::Direct, ViewMode::Bounce, ViewMode::Full] {
+        let view = DebugView { mode, ..DebugView::default() };
+        let mut warm = |world: &World| super::wall_rgb(&settled(window, renderer, world, &camera, view));
+        world.scene.push_light(Light {
+            position: Vec3::new(-0.5, 3., 1.5),
+            direction: Vec3::ZERO,
+            color: [0.18; 3],
+        });
+        let dim = warm(&world);
+        world.scene.push_light(Light {
+            position: Vec3::new(0., 3., 1.5),
+            direction: Vec3::ZERO,
+            color: [0.6; 3],
+        });
+        let lit = warm(&world);
+        let mut next = |world: &World| {
+            super::wall_rgb(&super::PresentedFrame::from_draw(window, renderer, world, &camera))
+        };
+        world.scene.remove_light(first + 1);
+        let removed = next(&world);
+        world.scene.remove_light(first);
+        let dark = next(&world);
+        eprintln!("{mode:?} wall {dim:?} -> {lit:?} -> {removed:?} -> {dark:?}");
+        if mode == ViewMode::Bounce {
+            assert!(
+                lit[0] > lit[1] + 20,
+                "no red floor reflection (guard {})",
+                genos_render::BOUNCE_IN_COMPOSE
+            );
+        }
+        assert!(lit[0] > dim[0] + 20 && dim[0] > 8);
+        let tolerance = if mode == ViewMode::Full { 5 } else { 2 };
+        assert!(
+            removed.into_iter().zip(dim).all(|(a, b)| a.abs_diff(b) <= tolerance),
+            "{mode:?} first frame {removed:?}, surviving lamp alone {dim:?}"
+        );
+        assert!(dark.into_iter().all(|c| c <= tolerance), "{mode:?} after removing both {dark:?}");
+    }
+}
+
 #[test]
 fn splitting_a_lamp_preserves_the_light_reflected_onto_a_wall() {
     use genos_scene::{Light, Vec3};
