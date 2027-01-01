@@ -1,4 +1,7 @@
-#version 450
+#version 460
+#ifdef GENOS_RAY_QUERY
+#extension GL_EXT_ray_query : require
+#endif
 // Cone-traced cascades, pass 9, last: the specular cone. The resolve pass
 // (cone_resolve.comp) lists each pixel with metal whose roughness is under
 // the rough band (cone_specular.glsl); here one thread a listed pixel
@@ -15,7 +18,65 @@ layout(local_size_x = 64) in;
 #include "cone_specular.glsl"
 #include "cone_screen.glsl"
 
-const float CONE_SPECULAR_WIDTH_MIN = 0.08;
+#ifdef GENOS_RAY_QUERY
+#include "landscape_query.glsl"
+
+bool cone_reflected_diffuse(vec3 point, vec3 ray, float footprint, out vec3 light) {
+    const float min_alignment = 0.95;
+    const float plane_tolerance = 0.01;
+    vec2 dims = vec2(gbuf.header.xy);
+    float z = dot(scene.view_forward.xyz, point);
+    if (z <= 0.0) return false;
+    vec2 focal = vec2(0.5, -0.5) / (scene.view_right.w * vec2(scene.view_forward.w, 1.0));
+    vec2 projected = vec2(dot(scene.view_right.xyz, point), dot(scene.view_up.xyz, point));
+    vec2 xy = (0.5 + projected * focal / z) * dims;
+    float radius = max(1.0, round(0.25 * footprint * abs(focal.y) * dims.y / z));
+    if (any(lessThan(xy, vec2(radius))) || any(greaterThanEqual(xy, dims - radius))) return false;
+    ivec2 center = ivec2(xy);
+    const ivec2 cross_taps[5] = ivec2[](ivec2(0), ivec2(-1, 0), ivec2(1, 0), ivec2(0, -1), ivec2(0, 1));
+    vec3 normal;
+    light = vec3(0.0);
+    for (int i = 0; i < 5; ++i) {
+        uvec2 p = uvec2(center + int(radius) * cross_taps[i]);
+        uint pixel = p.y * gbuf.header.x + p.x;
+        float d = uintBitsToFloat(gbuf_word(pixel, 0u));
+        vec3 n;
+        if (!(d > 0.0) || !cone_screen_diffuse(pixel, ray, n)) return false;
+        if (i == 0) normal = n;
+        vec3 delta = lighting_surface_offset(p, d) - point;
+        if (dot(normal, n) < min_alignment || abs(dot(delta, normal)) > plane_tolerance
+            || length(delta) > max(0.05, footprint)) return false;
+        light += lighting_unpack_rgb9e5(gbuf_word(pixel, 3u)) * (i == 0 ? 0.5 : 0.125);
+    }
+    return true;
+}
+
+bool cone_reflection_query(uint pixel, ConeMetal m, vec3 ray, float width, out vec3 light) {
+    const float min_gap = 0.08;
+    const float min_outgoing = 0.1;
+    const float max_footprint = 0.25;
+    float depth = uintBitsToFloat(gbuf_word(pixel, 0u));
+    if (!cone_reflection_candidate(m, depth)) return false;
+    uint material = gbuf_word(pixel, 4u);
+    vec3 n = lighting_surface_normal(material, m.n);
+    if (dot(n, ray) < min_outgoing || dot(n, m.view) <= 0.0) return false;
+    vec3 offset = lighting_surface_offset(-m.view, depth) + n * (LANDSCAPE_LIFT + gbuf_unpack_recess(material));
+    const uint at = CONE_HEADER_WORDS - 5u;
+    uvec2 handle = uvec2(cwork.w[at], cwork.w[at + 1u]);
+    precise vec3 start = (scene.eye.xyz - cone_word3(at + 2u)) + offset;
+    rayQueryEXT query;
+    rayQueryInitializeEXT(query, accelerationStructureEXT(handle), gl_RayFlagsOpaqueEXT, 3u,
+        start, LANDSCAPE_START, ray, max_footprint / width);
+    while (rayQueryProceedEXT(query)) {}
+    if (rayQueryGetIntersectionTypeEXT(query, true) != gl_RayQueryCommittedIntersectionTriangleEXT) return false;
+    float t = rayQueryGetIntersectionTEXT(query, true);
+    if (t < min_gap) return false;
+    vec3 from = scene.eye.xyz + offset;
+    if ((!occ_grid_empty() && scene_segment_blocked(from, from + ray * t))
+        || cone_moving_visibility(from, n, ray, true, t) < 1.0) return false;
+    return cone_reflected_diffuse(offset + ray * t, ray, t * width, light);
+}
+#endif
 
 void main() {
     uint i = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * gl_WorkGroupSize.x;
@@ -39,7 +100,13 @@ void main() {
     float width;
     cone_specular_cone(m, dir, width);
     vec3 light;
-    if (cone_specular_view() || !cone_screen_light(pos - scene.eye.xyz, dir, width, light)) {
+    bool hit = !cone_specular_view() && cone_screen_light(pos - scene.eye.xyz, dir, width, light);
+#ifdef GENOS_RAY_QUERY
+    if (!hit && pc.lamp.w != 0u && cwork.w[CONE_REFLECTION_CANDIDATES] <= pc.lamp.w) {
+        hit = cone_reflection_query(pixel, m, dir, width, light);
+    }
+#endif
+    if (!hit) {
         float finest = cone_size(CONE_FINEST);
         // Not covered by the surface the cone leaves (cone_common.glsl
         // cone_horizon_on), and begun off it as a probe's cones are.

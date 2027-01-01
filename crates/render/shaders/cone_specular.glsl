@@ -44,6 +44,7 @@ const float CONE_SPECULAR_VIEW_MIN = 0.05;
 const float CONE_SPECULAR_LEAVE_MIN = 0.05;
 // The widest cone: half an angle of 45 degrees.
 const float CONE_SPECULAR_HALF_MAX = 0.78539816;
+const float CONE_SPECULAR_WIDTH_MIN = 0.08;
 // Karis's fit of the environment term.
 const vec4 CONE_ENV_C0 = vec4(-1.0, -0.0275, -0.572, 0.022);
 const vec4 CONE_ENV_C1 = vec4(1.0, 0.0425, 1.04, -0.04);
@@ -174,5 +175,18 @@ void cone_specular_cone(ConeMetal m, out vec3 dir, out float width) {
     float half_angle = min(CONE_HALVES * atan(pbr_alpha(m.rough)), CONE_SPECULAR_HALF_MAX);
     width = CONE_HALVES * tan(half_angle);
 }
+
+#ifdef GENOS_RAY_QUERY
+const uint CONE_REFLECTION_CANDIDATES = 55u;
+
+bool cone_reflection_candidate(ConeMetal m, float depth) {
+    const float max_distance = 16.0;
+    float alpha = pbr_alpha(m.rough);
+    // 2 tan(2 atan(alpha)) <= the minimum width of the field cone.
+    return 4.0 * alpha <= CONE_SPECULAR_WIDTH_MIN * (1.0 - alpha * alpha)
+        && depth <= max_distance && !cone_specular_view() && scene.monitor_eye.w <= 0.0
+        && scene.scope_mask.w <= 1.0 && scene.view_up.w <= 0.0;
+}
+#endif
 
 #endif

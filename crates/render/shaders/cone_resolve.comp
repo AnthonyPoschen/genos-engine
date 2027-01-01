@@ -594,6 +594,11 @@ void main() {
         if (want_bounce && cone_specular_share(metal.rough) > 0.0) {
             // The specular pass (cone_specular.comp) adds its cone.
             cwork.w[cone_specular_at() + atomicAdd(cwork.w[CONE_SPECULAR_COUNT], 1u)] = pixel;
+#ifdef GENOS_RAY_QUERY
+            if (cone_reflection_candidate(metal, uintBitsToFloat(g.x))) {
+                atomicAdd(cwork.w[CONE_REFLECTION_CANDIDATES], 1u);
+            }
+#endif
         }
     }
     float brdf = lighting_lambert(receiver.material);

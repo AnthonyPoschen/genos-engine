@@ -110,7 +110,7 @@ const CONE_WORLD_CAP: u64 = 16_384;
 const CONE_CLEARED: u64 = 64;
 const CONE_LAYOUT_AT: u64 = 64;
 const CONE_SOFTWARE_PIPES: usize = 22;
-const CONE_PIPES: usize = CONE_SOFTWARE_PIPES + 7;
+const CONE_PIPES: usize = CONE_SOFTWARE_PIPES + 8;
 const CONE_TRACE: usize = 3;
 const CONE_TRACE_NO_OCCLUDERS: usize = 20;
 const CONE_PIPE_NAMES: [&str; CONE_PIPES] = [
@@ -136,7 +136,7 @@ const CONE_PIPE_NAMES: [&str; CONE_PIPES] = [
     "cone-startup-direct",
     "cone-trace-no-occluders",
     "cone-landscape",
-    "cone-ray-shade", "cone-ray-sun", "cone-ray-resolve", "cone-ray-fill", "cone-ray-light", "cone-ray-startup", "cone-ray-landscape",
+    "cone-ray-shade", "cone-ray-sun", "cone-ray-resolve", "cone-ray-fill", "cone-ray-light", "cone-ray-startup", "cone-ray-landscape", "cone-ray-specular",
 ];
 /// GPU timestamps a frame's cone passes write: one before the first pass and
 /// one after each stage in [`CONE_STAGE_NAMES`].
@@ -975,7 +975,7 @@ impl Gpu {
         let hardware = self.ray.enabled && self.landscape_layout.0 != 0
             && self.cone.pipes[CONE_SOFTWARE_PIPES].is_null();
         if self.lighting.ready && (software || hardware) {
-            let codes: [&[u8]; CONE_PIPES] = [CONE_INSERT_SPV, CONE_COMPACT_SPV, CONE_CHAIN_SPV, CONE_TRACE_SPV, CONE_WEIGHTS_SPV, CONE_MERGE_SPV, CONE_SHADE_SPV, CONE_LAMP_STARTS_SPV, CONE_SPREAD_SPV, CONE_LIGHT_SPV, CONE_WORLD_SPV, CONE_SUN_SPV, CONE_RESOLVE_SPV, CONE_FILL_SPV, CONE_TARGETS_SPV, CONE_LAMP_SPV, CONE_MAP_LIST_SPV, CONE_MAP_TRACE_SPV, CONE_SPECULAR_SPV, CONE_STARTUP_DIRECT_SPV, CONE_TRACE_SPV, CONE_LANDSCAPE_SPV, CONE_RAY_SHADE_SPV, CONE_RAY_SUN_SPV, CONE_RAY_RESOLVE_SPV, CONE_RAY_FILL_SPV, CONE_RAY_LIGHT_SPV, CONE_RAY_STARTUP_SPV, CONE_RAY_LANDSCAPE_SPV];
+            let codes: [&[u8]; CONE_PIPES] = [CONE_INSERT_SPV, CONE_COMPACT_SPV, CONE_CHAIN_SPV, CONE_TRACE_SPV, CONE_WEIGHTS_SPV, CONE_MERGE_SPV, CONE_SHADE_SPV, CONE_LAMP_STARTS_SPV, CONE_SPREAD_SPV, CONE_LIGHT_SPV, CONE_WORLD_SPV, CONE_SUN_SPV, CONE_RESOLVE_SPV, CONE_FILL_SPV, CONE_TARGETS_SPV, CONE_LAMP_SPV, CONE_MAP_LIST_SPV, CONE_MAP_TRACE_SPV, CONE_SPECULAR_SPV, CONE_STARTUP_DIRECT_SPV, CONE_TRACE_SPV, CONE_LANDSCAPE_SPV, CONE_RAY_SHADE_SPV, CONE_RAY_SUN_SPV, CONE_RAY_RESOLVE_SPV, CONE_RAY_FILL_SPV, CONE_RAY_LIGHT_SPV, CONE_RAY_STARTUP_SPV, CONE_RAY_LANDSCAPE_SPV, CONE_RAY_SPECULAR_SPV];
             if software {
                 let mut batch = compute_batch::Batch::new(self);
                 for (index, ((target, name), code)) in self.cone.pipes.iter_mut().zip(CONE_PIPE_NAMES).zip(codes).enumerate() {
@@ -1691,6 +1691,7 @@ impl Gpu {
         if specular {
             let mut specular_push = push(0);
             specular_push[10] = ground;
+            specular_push[11] = self.reflection.rays;
             self.cone_dispatch_indirect(18, specular_push, CONE_IND_SPECULAR_AT);
         }
         self.cone_stamp(19);

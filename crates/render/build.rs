@@ -196,6 +196,7 @@ fn compile_lighting_modules(out: &std::path::Path) -> Vec<(&'static str, PathBuf
         ("CONE_RAY_LIGHT_SPV", "cone_light"),
         ("CONE_RAY_STARTUP_SPV", "cone_startup_direct"),
         ("CONE_RAY_LANDSCAPE_SPV", "cone_landscape"),
+        ("CONE_RAY_SPECULAR_SPV", "cone_specular"),
     ].into_iter().map(|(name, shader)| {
         let path = out.join(format!("{shader}.ray.spv"));
         (name, compile_args(&format!("shaders/{shader}.comp"), &path,

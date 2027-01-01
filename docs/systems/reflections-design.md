@@ -166,12 +166,21 @@ agree with its depth and normal. This excludes two-sided sheets,
 foliage, wet pixels and metals. The specular pass can still write
 the radiance of a wet or metallic pixel during this lookup.
 
-The trace accepts narrow lobes within 32 m of the eye. A miss uses
-the same trilinear lookup of lit voxel faces as the diffuse GI trace.
-GI runs before the screen has finished light and reads the field
-directly. This path adds no radiance history and no hardware ray.
-The specular-only debug view uses the field because the G-buffer
-contains no diffuse light in that view.
+The screen trace accepts narrow lobes within 32 m of the eye. When
+it misses on wet surfaces or metal within 16 m, hardware ray queries
+can refine the narrowest lobes. The ray stops where the footprint
+reaches 25 cm. Five taps must confirm a visible diffuse surface near
+the exact hit. A moving blocker rejects the sample immediately.
+
+Resolve counts eligible pixels before screen tracing. If that count
+exceeds the preset ray budget, the entire group takes the usual
+fallback. This keeps results independent of GPU thread order. Low
+issues no refinement rays. Glass retains its screen and field paths.
+
+Misses and rejected hits use the same trilinear lookup of lit voxel
+faces as diffuse GI. GI runs before screen lighting finishes and
+reads the field directly. The specular-only debug view also uses the
+field because its G-buffer contains no diffuse light.
 
 Glass reads the field after lighting. Each flight binds its own current
 field after its fence retires. The glass trace stops after 24 steps
