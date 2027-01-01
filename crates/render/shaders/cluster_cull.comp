@@ -71,7 +71,7 @@ layout(std430, binding = 6) writeonly buffer HwIndirect {
 };
 
 layout(std430, binding = 7) writeonly buffer SwQueue {
-    uint sw_cluster_ids[];
+    uvec4 sw_queue[];
 };
 
 layout(std430, binding = 8) buffer QueueCounts {
@@ -331,6 +331,7 @@ void main() {
     uint lane = gl_LocalInvocationIndex;
     uint pass_mode = pc.pass_mode;
     uint work_limit = (pass_mode == 2u) ? pass2_post_count : u.inst_and_residency.y;
+    uint max_vis_cap = min(max(max_visible_clusters, 1u), 0x00FFFFFFu);
     bool alive = idx < work_limit;
 
     uint inst_idx = 0u;
@@ -342,6 +343,7 @@ void main() {
     bool depth_only = false;
     uint is_tracked = 0u;
     uint tri_count = 0u;
+    uint plant_vertices = 0u;
     uint index_offset = 0u;
     uint vertex_offset = 0u;
 
@@ -480,8 +482,11 @@ void main() {
                 bool occluded;
                 is_sw = uint(visible_samples(inst, center, radius, rec.bounds_center_radius.xyz, occluded, depth_only));
                 const uint plant_flags = NANITE_INST_FLAG_WIND_BOUNDS | NANITE_INST_FLAG_WIND_MAT4 | NANITE_INST_FLAG_TWO_SIDED;
-                if (depth_only && inst_flags == plant_flags && rec.cone_axis_cutoff.x == 2.0) {
+                if (depth_only && inst_flags == plant_flags && rec.cone_axis_cutoff.x == 2.0
+                    && min(work_limit, max_vis_cap) <= uint(sw_queue.length())) {
                     plant = is_sw;
+                    index_offset = rec.index_offset + 3u * tri_count;
+                    plant_vertices = uint(rec.cone_axis_cutoff.y);
                     is_sw = 0u;
                 }
                 is_post = uint(occluded && pass_mode == 1u);
@@ -531,7 +536,6 @@ void main() {
         uint post_slot = s_post_base + post_rank - 1u;
         if (post_slot < max_post_candidates) post_candidates[post_slot] = uvec2(inst_idx, cluster_idx);
     }
-    uint max_vis_cap = min(max(max_visible_clusters, 1u), 0x00FFFFFFu);
     uint vis_slot = s_vis_base + vis_rank - 1u;
     bool emit = visible && vis_slot < max_vis_cap;
     if (emit) visible_clusters[vis_slot] = uvec2(inst_idx, cluster_idx);
@@ -558,12 +562,12 @@ void main() {
             hw_cmds[hw_slot].first_instance = vis_slot;
         }
     } else if (plant != 0u) {
-        // The two queues grow toward each other. Together they cannot exceed the visible slots.
-        sw_cluster_ids[uint(sw_cluster_ids.length()) - s_plant_base - plant_rank] = vis_slot;
+        uint record = uint(sw_queue.length()) - s_plant_base - plant_rank;
+        sw_queue[record] = uvec4(vis_slot, inst_idx, index_offset, tri_count | (plant_vertices << 16u));
     } else if (is_sw != 0u) {
         uint sw_slot = s_sw_base + sw_rank - 1u;
         if (sw_slot < uint(u.scale_and_capacities.w)) {
-            sw_cluster_ids[sw_slot] = vis_slot | (depth_only ? NANITE_SW_DEPTH_ONLY : 0u);
+            sw_queue[sw_slot >> 2u][sw_slot & 3u] = vis_slot | (depth_only ? NANITE_SW_DEPTH_ONLY : 0u);
         }
     }
 }

@@ -160,9 +160,12 @@ fn software_plants_keep_coverage_and_depth_in_mixed_queues() -> Result<(), Strin
         sw_raster_tri_px: 1.0e9,
         readback_gbuf: true,
     };
-    let mut draw = |bounded: [bool; 3]| {
-        let positions = [(-0.75, -4.), (0.75, -4.), (0.375, -2.)];
-        let instances: [_; 3] = std::array::from_fn(|i| {
+    let positions = [
+        (-0.75, -4.), (0.75, -4.), (0.375, -2.),
+        (-20., -32.), (-16., -32.), (16., -32.), (20., -32.),
+    ];
+    let mut draw = |bounded: [bool; 7]| {
+        let instances: [_; 7] = std::array::from_fn(|i| {
             let (x, z) = positions[i];
             let mut instance = GpuInstanceTransform {
                 col3: [x, 0., z, 1.],
@@ -181,11 +184,15 @@ fn software_plants_keep_coverage_and_depth_in_mixed_queues() -> Result<(), Strin
             .execute_full_chain(&mut pass, &input, &instances, 1, String::new())
     };
     // The near 16 x 16 square hides the right 8 x 8 square. The left square stays visible.
-    let reference = draw([false; 3])?;
-    assert_eq!(reference.shaded_gbuf_pixels, 8 * 8 + 16 * 16);
-    for bounded in [[true; 3], [true, true, false], [false, false, true]] {
+    let reference = draw([false; 7])?;
+    assert_eq!(reference.shaded_gbuf_pixels, 8 * 8 + 16 * 16 + 4);
+    for bounded in [
+        [true; 7],
+        [true, true, false, false, false, false, false],
+        [false, false, true, true, true, true, true],
+    ] {
         let result = draw(bounded)?;
-        assert_eq!(result.sw_cluster_count, 3);
+        assert_eq!(result.sw_cluster_count, 7);
         assert!(result.gbuf_words == reference.gbuf_words, "wind bounds {bounded:?}");
     }
     renderer.gpu.nanite_pass = pass;

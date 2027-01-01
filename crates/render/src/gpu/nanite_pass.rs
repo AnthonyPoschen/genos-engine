@@ -352,7 +352,8 @@ impl Gpu {
         ensure_buffer(self, &mut pass.bufs.requests, gen, req_bytes, USAGE_STORAGE, Memory::Device)?;
         ensure_buffer(self, &mut pass.bufs.feedback_cnt, gen, 16, USAGE_STORAGE | USAGE_TRANSFER_DST | USAGE_TRANSFER_SRC, Memory::Device)?;
         ensure_buffer(self, &mut pass.bufs.hw_indirect, gen, max_hw_cap * DRAW_INDIRECT_BYTES, USAGE_STORAGE | USAGE_INDIRECT | USAGE_TRANSFER_DST, Memory::Device)?;
-        ensure_buffer(self, &mut pass.bufs.sw_queue, gen, max_sw_cap * 4, USAGE_STORAGE, Memory::Device)?;
+        let sw_bytes = buffers::software_queue_bytes(max_sw_cap, self.max_storage_range);
+        ensure_buffer(self, &mut pass.bufs.sw_queue, gen, sw_bytes, USAGE_STORAGE, Memory::Device)?;
         ensure_buffer(self, &mut pass.bufs.queue_cnt, gen, QUEUE_BYTES, USAGE_STORAGE | USAGE_INDIRECT | USAGE_TRANSFER_DST | USAGE_TRANSFER_SRC, Memory::Device)?;
         ensure_buffer(self, &mut pass.bufs.candidates[0], gen, 16, USAGE_STORAGE, Memory::Upload)?;
         ensure_buffer(self, &mut pass.bufs.visible_clusters, gen, max_vis_cap * 8, USAGE_STORAGE, Memory::Device)?;

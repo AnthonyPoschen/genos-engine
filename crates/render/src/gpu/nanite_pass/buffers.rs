@@ -19,6 +19,16 @@ pub(super) const MAX_PAGE_REQUESTS: u32 = 4096;
 pub(super) const DRAW_INDIRECT_BYTES: u64 = 20;
 pub(super) const GBUF_HEADER_BYTES: u64 = 16;
 
+pub(super) fn software_queue_bytes(slots: u64, max_storage_range: u32) -> u64 {
+    let visible_slots = slots.min(0x00ff_ffff);
+    let plant_bytes = visible_slots * 16;
+    if plant_bytes <= u64::from(max_storage_range) {
+        plant_bytes
+    } else {
+        visible_slots.div_ceil(4) * 16
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub(super) struct ClusterCullUniforms {

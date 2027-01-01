@@ -1412,12 +1412,19 @@ to check a corner miss, a hit after rounding, wind and magnification.
 The culler adds hardware draws, general software work, deferred
 clusters and opaque plant clusters in a single scan. Each count fits in
 one byte for a group of 64 lanes. The two software queues share a buffer
-and grow from opposite ends. Only two-sided plants with wind bounds
+and grow from opposite ends. General draws use one word. Plant draws
+use four words for the visible slot, instance, first packed triangle
+and two counts. This lets the rasterizer load positions and transforms
+in parallel. At 1.34 million candidates the queue reserves 32 MiB,
+up from 8 MiB. If the device cannot fit a full plant record for
+every possible draw, the pass uses the general queue.
+Only two-sided plants with wind bounds
 fully inside the clip range can take the smaller raster pipeline. Both
 pipelines use the same wind deformation, visibility IDs and depth test.
 The reported software count includes both. Run
 `cargo test -p genos-render --lib software_plants_keep_coverage_and_depth_in_mixed_queues`
-to compare the resulting surface and depth words with the general path.
+to compare surface and depth words with the general path. The test
+includes four distant squares that each cover a single pixel.
 
 The [plant cache](../../crates/render/src/foliage/nanite_foliage/visibility.rs)
 appends a visibility stream after each cluster's ordinary indices.

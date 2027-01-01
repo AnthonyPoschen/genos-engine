@@ -13,7 +13,7 @@ use std::mem::{size_of, size_of_val};
 use super::super::{pod_bytes, pod_slice, tick_delta, Gpu, Handle, Memory};
 use super::buffers::{
     ensure_buffer, ensure_device_pool_buffer, extract_normalized_frustum_planes,
-    extract_view_forward_and_ortho, grow_capacity, release_oversized_staging,
+    extract_view_forward_and_ortho, grow_capacity, release_oversized_staging, software_queue_bytes,
     shrink_device_pool_if_oversized, stage_nanite_textures, u32_to_f32, u64_to_f64, ClassifyPush,
     ClusterCullUniforms, CullPush, LiveProfileMeta, PersistentBuffers, ShadeArgsPush, ShadePush,
     ShadeUniforms, SwRasterUniforms, VoxelRasterUniforms, DRAW_INDIRECT_BYTES, MAX_PAGE_REQUESTS,
@@ -412,7 +412,7 @@ impl Gpu {
             .saturating_mul(4)
             .max(16);
         if bufs.hw_indirect.size < max_hw_cap * DRAW_INDIRECT_BYTES
-            || bufs.sw_queue.size < max_sw_cap * 4
+            || bufs.sw_queue.size < software_queue_bytes(max_sw_cap, self.max_storage_range)
             || bufs.visible_clusters.size < max_vis_cap * 8
             || bufs.post_candidates.size < max_vis_cap * 8
             || bufs.post_dispatch.size < 32
@@ -645,7 +645,8 @@ impl Gpu {
         let req_bytes = u64::from(MAX_PAGE_REQUESTS)
             * u64::try_from(size_of::<GpuPageRequest>()).unwrap_or(16);
         let hw_alloc = grow_capacity(max_hw_cap * DRAW_INDIRECT_BYTES, 65_536 * DRAW_INDIRECT_BYTES);
-        let sw_alloc = grow_capacity(max_sw_cap * 4, 65_536 * 4);
+        let sw_bytes = software_queue_bytes(max_sw_cap, self.max_storage_range);
+        let sw_alloc = grow_capacity(sw_bytes, 65_536 * 4).min(u64::from(self.max_storage_range));
         let vis_cluster_alloc = grow_capacity(max_vis_cap * 8, 65_536 * 8);
         let bin_meta_alloc = grow_capacity(bin_counts_bytes, 256 * 4);
         let bin_off_alloc = grow_capacity(bin_offsets_bytes, 256 * 4);
