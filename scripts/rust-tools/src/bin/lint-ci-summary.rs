@@ -35,17 +35,14 @@ fn check(text: &str) -> Result<Vec<String>> {
         return Ok(vec!["lint.yml has no ci-summary job".into()]);
     };
     let needs_re = Regex::new(r"(?m)^\s*needs:\s*\[([^\]]*)\]")?;
-    let needs: BTreeSet<String> = needs_re
-        .captures(summary)
-        .map(|caps| {
-            caps[1]
-                .split(',')
-                .map(str::trim)
-                .filter(|n| !n.is_empty())
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_default();
+    let needs: BTreeSet<String> = needs_re.captures(summary).map_or_default(|caps| {
+        caps[1]
+            .split(',')
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(str::to_owned)
+            .collect()
+    });
     let mut errors = Vec::new();
     for (job, _) in &found {
         if job == "ci-summary" {
