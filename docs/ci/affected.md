@@ -1,6 +1,6 @@
 # Change-aware CI
 
-`scripts/ci-affected.py` decides what a pull request needs. The `changes` job
+`scripts/ci-tools.sh affected` decides what a pull request needs. The `changes` job
 in `lint.yml` (which now holds `gate-knockout`) and the three `window-*.yml` workflows runs
 it, and every other job reads its outputs.
 
@@ -82,7 +82,7 @@ commands only). It needs `cargo-nextest`.
 ## What always runs everything
 
 Any push (master, lighting-v3), a change to `.github/`, `.config/`, `scripts/ci-*`,
-`scripts/vk-validation-gate.py`, `Cargo.lock`, the root `Cargo.toml`,
+`tools/lighting/src/bin/vk-validation-gate.rs`, `Cargo.lock`, the root `Cargo.toml`,
 `clippy.toml`, `deny.toml`, `Makefile`, the toolchain files, `.gitattributes`,
 any path the script cannot place, an empty diff, and any error inside the
 script. A
@@ -129,7 +129,7 @@ no runner, no steps and no log, and the check run has the annotation "The job
 was not acquired by Runner of type hosted" (issue #595). The test did not run.
 
 `window-macos-rerun.yml` runs on `workflow_run`. It calls
-`scripts/ci-rerun-unacquired.py`, which starts the failed and cancelled jobs
+`scripts/ci-tools.sh rerun-unacquired`, which starts the failed and cancelled jobs
 again only when a job was not acquired and no job failed on a runner. It stops
 after attempt 4. `workflow_run` uses the copy of the file on master.
 
@@ -139,11 +139,27 @@ did not finish. Both fail the step and keep the log.
 
 ## Tests
 
-`scripts/tests/test_ci_rerun_unacquired.py` runs in `lint.sh`. It covers the
-rerun decision.
+Run `scripts/ci-tools.sh test` to check the classifier, the shard plan and
+the rerun decision. The lint job runs this command too.
 
-`scripts/tests/test_ci_affected.py` runs in `lint.sh`. It covers a mesh-only
-change, a shader change, a CI-file change, a shared-crate change, doc and
-lint-config changes, art-only and text-asset changes, the window jobs,
-unknown paths, pushes, classifier errors, the merge-base diff, and the shard
-plan of `scripts/ci-unit-tests.sh`.
+## Run locally
+
+`scripts/ci-tools.sh` uses `rustc` and the local `genos-json` source so that a
+broken workspace manifest cannot prevent the classifier from starting.
+
+- `scripts/ci-tools.sh affected --base master --head HEAD` compares the branch
+  with its merge base. Use `--files PATH` to supply one path per line, or
+  `--files -` to read standard input. The default `--event` is `pull_request`.
+  Use `--root DIR` to inspect a different checkout. The command prints
+  `key=value` lines. It appends them to `--github-output PATH` and writes
+  a Markdown table to `--summary PATH` when you specify those options.
+- `scripts/ci-tools.sh libraries` lists the workspace library packages for
+  the doctest filter in `scripts/ci-unit-tests.sh`.
+- `scripts/ci-tools.sh rerun-unacquired --repo OWNER/NAME --run-id ID --attempt N --dry-run`
+  checks attempt N with the GitHub CLI. Set `--max-attempts N` to change the
+  default limit of three attempts. Omit `--dry-run` to start the rerun when
+  the conditions above hold.
+- `scripts/ci-quit-gap-needed.sh BASE HEAD` sends changed paths to
+  `scripts/ci-tools.sh quit-gap` on standard input. The filter runs the job
+  when changes reach a windowed binary or the dependency check fails.
+- [Baseline growth](../LINT_RULES.md) documents the `baseline-growth` command.

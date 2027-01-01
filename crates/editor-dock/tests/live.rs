@@ -69,3 +69,64 @@ fn a_gizmo_drag_is_one_undo_step() {
 fn editor_handle(editor: &Editor) -> genos_scene::SceneHandle {
     editor.scene().light_handle(0).expect("light")
 }
+
+#[test]
+fn terrain_child_follows_the_gizmo_and_stays_pickable_after_reopen() -> Result<(), String> {
+    use genos_scene::{LocalTransform, Model};
+
+    let mut editor = Editor::new();
+    let mut scene = editor.scene().clone();
+    let origin = Vec3::new(-80000., 23.65, 73470.);
+    let child = scene
+        .spawn_model(Model {
+            name: "Chair".into(),
+            asset: "terminal.glb".into(),
+            source: "terrain-child:0000000000000001".into(),
+            translation: [origin.x, origin.y, origin.z],
+            rotation: [0., 0., 0., 1.],
+            scale: [1.; 3],
+            vertices: 0,
+            submeshes: 0,
+            triangles: 0,
+            materials: vec![],
+            clips: vec![],
+            joints: vec![],
+            skeleton: String::new(),
+            center: [0., 0.5, 0.],
+            half: [0.25, 0.5, 0.25],
+        })
+        .map_err(|e| format!("{e:?}"))?;
+    scene
+        .set_local(
+            child,
+            LocalTransform {
+                translation: origin,
+                ..LocalTransform::identity()
+            },
+        )
+        .map_err(|e| format!("{e:?}"))?;
+    editor.open_scene(scene.clone());
+    editor.set_viewport([1280., 720.]);
+    let centre = origin + Vec3::Y * 0.5;
+    editor.set_camera(centre, 0., 0., 5.);
+    let pixel = editor.project(centre).expect("chair in view");
+    click(&mut editor, pixel);
+    assert_eq!(editor.selection(), [child]);
+    editor.drive(r#"{"do":"gizmo","mode":"translate"}"#)?;
+    assert_eq!(editor.gizmo_origin(), Some(centre));
+    let from = editor.gizmo_handle_pixel("translate.x").expect("x handle");
+    editor.drag_gizmo(from, [from[0] + 160., from[1]])?;
+    let moved = editor.scene().local_transform(child).translation;
+    assert!((moved.x - origin.x).abs() > 0.5);
+    editor.take_scene_edits().apply(&mut scene)?;
+    editor.run("undo")?;
+    assert_eq!(editor.scene().local_transform(child).translation, origin);
+    editor.open_scene(scene);
+    editor.set_camera(centre, 0., 0., 5.);
+    click(&mut editor, pixel);
+    assert_eq!(editor.selection(), []);
+    let new_pixel = editor.project(moved + Vec3::Y * 0.5).expect("new chair location");
+    click(&mut editor, new_pixel);
+    assert_eq!(editor.selection(), [child]);
+    Ok(())
+}

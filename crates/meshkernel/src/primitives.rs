@@ -4,6 +4,11 @@ use std::f64::consts::PI;
 
 use crate::Mesh;
 
+mod refine;
+mod strip;
+pub use strip::{beveled_strip, strip};
+pub(crate) use refine::{refined, space_rings};
+
 /// Above zero; not a number is not.
 fn positive(x: f64) -> bool {
     x > 0.0
@@ -151,6 +156,24 @@ pub fn uv_sphere(radius: f64, segments: u32, rings: u32) -> Result<Mesh, String>
 /// Fewer than 2 points (3 when closed), a negative or non-finite value, two
 /// points in a row on the axis, or fewer than 3 segments.
 pub fn lathe(profile: &[[f64; 2]], segments: u32, closed: bool) -> Result<Mesh, String> {
+    lathe_caps(profile, segments, closed, false, usize::MAX)
+}
+
+fn check_grid(rows: usize, segments: u32, budget: usize) -> Result<(), String> {
+    if !segments.is_multiple_of(2) {
+        return Err("grid caps need an even segment count".into());
+    }
+    let n = usize::try_from(segments).unwrap_or(usize::MAX);
+    let span = n / 4;
+    let caps = span.saturating_mul(n / 2 - span).saturating_mul(2);
+    let faces = (rows - 1).saturating_mul(n).saturating_add(caps);
+    if faces > budget {
+        return Err(format!("grid capped mesh needs {faces} faces, only {budget} remain under max_faces"));
+    }
+    Ok(())
+}
+
+pub(crate) fn lathe_caps(profile: &[[f64; 2]], segments: u32, closed: bool, grid: bool, budget: usize) -> Result<Mesh, String> {
     if segments < 3 {
         return Err("a lathe needs 3 or more segments".into());
     }
@@ -165,22 +188,75 @@ pub fn lathe(profile: &[[f64; 2]], segments: u32, closed: bool) -> Result<Mesh, 
     if (0..links).any(|k| profile[k][0] == 0.0 && profile[(k + 1) % n][0] == 0.0) {
         return Err("two lathe points in a row lie on the axis; the face between them would have no area".into());
     }
+    if grid {
+        if closed || profile.iter().any(|p| p[0] == 0.0) {
+            return Err("grid caps need an open lathe profile with positive radii".into());
+        }
+        check_grid(n, segments, budget)?;
+    }
+    Ok(ring_mesh(profile.iter().map(|&[r, h]| [h, 0.0, 0.0, r, r]), segments, closed, grid))
+}
+
+/// Join horizontal ellipses `[height, center_x, center_z, radius_x, radius_z]`
+/// with quad strips and cap the two ends. The first vertex points along +x.
+///
+/// # Errors
+/// Refuses invalid sections, fewer than three segments or a mesh above the face budget.
+pub fn loft(sections: &[[f64; 5]], segments: u32, face_budget: usize) -> Result<Mesh, String> {
+    loft_caps(sections, segments, false, face_budget)
+}
+
+pub(crate) fn loft_caps(sections: &[[f64; 5]], segments: u32, grid: bool, face_budget: usize) -> Result<Mesh, String> {
+    if sections.len() < 2 {
+        return Err("a loft needs at least two sections".into());
+    }
+    if segments < 3 {
+        return Err("a loft needs at least 3 segments".into());
+    }
+    let faces = (sections.len() - 1).saturating_mul(usize::try_from(segments).unwrap_or(usize::MAX)).saturating_add(2);
+    if faces > face_budget {
+        return Err(format!("loft needs {faces} faces, only {face_budget} remain under max_faces"));
+    }
+    let mut previous = f64::NEG_INFINITY;
+    for (i, &[y, x, z, rx, rz]) in sections.iter().enumerate() {
+        if !y.is_finite() || y <= previous {
+            return Err(format!("loft sections[{i}] needs a finite height above the previous section"));
+        }
+        for (axis, center, radius) in [("x", x, rx), ("z", z, rz)] {
+            if radius <= 0.0 || !radius.is_finite() {
+                return Err(format!("loft sections[{i}] needs a positive finite radius on {axis}"));
+            }
+            let (low, high) = (center - radius, center + radius);
+            if !low.is_finite() || !high.is_finite() || low >= center || high <= center {
+                return Err(format!("loft sections[{i}] has unrepresentable bounds on {axis}"));
+            }
+        }
+        previous = y;
+    }
+    if grid {
+        check_grid(sections.len(), segments, face_budget)?;
+    }
+    Ok(ring_mesh(sections.iter().copied(), segments, false, grid))
+}
+
+fn ring_mesh(sections: impl Iterator<Item = [f64; 5]>, segments: u32, closed: bool, grid: bool) -> Mesh {
     let mut mesh = Mesh::new();
-    let rings: Vec<Vec<u64>> = profile
-        .iter()
-        .map(|&[r, h]| {
-            if r == 0.0 {
-                vec![mesh.add_vertex([0.0, h, 0.0])]
+    let rings: Vec<Vec<u64>> = sections
+        .map(|[y, x, z, rx, rz]| {
+            if rx == 0.0 {
+                vec![mesh.add_vertex([x, y, z])]
             } else {
                 (0..segments)
                     .map(|i| {
                         let (s, c) = (2.0 * PI * fraction(i) / fraction(segments)).sin_cos();
-                        mesh.add_vertex([r * c, h, r * s])
+                        mesh.add_vertex([x + rx * c, y, z + rz * s])
                     })
                     .collect()
             }
         })
         .collect();
+    let n = rings.len();
+    let links = if closed { n } else { n - 1 };
     let seg = usize::try_from(segments).unwrap_or(0);
     for k in 0..links {
         let (a, b) = (&rings[k], &rings[(k + 1) % n]);
@@ -196,6 +272,11 @@ pub fn lathe(profile: &[[f64; 2]], segments: u32, closed: bool) -> Result<Mesh, 
     if !closed {
         // Each cap runs its ring against the strip beside it, so the winding stays consistent.
         let (first, last) = (&rings[0], &rings[n - 1]);
+        if grid {
+            mesh.grid_cap(first);
+            mesh.grid_cap(&last.iter().rev().copied().collect::<Vec<_>>());
+            return mesh;
+        }
         if first.len() > 1 {
             mesh.push_face(first.clone());
         }
@@ -203,7 +284,7 @@ pub fn lathe(profile: &[[f64; 2]], segments: u32, closed: bool) -> Result<Mesh, 
             mesh.push_face(last.iter().rev().copied().collect());
         }
     }
-    Ok(mesh)
+    mesh
 }
 
 /// A prism: the polygon `outline` (`[x, y]` points, either winding, no
@@ -301,11 +382,14 @@ fn inset_polygon(ccw: &[[f64; 2]], by: f64) -> Vec<[f64; 2]> {
         .collect()
 }
 
+fn turn(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> f64 {
+    (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+}
+
 /// The faces that cap a counter-clockwise polygon: the whole polygon when it
 /// is convex, else ear-clipped triangles (indices into the outline).
 fn cap_polygons(ccw: &[[f64; 2]]) -> Vec<Vec<usize>> {
     let n = ccw.len();
-    let turn = |a: [f64; 2], b: [f64; 2], c: [f64; 2]| (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
     if (0..n).all(|i| turn(ccw[i], ccw[(i + 1) % n], ccw[(i + 2) % n]) >= 0.0) {
         return vec![(0..n).collect()];
     }

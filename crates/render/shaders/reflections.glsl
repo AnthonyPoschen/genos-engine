@@ -165,22 +165,22 @@ mat4 reflection_inverse(mat4 m) {
 mat4 reflection_parity_projection() {
     float h = 1.0 / tan(radians(GRADE_FOV_DEG) * GRADE_HALF);
     float near_z = GRADE_NEAR;
-    float far_z = GRADE_FAR;
     mat4 proj = mat4(0.0);
     proj[0][0] = h;
     proj[1][1] = -h;
-    proj[2][2] = far_z / (near_z - far_z);
+    proj[2][2] = 0.0;
     proj[2][3] = -1.0;
-    proj[3][2] = (far_z * near_z) / (near_z - far_z);
+    proj[3][2] = near_z;
     return proj;
 }
 
 vec4 reflection_oblique_row(mat4 projection, vec4 plane) {
-    vec4 corner = vec4(reflection_sgn(plane.x), reflection_sgn(plane.y), 1.0, 1.0);
+    vec4 corner = vec4(reflection_sgn(plane.x), -reflection_sgn(plane.y), 0.0, 1.0);
     vec4 q = reflection_inverse(projection) * corner;
     float denom = dot(plane, q);
     float scale = abs(denom) < OBLIQUE_EPS ? 0.0 : 1.0 / denom;
-    return plane * scale;
+    vec4 row3 = vec4(projection[0][3], projection[1][3], projection[2][3], projection[3][3]);
+    return row3 - plane * scale;
 }
 
 void reflection_gerstner(

@@ -1,3 +1,4 @@
+mod decals;
 mod trace;
 use genos_terrain::collision::{Hull, Obstacles};
 use genos_terrain::{pack, pack_with_albedo, Terrain, CELL_M, PAYLOAD_OFFSET, SPACING_M, VERSION};
@@ -8,6 +9,8 @@ use std::str::FromStr;
 const HELP: &str = "genos-terrain-view
   pack INPUT.r16 OUTPUT.terrain --cells NX NZ --origin X Z --height-m MIN MAX
        [--albedo FILE.rgb]
+  decals PLAN.json OUTPUT.png|OUTPUT.rgb
+  grade SCENE.grades.json X Z BASE_Y
   metrics FILE.terrain
   lod INSET.terrain BASE_SPACING OFFSET_Y EYE_X EYE_Y EYE_Z
   dump FILE.terrain X Z
@@ -24,6 +27,12 @@ NX and NZ count world cells. X and Z are signed world cell coordinates.
 The origin identifies the cell at the first sample.
 Albedo uses the same grid, with three sRGB bytes per sample in RGB order.
 
+Decals bakes ordered XZ stamps onto a repeating base image. Image paths are
+relative to the plan. The plan gives base, repeat [metres], bounds [xmin,zmin,xmax,zmax],
+size [width,height] in pixels and decals with center, size in metres, optional yaw
+in radians and either color [R,G,B,A] bytes or image path. Output is RGB8.
+Grade reports the authored plane, blend and resulting height at map X Z in metres.
+BASE_Y is the unmodified height. Anchors use their saved position.
 Metrics reads the header and checks the file length.
 LOD reports each inset cell's sample stride and blend on arrival.
 Use the regional sample spacing, vertical offset and camera position in metres. Dump reads one cell.
@@ -63,6 +72,35 @@ fn metres(value: &str) -> Result<f32, String> {
 
 fn run(args: &[String]) -> Result<(), String> {
     match args {
+        [cmd, path, x, z, y] if cmd == "grade" => {
+            use genos_json::{array, encode, float, object};
+            let p = [metres(x)?, metres(z)?];
+            let base = metres(y)?;
+            let mut grades = genos_terrain::grade::Grades::load(Path::new(path))?;
+            grades.modifiers.sort_by_key(|m| m.priority);
+            let layers = grades
+                .modifiers
+                .iter()
+                .filter(|m| m.weight(p) > 0.)
+                .map(|m| {
+                    object([
+                        ("id", genos_json::string(&m.id)),
+                        ("target", float(m.plane(p).into())),
+                        ("weight", float(m.weight(p).into())),
+                        ("spacing", float(m.spacing.into())),
+                        ("priority", genos_json::int(m.priority.into())),
+                    ])
+                })
+                .collect();
+            println!(
+                "{}",
+                encode(&object([
+                    ("height", float(grades.height(p, base).into())),
+                    ("layers", array(layers))
+                ]))
+            );
+        }
+        [cmd, path, output] if cmd == "decals" => decals::run(path, output)?,
         [flag] if flag == "--help" || flag == "-h" => println!("{HELP}"),
         [cmd, input, output, options @ ..] if cmd == "pack" => {
             pack_grid(Path::new(input), Path::new(output), options)?;

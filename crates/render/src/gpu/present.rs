@@ -68,7 +68,7 @@ impl Renderer {
         if self.gpu.vsync != sync {
             self.gpu.vsync = sync;
             if self.gpu.choose_present(target)? != self.gpu.present_mode {
-                self.gpu.recreate(self.width, self.height)?;
+                self.gpu.recreate_surface()?;
                 self.width = self.gpu.extent_w;
                 self.height = self.gpu.extent_h;
             }

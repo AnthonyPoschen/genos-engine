@@ -25,7 +25,7 @@ use crate::cache_probe::floor_i32;
 use crate::{GltfSurface, SceneMesh};
 
 mod ground;
-pub(crate) use ground::{geometry_key, ground_key, Ground, GroundRaster, GroundSnapshot};
+pub(crate) use ground::{geometry_key, ground_key, Ground, GroundMeshes, GroundRaster, GroundSnapshot, RoofArea};
 
 type V3 = [f32; 3];
 
@@ -1462,7 +1462,6 @@ pub fn half_to_f32(h: u16) -> f32 {
 }
 
 #[cfg(test)]
-#[expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
 mod tests {
     use super::*;
 

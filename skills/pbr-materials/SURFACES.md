@@ -97,3 +97,14 @@ If only the highlight jumps, inspect the normal and roughness at that edge.
 | [Fur](https://craftpbr.com/guides/fur-texture-seamless) | Follow growth from root to tip. Use geometry for tufts at the outline. | Check the profile and undercoat coverage at distance. |
 | [Paper](https://craftpbr.com/guides/seamless-paper-texture) | Tile subtle fibers. Model curled edges and place each fold once. | Rotate the sheet for a second scan. Scanner streaks stay fixed. |
 | [Glass](https://craftpbr.com/guides/glass-seamless-texture) | Put smudges in roughness. Genos lens recipes render opaque. | Move the light to check the smudge. Test any required transmission against a visible background. |
+
+## Eyes and wet lid margins
+
+Attach the iris and pupil UVs to each rotating globe. Keep the highlight
+in the lighting response. Inspect the dark iris border and sclera at
+side gaze. Blend the warm tint across the lid rings with a continuous
+weight. Assigning a contrasting material to a rectangular inner corner
+patch left a visible tab on Dunlin B7. The gradient removed it. Check
+the closed seam too. Capture the native material beside the authoring
+preview and state which channels survive. The B7 viewer used an albedo
+atlas while Blender also varied coat and roughness.

@@ -17,10 +17,12 @@
 #extension GL_GOOGLE_include_directive : require
 layout(local_size_x = 8, local_size_y = 8) in;
 #include "lighting_common.glsl"
+#include "leaf_light.glsl"
 #include "cone_common.glsl"
 #include "cone_lamp_on.glsl"
 #include "cone_specular.glsl"
 #include "landscape_sun.glsl"
+#include "cone_landscape_lamps.glsl"
 
 // A gathered pixel matches when its normal is within about 25 degrees of
 // this pixel's (full weight within 18) and it lies within this share of the
@@ -41,13 +43,47 @@ const float CONE_DBG_LOW = 0.15;
 const float CONE_DBG_TILE_LINE = 0.08;
 // Gather-grid tile cached in shared memory per 8x8 workgroup (fits scale 2..4).
 const uint CONE_RESOLVE_WG = 8u;
-const uint CONE_RESOLVE_CACHE_SIDE = 6u;
+const uint CONE_RESOLVE_CACHE_SIDE = 8u;
 const uint CONE_RESOLVE_CACHE = CONE_RESOLVE_CACHE_SIDE * CONE_RESOLVE_CACHE_SIDE;
 
 shared uint sh_word[CONE_RESOLVE_CACHE];
 shared vec3 sh_pos[CONE_RESOLVE_CACHE];
 shared vec3 sh_n[CONE_RESOLVE_CACHE];
-shared uint sh_lamps[CONE_RESOLVE_CACHE * CONE_PIXEL_LAMPS];
+shared uvec4 sh_lamps[CONE_RESOLVE_CACHE];
+
+// Incoming RGB flux along each world axis. A dot with the pixel normal
+// recovers diffuse irradiance, including normal-map detail, without merging
+// four lamp lists per pixel. The shadow check stays at the gather sample.
+shared mat3 sh_flux[CONE_RESOLVE_CACHE];
+shared bool sh_shadow_edge[CONE_RESOLVE_CACHE];
+shared bool sh_per_pixel[CONE_RESOLVE_CACHE];
+
+mat3 landscape_flux(uint index, vec3 pos, vec3 n) {
+    mat3 flux = mat3(0.0);
+    sh_per_pixel[index] = false;
+    for (uint t = 0u; t < CONE_PIXEL_LAMPS; ++t) {
+        uint word = sh_lamps[index][t];
+        uint id = cone_lamp_word_id(word);
+        if (id == 0u) break;
+        // Preserve per-pixel map refinement and near-bulb falloff.
+        if (id - 1u < cone_map_lamps()) {
+            sh_per_pixel[index] = true;
+            break;
+        }
+        Lamp lamp = scene_lamp(id - 1u);
+        vec3 delta = lamp.pos.xyz - pos;
+        float d2 = dot(delta, delta);
+        if (d2 < 1.0) {
+            sh_per_pixel[index] = true;
+            break;
+        }
+        vec3 dir = delta * inversesqrt(d2);
+        if (dot(dir, n) <= 0.0) continue;
+        float gain = cone_lamp_word_seen(word) * LAMP_UNIT / max(d2, LAMP_RADIUS * LAMP_RADIUS);
+        flux += outerProduct(lamp.color.rgb * gain, dir);
+    }
+    return flux;
+}
 
 vec3 cone_level_colour(int lod) {
     if (lod <= 2) {
@@ -171,15 +207,47 @@ vec3 cone_debug_lamp_map(vec3 from, vec3 n, bool two_sided) {
     return col * border;
 }
 
+mat3 filtered_flux(uint center) {
+    const float CENTER_WEIGHT = 4.0;
+    const float SIDE_WEIGHT = 2.0;
+    mat3 sum = sh_flux[center] * CENTER_WEIGHT;
+    float total = CENTER_WEIGHT;
+    for (int j = -1; j <= 1; j++) {
+        for (int i = -1; i <= 1; i++) {
+            if (i == 0 && j == 0) continue;
+            uint other = uint(int(center) + j * int(CONE_RESOLVE_CACHE_SIDE) + i);
+            if (sh_word[other] == CONE_GATHER_NONE || sh_per_pixel[other]) continue;
+            if (dot(sh_n[other], sh_n[center]) < CONE_MATCH_FACING ||
+                abs(dot(sh_pos[other] - sh_pos[center], sh_n[center])) > CONE_MATCH_NEAR) continue;
+            if (cone_lamp_word_id(sh_lamps[other].x) != cone_lamp_word_id(sh_lamps[center].x)) {
+                sh_shadow_edge[center] = true;
+            }
+            float w = (i == 0 || j == 0) ? SIDE_WEIGHT : 1.0;
+            sum += sh_flux[other] * w;
+            total += w;
+        }
+    }
+    return sum / total;
+}
+
 void main() {
     uint scale = max(pc.lamp.w, 1u);
+    bool diffuse_grid = scale > 1u && landscape_rank_lamps();
     uvec2 cells = cone_gather_cells(scale);
     ivec2 cache_origin = ivec2(0);
     if (scale > 1u) {
         vec2 wg_at = (vec2(gl_WorkGroupID.xy * CONE_RESOLVE_WG) - float(scale / 2u)) / float(scale);
         cache_origin = ivec2(floor(wg_at));
         uint li = gl_LocalInvocationIndex;
-        if (li < CONE_RESOLVE_CACHE) {
+        // One extra cell on each side keeps the filter identical where tiles meet.
+        uint interior = scale == 4u ? 4u : 6u;
+        uint side = interior;
+        if (diffuse_grid) {
+            cache_origin -= 1;
+            side += 2u;
+        }
+        if (li < side * side) {
+            li = li / side * CONE_RESOLVE_CACHE_SIDE + li % side;
             ivec2 cell = cache_origin + ivec2(int(li % CONE_RESOLVE_CACHE_SIDE), int(li / CONE_RESOLVE_CACHE_SIDE));
             uint word = CONE_GATHER_NONE;
             vec3 cpos = vec3(0.0);
@@ -187,10 +255,14 @@ void main() {
             if (all(greaterThanEqual(cell, ivec2(0))) && all(lessThan(cell, ivec2(cells)))) {
                 uint slot = cone_gather_at() + (uint(cell.y) * cells.x + uint(cell.x)) * CONE_GATHER_WORDS;
                 uint w = cwork.w[slot];
-                if (w != CONE_GATHER_NONE && lighting_pos_normal(cone_gather_pixel(uvec2(cell), scale), cpos, cn)) {
+                uvec2 sample_p = cone_gather_pixel(uvec2(cell), scale);
+                if (w != CONE_GATHER_NONE && lighting_pos_normal(sample_p, cpos, cn)) {
                     word = w;
-                    for (uint t = 0u; t < CONE_PIXEL_LAMPS; t++) {
-                        sh_lamps[li * CONE_PIXEL_LAMPS + t] = cwork.w[slot + 1u + t];
+                    sh_lamps[li] = uvec4(cwork.w[slot + 1u], cwork.w[slot + 2u],
+                                         cwork.w[slot + 3u], cwork.w[slot + 4u]);
+                    if (diffuse_grid) {
+                        cn = lighting_surface_normal(gbuf_word(sample_p.y * pc.dims.x + sample_p.x, 4u), cn);
+                        sh_flux[li] = landscape_flux(li, cpos + cn * CONE_SURFACE_LIFT, cn);
                     }
                 }
             }
@@ -199,6 +271,19 @@ void main() {
             sh_n[li] = cn;
         }
         barrier();
+        if (diffuse_grid) {
+            uint lane = gl_LocalInvocationIndex;
+            uint center = (lane / interior + 1u) * CONE_RESOLVE_CACHE_SIDE + lane % interior + 1u;
+            const float GROUND_MIN_UP = 0.8;
+            bool ground = lane < interior * interior && sh_word[center] != CONE_GATHER_NONE &&
+                !sh_per_pixel[center] && sh_n[center].y > GROUND_MIN_UP;
+            mat3 value;
+            if (lane < interior * interior) sh_shadow_edge[center] = false;
+            if (ground) value = filtered_flux(center);
+            barrier();
+            if (ground) sh_flux[center] = value;
+            barrier();
+        }
     }
     uvec2 p = gl_GlobalInvocationID.xy;
     if (any(greaterThanEqual(p, pc.dims.xy))) {
@@ -225,8 +310,14 @@ void main() {
     uint view = cone_view();
     bool want_bounce = cone_bounce_on() && view != CONE_VIEW_DIRECT;
     bool want_lamps = cone_direct_lamps_on() && view != CONE_VIEW_BOUNCE && !cone_probe_view();
+    ConeMetal metal;
+    bool shiny = cone_metal(p, n, two_sided, metal);
+    // Metals need the individual directions for their highlights.
+    bool use_flux = diffuse_grid && !shiny && !two_sided && want_lamps;
+    vec3 direct = vec3(0.0);
     bool want_sun = cone_sun_on() && view != CONE_VIEW_BOUNCE;
     vec3 light = vec3(0.0);
+    bool shadow_edge = false;
     float weight = 0.0;
     // The lamps of the gathered pixels matched, and each one's share seen.
     uint lamps[CONE_RESOLVE_LAMPS];
@@ -260,6 +351,14 @@ void main() {
         ivec2 base = ivec2(floor(at));
         vec2 f = at - vec2(base);
         float tolerance = max(CONE_MATCH_NEAR, CONE_MATCH_PLANE * length(pos - scene.eye.xyz));
+        // A distant post and the wall behind it can have identical
+        // normals. Stop the coarse grid from carrying the post's shadow
+        // to the wall when the camera moves by a single grid cell.
+        const float WALL_MAX_UP = 0.5;
+        const float WALL_PLANE_LIMIT = 0.10;
+        bool wall = diffuse_grid && abs(surface_n.y) < WALL_MAX_UP;
+        if (wall) tolerance = min(tolerance, WALL_PLANE_LIMIT);
+        vec3 match_n = diffuse_grid ? surface_n : n;
         ivec2 rel_base = base - cache_origin;
         for (int k = 0; k < 4; k++) {
             ivec2 rc = rel_base + ivec2(k & 1, k >> 1);
@@ -271,23 +370,40 @@ void main() {
             vec3 other = sh_pos[ci];
             vec3 other_n = sh_n[ci];
             vec2 near = mix(vec2(1.0) - f, f, vec2(k & 1, k >> 1));
-            float facing = smoothstep(CONE_MATCH_FACING, CONE_MATCH_FACING_FULL, dot(n, other_n));
-            float plane = 1.0 - clamp(abs(dot(other - pos, n)) / tolerance, 0.0, 1.0);
+            float facing = smoothstep(CONE_MATCH_FACING, CONE_MATCH_FACING_FULL, dot(match_n, other_n));
+            float plane = 1.0 - clamp(abs(dot(other - pos, match_n)) / tolerance, 0.0, 1.0);
             // A little of each match even at the far corner, so one good
             // match beats none.
             float w = (near.x * near.y + CONE_MATCH_LEAST) * facing * plane;
             light += lighting_unpack_rgb9e5(word) * w;
             weight += w;
-            if (want_lamps && w > 0.0) {
-                uint lbase = ci * CONE_PIXEL_LAMPS;
+            if (use_flux && !sh_per_pixel[ci] && w > 0.0) {
+                shadow_edge = shadow_edge || sh_shadow_edge[ci];
+                direct += max(sh_flux[ci] * n, vec3(0.0)) * w;
+            } else if (want_lamps && w > 0.0) {
+                // Adjacent samples often rank the same four lamps in order.
+                // Accumulate all four shares together in that case. Preserve
+                // the ordered union below at light and shadow boundaries.
+                uvec4 words = sh_lamps[ci];
+                uvec4 ids = words & CONE_LAMP_WORD_ID;
+                if (diffuse_grid && (lamps[0] == 0u || ids == uvec4(lamps[0], lamps[1], lamps[2], lamps[3]))) {
+                    vec4 shares = vec4(words >> CONE_LAMP_WORD_SHIFT) / CONE_LAMP_WORD_STEPS;
+                    [[unroll]] for (uint t = 0u; t < CONE_PIXEL_LAMPS; ++t) {
+                        lamps[t] = ids[t];
+                        seen[t] += w * shares[t];
+                    }
+                    continue;
+                }
                 for (uint t = 0u; t < CONE_PIXEL_LAMPS; t++) {
-                    uint lw = sh_lamps[lbase + t];
+                    uint lw = words[t];
                     uint id = cone_lamp_word_id(lw);
                     if (id == 0u) {
                         break;
                     }
                     float lseen = cone_lamp_word_seen(lw);
-                    for (int e = 0; e < CONE_RESOLVE_LAMPS; e++) {
+                    // Keep the small table in registers. A dynamically indexed
+                    // search spills for pixels covered by several lamps.
+                    [[unroll]] for (int e = 0; e < CONE_RESOLVE_LAMPS; e++) {
                         if (lamps[e] == 0u || lamps[e] == id) {
                             lamps[e] = id;
                             seen[e] += w * lseen;
@@ -303,20 +419,20 @@ void main() {
         gbuf.words[pixel * GBUF_STRIDE + 3u] = lighting_pack_rgb9e5(weight > 0.0 ? light / weight : vec3(0.0));
         return;
     }
-    ConeMetal metal;
-    bool shiny = cone_metal(p, n, two_sided, metal);
     vec3 specular = vec3(0.0);
     vec3 irradiance = vec3(0.0);
-    if (weight >= CONE_MATCH_LEAST) {
+    const float SHADOW_DETAIL_RANGE = 12.0;
+    bool refine = shadow_edge && distance(pos, scene.eye.xyz) < SHADOW_DETAIL_RANGE;
+    if (weight >= CONE_MATCH_LEAST && !refine) {
         vec3 bounce_irr = want_bounce ? (light / weight) * gbuf_ambient_visibility(pixel) *
             cone_moving_visibility(pos, surface_n, vec3(0.0), false) : vec3(0.0);
-        irradiance = bounce_irr;
+        irradiance = bounce_irr + direct / weight;
         if (shiny && want_bounce) {
             specular += cone_metal_gathered(metal, bounce_irr);
         }
         // Mapped lamps use the lamp map and a short mesh visibility check.
         // The other lamps use the share that the probes see.
-        for (int e = 0; e < CONE_RESOLVE_LAMPS && want_lamps; e++) {
+        [[dont_unroll]] for (int e = 0; e < CONE_RESOLVE_LAMPS && want_lamps; e++) {
             if (lamps[e] == 0u) {
                 break;
             }
@@ -328,8 +444,38 @@ void main() {
             }
         }
     } else {
-        // No gathered pixel is on this surface: the fill pass gathers here.
-        cwork.w[cone_fill_at() + atomicAdd(cwork.w[CONE_FILL_COUNT], 1u)] = pixel;
+        // The fill pass resolves unmatched surfaces and close ground shadow edges.
+        // Each pixel appends once. Grow from opposite ends so lanes with
+        // exact samples run together without a second allocation or dispatch.
+        uint index;
+        if (diffuse_grid && pixel + 1u != pc.dims.w && all(equal(p, cone_gather_pixel(p / scale, scale)))) {
+            index = pc.dims.x * pc.dims.y - 1u - atomicAdd(cwork.w[CONE_REUSE_COUNT], 1u);
+        } else {
+            index = atomicAdd(cwork.w[CONE_FILL_COUNT], 1u);
+        }
+        cwork.w[cone_fill_at() + index] = pixel;
+    }
+    // Evaluate moving beams on the actual receiver. Probe slots and cached
+    // bounce stay available to stationary lamps when a vehicle turns.
+    if (want_lamps) {
+        uint spots = scene.tail_at.y + scene.occ_count * 4u;
+        for (uint at = spots; at < scene.tail_at.z; at += 2u) {
+            Lamp spot = scene_lamp(scene.tail[at + 1u].x);
+            vec3 target;
+            vec3 beam = lamp_light(spot, from, n, two_sided, target);
+            if (!any(greaterThan(beam, vec3(0.0)))) continue;
+            vec3 delta = target - from;
+            float dist = max(length(delta), CONE_TINY);
+            vec3 dir = delta / dist;
+            if (!cone_shadow_off()) {
+                if (scene.occ_count > 0u && cone_segment_blocked(from, target)) continue;
+                beam *= landscape_lamp_visibility(from, target, false);
+                if (!any(greaterThan(beam, vec3(0.0)))) continue;
+                beam *= cone_moving_visibility(from, surface_n, dir, true, dist);
+            }
+            irradiance += beam;
+            if (shiny) specular += cone_metal_direct(metal, dir, beam);
+        }
     }
     uint emitted = gbuf_word(pixel, 3u);
     vec3 glow = emitted == ~0u || view == CONE_VIEW_DIRECT || view == CONE_VIEW_BOUNCE ? vec3(0.0) : lighting_unpack_rgb9e5(emitted);
@@ -355,6 +501,10 @@ void main() {
         }
     }
     float brdf = lighting_lambert(p);
+    vec3 leaf_sun;
+    if (two_sided && any(greaterThan(sun, vec3(0.))) && cone_sun_toward(from, leaf_sun)) {
+        sun = leaf_light(gbuf_word(pixel,4u),albedo,n,metal.view,leaf_sun,sun);
+    }
     vec3 diffuse = glow + albedo * brdf * (irradiance + sun);
     gbuf.words[pixel * GBUF_STRIDE + 3u] = lighting_pack_rgb9e5(cone_specular_view() ? specular : diffuse + specular);
 }

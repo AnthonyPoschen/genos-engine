@@ -37,7 +37,7 @@ The product gates stay `make lighting-oracle` and a 4070 timestamp. The CPU name
 | Key | CPU stand-in | Ceiling |
 | --- | --- | --- |
 | `ref_err_near` | Near-weighted relative Rec. 709 error of the multi-seed mean against the brute sum. Weight is `1 / max(distance, 0.5 m)` from the scene camera. | 0.05 |
-| `grid_worst` | Checkerboard score from `scripts/lighting/grid_metric.py`, tile 1. A frame step under 0.002 is skipped. | 0.15 |
+| `grid_worst` | Checkerboard score from `cargo run -q -p genos-lighting-tools --bin grid_metric --`, tile 1. A frame step under 0.002 is skipped. | 0.15 |
 | `frames_to_ref` | First 1-based frame whose error stays within 1.1× the last frame. | 8 |
 | `frame_ms` | One `Session::step` after a warmup, debug build. Not the 3 ms GPU budget. | 50 |
 

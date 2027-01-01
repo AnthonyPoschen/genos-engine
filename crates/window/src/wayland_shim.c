@@ -1,4 +1,5 @@
 #include <poll.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -19,6 +20,30 @@
 #ifndef MFD_CLOEXEC
 #define MFD_CLOEXEC 1U
 #endif
+
+/* A present can attach and commit a buffer from the renderer worker.
+ * Reserve the surface before dispatching that work. Normal seat events
+ * and compositor pings can still run while the driver waits. */
+static pthread_mutex_t surface_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t surface_idle = PTHREAD_COND_INITIALIZER;
+static unsigned pending_presents;
+
+void genos_wayland_begin_present(void) {
+    pthread_mutex_lock(&surface_mutex);
+    ++pending_presents;
+    pthread_mutex_unlock(&surface_mutex);
+}
+
+void genos_wayland_end_present(void) {
+    pthread_mutex_lock(&surface_mutex);
+    if (--pending_presents == 0) pthread_cond_broadcast(&surface_idle);
+    pthread_mutex_unlock(&surface_mutex);
+}
+
+static void lock_surface(void) {
+    pthread_mutex_lock(&surface_mutex);
+    while (pending_presents) pthread_cond_wait(&surface_idle, &surface_mutex);
+}
 
 struct GenosWindow {
     struct wl_display *display;
@@ -114,6 +139,7 @@ static const struct xdg_wm_base_listener wm_listener = {
 
 static void xdg_surface_configure(void *data, struct xdg_surface *surface, uint32_t serial) {
     struct GenosWindow *win = data;
+    lock_surface();
     xdg_surface_ack_configure(surface, serial);
     /* The first commit must carry no buffer. Attach the map buffer on the
      * commit that follows the first configure, so the toplevel is mapped
@@ -127,6 +153,7 @@ static void xdg_surface_configure(void *data, struct xdg_surface *surface, uint3
     }
     win->configured = 1;
     wl_surface_commit(win->surface);
+    pthread_mutex_unlock(&surface_mutex);
 }
 
 static const struct xdg_surface_listener xdg_surface_listener = {
@@ -693,12 +720,14 @@ static void release_pointer_lock(struct GenosWindow *win) {
         win->relative_pointer = NULL;
     }
     if (win->locked_pointer) {
+        lock_surface();
         zwp_locked_pointer_v1_set_cursor_position_hint(
             win->locked_pointer,
             wl_fixed_from_int(win->last_x),
             wl_fixed_from_int(win->last_y)
         );
         wl_surface_commit(win->surface);
+        pthread_mutex_unlock(&surface_mutex);
         zwp_locked_pointer_v1_destroy(win->locked_pointer);
         win->locked_pointer = NULL;
     }
@@ -764,7 +793,9 @@ struct GenosWindow *genos_wayland_open_on(
     }
     xdg_toplevel_set_app_id(win->toplevel, app_id);
     xdg_toplevel_set_title(win->toplevel, title);
+    lock_surface();
     wl_surface_commit(win->surface);
+    pthread_mutex_unlock(&surface_mutex);
     while (!win->configured) {
         if (wl_display_dispatch(win->display) < 0) {
             genos_wayland_destroy(win);
@@ -849,12 +880,14 @@ int genos_wayland_set_fullscreen(struct GenosWindow *win, int fullscreen) {
     if (!win || !win->toplevel) {
         return -1;
     }
+    lock_surface();
     if (fullscreen) {
         xdg_toplevel_set_fullscreen(win->toplevel, NULL);
     } else {
         xdg_toplevel_unset_fullscreen(win->toplevel);
     }
     wl_surface_commit(win->surface);
+    pthread_mutex_unlock(&surface_mutex);
     wl_display_flush(win->display);
     return 0;
 }
@@ -889,6 +922,7 @@ void genos_wayland_destroy(struct GenosWindow *win) {
         return;
     }
     release_pointer_lock(win);
+    lock_surface();
     if (win->cursor_surface) wl_surface_destroy(win->cursor_surface);
     if (win->cursor_buffer) wl_buffer_destroy(win->cursor_buffer);
     if (win->cursor_pool) wl_shm_pool_destroy(win->cursor_pool);
@@ -905,6 +939,7 @@ void genos_wayland_destroy(struct GenosWindow *win) {
     if (win->toplevel) xdg_toplevel_destroy(win->toplevel);
     if (win->xdg_surface) xdg_surface_destroy(win->xdg_surface);
     if (win->surface) wl_surface_destroy(win->surface);
+    pthread_mutex_unlock(&surface_mutex);
     if (win->pointer) wl_pointer_destroy(win->pointer);
     if (win->keyboard) wl_keyboard_destroy(win->keyboard);
     if (win->seat) wl_seat_destroy(win->seat);

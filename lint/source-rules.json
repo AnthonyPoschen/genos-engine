@@ -1,0 +1,157 @@
+[
+  {
+    "id": "genos-no-home-path",
+    "shaders": false,
+    "exclude": [
+      "crates/ui/src/omarchy.rs",
+      "crates/scene/src/debug_settings.rs"
+    ],
+    "regex": [
+      "\"/home/[^\"]*\"",
+      "\"\\$HOME[^\"]*\"",
+      "\"~/[^\"]*\""
+    ],
+    "calls": [
+      {
+        "path": "std::env::var",
+        "arg": "HOME"
+      },
+      {
+        "path": "std::env::var_os",
+        "arg": "HOME"
+      },
+      {
+        "path": "env::var",
+        "arg": "HOME"
+      },
+      {
+        "path": "env::var_os",
+        "arg": "HOME"
+      }
+    ]
+  },
+  {
+    "id": "genos-debug-output-dir",
+    "shaders": false,
+    "exclude": [
+      "crates/render/src/lighting_gpu.rs",
+      "crates/debug/src/tools.rs",
+      "crates/debug/src/reference.rs"
+    ],
+    "regex": [
+      "\"(lighting-dump|target/reference-[A-Za-z0-9_-]*)\""
+    ],
+    "calls": []
+  },
+  {
+    "id": "genos-gpu-len-cast",
+    "shaders": false,
+    "exclude": [
+      "crates/render/src/gpu.rs",
+      "crates/render/src/pack.rs",
+      "crates/render/src/occ_grid.rs",
+      "crates/render/src/mesh_field.rs",
+      "crates/render/src/lighting_gpu.rs",
+      "crates/render/src/pool.rs",
+      "crates/render/src/budget.rs",
+      "crates/render/src/unfilled.rs",
+      "crates/render/src/particles.rs",
+      "crates/render/tests/particles.rs",
+      "crates/render/tests/gpu_budget.rs",
+      "crates/load/tests/load_assets.rs",
+      "crates/load-check/tests/consumer.rs",
+      "crates/load/src/texture.rs",
+      "crates/load/src/gltf.rs",
+      "crates/gpuref/src/lib.rs",
+      "crates/bake/src/format.rs",
+      "crates/bake/src/mesh.rs",
+      "crates/mesh/src/bvh.rs",
+      "examples/stress/src/lighting_ref/capture.rs",
+      "crates/scene-program/src/lib.rs",
+      "examples/camera/src/main.rs",
+      "crates/lighting-ref/src/store.rs",
+      "crates/lighting-ref/src/picture.rs",
+      "crates/debug/src/png.rs",
+      "crates/audio/tests/play.rs",
+      "crates/audio/examples/submit.rs"
+    ],
+    "regex": [
+      "\\.len\\(\\)\\s+as\\s+u(?:32|64)\\b"
+    ],
+    "calls": []
+  },
+  {
+    "id": "genos-no-gi-v1-term",
+    "shaders": true,
+    "exclude": [],
+    "regex": [
+      "(?i)radiance[- ]cascade|\\bradiance field|\\blightmap\\b|light probe|\\bGI v2\\b|archive-v1\\.md|0008-lighting-uses-radiance-cascades|gi_v2_floor"
+    ],
+    "calls": []
+  },
+  {
+    "id": "genos-no-hardcoded-display",
+    "shaders": false,
+    "exclude": [],
+    "regex": [
+      "\"(HDMI-A-1|DP-1)\""
+    ],
+    "calls": []
+  },
+  {
+    "id": "genos-stream-no-wait",
+    "shaders": false,
+    "exclude": [],
+    "regex": [
+      "wait_for_fences|queue_wait_idle|vkWaitForFences|vkQueueWaitIdle|wait_fences|idle_device|device_wait"
+    ],
+    "calls": [],
+    "functions": "^(tick_materials|submit_transfer|transfer_signaled|refresh_vram|reclaim_unheld|allocate_texture|allocate_texture_pages|evict_for_device|record_mip_copy|transfer_to_image|prepare_unbacked|fund_stream_pages|prepare_atlas_draw|finish_atlas_draw|record_mip_blit|publish_resident|copied_page|scrub_staging|restore_staging|staging_barrier|transfer_buffer_barrier|clear_color|blit_nearest|copy_atlas_texel|copy_page_texel|copy_image_texel|ready_to_show|bind_atlas|ensure_sampled|free_page|release_device|retry_texture_alloc|copies_due|uncopied_pages|page_copied|page_has|stage_chain|drop_stream_resources|create_unbound_image|bind_next_unbacked|has_unbacked|next_unbacked|apply_material_settings|query_heaps|sampled_image|atlas_readback_texel|page_readback_texel|fail_next_device_allocs|device_bytes|material_page_bytes|make_atlas_image)$"
+  },
+  {
+    "id": "genos-no-hyprctl",
+    "shaders": false,
+    "exclude": [
+      "crates/window/src/lib.rs"
+    ],
+    "regex": [],
+    "calls": [
+      {
+        "path": "std::process::Command::new",
+        "arg": "hyprctl"
+      },
+      {
+        "path": "Command::new",
+        "arg": "hyprctl"
+      }
+    ]
+  },
+  {
+    "id": "genos-no-process-exit",
+    "shaders": false,
+    "exclude": [
+      "crates/window/src/lifecycle.rs"
+    ],
+    "regex": [],
+    "calls": [
+      {
+        "path": "std::process::exit",
+        "arg": null
+      }
+    ]
+  },
+  {
+    "id": "genos-no-device-teardown",
+    "shaders": false,
+    "exclude": [
+      "crates/render/src/gpu.rs",
+      "crates/render/src/lighting_gpu.rs",
+      "crates/gpuref"
+    ],
+    "regex": [
+      "vkDeviceWaitIdle\\(",
+      "\\.abandon\\("
+    ],
+    "calls": []
+  }
+]

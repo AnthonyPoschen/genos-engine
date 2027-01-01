@@ -26,10 +26,6 @@
     clippy::unreadable_literal,
     reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
 )]
-#![cfg_attr(
-    test,
-    expect(clippy::unwrap_used, reason = "a test aborts when a fixture fails")
-)]
 
 //! Geometric light at a surface. No probe field and no gather shader.
 //!
@@ -197,7 +193,7 @@ fn direct_light_disc(
     for index in 0..scene.light_len() {
         let color = scene.light(index).color;
         let (toward, dist2, target) = lamp_toward(scene, index, origin);
-        let nd = dot(toward, normal);
+        let nd = dot(toward, normal) * spotlight_weight(scene, index, toward, dist2);
         if nd <= 0.0 {
             continue;
         }
@@ -235,7 +231,7 @@ pub fn lamps_in(
     for index in 0..scene.light_len() {
         let color = scene.light(index).color;
         let (toward, dist2, target) = lamp_toward(scene, index, origin);
-        let nd = dot(toward, normal);
+        let nd = dot(toward, normal) * spotlight_weight(scene, index, toward, dist2);
         if nd <= 0.0 {
             continue;
         }
@@ -353,6 +349,24 @@ pub(crate) fn lamp_toward(
     let dist = length(toward).max(1.0e-4);
     let dir = scale(toward, 1.0 / dist);
     (dir, dist * dist, xyz(at))
+}
+
+fn spotlight_weight(scene: &Scene, index: usize, toward: [f32; 3], dist2: f32) -> f32 {
+    let Some(spot) = scene.spotlight(index) else {
+        return 1.0;
+    };
+    let smooth = |x: f32| {
+        let t = x.clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let cosine = -dot(xyz(spot.axis), toward);
+    let angular = if spot.soft_spill {
+        let x = (2.0 * (1.0 - cosine) / (1.0 - spot.outer_cos) - 1.0).max(0.0);
+        smooth(2.0 * cosine) * (0.0012 + 0.9988 / (1.0 + 7.0 * x * x))
+    } else {
+        smooth((cosine - spot.outer_cos) * 2.0 / (1.0 - spot.outer_cos))
+    };
+    angular * smooth((1.0 - dist2.sqrt() / spot.range_m) * 5.0)
 }
 
 fn spin_light(direction: genos_scene::Vec3, yaw: f32) -> genos_scene::Vec3 {
@@ -962,6 +976,60 @@ mod tests {
             __scene.particles = genos_scene::ParticleSettings::default();
             __scene
         }
+    }
+
+    #[test]
+    fn foreground_rises_into_the_headlight_without_a_dark_gap() {
+        let lamp = Light {
+            position: Vec3::new(0., 1., 0.),
+            color: [24., 21., 16.],
+            direction: Vec3::ZERO,
+        };
+        let mut scene = room(vec![lamp], vec![], vec![]);
+        let axis = Vec3::new(0., -0.08, -1.);
+        let road = |s: &Scene, ahead: f32, side: f32| {
+            direct_light(s, [side, 0., -ahead], [0., 1., 0.])[0]
+        };
+        assert!(scene.aim_spotlight(0, axis, 22., 45.));
+        let core = road(&scene, 4., 0.);
+        assert!(core > 0.);
+        assert_eq!(road(&scene, 0.5, 1.), 0.);
+        assert!(scene.aim_headlight(0, axis, 22., 45.));
+        assert_eq!(road(&scene, 4., 0.), core);
+        assert_eq!(road(&scene, -1., 0.), 0.);
+        let mut previous = 0.;
+        for step in 1_u16..=25 {
+            let next = road(&scene, f32::from(step) / 10., 0.);
+            assert!(next > previous, "at {step} dm, {next} after {previous}");
+            previous = next;
+        }
+        let side = road(&scene, 0.5, 1.);
+        assert!(side > 0. && side < road(&scene, 0.5, 0.));
+    }
+
+    #[test]
+    fn spotlight_follows_its_lamp_and_fades_at_the_edge_and_range() {
+        let lamp = Light {
+            position: Vec3::new(0.0, 2.0, 0.0),
+            color: [1.0; 3],
+            direction: Vec3::ZERO,
+        };
+        let mut scene = room(vec![lamp.clone(), lamp], vec![], vec![]);
+        assert!(scene.aim_spotlight(1, -Vec3::Y, 30.0, 5.0));
+        scene.remove_light(0);
+        assert!(!scene.aim_spotlight(0, Vec3::ZERO, 30.0, 5.0));
+        let floor = |s: &Scene, x| direct_light(s, [x, 0.0, 0.0], [0.0, 1.0, 0.0])[0];
+        let axis = floor(&scene, 0.0);
+        assert!(axis > 0.0);
+        let edge = floor(&scene, 1.0);
+        assert!(edge > 0.0 && edge < axis * 0.5);
+        assert_eq!(floor(&scene, 2.0), 0.0);
+        assert!(scene.aim_spotlight(0, Vec3::X, 30.0, 5.0));
+        assert_eq!(floor(&scene, 0.0), 0.0);
+        assert!(floor(&scene, 4.0) > 0.0);
+        assert_eq!(floor(&scene, 6.0), 0.0);
+        scene.clear_spotlight(0);
+        assert_eq!(floor(&scene, 0.0), axis);
     }
 
     #[test]

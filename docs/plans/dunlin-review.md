@@ -99,7 +99,7 @@ uses Genos to sample both sides of the grip, all five counting poses,
 the exposed arms and sleeves, loop endpoints and boot contact.
 
 ```sh
-python3 -m unittest discover -s assets/source/dunlin -p test_motion.py
+cargo test --release -p genos-tools --bin dunlin motion -- --include-ignored
 ```
 
 #### Finger shading
@@ -260,7 +260,7 @@ to expose them. Keep that body as a regression input.
 
 | Task | What worked | What needs an independent check |
 |---|---|---|
-| Start a shape | Native primitives, lofts, sweeps and humanoid templates make quick studies. Dunlin builds measured cross sections in Python, then uses the native store to save them. | Inspect the attached surface. A template can be clean before fitting. |
+| Start a shape | Native primitives, lofts, sweeps and humanoid templates make quick studies. Dunlin builds measured cross sections from Rust patterns, then uses the native store to save them. | Inspect the attached surface. A template can be clean before fitting. |
 | Edit a native document | `mesh.doc_command` and local `mesh_do` share a store. Use selections, symmetry, cuts and shrinkwrap for local corrections. Multiresolution sculpting can refine a cage after the loops are in place. | A checkpoint can leave region marks behind. Recheck them. Port durable changes back to the generator before rebuilding. |
 | Edit a workbench asset | Keep the workbench project, its recipes and `genos-meshcheck` together. Import to a native document for native tools. | The workbench and native command sets differ. A successful conversion needs a fresh check on the result. |
 | Dress the body | For swaps, keep clothing outside the skin hierarchy and fit it using slots. Fit each mounting panel to the actual triangles beneath it. | Putting a coat under the body made a one-island skin check report two. A rigid panel could clear the skin while hovering on one edge. |
@@ -274,7 +274,7 @@ Run these commands from the repository root.
 
 ```sh
 doc=assets/characters/dunlin/dunlin.gmesh
-python3 tools/character/check_form.py "$doc" \
+cargo run -q -p genos-character --bin check-form -- "$doc" \
   --surface face \
   --surface glove_l --surface glove_r --surface trousers \
   --references --contact flag,shoulder:coat --contact tape,pack,pocket_l,pocket_r,straps,pack_strap:vest \
@@ -282,8 +282,8 @@ python3 tools/character/check_form.py "$doc" \
   --contact pack_lid:pack --max-gap-mm 2
 target/release/examples/mesh_do "$doc" '{"command":"layer_check","poses":"clips","summary":true}' \
   --no-save --full | jq '{ok,poses,checked,failing,new:[.pairs[]|select(.rest==0)]}'
-python3 tools/character/test_check_form.py
-python3 -m unittest discover -s assets/source/dunlin -p 'test_*.py'
+cargo test -p genos-character --test check_form
+cargo test --release -p genos-tools --bin dunlin -- --include-ignored
 ```
 
 For the longer standing-form audit, add `--surface ear_l --surface ear_r
@@ -337,7 +337,7 @@ cheek and the free rim turns back towards the skull.
   looked pasted on. A front view hid the difference. Inspect both
   [profiles](../../assets/source/dunlin/review/ears.jpg) with headgear off.
 - **Repeatable check.** Two manual colour probes became one command,
-  `python3 assets/source/dunlin/test_neck.py -k ear_colour`. Before the
+  `cargo test --release -p genos-tools --bin dunlin ear_colour -- --include-ignored`. Before the
   attachment pass it sampled 161 outward-facing lobe triangles and 30 nearby
   skin triangles per side before grain and lighting. It checks variation and the
   contrast between lobe and bowl. The thresholds apply to this portrait.
@@ -391,7 +391,7 @@ inspect the subject and check the profile direction before changing shape.
 ### Wasted calls
 
 Four surface evaluations, three contact queries and a reference check now
-take one `check_form.py` invocation and one native process. The clothing
+take one `check-form` invocation and one native process. The clothing
 wrapper still takes one invocation. It now propagates a failed combination.
 The GLB overlap probe moved from a separate command into the build.
 

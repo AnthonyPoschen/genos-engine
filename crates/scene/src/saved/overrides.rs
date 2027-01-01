@@ -6,7 +6,8 @@ use super::numbers;
 
 /// Edits to existing objects in one scene. Each line is
 /// `override KIND ORDINAL FIELD VALUE...`. The ordinal is zero-based within
-/// the draw list. A sun uses the light list. Reused slots add `:GENERATION`.
+/// the draw list except for terrain children, which use their placement key.
+/// A sun uses the light list. Reused slots add `:GENERATION`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Overrides {
     edits: BTreeMap<(Target, &'static str), String>,
@@ -27,6 +28,7 @@ enum Kind {
     Light,
     Sun,
     Model,
+    TerrainChild(u64),
 }
 
 /// The editor's fallback for an object without a supplied model or instance name.
@@ -51,6 +53,7 @@ impl Kind {
             Self::Light => "light",
             Self::Sun => "sun",
             Self::Model => "model",
+            Self::TerrainChild(_) => "terrain-child",
         }
     }
 
@@ -59,11 +62,11 @@ impl Kind {
             Self::Floor => &["half_x", "half_z"],
             Self::Wall => &["half_x", "half_z", "height", "base", "absorption"],
             Self::Solid => &["size", "height", "shape", "absorption"],
-            Self::Light | Self::Model => &[],
+            Self::Light | Self::Model | Self::TerrainChild(_) => &[],
             Self::Sun => &["direction"],
         };
         let clock: &[&str] = if self == Self::Sun && include_clock {
-            &["latitude", "day_of_year", "time_of_day", "follow_clock"]
+            &["latitude", "day_of_year", "time_of_day", "follow_clock", "atmosphere_per_km", "cloud_base_m", "cloud_cover"]
         } else {
             &[]
         };
@@ -71,13 +74,23 @@ impl Kind {
             "x", "y", "z", "rotation", "scale_x", "scale_y", "scale_z", "color",
         ]
         .into_iter()
+        .filter(move |field| *field != "color" || !matches!(self, Self::TerrainChild(_)))
         .chain(specific.iter().copied())
         .chain(clock.iter().copied())
     }
 }
 
 impl Target {
+    fn child(id: u64) -> Self {
+        Self { kind: Kind::TerrainChild(id), index: 0, generation: 1 }
+    }
+
     fn parse(kind: &str, ordinal: &str) -> Result<Self, String> {
+        if kind == "terrain-child" {
+            return Model::parse_child_id(ordinal)
+                .map(Self::child)
+                .ok_or_else(|| format!("invalid terrain child key {ordinal}"));
+        }
         let kind = [
             Kind::Floor,
             Kind::Wall,
@@ -111,9 +124,14 @@ impl Target {
             Kind::Floor => scene.floor_handle(),
             Kind::Wall => scene.wall_handle(self.index)?,
             Kind::Solid => scene.solid_handle(self.index)?,
+            Kind::TerrainChild(id) => {
+                let mut matches = scene.models().filter(|(_, m)| m.terrain_child_id() == Some(id));
+                let (handle, _) = matches.next()?;
+                return matches.next().is_none().then_some(handle);
+            }
             Kind::Model => {
                 let h = *scene.model_order.get(self.index)?;
-                if scene.objects.get::<Model>(h)?.document().is_some() {
+                if scene.objects.get::<Model>(h)?.document().is_some() || scene.terrain_child_id(h).is_some() {
                     return None;
                 }
                 h
@@ -129,6 +147,10 @@ impl Target {
     }
 
     fn locate(scene: &Scene, handle: SceneHandle) -> Option<Self> {
+        if let Some(id) = scene.terrain_child_id(handle) {
+            let target = Self::child(id);
+            return (target.handle(scene) == Some(handle)).then_some(target);
+        }
         for (kind, order) in [
             (Kind::Floor, std::slice::from_ref(&scene.floor_handle)),
             (Kind::Wall, scene.wall_order.as_slice()),
@@ -159,7 +181,7 @@ impl Target {
             Kind::Wall => before.wall(self.index) != after.wall(self.index),
             Kind::Solid => before.solid(self.index) != after.solid(self.index),
             Kind::Light | Kind::Sun => before.light(self.index) != after.light(self.index),
-            Kind::Model => false,
+            Kind::Model | Kind::TerrainChild(_) => false,
         };
         geometry
             || before.objects.get::<LocalTransform>(handle)
@@ -325,6 +347,9 @@ impl Overrides {
     pub fn update(&mut self, before: &Scene, after: &Scene) -> Result<(), String> {
         let mut edits = BTreeMap::new();
         let clock_changed = before.sun_clock != after.sun_clock
+            || before.lighting.atmosphere_per_km.to_bits() != after.lighting.atmosphere_per_km.to_bits()
+            || before.lighting.clouds[2].to_bits() != after.lighting.clouds[2].to_bits()
+            || before.lighting.clouds[3].to_bits() != after.lighting.clouds[3].to_bits()
             || before.lighting.time_of_day.to_bits() != after.lighting.time_of_day.to_bits();
         let clock_sun = if clock_changed {
             before.lights().position(is_sun)
@@ -336,6 +361,7 @@ impl Overrides {
             (Kind::Wall, before.wall_order.as_slice()),
             (Kind::Solid, before.solid_order.as_slice()),
             (Kind::Light, before.light_order.as_slice()),
+            (Kind::Model, before.model_order.as_slice()),
         ] {
             for (index, &handle) in handles.iter().enumerate() {
                 let kind = if kind == Kind::Light && is_sun(before.light(index)) {
@@ -344,17 +370,22 @@ impl Overrides {
                     kind
                 };
                 let clock = kind == Kind::Sun && clock_sun == Some(index);
-                let target = Target {
-                    kind,
-                    index,
-                    generation: handle.generation(),
+                let target = if kind == Kind::Model {
+                    let Some(id) = before.terrain_child_id(handle) else { continue };
+                    Target::child(id)
+                } else {
+                    Target { kind, index, generation: handle.generation() }
                 };
-                if target.handle(after) != Some(handle)
-                    || (!clock && !target.changed(handle, before, after))
-                {
+                if kind != Kind::Model && target.handle(after) != Some(handle) {
                     continue;
                 }
-                for field in kind.fields(clock) {
+                if !clock && !target.changed(handle, before, after) {
+                    continue;
+                }
+                if kind == Kind::Model && target.handle(after) != Some(handle) {
+                    return Err("missing or ambiguous terrain child placement key".into());
+                }
+                for field in target.kind.fields(clock) {
                     let next = target.read(after, handle, field)?;
                     if next != target.read(before, handle, field)? {
                         edits.insert(
@@ -385,7 +416,9 @@ impl Overrides {
                 )
             };
             let handle = target.handle(live).ok_or_else(missing)?;
-            if target.handle(defaults) != Some(handle) {
+            if matches!(target.kind, Kind::TerrainChild(_)) {
+                target.handle(defaults).ok_or_else(missing)?;
+            } else if target.handle(defaults) != Some(handle) {
                 target = Target::locate(defaults, handle)
                     .filter(|original| original.kind == target.kind)
                     .ok_or_else(missing)?;
@@ -476,7 +509,9 @@ impl Overrides {
         self.edits
             .iter()
             .map(|((target, field), value)| {
-                let index = if target.generation == 1 {
+                let index = if let Kind::TerrainChild(id) = target.kind {
+                    format!("{id:016x}")
+                } else if target.generation == 1 {
                     target.index.to_string()
                 } else {
                     format!("{}:{}", target.index, target.generation)

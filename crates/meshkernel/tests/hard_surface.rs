@@ -142,3 +142,214 @@ fn every_rifle_slot_option_is_an_attachment_with_a_socket() {
         }
     }
 }
+
+#[test]
+fn loft_adds_offset_ellipses_without_moving_the_existing_part() -> Result<(), String> {
+    let mut docs = Documents::new();
+    empty(&mut docs, "vase");
+    run(&mut docs, "vase", r#"{"command":"add_primitive","part":"base","primitive":{"kind":"cuboid"}}"#)?;
+    let base = docs.value("vase").cloned().unwrap_or_default();
+    run(&mut docs, "vase", r#"{"command":"add_primitive","part":"neck","at":[1,0,0],
+        "primitive":{"kind":"loft","segments":8,"sections":[[0,0,0,2,1],[1,2,-1,1,0.5],[3,3,0,1,1]]}}"#)?;
+    assert_eq!(described(&mut docs, "vase"), (24, 0));
+    let mesh = docs.value("vase").cloned().unwrap_or_default();
+    for (id, point) in &base.model.vertices {
+        assert_eq!(mesh.model.vertices.get(id), Some(point));
+    }
+    let neck = mesh.part_vertices("neck", true)?;
+    assert_eq!(neck.len(), 24);
+    for point in [[4.0, 1.0, -1.0], [3.0, 1.0, -0.5], [2.0, 1.0, -1.0], [3.0, 1.0, -1.5]] {
+        assert!(neck.iter().any(|id| mesh.model.vertices[id].iter().zip(point).all(|(a, b)| (a - b).abs() < 1e-12)));
+    }
+    docs.undo("vase", "agent")?;
+    assert_eq!(described(&mut docs, "vase"), (6, 0));
+    Ok(())
+}
+
+#[test]
+fn loft_refuses_bad_sections_before_adding_geometry() {
+    let mut docs = Documents::new();
+    empty(&mut docs, "vase");
+    for (rows, segments, reason) in [
+        ("[[0,0,0,1,1]]", 8, "sections"),
+        ("[[0,0,0,1,1],[1,0,0,1]]", 8, "sections"),
+        ("[[0,0,0,1,1],[1,0,0,-1,1]]", 8, "radius"),
+        ("[[0,0,0,1,1],[0,1,0,1,1]]", 8, "height"),
+        ("[[1,0,0,1,1],[0,1,0,1,1]]", 8, "height"),
+        ("[[0,0,0,1,1],[1,0,0,1,1]]", 2, "segments"),
+    ] {
+        let cmd = format!(r#"{{"command":"add_primitive","primitive":{{"kind":"loft","sections":{rows},"segments":{segments}}}}}"#);
+        let result = run(&mut docs, "vase", &cmd);
+        assert!(matches!(&result, Err(e) if e.contains(reason)), "{result:?}");
+        assert_eq!(described(&mut docs, "vase").0, 0);
+    }
+}
+
+#[test]
+fn loft_counts_both_caps_and_existing_faces_against_the_document_limit() -> Result<(), String> {
+    let mut docs = Documents::new();
+    empty(&mut docs, "cup");
+    run(&mut docs, "cup", r#"{"command":"add_primitive","primitive":{"kind":"cuboid"}}"#)?;
+    run(&mut docs, "cup", r#"{"command":"set_mesh_settings","max_faces":15}"#)?;
+    let loft = r#"{"command":"add_primitive","primitive":{"kind":"loft","segments":8,"sections":[[0,0,0,1,1],[1,0,0,1,1]]}}"#;
+    assert!(run(&mut docs, "cup", loft).is_err_and(|e| e.contains("max_faces")));
+    assert_eq!(described(&mut docs, "cup"), (6, 0));
+    run(&mut docs, "cup", r#"{"command":"set_mesh_settings","max_faces":16}"#)?;
+    run(&mut docs, "cup", loft)?;
+    assert_eq!(described(&mut docs, "cup"), (16, 0));
+    Ok(())
+}
+
+#[test]
+fn thin_prism_refines_without_moving_its_outline_or_leaving_cracks() -> Result<(), String> {
+    let mut docs = Documents::new();
+    empty(&mut docs, "strip");
+    let build = |options: &str| format!(r#"{{"command":"add_primitive","part":"strip","primitive":{{"kind":"prism","outline":[[0,0],[1,0],[1,0.04],[0,0.04]],"depth":0.06{options}}}}}"#);
+    let inspect = r#"{"command":"junk_report","part":"strip","sliver_deg":10,"fold_deg":160}"#;
+    run(&mut docs, "strip", &build(""))?;
+    let baseline = run(&mut docs, "strip", inspect)?;
+    assert_eq!(baseline.get("slivers").and_then(Value::as_u64), Some(4));
+    docs.undo("strip", "agent")?;
+    let refused = run(&mut docs, "strip", &build(r#","min_angle_deg":10,"triangle_budget":12"#));
+    assert!(refused.is_err_and(|e| e.contains("triangles")));
+    assert_eq!(described(&mut docs, "strip").0, 0);
+    run(&mut docs, "strip", &build(r#","min_angle_deg":10,"triangle_budget":256"#))?;
+    let report = run(&mut docs, "strip", inspect)?;
+    assert_eq!(report.get("clean").and_then(Value::as_bool), Some(true));
+    let (faces, failures) = described(&mut docs, "strip");
+    assert!(faces > 6 && failures == 0);
+    let mesh = docs.value("strip")?;
+    let triangles: usize = mesh.model.faces.values().map(|f| f.len() - 2).sum();
+    assert!(triangles <= 256);
+    assert_eq!(mesh.model.faces.values().filter(|ids| ids.len() == 4).count(), 2, "retain the two clean ends");
+    let bounds = [[0.0, 1.0], [0.0, 0.04], [-0.03, 0.03]];
+    for ids in mesh.model.faces.values() {
+        assert!(bounds.iter().enumerate().any(|(axis, ends)| {
+            ends.iter().any(|end| ids.iter().all(|v| (mesh.model.vertices[v][axis] - end).abs() < 1e-12))
+        }), "every face lies on an original side");
+    }
+    docs.undo("strip", "agent")?;
+    assert_eq!(described(&mut docs, "strip").0, 0);
+    Ok(())
+}
+
+#[test]
+fn a_long_lathed_span_keeps_quad_rings_and_refuses_an_impossible_budget() -> Result<(), String> {
+    let make = |budget: u32| {
+        starting_mesh(&json(&format!(r#"{{"primitive":{{"kind":"lathe","profile":[[1,-10],[1,10]],"segments":12,"min_angle_deg":10,"triangle_budget":{budget}}}}}"#)))
+    };
+    assert!(make(48).is_err_and(|e| e.contains("triangles")));
+    let mesh = make(256)?;
+    let quads = mesh.model.faces.values().filter(|f| f.len() == 4).count();
+    assert!(quads > 12 && quads % 12 == 0);
+    assert_eq!(mesh.model.faces.len(), quads + 2);
+    let report = mesh.junk_report(&std::collections::BTreeSet::new(), 10.0, 160.0, 1, false)?;
+    assert!(report.clean(), "{report:?}");
+    Ok(())
+}
+
+#[test]
+fn a_bent_strip_keeps_outward_quads_in_either_rail_order() -> Result<(), String> {
+    for rows in [
+        "[[0,0,2,0],[0,2,2,1],[1,4,3,3]]",
+        "[[2,0,0,0],[2,1,0,2],[3,3,1,4]]",
+    ] {
+        let mut docs = Documents::new();
+        empty(&mut docs, "arch");
+        let cmd = format!(
+            r#"{{"command":"add_primitive","part":"band","at":[0,0,3],"primitive":{{"kind":"strip","depth":2,"sections":{rows}}}}}"#
+        );
+        run(
+            &mut docs,
+            "arch",
+            r#"{"command":"set_mesh_settings","max_faces":9}"#,
+        )?;
+        assert!(run(&mut docs, "arch", &cmd).is_err_and(|e| e.contains("max_faces")));
+        run(
+            &mut docs,
+            "arch",
+            r#"{"command":"set_mesh_settings","max_faces":10}"#,
+        )?;
+        run(&mut docs, "arch", &cmd)?;
+        assert_eq!(described(&mut docs, "arch"), (10, 0));
+        let mesh = docs.value("arch").cloned().unwrap_or_default();
+        assert_eq!(mesh.part_vertices("band", true)?.len(), 12);
+        let mut front = 0;
+        for face in mesh.model.faces.values() {
+            assert_eq!(face.len(), 4);
+            let points: Vec<_> = face.iter().map(|id| mesh.model.vertices[id]).collect();
+            if points.iter().all(|p| (p[2] - 4.0).abs() < 1e-12) {
+                let area: f64 = points
+                    .iter()
+                    .zip(points.iter().cycle().skip(1))
+                    .map(|(a, b)| a[0] * b[1] - a[1] * b[0])
+                    .sum();
+                assert!(area > 0.0, "the front quad faces +Z");
+                front += 1;
+            }
+        }
+        assert_eq!(front, 2);
+        docs.undo("arch", "agent")?;
+        assert_eq!(described(&mut docs, "arch").0, 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_strip_refuses_bad_cells_before_adding_geometry() {
+    let mut docs = Documents::new();
+    empty(&mut docs, "arch");
+    for (rows, depth, reason) in [
+        ("[[0,0,1,0]]", 1, "sections"),
+        ("[[0,0,1,0],[0,1,1]]", 1, "sections[1]"),
+        ("[[0,0,1,0],[0,1,1,1]]", 0, "depth"),
+        ("[[0,0,1,0],[1,1,0,1]]", 1, "convex"),
+        ("[[0,0,1,0],[0,1,0,1]]", 1, "convex"),
+        ("[[0,0,4,0],[0,4,1,1]]", 1, "convex"),
+        ("[[0,0,1,0],[0,2,1,2],[0,1,1,1]]", 1, "sections[1] and [2]"),
+    ] {
+        let cmd = format!(
+            r#"{{"command":"add_primitive","primitive":{{"kind":"strip","depth":{depth},"sections":{rows}}}}}"#
+        );
+        let result = run(&mut docs, "arch", &cmd);
+        assert!(
+            matches!(&result, Err(e) if e.contains(reason)),
+            "{result:?}"
+        );
+        assert_eq!(described(&mut docs, "arch").0, 0);
+    }
+}
+
+#[test]
+fn a_strip_bevel_clips_four_long_edges_and_keeps_both_end_caps_closed() -> Result<(), String> {
+    for rows in [
+        "[[0,0,6,0],[0,3,4,3],[1,6,4,6]]",
+        "[[6,0,0,0],[4,3,0,3],[4,6,1,6]]",
+    ] {
+        let mut docs = Documents::new();
+        empty(&mut docs, "band");
+        let command = |bevel: &str| format!(
+            r#"{{"command":"add_primitive","primitive":{{"kind":"strip","depth":4,"sections":{rows},"bevel":{bevel}}}}}"#
+        );
+        for (width, reason) in [("-1", "bevel"), ("2", "depth"), ("1.5", "sections[2]")] {
+            assert!(run(&mut docs, "band", &command(width)).is_err_and(|e| e.contains(reason)));
+        }
+        run(&mut docs, "band", r#"{"command":"set_mesh_settings","max_faces":21}"#)?;
+        assert!(run(&mut docs, "band", &command("1")).is_err_and(|e| e.contains("max_faces")));
+        assert_eq!(described(&mut docs, "band").0, 0);
+        run(&mut docs, "band", r#"{"command":"set_mesh_settings","max_faces":22}"#)?;
+        run(&mut docs, "band", &command("1"))?;
+        assert_eq!(described(&mut docs, "band"), (22, 0));
+        let mesh = docs.value("band")?;
+        assert!(mesh.model.faces.values().all(|f| f.len() == 4));
+        assert_eq!(mesh.model.vertices.len(), 24);
+        for z in [-1.0, 1.0] {
+            for (x, height) in [(0.0, z), (1.0, 2.0*z), (5.0, 2.0*z), (6.0, z)] {
+                assert!(mesh.model.vertices.values().any(|p| {
+                    (p[0]-x).abs() + p[1].abs() + (p[2]-height).abs() < 1e-12
+                }));
+            }
+        }
+    }
+    Ok(())
+}

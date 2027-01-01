@@ -290,3 +290,86 @@ fn a_project_can_add_a_contextual_settings_row_without_a_floating_control() -> R
     fs::remove_dir_all(dir)?;
     Ok(())
 }
+
+#[test]
+fn rendering_menu_selects_aa_and_discloses_a_locked_launch_override() -> Result<(), String> {
+    use genos_ui::{PanelBlock, PanelTab, PanelTabs};
+    let mut editor = demo();
+    editor.show_debug(
+        vec![PanelBlock::Tabs(PanelTabs {
+            id: 1,
+            tabs: vec![PanelTab {
+                id: 2,
+                title: "Features".into(),
+                blocks: vec![],
+            }],
+        })],
+        None,
+        None,
+    );
+    editor.drive(r#"{"do":"workspace","panel":"settings"}"#)?;
+    let press = |editor: &mut Editor, name: &str| {
+        let [x, y] = editor.debug_widgets().into_iter()
+            .find(|widget| widget.text == name)
+            .ok_or_else(|| format!("missing {name}"))?.centre();
+        click(editor, x, y)
+    };
+    press(&mut editor, "Rendering")?;
+    press(&mut editor, "TAA 8x")?;
+    for (name, code) in [
+        ("Off", "off"),
+        ("FXAA", "fxaa"),
+        ("TAA 2x", "taa2x"),
+        ("TAA 4x", "taa4x"),
+        ("TAA 8x", "taa8x"),
+    ] {
+        press(&mut editor, name)?;
+        assert_eq!(editor.antialias(), code);
+        press(&mut editor, "Anti-aliasing")?;
+    }
+    press(&mut editor, "TAA 4x")?;
+    editor.force_antialias(Some("dlaa"));
+    press(&mut editor, "DLAA (--aa)")?;
+    assert!(editor.debug_widgets().iter().all(|w| w.text != "FXAA"));
+    editor.force_antialias(None);
+    press(&mut editor, "TAA 4x")?;
+    Ok(())
+}
+
+#[test]
+fn preview_settings_use_the_native_tree_and_return_the_selected_value() -> Result<(), String> {
+    use genos_editor_dock::DebugEvent;
+    use genos_ui::{PanelBlock, PanelTab, PanelTabs};
+    let mut editor = demo();
+    let row = PanelRow {
+        label: "Weather".into(),
+        buttons: vec![],
+        checks: vec![],
+        slider: None,
+        dropdown: Some(PanelDropdown::new(87, 0., vec![
+            SliderStep { name: "Clear".into(), value: 0. },
+            SliderStep { name: "Fog".into(), value: 1. },
+        ])),
+    };
+    editor.show_debug(vec![PanelBlock::Tabs(PanelTabs {
+        id: 85,
+        tabs: vec![PanelTab {
+            id: 86,
+            title: "Environment".into(),
+            blocks: vec![PanelBlock::Rows(vec![row])],
+        }],
+    })], None, None);
+    let press = |editor: &mut Editor, name: &str| {
+        let [x, y] = editor.debug_widgets().into_iter()
+            .find(|w| w.text == name).ok_or_else(|| format!("missing {name}"))?.centre();
+        click(editor, x, y)
+    };
+    assert!(editor.open_settings_page(99).is_err());
+    editor.open_settings_page(86)?;
+    press(&mut editor, "Back")?;
+    press(&mut editor, "Environment")?;
+    press(&mut editor, "Weather")?;
+    press(&mut editor, "Fog")?;
+    assert!(editor.take_debug_events().contains(&DebugEvent::Act(Action::Select { id: 87, value: 1. })));
+    Ok(())
+}

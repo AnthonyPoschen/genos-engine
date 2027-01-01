@@ -96,14 +96,17 @@ fn terrain_references_are_relative_to_the_scene_and_keep_spaces() {
         terrain-level -40 8 -2 ./lower cave.terrain\n\
         terrain-inset ./fine road.terrain\n\
         terrain-detail ../world/gray gravel.png span-mm=48\n\
+        terrain-grass ../world/field cover.json\n\
         terrain-model old stone bridge.glb\n\
         terrain-vehicle hill {\"body\":\"../cars/old  truck.glb\", \"wheel\":\"tire.glb\"}\n\
         # terrain missing.terrain\n");
     let terrain = "assets/world/valley floor.terrain";
-    let paths = [terrain, "assets/scenes/lower cave.terrain", "assets/scenes/fine road.terrain", "assets/world/gray gravel.png", "assets/scenes/old stone bridge.glb", "assets/cars/old  truck.glb", "assets/scenes/tire.glb"];
+    let grass = "assets/world/field cover.json";
+    let paths = [terrain, grass, "assets/scenes/lower cave.terrain", "assets/scenes/fine road.terrain", "assets/world/gray gravel.png", "assets/scenes/old stone bridge.glb", "assets/cars/old  truck.glb", "assets/scenes/tire.glb"];
     for path in paths {
         write(&root, path, "fixture");
     }
+    write(&root, grass, r#"{ "strokes": [] }"#);
     let index = Index::build(&root);
     assert_eq!(codes(&index, None), Vec::<String>::new());
     assert_eq!(index.reach(scene).expect("references"), paths.map(str::to_owned).into());
@@ -433,4 +436,26 @@ fn a_skeleton_keeps_its_limits_and_shares_and_a_clip_key_past_a_limit_is_an_erro
         write(&root, "assets/rigs/humanoid.skeleton", &text);
         assert!(codes(&Index::build(&root), Some("assets/rigs/humanoid.skeleton")).iter().any(|c| c.starts_with("asset_unreadable")), "{share}");
     }
+}
+
+#[test]
+fn project_check_distinguishes_scratch_copies_from_duplicate_assets() {
+    let root = project();
+    let mesh = std::fs::read_to_string(root.join("assets/meshes/rifle.json")).expect("rifle");
+    let scratch = "genos-debug/work/copy.json";
+    write(&root, scratch, &mesh);
+    let check = || {
+        std::process::Command::new(env!("CARGO_BIN_EXE_genos-assets"))
+            .arg("check")
+            .arg("--root")
+            .arg(&root)
+            .output()
+            .expect("check assets")
+    };
+    assert!(Index::build(&root).key(scratch).is_some());
+    assert!(check().status.success());
+    write(&root, "assets/meshes/copy.json", &mesh);
+    let duplicate = check();
+    assert!(!duplicate.status.success());
+    assert!(String::from_utf8_lossy(&duplicate.stdout).contains("key_duplicate"));
 }

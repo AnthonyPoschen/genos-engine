@@ -2,6 +2,7 @@ mod bench;
 mod cover;
 mod flora;
 mod forest;
+mod nanite_probe;
 mod play;
 mod ridge;
 mod shrubs;
@@ -21,7 +22,7 @@ use genos_scene_lib::{parse_path, repo_root, scenes_dir, Checkpoint, Entry, Kind
 use genos_window::{Lifecycle, Window};
 use std::path::PathBuf;
 
-const HELP: &str = "genos-geometry-view [--scene ridge|forest|instanced|nursery|botanical] [--lod source|screen] [--zoom N] [--lens native|screen] [--flora-quality full|economy] [--branch-variants single|paired] [--wind N] [--culling linear|frustum|mask|hierarchy|gpu|hiz] [--cover-test] [--density N] [--view NAME] [--height N] [--frames N] [--settle N] [--out DIR] [--play] [--mode MODE]
+const HELP: &str = "genos-geometry-view [--scene ridge|forest|instanced|nursery|botanical] [--lod source|screen] [--zoom N] [--lens native|screen] [--flora-quality full|economy] [--branch-variants single|paired] [--wind N] [--culling linear|frustum|mask|hierarchy|gpu|hiz] [--cover-test] [--nanite-check] [--density N] [--view NAME] [--height N] [--frames N] [--settle N] [--out DIR] [--play] [--mode MODE]
   Replay the selected checkpoints and save PNGs and timing JSON under ./genos-debug/geometry.
   --scene NAME  ridge (original, default), forest (unique stands) or instanced (20 pines and 30 shrubs)
                 nursery (individual plants) or botanical (full source forest).
@@ -35,6 +36,7 @@ const HELP: &str = "genos-geometry-view [--scene ridge|forest|instanced|nursery|
   --wind N      Instanced plant sway from 0 to 1. Default 0.2 in play and 0 in replay.
   --lens native|screen  Centred lens raster or screen magnification, default native.
   --cover-test  Botanical screen LOD only. Compare soldier visibility in six fixed scope captures.
+  --nanite-check Run headless Nanite cluster/assembly/Dynamic Wind verification and write DIR/geometry/nanite_metrics.json.
   --zoom N      Optic and native detail magnification, powers of two from 8 to 1024 (default 8).
                 Above 8, output goes under a zoom subdirectory such as 16x/.
   --lod MODE    source (default) or screen (per-placement levels in botanical and nursery)
@@ -109,6 +111,12 @@ enum Lens {
     Screen,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NaniteCheck {
+    Off,
+    Run,
+}
+
 struct Options {
     layout: Layout,
     density: u8,
@@ -121,6 +129,7 @@ struct Options {
     screen: bool,
     play: bool,
     cover: bool,
+    nanite_check: NaniteCheck,
     zoom: u16,
     flora: Flora,
     lens: Lens,
@@ -141,6 +150,7 @@ impl Options {
             screen: false,
             play: false,
             cover: false,
+            nanite_check: NaniteCheck::Off,
             zoom: 8,
             flora: Flora {
                 culling: genos_render::foliage::PlantCulling::Gpu,
@@ -223,6 +233,7 @@ impl Options {
                     }
                 }
                 "--cover-test" => o.cover = true,
+                "--nanite-check" => o.nanite_check = NaniteCheck::Run,
                 "--play" => o.play = true,
                 _ => return Err(format!("unknown option {flag}")),
             }
@@ -557,6 +568,9 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
     let options = Options::parse(args.into_iter())?;
+    if options.nanite_check == NaniteCheck::Run {
+        return nanite_probe::run(&options.out);
+    }
     let entry = parse_path(&scenes_dir().join(match options.layout {
         Layout::Ridge => "geometry/ridge.scene",
         Layout::Nursery => "geometry/nursery.scene",

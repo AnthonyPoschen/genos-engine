@@ -1,8 +1,3 @@
-#![cfg_attr(
-    test,
-    expect(clippy::unwrap_used, reason = "a test aborts when a fixture fails")
-)]
-
 //! The import document around glTF (docs/systems/assets/plan.md, step 1).
 
 use std::path::{Path, PathBuf};

@@ -8,9 +8,13 @@
 //! Decoders read bytes. They do not open a window, an audio device, or a socket.
 //! [`FileSource`] and [`MemorySource`] share one decode path.
 
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub mod page_file;
 mod adpcm;
 mod bin;
 mod cache;
+mod cluster_dag;
+mod cluster_stream;
 mod cooked;
 mod cooked_material;
 mod emitters;
@@ -26,9 +30,12 @@ mod mesh;
 mod mips;
 mod pages;
 mod png;
+pub mod runtime_model;
+pub mod runtime_scene;
 mod sha256;
 mod shade;
 mod shade_mean;
+mod sidecar;
 mod skin;
 mod source;
 mod stream;
@@ -41,6 +48,15 @@ pub use adpcm::{
     audio_cook_fallbacks, cook_ima, load_audio, parse_cooked, resident_clip, CookedAudio, ImaCursor,
 };
 pub use cache::{object_path, store_import, store_object, write_atomic};
+pub use cluster_dag::{
+    AssemblyPartRef, BackfaceCone, BoundingSphere, ClusterBvhNode, ClusterDag, ClusterGroup,
+    ClusterHeader, ClusterLimits, ClusterPage, CookedWindBone, LIMITS_128_128, LIMITS_64_128,
+    LIMITS_64_64,
+};
+pub use cluster_stream::{
+    ClusterStreamBudget, ClusterStreamPool, ClusterStreamSnapshot, ClusterStreamStats, GroupDeps,
+    PageKey, PageRequest, UploadOutcome, UploadTask,
+};
 pub use cooked::{
     cooked_path, decode_geometry, decode_images, textures_path, CookedError, CookedGeometry,
     CookedImage, CookedImages, Package, GCOOK_VERSION,
@@ -56,6 +72,7 @@ pub use emitters::{
 };
 pub use error::LoadError;
 pub use gltf::{
+    gltf_buffer_uris, gltf_external_uris,
     image_spaces, transform_point, AlphaMode, GltfMesh, GltfScene, LoadPhases, MeshInstance,
     PbrMaterial, Primitive, Sampler, TextureSlot,
 };
@@ -77,6 +94,10 @@ pub use png::{encode_rgb, Image};
 pub use sha256::{hex, sha256, AssetId, Sha256};
 pub use shade::{shade_sets, shade_uv, ShadeSample};
 pub use shade_mean::primitive_shades;
+pub use sidecar::{
+    load_sidecar_gcook, lookup_sidecar_dag, model_path, primitive_dag_key, register_sidecar_dag,
+    sidecar_path_for, SidecarLease,
+};
 pub use skin::{
     joint_index, pack_influences, rest_model, sample_channel, sample_clip, Channel, ChannelPath,
     Clip, InfluenceFlags, Interpolation, Joint, PackedInfluences, Skin, IDENTITY_BIND,
@@ -108,16 +129,59 @@ pub fn load_gltf(
     gltf::decode_gltf(&read(source)?, resolve)
 }
 
+pub type ModelObserver = Box<dyn Fn(&std::path::Path) + Send + Sync>;
+
+static MODEL_OBSERVER: std::sync::RwLock<Option<ModelObserver>> = std::sync::RwLock::new(None);
+
+/// Observe successful file loads across scene and streaming threads.
+/// The callback runs on the loader thread and must not reenter the loader.
+pub fn set_model_observer(observer: Option<ModelObserver>) {
+    *MODEL_OBSERVER.write().unwrap_or_else(std::sync::PoisonError::into_inner) = observer;
+}
+
+fn notify_model_loaded(path: &std::path::Path) {
+    if let Some(observer) = MODEL_OBSERVER.read().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref() {
+        observer(path);
+    }
+}
+
 /// Decode a glTF 2.0 file; relative URIs are read from the file's directory.
+/// When a verified `<file>.gcook` sits beside `path`, registers its
+/// per-primitive Nanite [`ClusterDag`]s for automatic streaming. A GCR4 file
+/// can supply the entire scene if the source file is absent.
 pub fn load_gltf_file(path: impl AsRef<std::path::Path>) -> Result<GltfScene, LoadError> {
-    let path = path.as_ref();
+    load_model(path.as_ref(), None)
+}
+
+/// Load a model without registering its cooked geometry globally.
+/// Call [`SidecarLease::with_dags`] around the renderer import.
+pub fn load_gltf_file_scoped(
+    path: impl AsRef<std::path::Path>,
+) -> Result<(GltfScene, SidecarLease), LoadError> {
+    let mut lease = SidecarLease::default();
+    let scene = load_model(path.as_ref(), Some(&mut lease))?;
+    Ok((scene, lease))
+}
+
+fn load_model(
+    path: &std::path::Path,
+    lease: Option<&mut SidecarLease>,
+) -> Result<GltfScene, LoadError> {
+    let resolved = model_path(path);
+    if resolved.extension().is_some_and(|e| e.eq_ignore_ascii_case("gcook")) {
+        return sidecar::load_runtime(&resolved, lease);
+    }
     let dir = path
         .parent()
         .unwrap_or(std::path::Path::new("."))
         .to_path_buf();
-    load_gltf(&FileSource::new(path), &|uri| {
+    let bytes = read(&FileSource::new(path))?;
+    let scene = gltf::decode_gltf(&bytes, &|uri| {
         FileSource::new(dir.join(uri)).read_bytes()
-    })
+    })?;
+    sidecar::load_sidecar(path, &bytes, &scene, lease);
+    notify_model_loaded(path);
+    Ok(scene)
 }
 
 /// Decode a PNG or a JPEG into an RGBA8 image. The format comes from the bytes.
@@ -131,6 +195,13 @@ pub fn load_gltf_file_phased(
     phases: &mut LoadPhases,
 ) -> Result<GltfScene, LoadError> {
     let path = path.as_ref();
+    let resolved = model_path(path);
+    if resolved.extension().is_some_and(|e| e.eq_ignore_ascii_case("gcook")) {
+        let start = std::time::Instant::now();
+        let scene = sidecar::load_runtime(&resolved, None);
+        phases.import += start.elapsed();
+        return scene;
+    }
     let dir = path
         .parent()
         .unwrap_or(std::path::Path::new("."))
@@ -138,11 +209,14 @@ pub fn load_gltf_file_phased(
     let start = std::time::Instant::now();
     let bytes = read(&FileSource::new(path))?;
     phases.import += start.elapsed();
-    gltf::decode_gltf_phased(
+    let scene = gltf::decode_gltf_phased(
         &bytes,
         &|uri| FileSource::new(dir.join(uri)).read_bytes(),
         phases,
-    )
+    )?;
+    let _ = sidecar::load_sidecar_gcook(path, &bytes, &scene);
+    notify_model_loaded(path);
+    Ok(scene)
 }
 
 /// Decode PNG or JPEG bytes into an RGBA8 image.

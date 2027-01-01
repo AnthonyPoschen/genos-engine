@@ -155,3 +155,23 @@ A file path and a memory block share the decoders. `genos-load-check` calls the 
 ## Out of this proof
 
 The editor, more scenes, and audio playback wait. Gameplay networking waits. The camera serves a loopback agent endpoint for the live scene. Fit for Omarchy belongs to the editor. See [ADR 0006](adr/0006-editor-is-linux-first.md).
+
+## Repository tools
+
+The `genos-tools` package in `scripts/rust-tools` runs inventory queries and
+repository checks. Run a command with `cargo run -q -p genos-tools --bin NAME -- --help`.
+The CI classifier and baseline checks in `scripts/ci-tools` compile directly
+with rustc so they can report a broken workspace manifest. See
+[affected packages](ci/affected.md) and [lint rules](LINT_RULES.md).
+
+The `genos-lighting-tools` binaries in `tools/lighting` measure captures, run
+lighting gates and check Vulkan validation logs. See the [lighting debug
+standard](systems/lighting/debug-standard.md). The `genos-verdict` CLI in
+`scripts/verdict` compares runs and handles benchmark fixtures. See
+[verification](VERIFY.md).
+
+The offline `genos-character` package in `tools/character` shares document
+queries, clothing measurements and bounded pose fitting. It uses double
+precision for the authoring calculations. Runtime joints use
+`genos-math`. See [mesh checks](systems/mesh-kernel.md#check-a-saved-character)
+and [character fit](systems/character-fit.md).

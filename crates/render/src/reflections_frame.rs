@@ -14,7 +14,7 @@ use crate::world::{Reflector, ReflectorKind, ShadePlane};
 /// Reflectors and shade planes share [`crate::reflections::REFLECTOR_CAP`].
 const PLANES: usize = crate::reflections::REFLECTOR_CAP;
 const WATER_BYTES: u64 =
-    11 * 16 + (PLANES as u64) * 80 + (crate::water_mesh::WAKE_CAP as u64) * 32
+    15 * 16 + (PLANES as u64) * 80 + (crate::water_mesh::WAKE_CAP as u64) * 32
     + (OCEAN_BLOCKS as u64) * 16;
 const LINK_BYTES: u64 = 13 * 16;
 const GGX_BYTES: u64 = 6 * std::mem::size_of::<GpuVertex>() as u64;
@@ -251,7 +251,7 @@ impl Gpu {
         self.reflection.shade = shade;
         self.reflection.shade_count = shade_count;
         self.reflection.relative_z = if self.reflection.relative_z == 0.0 {
-            camera.far * genos_scene::CAMERA_NEAR / (genos_scene::CAMERA_NEAR - camera.far)
+            genos_scene::CAMERA_NEAR
         } else {
             self.reflection.relative_z
         };
@@ -326,15 +326,17 @@ impl Gpu {
         if self.reflection.water_on {
             if self.reflection.water.active() {
                 self.copy_water_background();
+                // HDR compose writes before the fragment shader samples it.
+                self.memory_barrier(0x800, 0x80, 0x40, 0x20);
             }
             self.draw_water_surfaces(matrix);
         }
         let mut relative = *matrix;
         relative[12..].copy_from_slice(&[0.0, 0.0, self.reflection.relative_z, 0.0]);
         // The opaque face and the composite transform vertices in different
-        // orders. Keep the latter four depth ULPs in front at unit depth.
+        // orders. Keep the latter four depth ULPs in front (larger Z in reversed-Z).
         for col in relative.chunks_exact_mut(4) {
-            col[2] -= 4.0 * f32::EPSILON * col[3];
+            col[2] += 4.0 * f32::EPSILON * col[3];
         }
         for index in 0..self.reflection.meshes.len() {
             let mesh = &self.reflection.meshes[index];
@@ -496,6 +498,8 @@ impl Gpu {
 
     fn draw_water_surfaces(&self, matrix: &[f32; 16]) {
         let r = &self.reflection;
+        // The second instance range uses the lens projection and the same depth.
+        let views = if self.scope_mask.is_some() { 2 } else { 1 };
         self.begin_target_pass(self.keep_pass_store, self.framebuffer, false);
         unsafe {
             (self.fns.cmd_bind_pipe)(self.cmd, 0, r.water_pipe);
@@ -516,12 +520,12 @@ impl Gpu {
                     continue;
                 }
                 let [x, y, width, height] = plane.scissor;
-                if width == 0 || height == 0 {
+                if views == 2 || width == 0 || height == 0 {
                     self.set_scissor(0, 0, self.extent_w, self.extent_h);
                 } else {
                     self.set_scissor(x, y, width, height);
                 }
-                (self.fns.cmd_draw)(self.cmd, 6, 1, r.quad_first + index * 6, 0);
+                (self.fns.cmd_draw)(self.cmd, 6, views, r.quad_first + index * 6, 0);
             }
             self.set_scissor(0, 0, self.extent_w, self.extent_h);
             if r.water.overlay() {
@@ -534,7 +538,7 @@ impl Gpu {
                 project(&relative);
                 (self.fns.cmd_bind_pipe)(self.cmd, 0, r.surface_pipe);
                 let cells = r.water.ocean.as_ref().map_or(1, |grid| grid.cells);
-                (self.fns.cmd_draw)(self.cmd, r.water.count, cells, r.water.first, 0);
+                (self.fns.cmd_draw)(self.cmd, r.water.count, cells * views, r.water.first, 0);
             }
             (self.fns.cmd_end_rp)(self.cmd);
         }
@@ -733,7 +737,31 @@ impl Gpu {
         push4(&mut bytes, &mut at, surface.light.sun);
         push4(&mut bytes, &mut at, surface.light.sunlight);
         push4(&mut bytes, &mut at, surface.light.ambient);
+        push4(&mut bytes, &mut at, surface.light.clouds);
         push4(&mut bytes, &mut at, surface.lens);
+        for value in self.scope_mask.map_or([0.; 8], crate::scope::ScopeMask::lighting_words) {
+            push(&mut bytes, &mut at, value);
+        }
+        // Water draws after opaque display formation. Read the radiance
+        // saved by compose so the eye path sees the same exposure.
+        let linear = self.lighting_active()
+            && !self.lighting.hdr.legacy_bytes
+            && !self.lighting.agx_pipe.is_null()
+            && !self.lighting.compose_hdr_pipe.is_null();
+        let gain = (self.scope_lens[7] >> 13) & 7;
+        let agx = !self.lighting.hdr.legacy_bytes
+            && matches!(self.lighting.hdr.display, genos_scene::DisplayTransform::Agx);
+        let scale = self.lighting.exposure_scale;
+        push4(
+            &mut bytes,
+            &mut at,
+            [
+                if scale > 0. { scale } else { 1. },
+                f32::from(u8::from(agx)),
+                f32::from(u8::from(linear)),
+                gain as f32,
+            ],
+        );
         debug_assert_eq!(at + OCEAN_BLOCKS * 16, bytes.len());
         if let Some(grid) = &surface.ocean {
             for &block in grid.blocks.as_ref() {
@@ -1109,7 +1137,7 @@ impl Gpu {
             clears: *const f32,
         }
         let [r, g, b] = self.background;
-        let mut clears = [[r, g, b, 1.0], [1.0, 0.0, 0.0, 0.0]];
+        let mut clears = [[r, g, b, 1.0], [0.0, 0.0, 0.0, 0.0]];
         let rp = RpBegin {
             s_type: 43,
             next: std::ptr::null(),
@@ -1170,7 +1198,7 @@ impl Gpu {
                     continue;
                 }
                 let buffer = if draw.shapes {
-                    self.shapes.buffer
+                    self.shapes[draw.page].buffer
                 } else {
                     self.vertex.buffer
                 };
@@ -1202,6 +1230,16 @@ impl Gpu {
         }
         unsafe {
             (self.fns.cmd_write_timestamp)(self.cmd, stage, self.reflection.query_pool, query);
+        }
+    }
+
+    fn bind_water_radiance(&self) {
+        let set = self.reflection.water_set;
+        if !set.is_null() {
+            // A renderer without HDR still needs a valid descriptor.
+            let scene = &self.lighting.scene_lin;
+            let buffer = if scene.buffer.is_null() { &self.reflection.water_buf } else { scene };
+            self.write_storage(set, 4, buffer);
         }
     }
 
@@ -1260,6 +1298,9 @@ impl Gpu {
             self.reflection.depth_copy.view,
         );
         self.write_combined(self.reflection.water_set, 2, self.reflection.color.view);
+        // Both flights use the same resident scene and weather tail.
+        self.write_storage(self.reflection.water_set, 3, &self.frame_scene[0]);
+        self.bind_water_radiance();
         Ok(())
     }
 
@@ -1277,7 +1318,9 @@ impl Gpu {
         self.make_ray_pipeline()?;
         self.make_portal_pipeline()?;
         self.make_composite_pipeline()?;
+        let started = std::time::Instant::now();
         self.make_water_pipeline()?;
+        self.note_pipeline_time("water surface", started);
         self.make_ggx_pipeline()?;
         self.reflection.mesh_pipe = self.make_reflect_raster(
             std::ptr::null_mut(), self.reflection.clear_pass,
@@ -1541,7 +1584,7 @@ impl Gpu {
     }
 
     fn storage_sampler_layout(&self) -> Result<Handle, String> {
-        self.binding_layout(&[(0, 7, 0x11), (1, 1, 0x10), (2, 1, 0x10)])
+        self.binding_layout(&[(0, 7, 0x11), (1, 1, 0x10), (2, 1, 0x10), (3, 7, 0x10), (4, 7, 0x10)])
     }
 
     fn binding_layout(&self, bindings: &[(u32, u32, u32)]) -> Result<Handle, String> {
@@ -1829,7 +1872,7 @@ impl Gpu {
             size_count: u32,
             sizes: *const Size,
         }
-        let sizes = [Size { kind: 7, count: 1 }, Size { kind: 1, count: 2 }];
+        let sizes = [Size { kind: 7, count: 3 }, Size { kind: 1, count: 2 }];
         let pool = PoolInfo {
             s_type: 33,
             next: std::ptr::null(),

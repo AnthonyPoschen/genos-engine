@@ -11,6 +11,7 @@
 //! The record is `docs/systems/mesh-kernel.md`.
 
 mod arap;
+mod cylinder_inset;
 mod autoseam;
 pub mod bake_maps;
 pub mod binary;

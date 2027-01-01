@@ -12,6 +12,8 @@
 #[path = "common/card.rs"]
 mod card;
 mod common;
+#[path = "gate_presented/billows.rs"]
+mod billows;
 #[path = "gate_presented/filtering.rs"]
 mod filtering;
 #[path = "gate_presented/hangar.rs"]
@@ -22,8 +24,12 @@ mod landscape_sun;
 mod plant_hiz;
 #[path = "gate_presented/plant_skyline.rs"]
 mod plant_skyline;
+#[path = "gate_presented/terrain_visibility.rs"]
+mod terrain_visibility;
 #[path = "gate_presented/vegetation.rs"]
 mod vegetation;
+#[path = "gate_presented/water.rs"]
+mod water;
 
 use common::PresentedFrame;
 use genos_render::{
@@ -449,7 +455,7 @@ fn normal_cards(span_uv: f32) -> World {
     let y = Camera::new(0.0, 2.0, 0.0).position.y;
     let mut left = card::card(surface, -1.0, y, 0.0, 1.0, span_uv);
     if let genos_render::DrawKind::Mesh { texcoords, .. } = &mut left.kind {
-        for uv in texcoords {
+        for uv in std::sync::Arc::make_mut(texcoords) {
             uv[0] = span_uv - uv[0];
         }
     }
@@ -532,7 +538,7 @@ fn terrain_depth_separates_nearby_surfaces_far_from_the_origin() {
         if let genos_render::DrawKind::Mesh { vertices, color, surface, .. } = &mut panel.kind {
             *surface = None;
             *color = [shade; 3];
-            for p in vertices {
+            for p in std::sync::Arc::make_mut(vertices) {
                 let side = p[0] * span;
                 let distance = (p[1] + 1.0) * 8.0;
                 *p = [eye.x + side * cos + distance * sin, height, eye.z + side * sin - distance * cos];
@@ -570,7 +576,7 @@ fn terrain_depth_separates_nearby_surfaces_far_from_the_origin() {
             pose[14] = camera.position.z;
             *surface = None;
             *color = [shade; 3];
-            for p in vertices {
+            for p in std::sync::Arc::make_mut(vertices) {
                 p[2] += shade * p[0] * 0.001;
             }
         }
@@ -811,17 +817,21 @@ fn wall_bounce_from(
                 ..DebugView::default()
             },
         );
-        let mut sum = [0_u32; 3];
-        for y in 45..84 {
-            for x in 80..240 {
-                let i = (320 * y + x) * 4;
-                for (channel, total) in sum.iter_mut().enumerate() {
-                    *total += u32::from(frame.pixels[i + 2 - channel]);
-                }
+        wall_rgb(&frame)
+    }
+}
+
+fn wall_rgb(frame: &PresentedFrame) -> [u32; 3] {
+    let mut sum = [0_u32; 3];
+    for y in 45..84 {
+        for x in 80..240 {
+            let i = (320 * y + x) * 4;
+            for (channel, total) in sum.iter_mut().enumerate() {
+                *total += u32::from(frame.pixels[i + 2 - channel]);
             }
         }
-        sum.map(|s| s / (39 * 160))
     }
+    sum.map(|s| s / (39 * 160))
 }
 
 #[test]
@@ -1008,6 +1018,307 @@ fn terrain_under_a_roof_reflects_its_colour_in_shade() {
     );
     assert!(red[0].abs_diff(no_sun[0]) < 6, "sunlight leaked through the roof");
     assert!(low_sun[0] > red[0] + 20, "the sun cannot reach the floor through the opening");
+
+    // The same lamp is visible to the floor only while the roof is off.
+    // Relight twice to exercise the resident field before each replacement.
+    let mut lamp = |shape| {
+        let mut world = ground_bounce_scene(0., 0., shape);
+        world.scene.sky = None;
+        world.scene.push_light(genos_scene::Light {
+            position: genos_scene::Vec3::new(0., 7., 1.5),
+            direction: genos_scene::Vec3::ZERO,
+            color: [3.; 3],
+        });
+        wall(&world);
+        world.scene.light_mut(0).color = [1.; 3];
+        wall(&world);
+        world.scene.light_mut(0).color = [0.; 3];
+        wall(&world)[0]
+    };
+    let open = lamp(BounceScene::Open);
+    let shaded = lamp(BounceScene::Roof);
+    let reopened = lamp(BounceScene::Open);
+    eprintln!("lamp above removable roof {open} -> {shaded} -> {reopened}");
+    assert!(open > shaded + 20 && open.abs_diff(reopened) <= 2);
+}
+
+fn cloud_field(centre: usize) -> Result<genos_scene::weather::WeatherGrid, &'static str> {
+    use genos_scene::weather::{Column, WeatherGrid};
+    let dry = Column::new(0., 12., 4., [0.; 2]);
+    let mut wet = dry;
+    wet.layers[4].liquid_g_kg = 0.2;
+    let mut columns = vec![dry; 5];
+    columns[centre] = wet;
+    WeatherGrid::new([-1280., -256.], [5, 1], 512., columns)
+}
+
+fn moving_cloud(
+    owner: &mut genos_window::Lifecycle<Renderer>,
+    camera: &Camera,
+    world: &mut World,
+    centre: usize,
+    warm: Option<ViewMode>,
+) -> Result<[u32; SETTLE_FRAMES], String> {
+    // Warm once per lighting setup. Each sample starts on the first presented
+    // frame after the cloud moves, with no cache reset or readiness wait.
+    world.set_weather(Some(&cloud_field(centre)?))?;
+    if let Some(mode) = warm {
+        settled(
+            &mut owner.window,
+            &mut owner.device,
+            world,
+            camera,
+            DebugView {
+                mode,
+                ..DebugView::default()
+            },
+        );
+    }
+    Ok(std::array::from_fn::<_, SETTLE_FRAMES, _>(|_| {
+        wall_rgb(&PresentedFrame::from_draw(
+            &mut owner.window,
+            &mut owner.device,
+            world,
+            camera,
+        ))[0]
+    }))
+}
+
+#[test]
+fn cloud_shadows_only_the_lunar_part_of_sky_light() -> Result<(), String> {
+    use genos_scene::Vec3;
+    let (_gpu, mut owner) = open();
+    let mut world = ground_bounce_scene(0., 0., BounceScene::Open);
+    world.scene.light_mut(0).direction = Vec3::Y;
+    world.scene.lighting.atmosphere_per_km = 0.04;
+    world.scene.sky = Some(genos_scene::Sky { color: [3.; 3] });
+    world.scene.night_sky = Some(genos_scene::NightSky::at(0., 80., 0., 0.5));
+    let mut camera = Camera::opening();
+    camera.set_pose(Vec3::new(0., 1., 3.), 0., -0.27);
+    let mut sample = |world: &mut World, centre, warm| {
+        moving_cloud(&mut owner, &camera, world, centre, warm)
+    };
+    let last = SETTLE_FRAMES - 1;
+    let full = sample(&mut world, 0, Some(ViewMode::Bounce))?[last];
+    let shade = sample(&mut world, 2, None)?[last];
+    let restored = sample(&mut world, 4, None)?[last];
+    world.scene.night_sky = Some(genos_scene::NightSky::at(0., 80., 0., 0.));
+    let new = sample(&mut world, 0, Some(ViewMode::Bounce))?[last];
+    let floor = sample(&mut world, 2, None)?[last];
+    eprintln!("full {full} -> {shade} -> {restored}, new {new} -> {floor}");
+    assert!(full > shade + 5, "(guard {})", genos_render::WEATHER_SHADOWS);
+    assert!(restored.abs_diff(full) <= 3);
+    assert!(new > 0 && new.abs_diff(floor) <= 2 && shade + 2 >= floor);
+    Ok(())
+}
+
+#[test]
+fn landscape_cloud_changes_during_initial_visibility_tracing() -> Result<(), String> {
+    use genos_scene::Vec3;
+    let (_gpu, mut owner) = open();
+    let mut world = ground_bounce_scene(0., 3., BounceScene::Open);
+    let mut camera = Camera::opening();
+    camera.set_pose(Vec3::new(0., 1., 3.), 0., -0.27);
+    world.set_weather(Some(&cloud_field(0)?))?;
+    owner.device.set_debug_view(DebugView { mode: ViewMode::Bounce, ..DebugView::default() });
+    // Start as soon as the field is resident. Waiting for all 16 visibility
+    // batches would miss a stale direct term during the first approach.
+    wait_cone_ready(&mut owner.window, &mut owner.device, &world, &camera);
+    let mut read = |world: &World| {
+        wall_rgb(&PresentedFrame::from_draw(&mut owner.window, &mut owner.device, world, &camera))[0]
+    };
+    let lit = read(&world);
+    world.set_weather(Some(&cloud_field(2)?))?;
+    let shade = [read(&world), read(&world)];
+    world.set_weather(Some(&cloud_field(4)?))?;
+    let clear = [read(&world), read(&world)];
+    eprintln!("initial wall bounce {lit} -> {shade:?} -> {clear:?}");
+    for dark in shade {
+        assert!(dark + 5 < lit && clear.iter().all(|&v| dark + 5 < v),
+            "initial terrain bounce did not track the cloud (guard weather_shadows)");
+    }
+    Ok(())
+}
+
+#[test]
+fn cloud_over_the_floor_dims_reflected_sun_and_releases_it() -> Result<(), String> {
+    use genos_scene::{Light, Vec3};
+    let (_gpu, mut owner) = open();
+    let mut world = ground_bounce_scene(0., 3., BounceScene::Open);
+    let mut camera = Camera::opening();
+    camera.set_pose(Vec3::new(0., 1., 3.), 0., -0.27);
+    let mut sample = |world: &mut World, centre, warm| {
+        moving_cloud(&mut owner, &camera, world, centre, warm)
+    };
+    let before = sample(&mut world, 0, Some(ViewMode::Bounce))?;
+    let shade = sample(&mut world, 2, None)?;
+    let after = sample(&mut world, 4, None)?;
+    world.scene.light_mut(0).color = [0.; 3];
+    let sky_only = sample(&mut world, 0, Some(ViewMode::Bounce))?;
+    let diffuse = sample(&mut world, 2, None)?;
+    eprintln!("wall trace {before:?} -> {shade:?} -> {after:?}, sky {sky_only:?} -> {diffuse:?}");
+    world.scene.push_light(Light {
+        position: Vec3::new(0., 2., 2.),
+        direction: Vec3::ZERO,
+        color: [3.; 3],
+    });
+    // With a point lamp on, two changes of sunlight must leave the same
+    // reflected lamp contribution. Move the lamp behind the wall and
+    // restore it without waiting for a new field.
+    world.scene.light_mut(1).color = [0.18; 3];
+    let lamp_only = sample(&mut world, 0, Some(ViewMode::Bounce))?;
+    world.scene.light_mut(0).color = [3.; 3];
+    let both = sample(&mut world, 0, None)?;
+    world.scene.light_mut(0).color = [0.; 3];
+    let returned = sample(&mut world, 0, None)?;
+    world.scene.light_mut(1).position.z = -12.;
+    let moved = sample(&mut world, 0, None)?;
+    world.scene.light_mut(1).position.z = 2.;
+    let restored = sample(&mut world, 0, None)?;
+    let reference = lamp_only[SETTLE_FRAMES - 1];
+    eprintln!("indirect lamp {reference}, sun {both:?}, return {returned:?}, moved {moved:?}, restored {restored:?}");
+    for i in 0..SETTLE_FRAMES {
+        assert!(both[i] > reference + 5 && moved[i] + 10 < reference);
+        assert!(returned[i].abs_diff(reference) <= 2 && restored[i].abs_diff(reference) <= 2);
+    }
+    world.scene.light_mut(1).color = [3.; 3];
+    let lit = sample(&mut world, 0, Some(ViewMode::Direct))?;
+    let covered = sample(&mut world, 2, None)?;
+    let released = sample(&mut world, 4, None)?;
+    eprintln!("lamp trace {lit:?} -> {covered:?} -> {released:?}");
+    world.scene.light_mut(1).color = [0.; 3];
+    let dark = sample(&mut world, 4, Some(ViewMode::Direct))?;
+    let last = SETTLE_FRAMES - 1;
+    assert!(
+        before[last] > shade[last] + 20,
+        "(guard {})",
+        genos_render::WEATHER_SHADOWS
+    );
+    assert!(sky_only[last] > 10 && lit[last] > dark[last] + 20 && lit[last] < 250);
+    for i in 0..SETTLE_FRAMES {
+        assert!(shade[i].abs_diff(sky_only[last]) <= 5, "shade frame {i}");
+        assert!(after[i].abs_diff(before[last]) <= 5, "recovery frame {i}");
+        assert!(diffuse[i].abs_diff(sky_only[last]) <= 5, "sky frame {i}");
+        assert!(
+            covered[i].abs_diff(lit[last]) <= 5 && released[i].abs_diff(lit[last]) <= 5,
+            "local lamp frame {i}"
+        );
+    }
+
+    // A small solar step must never expose the point lamp sum or an
+    // unfinished exchange. Interrupt the second step with a cloud.
+    world.scene.light_mut(0).color = [3.; 3];
+    world.set_weather(Some(&cloud_field(0)?))?;
+    settled(
+        &mut owner.window,
+        &mut owner.device,
+        &world,
+        &camera,
+        DebugView {
+            mode: ViewMode::Bounce,
+            ..DebugView::default()
+        },
+    );
+    for i in 0..2 * SETTLE_FRAMES {
+        if i == 0 || i == SETTLE_FRAMES {
+            world.scene.light_mut(0).direction.x += 0.0004;
+        }
+        let interrupted = i >= SETTLE_FRAMES + 4;
+        if i == SETTLE_FRAMES + 4 {
+            world.set_weather(Some(&cloud_field(2)?))?;
+        }
+        let frame = PresentedFrame::from_draw(
+            &mut owner.window,
+            &mut owner.device,
+            &world,
+            &camera,
+        );
+        let expected = if interrupted { shade[last] } else { before[last] };
+        let red = wall_rgb(&frame)[0];
+        assert!(
+            red.abs_diff(expected) <= 5,
+            "solar step frame {i} red {red}, expected {expected}"
+        );
+    }
+    world.scene.light_mut(0).direction.x = 0.;
+
+    // Translate one thinner cloud 32 m per draw. The camera, floor and
+    // lamp stay fixed. Observe every frame without waiting between positions.
+    world.scene.light_mut(0).color = [3.; 3];
+    use genos_scene::weather::{Column, WeatherGrid};
+    let dry = Column::new(0., 12., 4., [0.; 2]);
+    let mut cloud = dry;
+    cloud.layers[4].liquid_g_kg = 0.004;
+    let mut sweep = Vec::new();
+    for step in -24..=24 {
+        let origin = [f64::from(step) * 32. - 1280., -256.];
+        let grid = WeatherGrid::new(origin, [5, 1], 512., vec![dry, dry, cloud, dry, dry])?;
+        world.set_weather(Some(&grid))?;
+        if step == -24 {
+            settled(
+                &mut owner.window,
+                &mut owner.device,
+                &world,
+                &camera,
+                DebugView {
+                    mode: ViewMode::Bounce,
+                    ..DebugView::default()
+                },
+            );
+        }
+        let frame = PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+        sweep.push(wall_rgb(&frame)[0]);
+    }
+    eprintln!("cloud sweep {sweep:?}");
+    let centre = sweep.len() / 2;
+    assert!(sweep[0] > sweep[centre] + 20);
+    for i in 0..centre {
+        assert!(
+            sweep[i].abs_diff(sweep[2 * centre - i]) <= 5,
+            "asymmetric pass at {i}"
+        );
+    }
+    for (i, pair) in sweep.windows(2).enumerate() {
+        let (brighter, darker) = if i < centre {
+            (pair[0], pair[1])
+        } else {
+            (pair[1], pair[0])
+        };
+        assert!(
+            darker <= brighter + 2 && brighter <= darker + 8,
+            "bounce jump at {i}"
+        );
+    }
+    // Move the bank onto the floor over a single tick with the sun held still.
+    let bank = |cells| WeatherGrid::new([-1280., -256.], [5, 1], 512., cells);
+    world.set_weather(Some(&bank(vec![cloud, dry, dry, dry, dry])?))?;
+    world.set_cloud_phase(0, 0.);
+    PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+    world.set_weather(Some(&bank(vec![dry, dry, cloud, dry, dry])?))?;
+    let phases = (0_u8..=16).map(|i| {
+        world.set_cloud_phase(1, f32::from(i) / 16.);
+        wall_rgb(&PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera))[0]
+    }).collect::<Vec<_>>();
+    eprintln!("cloud bounce during interpolation {phases:?}");
+    assert!(phases[0] > phases[16] + 20);
+    assert!(phases.windows(2).all(|w| w[1] <= w[0] + 2 && w[0] <= w[1] + 8));
+    // Replay the same path one bounce interval at a time. While the
+    // exchanges run, the wall must never show an unfinished filter.
+    for step in 0_u8..=32 {
+        world.set_cloud_phase(1, f32::from(step) / 32.);
+        let step = usize::from(step);
+        let previous = phases[step.saturating_sub(1) / 2];
+        let target = phases[step.div_ceil(2)];
+        for frame in 1..=4 {
+            let view = PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+            let red = wall_rgb(&view)[0];
+            assert!(red <= previous + 3 && red + 3 >= target, "phase {step} frame {frame}: {red}");
+            if frame == 4 && step % 2 == 0 {
+                assert!(red.abs_diff(target) <= 2, "phase {step}: {red} vs {target}");
+            }
+        }
+    }
+    Ok(())
 }
 
 #[test]
@@ -1121,6 +1432,16 @@ fn terrain_sky_lights_a_lid_more_than_its_shaded_side() {
         "terrain must replace sky below the horizon (guard {})",
         genos_render::TERRAIN_SKY
     );
+}
+
+#[test]
+fn a_near_lamp_survives_a_crowded_landscape_and_still_casts_shadows() {
+    landscape_sun::a_near_lamp_survives_a_crowded_landscape_and_still_casts_shadows();
+}
+
+#[test]
+fn temporal_aa_stabilises_a_pan_across_thin_ribs() {
+    landscape_sun::temporal_aa_stabilises_a_pan_across_thin_ribs();
 }
 
 #[test]
@@ -1287,28 +1608,36 @@ fn shape_growth_preserves_the_previous_draw() {
     let camera = Camera::new(0.0, 0.0, 0.0);
     owner.device.set_debug_view(DebugView { mode: ViewMode::Albedo, ..DebugView::default() });
     let mut counts = Vec::new();
-    // The second card exceeds the initial 4 KiB vertex allocation.
+    // The first two cards share a page. The blue card needs another page.
     for (x, copies, rgb) in [
         (-1.0, 1, [0.0, 1.0, 0.0]),
         (1.0, 1024, [1.0, 0.0, 1.0]),
-        (0.0, 128, [0.0, 0.0, 1.0]),
+        (0.0, 320, [0.0, 0.0, 1.0]),
+        (0.0, 16, [0.0, 0.0, 1.0]),
         (1.0, 1025, [1.0, 0.0, 1.0]),
     ] {
         let mut panel = card::card(0, x, camera.position.y, -4.0, 0.8, 1.0);
         if let genos_render::DrawKind::Mesh { vertices, texcoords, color, surface, .. } = &mut panel.kind {
             *surface = None;
             *color = rgb;
-            *vertices = vertices.repeat(copies);
-            texcoords.clear();
+            *vertices = vertices.repeat(copies).into();
+            std::sync::Arc::make_mut(texcoords).clear();
         }
         world.objects.push(panel);
-        if copies == 128 {
+        if copies == 320 {
             owner.device.fail_next_device_allocs(1);
         } else if copies == 1025 {
-            // Replacing the middle block forces the blue card to move during compaction.
+            // Replace a card on the first page while the second stays visible.
+            owner.device.set_heap_budget_override(Some((2 << 30, 2 << 30)));
             world.objects[2].hidden = true;
         }
+        let before = owner.device.vk_traffic();
         let frame = PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+        if copies == 16 {
+            // A small addition after the allocation retry needs only staging and readback.
+            let traffic = owner.device.vk_traffic().since(&before);
+            assert!(traffic.create_buffer <= 2, "replaced the pool again: {}", traffic.line());
+        }
         let green = frame.pixels.as_chunks::<4>().0.iter().filter(|c| c[1] > 220 && c[0] < 30).count();
         let magenta = frame.pixels.as_chunks::<4>().0.iter().filter(|c| c[1] < 30 && c[0] > 220 && c[2] > 220).count();
         let blue = frame.pixels.as_chunks::<4>().0.iter().filter(|c| c[0].min(c[2]) < 30 && c[1] < 30 && c[0].max(c[2]) > 220).count();
@@ -1320,722 +1649,68 @@ fn shape_growth_preserves_the_previous_draw() {
     assert_eq!(counts[1].0, counts[2].0);
     assert_eq!(counts[1].1, counts[2].1);
     assert!(counts[2].2 > 100);
-    assert_eq!(counts[2], counts[3], "cards changed during compaction");
-}
-
-fn river_bed_and_deck() -> World {
-    use genos_scene::{Floor, Vec3};
-
-    let mut scene = Scene::empty(Floor {
-        position: Vec3::new(0.0, -2.0, 0.0),
-        half_x: 50.0,
-        half_z: 50.0,
-        color: [0.6, 0.45, 0.22],
-    });
-    scene.lighting.cone.enabled = false;
-    let mut world = World::from_scene(scene);
-    let mut deck = card::card(0, 0.0, 0.0, 0.0, 2.0, 1.0);
-    deck.bounds = genos_render::Bounds {
-        center: [0.0, 1.2, 0.0],
-        half: [5.0, 0.01, 0.8],
-    };
-    if let genos_render::DrawKind::Mesh {
-        vertices, surface, ..
-    } = &mut deck.kind
-    {
-        *surface = None;
-        for point in vertices {
-            *point = [point[0] * 5.0, 1.2, -point[1] * 0.8];
-        }
-    }
-    world.objects.push(deck);
-    let river = |z: f64| genos_scene::water::RiverPoint {
-        center: genos_scene::water::WidePos::new(0.0, 0.01 * z, z),
-        width: 5.0,
-        depth: 2.0,
-        speed: 1.5,
-    };
-    world
-        .scene
-        .water
-        .add_river(vec![river(20.0), river(-20.0)])
-        .expect("river");
-    world
-}
-
-fn ocean_swell() -> genos_scene::water::Water {
-    use genos_scene::water::{GerstnerWave, Water};
-    let mut water = Water::new();
-    water
-        .add_ocean(
-            0.0,
-            2.0,
-            vec![GerstnerWave {
-                direction: [0.2, 1.0],
-                amplitude: 0.28,
-                wavelength: 6.0,
-                speed: 1.0,
-                steepness: 0.5,
-            }],
-        )
-        .expect("ocean");
-    water
+    assert_eq!(counts[2], counts[3], "cards changed after the retry");
+    assert_eq!(counts[3], counts[4], "cards changed across pages");
 }
 
 #[test]
 fn water_flows_below_a_dry_deck() {
-    let (_gpu, mut owner) = open();
-    let window = &mut *owner.window;
-    let renderer = &mut *owner.device;
-    let width = usize::try_from(renderer.width()).expect("width");
-    let height = usize::try_from(renderer.height()).expect("height");
-    let mut camera = Camera::new(0.0, 6.0, 0.0);
-    camera.position.y = 4.0;
-    camera.pitch = -0.6;
-    let mut world = river_bed_and_deck();
-    world.scene.reflections.water = false;
-    renderer.set_debug_view(DebugView {
-        mode: ViewMode::Albedo,
-        ..DebugView::default()
-    });
-    let mut draw =
-        |world: &World, camera: &Camera| PresentedFrame::from_draw(window, renderer, world, camera);
-    let dry = draw(&world, &camera);
-    world.scene.reflections.water = true;
-    let wet = draw(&world, &camera);
-    world.scene.water_seconds = 0.25;
-    let moved = draw(&world, &camera);
-    let frozen = draw(&world, &camera);
-    let sample = |frame: &PresentedFrame, x: usize, y: usize| {
-        let at = (y * width + x) * 4;
-        [frame.pixels[at], frame.pixels[at + 1], frame.pixels[at + 2]]
-    };
-    let deck = |frame: &PresentedFrame| sample(frame, width / 2, height * 7 / 20);
-    let bank = |frame: &PresentedFrame| sample(frame, width / 8, height * 3 / 4);
-    let channel = |frame: &PresentedFrame| sample(frame, width / 2, height * 3 / 4);
-    let changes = |before: &PresentedFrame, after: &PresentedFrame| {
-        (height * 2 / 3..height * 5 / 6)
-            .flat_map(|y| (width * 2 / 5..width * 3 / 5).map(move |x| (x, y)))
-            .filter(|&(x, y)| {
-                sample(before, x, y)
-                    .into_iter()
-                    .zip(sample(after, x, y))
-                    .any(|(a, b)| a.abs_diff(b) > 3)
-            })
-            .count()
-    };
-    let river_change = changes(&wet, &moved);
-    let still = changes(&moved, &frozen);
-    eprintln!(
-        "water gate deck {:?} -> {:?} bank {:?} -> {:?} channel {:?} -> {:?} changed {river_change} frozen {still}",
-        deck(&dry), deck(&wet), bank(&dry), bank(&wet), channel(&dry), channel(&wet)
-    );
-
-    camera.position.y = -0.45;
-    camera.pitch = 0.0;
-    let below = draw(&world, &camera);
-    world.scene.reflections.water = false;
-    let clear = draw(&world, &camera);
-    world.scene.reflections.water = true;
-    world.scene.water = ocean_swell();
-    camera.position.y = 1.0;
-    camera.pitch = -0.18;
-    let ocean = draw(&world, &camera);
-    world.scene.water_seconds += 1.0;
-    let swell = draw(&world, &camera);
-    let ocean_change = changes(&ocean, &swell);
-    eprintln!(
-        "water gate ocean {ocean_change} submerged {:?} -> {:?}",
-        channel(&clear),
-        channel(&below)
-    );
-    assert!(
-        deck(&dry)[0] > 200 && deck(&wet) == deck(&dry),
-        "the water covered the deck"
-    );
-    assert_eq!(bank(&dry), bank(&wet), "water spilled onto the bank");
-    assert!(
-        channel(&dry)[2].saturating_sub(channel(&wet)[2]) > 20,
-        "background visible without water absorption"
-    );
-    assert!(
-        channel(&clear)[2].saturating_sub(channel(&below)[2]) > 20,
-        "missing underwater absorption"
-    );
-    assert_eq!(still, 0, "current moved while the clock was paused");
-    assert!(
-        river_change > width,
-        "no visible current (guard {})",
-        genos_render::WATER_CLOCK
-    );
-    assert!(
-        ocean_change > width,
-        "no visible swell (guard {})",
-        genos_render::WATER_CLOCK
-    );
+    water::water_flows_below_a_dry_deck();
 }
 
 #[test]
 fn river_motion_reaches_the_far_bank() {
-    use genos_scene::water::{RiverPoint, Water, WidePos};
-    let (_gpu, mut owner) = open();
-    let width = usize::try_from(owner.device.width()).expect("width");
-    let height = usize::try_from(owner.device.height()).expect("height");
-    let mut world = river_bed_and_deck();
-    world.objects.clear();
-    world.scene.water = Water::new();
-    world.scene.water.add_river([-200., 200.].map(|x| RiverPoint {
-        center: WidePos::new(x, 0., 0.),
-        width: 62.,
-        depth: 3.,
-        speed: 1.3,
-    }).to_vec()).expect("channel");
-    let mut camera = Camera::new(0., 30., 0.);
-    camera.position.y = 7.;
-    camera.pitch = -(7_f32 / 53.).atan();
-    owner.device.set_debug_view(DebugView { mode: ViewMode::Albedo, ..DebugView::default() });
-    // At this angle the centre rows land beyond the old 42 m ripple cutoff.
-    let mut strip = |world: &mut World, seconds| {
-        world.scene.water_seconds = seconds;
-        let frame = PresentedFrame::from_draw(&mut owner.window, &mut owner.device, world, &camera);
-        let offset = (height / 2 - 1) * width * 4;
-        frame.pixels[offset..offset + 2 * width * 4].to_vec()
-    };
-    let old = strip(&mut world, 0.);
-    let changes = |a: &[u8], b: &[u8]| {
-        a.iter().zip(b).filter(|(x, y)| x.abs_diff(**y) > 2).count()
-    };
-    let quiet = changes(&old, &strip(&mut world, 1.5));
-    world.scene.water.enable_river_motion(0, &[]).expect("moving water");
-    let first = strip(&mut world, 0.);
-    let later = strip(&mut world, 1.5);
-    let moved = changes(&first, &later);
-    let frozen = changes(&later, &strip(&mut world, 1.5));
-    eprintln!("53 m across the river, changed channels: quiet {quiet}, moving {moved}, frozen {frozen}");
-    assert_eq!(frozen, 0, "the far bank moved while the clock was paused");
-    assert!(
-        moved > quiet + width / 4,
-        "no visible river motion at the far bank (guard {})",
-        genos_render::WATER_CLOCK
-    );
+    water::river_motion_reaches_the_far_bank();
 }
 
 #[test]
 fn a_wake_requires_motion_through_water() {
-    use genos_render::WaterMotion;
-    use genos_scene::Vec3;
-
-    let (_gpu, mut owner) = open();
-    let window = &mut *owner.window;
-    let renderer = &mut *owner.device;
-    renderer.set_debug_view(DebugView {
-        mode: ViewMode::Albedo,
-        ..DebugView::default()
-    });
-    let mut camera = Camera::new(0.0, 6.0, 0.0);
-    camera.position.y = 4.0;
-    camera.pitch = -0.6;
-    let mut world = river_bed_and_deck();
-    let mut draw = |world: &World| PresentedFrame::from_draw(window, renderer, world, &camera);
-    let base = draw(&world);
-    let changes = |other: &PresentedFrame| {
-        base.pixels.as_chunks::<4>().0.iter().zip(other.pixels.as_chunks::<4>().0)
-            .filter(|(a, b)| a.iter().zip(*b).any(|(x, y)| x.abs_diff(*y) > 3))
-            .count()
-    };
-    world.water_motions.push(WaterMotion {
-        center: Vec3::new(0.0, 0.0, 2.5),
-        velocity: Vec3::new(0.0, -0.015, -1.5),
-        half_width: 0.55,
-        half_height: 0.3,
-    });
-    assert_eq!(changes(&draw(&world)), 0, "drifting with the river");
-    world.water_motions[0].velocity = Vec3::Z * 2.0;
-    world.water_motions[0].center.y = 2.0;
-    assert_eq!(changes(&draw(&world)), 0, "airborne above the water");
-    world.water_motions[0].center.y = 0.0;
-    let count = changes(&draw(&world));
-    eprintln!("wake changed {count} pixels against the current");
-    assert!(count > 100, "missing wake (guard {})", genos_render::WATER_WAKE);
+    water::a_wake_requires_motion_through_water();
 }
 
 #[test]
 fn the_gpu_ocean_matches_the_sampled_waterline() {
-    use genos_scene::water::{GerstnerWave, Water};
-
-    let (_gpu, mut owner) = open();
-    let window = &mut *owner.window;
-    let renderer = &mut *owner.device;
-    renderer.set_debug_view(DebugView {
-        mode: ViewMode::Albedo,
-        ..DebugView::default()
-    });
-    let mut world = river_bed_and_deck();
-    for (x, y, z, time, depth) in [
-        (-0.375, 2.1, 5.25, 3.25, 2.0),
-        (0.1, -0.85, 3.125, 0.75, 2.0),
-        (0.25, 1.3, 4.0, 2.5, 0.2),
-        (24_001.25, 1.6, -23_998.75, 8_192.5, 2.0),
-    ] {
-        let mut camera = Camera::new(x, z, 0.0);
-        camera.position.y = y;
-        camera.pitch = if y > 0.0 { -0.56 } else { 0.84 };
-        let mut water = Water::new();
-        water
-            .add_ocean(
-                0.0,
-                depth,
-                vec![
-                    GerstnerWave {
-                        direction: [1.0, 0.3],
-                        amplitude: 0.32,
-                        wavelength: 6.0,
-                        speed: 2.0,
-                        steepness: 0.95,
-                    },
-                    GerstnerWave {
-                        direction: [-0.6, 1.0],
-                        amplitude: 0.09,
-                        wavelength: 3.0,
-                        speed: 1.5,
-                        steepness: 0.8,
-                    },
-                ],
-            )
-            .expect("ocean");
-        world.scene.water = water;
-        world.scene.water_seconds = time;
-        world.scene.reflections.crest_foam = depth < 1.0 || time > 8000.0;
-        let ocean = PresentedFrame::from_draw(window, renderer, &world, &camera);
-        // A distant local override forces bank clipping and the CPU water sampler.
-        world
-            .scene
-            .water
-            .add_lake(
-                vec![[1e5, 1e5], [1e5 + 1.0, 1e5], [1e5, 1e5 + 1.0]],
-                1.0,
-                2.0,
-            )
-            .expect("lake");
-        let reference = PresentedFrame::from_draw(window, renderer, &world, &camera);
-        let changed = ocean
-            .pixels
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .zip(reference.pixels.as_chunks::<4>().0)
-            .filter(|(a, b)| a.iter().zip(*b).any(|(x, y)| x.abs_diff(*y) > 2))
-            .count();
-        let pixels = ocean.pixels.len() / 4;
-        eprintln!("ocean at ({x}, {y}, {z}) time {time} differs in {changed}/{pixels} pixels");
-        assert!(
-            changed * 1000 < pixels,
-            "ocean diverged from CPU water (guard {})",
-            genos_render::OCEAN_WAVES
-        );
-    }
+    water::the_gpu_ocean_matches_the_sampled_waterline();
 }
 
 #[test]
 fn crest_foam_tracks_compressed_waves() {
-    let (_gpu, mut owner) = open();
-    let window = &mut *owner.window;
-    let renderer = &mut *owner.device;
-    let width = usize::try_from(renderer.width()).expect("width");
-    let height = usize::try_from(renderer.height()).expect("height");
-    renderer.set_debug_view(DebugView {
-        mode: ViewMode::Albedo,
-        ..DebugView::default()
-    });
-    let mut camera = Camera::new(0.0, 6.0, 0.0);
-    camera.position.y = 4.0;
-    camera.pitch = -0.6;
-    let mut world = river_bed_and_deck();
-    let mut draw = |world: &World| PresentedFrame::from_draw(window, renderer, world, &camera);
-    for waves in [false, true] {
-        if waves {
-            world.scene.water = ocean_swell();
-        } else {
-            world.scene.water = genos_scene::water::Water::new();
-            world.scene.water.add_ocean(0.0, 2.0, vec![]).expect("flat sea");
-        }
-        world.scene.reflections.crest_foam = false;
-        let base = draw(&world);
-        world.scene.reflections.crest_foam = true;
-        let foamy = draw(&world);
-        let deck = (height * 7 / 20) * width + width / 2;
-        let a = base.pixels.as_chunks::<4>().0;
-        let b = foamy.pixels.as_chunks::<4>().0;
-        assert_eq!(a[deck], b[deck]);
-        if waves {
-            let brighter = a.iter().zip(b).filter(|(x, y)| y[1].saturating_sub(x[1]) > 8).count();
-            eprintln!("foam brightened {brighter} pixels");
-            assert!(brighter > 100 && brighter < a.len() / 2,
-                "compressed crests must brighten locally (guard {})", genos_render::CREST_FOAM);
-        } else {
-            assert_eq!(a.iter().zip(b).filter(|(x,y)| x != y).count(), 0);
-        }
-    }
+    water::crest_foam_tracks_compressed_waves();
 }
 
 #[test]
 fn water_colour_follows_daylight_and_submerged_depth() {
-    use genos_scene::{Light, Vec3};
-    let (_gpu, mut owner) = open();
-    let window = &mut *owner.window;
-    let renderer = &mut *owner.device;
-    let width = usize::try_from(renderer.width()).expect("width");
-    let height = usize::try_from(renderer.height()).expect("height");
-    // Albedo keeps the underlying scene independent of the directional light.
-    renderer.set_debug_view(DebugView {
-        mode: ViewMode::Albedo,
-        ..DebugView::default()
-    });
-    let mut world = river_bed_and_deck();
-    let mut camera = Camera::new(0.0, 6.0, 0.0);
-    camera.position.y = 4.0;
-    camera.pitch = -0.6;
-    let mut draw = |world: &World, camera: &Camera| {
-        let frame = PresentedFrame::from_draw(window, renderer, world, camera);
-        let sample = |y: usize| frame.pixels.as_chunks::<4>().0[y * width + width / 2];
-        (sample(height * 7 / 20), sample(height * 3 / 4))
-    };
-    let sky = draw(&world, &camera);
-    world.scene.set_lights(vec![Light {
-        position: Vec3::ZERO,
-        direction: Vec3::new(0.0, -1.0, 0.0),
-        color: [2.4, 2.27, 2.08],
-    }]);
-    let sun = draw(&world, &camera);
-    assert_eq!(sky.0, sun.0, "the dry deck changed");
-    eprintln!("water BGRA sky {:?} sun {:?}", sky.1, sun.1);
-    assert!(
-        sun.1[1] > sky.1[1].saturating_add(8),
-        "the sun did not light the water (guard {})",
-        genos_render::WATER_LIGHT
-    );
-
-    // Same camera, floor, view distance and light. Only the water above them changes.
-    camera.position.y = -0.5;
-    camera.pitch = -0.9;
-    let mut submerged = |level: f64, depth: f32| {
-        world.scene.water = genos_scene::water::Water::new();
-        world.scene.water.add_ocean(level, depth, vec![]).expect("water");
-        draw(&world, &camera).1
-    };
-    let shallow = submerged(0.0, 2.0);
-    let deep = submerged(4.0, 6.0);
-    eprintln!("submerged BGRA shallow {shallow:?} deep {deep:?}");
-    assert!(shallow[2] > deep[2].saturating_add(8), "no red attenuation with depth");
-    assert!(u32::from(deep[0]) * u32::from(shallow[2])
-        > u32::from(shallow[0]) * u32::from(deep[2]), "red must fall off faster than blue");
+    water::water_colour_follows_daylight_and_submerged_depth();
 }
 
 #[test]
 fn water_appearance_follows_the_region_and_the_eye() {
-    use genos_scene::water::{Water, WaterAppearance};
-
-    let (_gpu, mut owner) = open();
-    let window = &mut *owner.window;
-    let renderer = &mut *owner.device;
-    let width = usize::try_from(renderer.width()).expect("width");
-    let height = usize::try_from(renderer.height()).expect("height");
-    renderer.set_debug_view(DebugView {
-        mode: ViewMode::Albedo,
-        ..DebugView::default()
-    });
-    let mut world = river_bed_and_deck();
-    world.scene.water = Water::new();
-    let ocean = world.scene.water.add_ocean(0.0, 2.0, vec![]).expect("ocean");
-    let lake = world.scene.water.add_lake(
-        vec![[-20.0, -20.0], [0.0, -20.0], [0.0, 20.0], [-20.0, 20.0]], 0.0, 2.0,
-    ).expect("lake");
-    let mut camera = Camera::new(0.0, 6.0, 0.0);
-    camera.position.y = 4.0;
-    camera.pitch = -0.6;
-    let mut sample = |world: &World, camera: &Camera, x: usize| {
-        let frame = PresentedFrame::from_draw(window, renderer, world, camera);
-        frame.pixels.as_chunks::<4>().0[height * 3 / 4 * width + x]
-    };
-    let red = WaterAppearance { color: [0.9, 0.05, 0.02], clarity: 0.4 };
-    let blue = WaterAppearance { color: [0.02, 0.05, 0.9], clarity: 0.4 };
-    world.scene.water.set_appearance(lake, red).expect("lake color");
-    world.scene.water.set_appearance(ocean, blue).expect("sea color");
-    let left = sample(&world, &camera, width / 4);
-    let right = sample(&world, &camera, 3 * width / 4);
-    eprintln!("adjacent water BGRA {left:?} {right:?}");
-    assert!(left[2] > right[2].saturating_add(30) && right[0] > left[0].saturating_add(30),
-        "the two regions must have separate colors (guard {})", genos_render::WATER_APPEARANCE);
-    world.scene.water.set_appearance(lake, WaterAppearance { clarity: 5.0, ..red }).expect("clarity");
-    assert_eq!(sample(&world, &camera, 3 * width / 4), right);
-    assert!(sample(&world, &camera, width / 4)[1] > left[1].saturating_add(15));
-    camera.position.y = -0.4;
-    camera.pitch = -0.9;
-    camera.position.x = -2.0;
-    world.scene.water.set_appearance(lake, red).expect("restore");
-    let below = sample(&world, &camera, width / 2);
-    camera.position.x = 2.0;
-    let other = sample(&world, &camera, width / 2);
-    eprintln!("submerged regions BGRA {below:?} {other:?}");
-    // The underwater path loses red faster than blue. Require a channel
-    // reversal and at least twice the intensity in each region's own band.
-    assert!(below[2] > below[0] && other[0] > other[2]);
-    assert!(below[2] > other[2].saturating_mul(2) && other[0] > below[0].saturating_mul(2));
-    world.scene.water.set_appearance(ocean, WaterAppearance { clarity: 5.0, ..blue }).expect("clear sea");
-    let clear = sample(&world, &camera, width / 2);
-    assert!(clear[1] > other[1].saturating_add(15));
+    water::water_appearance_follows_the_region_and_the_eye();
 }
 
 #[test]
 fn a_visible_object_colours_its_water_reflection() {
-    let (_gpu, mut owner) = open();
-    let window = &mut *owner.window;
-    let renderer = &mut *owner.device;
-    let width = usize::try_from(renderer.width()).expect("width");
-    let height = usize::try_from(renderer.height()).expect("height");
-    renderer.set_debug_view(DebugView {
-        mode: ViewMode::Albedo,
-        ..DebugView::default()
-    });
-    let mut world = card::empty_world();
-    world.scene.water.add_ocean(0.0, 5.0, vec![]).expect("ocean");
-    let mut camera = Camera::new(0.0, 5.0, 0.0);
-    camera.position.y = 1.4;
-    camera.pitch = -0.13;
-    let mut draw = |rgb, enabled| {
-        let mut panel = card::card(0, 0.0, 1.5, -4.0, 2.0, 1.0);
-        if let genos_render::DrawKind::Mesh { color, surface, .. } = &mut panel.kind {
-            *surface = None;
-            *color = rgb;
-        }
-        world.objects = vec![panel];
-        world.scene.reflections.water_reflections = enabled;
-        PresentedFrame::from_draw(window, renderer, &world, &camera)
-    };
-    let red = draw([1.0, 0.0, 0.0], true);
-    let green = draw([0.0, 1.0, 0.0], true);
-    let off_red = draw([1.0, 0.0, 0.0], false);
-    let off_green = draw([0.0, 1.0, 0.0], false);
-    let pixels = |frame: &PresentedFrame, x: usize, y: usize| {
-        frame.pixels.as_chunks::<4>().0[y * width + x]
-    };
-    let object = (width / 2, height * 3 / 8);
-    assert_eq!(pixels(&red, object.0, object.1), pixels(&off_red, object.0, object.1));
-    let mut hits = 0;
-    for y in height * 3 / 5..height {
-        for x in width / 3..width * 2 / 3 {
-            assert_eq!(pixels(&off_red, x, y), pixels(&off_green, x, y));
-            let a = pixels(&red, x, y);
-            let b = pixels(&green, x, y);
-            if a[2] > b[2].saturating_add(6) && b[1] > a[1].saturating_add(6) {
-                hits += 1;
-            }
-        }
-    }
-    eprintln!("water reflection followed the panel on {hits} pixels");
-    assert!(hits > 200, "no reflected object (guard {})", genos_render::WATER_REFLECTIONS);
+    water::a_visible_object_colours_its_water_reflection();
 }
 
 #[test]
 fn caustics_light_submerged_surfaces_only_in_sunlight() {
-    use genos_scene::{Caustics, Light, Vec3};
-    let (_gpu, mut owner) = open();
-    let window = &mut *owner.window;
-    let renderer = &mut *owner.device;
-    let width = usize::try_from(renderer.width()).expect("width");
-    let height = usize::try_from(renderer.height()).expect("height");
-    renderer.set_debug_view(DebugView {
-        mode: ViewMode::Albedo,
-        ..DebugView::default()
-    });
-    let mut world = river_bed_and_deck();
-    world.scene.water = genos_scene::water::Water::new();
-    world.scene.water.add_ocean(0.0, 2.0, vec![]).expect("ocean");
-    let mut camera = Camera::new(0.0, 6.0, 0.0);
-    camera.position.y = 4.0;
-    camera.pitch = -0.6;
-    let mut draw = |world: &mut World, camera: &Camera, mode, time| {
-        world.scene.reflections.caustics = mode;
-        world.scene.water_seconds = time;
-        PresentedFrame::from_draw(window, renderer, world, camera)
-    };
-    let changes = |a: &PresentedFrame, b: &PresentedFrame| {
-        a.pixels.as_chunks::<4>().0.iter().zip(b.pixels.as_chunks::<4>().0)
-            .filter(|(left, right)| left[1].abs_diff(right[1]) > 5).count()
-    };
-    let unlit = draw(&mut world, &camera, Caustics::Off, 0.0);
-    assert!(unlit.pixels == draw(&mut world, &camera, Caustics::Image, 0.0).pixels);
-    world.scene.set_lights(vec![Light {
-        position: Vec3::ZERO,
-        direction: Vec3::new(0.3, -1.0, 0.1),
-        color: [1.3; 3],
-    }]);
-    let base = draw(&mut world, &camera, Caustics::Off, 0.0);
-    let lit = draw(&mut world, &camera, Caustics::Image, 0.0);
-    let deck = (height * 7 / 20 * width + width / 2) * 4;
-    assert_eq!(base.pixels[deck..deck + 4], lit.pixels[deck..deck + 4]);
-    let above = changes(&base, &lit);
-    camera.position.y = -0.45;
-    camera.pitch = -0.8;
-    let base = draw(&mut world, &camera, Caustics::Off, 0.0);
-    let first = draw(&mut world, &camera, Caustics::Image, 0.0);
-    let next = draw(&mut world, &camera, Caustics::Image, 0.5);
-    let still = draw(&mut world, &camera, Caustics::Image, 0.5);
-    let below = changes(&base, &first);
-    let moving = changes(&first, &next);
-    eprintln!("caustic pixels from above {above} below {below} moving {moving}");
-    assert!(above > 100 && below > 100 && moving > 100,
-        "sunlight should focus on the moving pattern (guard {})", genos_render::WATER_CAUSTICS);
-    assert_eq!(changes(&still, &next), 0);
-    world.scene.reflections.mirror_views = 1;
-    world.scene.reflections.rays = 0;
-    assert_eq!(changes(&base, &draw(&mut world, &camera, Caustics::Image, 0.0)), 0);
+    water::caustics_light_submerged_surfaces_only_in_sunlight();
 }
 
 #[test]
 fn surfacing_splits_the_view_at_the_waterline() {
-    let (_gpu, mut owner) = open();
-    let window = &mut *owner.window;
-    let renderer = &mut *owner.device;
-    renderer.set_debug_view(DebugView {
-        mode: ViewMode::Albedo,
-        ..DebugView::default()
-    });
-    let width = usize::try_from(renderer.width()).expect("width");
-    let height = usize::try_from(renderer.height()).expect("height");
-    let mut world = river_bed_and_deck();
-    world.scene.water = genos_scene::water::Water::new();
-    world.scene.water.add_ocean(0.0, 2.0, vec![]).expect("ocean");
-    let mut camera = Camera::new(0.0, 6.0, 0.0);
-    camera.position.y = 0.0;
-    let mut bands = |pitch| {
-        camera.pitch = pitch;
-        world.scene.reflections.water = false;
-        let dry = PresentedFrame::from_draw(window, renderer, &world, &camera);
-        world.scene.reflections.water = true;
-        let wet = PresentedFrame::from_draw(window, renderer, &world, &camera);
-        [1, 2, 3].map(|quarter| {
-            let row = (height * quarter / 4) * width;
-            (width / 4..3 * width / 4).filter(|&x| {
-                let i = 4 * (row + x);
-                (i..i + 3).any(|c| dry.pixels[c].abs_diff(wet.pixels[c]) > 10)
-            }).count()
-        })
-    };
-    let flat = bands(0.0);
-    let up = bands(0.15);
-    let down = bands(-0.15);
-    eprintln!("waterline changes at three heights, level {flat:?}, up {up:?}, down {down:?}");
-    assert!(
-        flat[0] == 0 && flat[2] > width / 3 && up[1] == 0 && down[1] > width / 3,
-        "the waterline must cross the image (guard {})", genos_render::WATERLINE
-    );
+    water::surfacing_splits_the_view_at_the_waterline();
 }
 
 #[test]
 fn prepared_water_matches_a_serial_draw_with_a_changing_overlay() {
-    use genos_render::{ScreenRect, WaterFrame};
-    let (_gpu, mut owner) = open();
-    let window = &mut *owner.window;
-    let renderer = &mut *owner.device;
-    renderer.set_debug_view(DebugView {
-        mode: ViewMode::Albedo,
-        ..DebugView::default()
-    });
-    let mut world = river_bed_and_deck();
-    let extent = [renderer.width(), renderer.height()];
-    let mut camera = Camera::new(0.0, 6.0, 0.0);
-    for (ocean, y, pitch) in [(false, 4.0, -0.6), (true, -0.45, 0.2), (true, 2.0, -0.6)] {
-        if ocean {
-            world.scene.water = ocean_swell();
-        }
-        world.scene.water_seconds = 0.75;
-        camera.position.y = y;
-        camera.pitch = pitch;
-        let expected = PresentedFrame::from_draw(window, renderer, &world, &camera);
-        let snapshot = WaterFrame::prepare(world.clone(), camera.clone(), extent);
-        world.scene.water_seconds = 2.0;
-        let overlay = [ScreenRect { x: 8.0, y: 8.0, w: 16.0, h: 12.0, color: [1.0, 0.0, 0.0] }];
-        for ui in [&overlay[..], &[]] {
-            let _ = window.pump();
-            let pixels = renderer.draw_water_frame(&snapshot, ui, true, false)
-                .expect("draw prepared water").expect("readback");
-            let skip = usize::try_from(extent[0]).expect("width") * 4 * 24;
-            let changed = expected.pixels[skip..].iter().zip(&pixels[skip..])
-                .filter(|(a,b)| a.abs_diff(**b) > 1).count();
-            assert_eq!(changed, 0, "prepared draw diverged at Y {y} (guard {})",
-                genos_render::PREPARED_WATER);
-        }
-    }
+    water::prepared_water_matches_a_serial_draw_with_a_changing_overlay();
 }
 
 #[test]
 fn ordinary_draws_start_water_only_for_wet_worlds() {
-    use genos_scene::water::Water;
-    let (_gpu, mut owner) = open();
-    let window = &mut *owner.window;
-    let renderer = &mut *owner.device;
-    renderer.set_debug_view(DebugView {
-        mode: ViewMode::Albedo,
-        ..DebugView::default()
-    });
-    let mut world = river_bed_and_deck();
-    let mut camera = Camera::new(0.0, 6.0, 0.0);
-    camera.position.y = 4.0;
-    camera.pitch = -0.6;
-    let river = std::mem::take(&mut world.scene.water);
-    let dry = PresentedFrame::from_draw(window, renderer, &world, &camera);
-    assert!(!renderer.water_worker_stats().started);
-
-    // These calls use the public game path, including the first frame after
-    // a region edit. A result from the old view must never appear on screen.
-    world.scene.water = river;
-    for ocean in [false, true] {
-        if ocean {
-            world.scene.water = ocean_swell();
-            world.scene.water_seconds = 1.25;
-            camera.position.y = -0.25;
-            camera.pitch = 0.2;
-        }
-        let extent = [renderer.width(), renderer.height()];
-        let reference = genos_render::WaterFrame::prepare(world.clone(), camera.clone(), extent);
-        let before = renderer.water_worker_stats().prepared_draws;
-        for _ in 0..32 {
-            let frame = PresentedFrame::from_draw(window, renderer, &world, &camera);
-            let _ = window.pump();
-            let expected = renderer
-                .draw_water_frame(&reference, &[], true, false)
-                .expect("draw reference")
-                .expect("read reference");
-            assert_eq!(
-                frame
-                    .pixels
-                    .iter()
-                    .zip(expected)
-                    .filter(|(x, y)| x.abs_diff(*y) > 1)
-                    .count(),
-                0,
-                "stale or missing water (guard {})",
-                genos_render::WATER_WORKER
-            );
-            if renderer.water_worker_stats().prepared_draws > before {
-                break;
-            }
-        }
-        assert!(renderer.water_worker_stats().prepared_draws > before);
-    }
-    world.scene.water = Water::new();
-    camera.position.y = 4.0;
-    camera.pitch = -0.6;
-    let after = PresentedFrame::from_draw(window, renderer, &world, &camera);
-    assert_eq!(
-        dry.pixels
-            .iter()
-            .zip(after.pixels)
-            .filter(|(x, y)| x.abs_diff(*y) > 1)
-            .count(),
-        0
-    );
+    water::ordinary_draws_start_water_only_for_wet_worlds();
 }
 
 #[test]
@@ -2134,6 +1809,90 @@ fn grass_terrain() -> World {
         },
     });
     world
+}
+
+#[test]
+fn grass_polygon_paints_the_arms_and_leaves_the_notch_bare() {
+    use genos_foliage::grass::Grass;
+    let (_gpu, mut owner) = open();
+    let mut world = grass_terrain();
+    let mut camera = Camera::new(0., 0., 0.);
+    camera.position.y = 640.;
+    camera.pitch = -genos_scene::PITCH_LIMIT;
+    camera.position.z = camera.position.y / (-camera.pitch).tan();
+    camera.far = 20000.;
+    owner.device.set_debug_view(DebugView {
+        mode: ViewMode::Albedo,
+        ..DebugView::default()
+    });
+    let mut field = Grass::terrain(camera.position);
+    let paint = grass_paint();
+    let zone = vec![
+        [-300., -300.],
+        [300., -300.],
+        [300., 0.],
+        [0., 0.],
+        [0., 300.],
+        [-300., 300.],
+    ];
+    field
+        .apply_zone(paint, vec![], false, vec![], zone.clone(), |_, _| None)
+        .expect("paint L");
+    let mut probe = |field: &Grass, phase: &str| {
+        world.set_painted_cover(field);
+        let shot = PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+        let width = usize::try_from(owner.device.width()).expect("frame width");
+        let height = usize::try_from(owner.device.height()).expect("frame height");
+        let mut green = [0_u32; 4];
+        for (i, p) in shot.pixels.as_chunks::<4>().0.iter().enumerate() {
+            let (x, y) = (i % width, i / width);
+            if p[1] > p[0] && p[1] > p[2] {
+                green[usize::from(x >= width / 2) + 2 * usize::from(y >= height / 2)] += 1;
+            }
+        }
+        eprintln!("paint quadrants {phase} {width}x{height}: {green:?}");
+        green
+    };
+    let painted = probe(&field, "paint");
+    assert!(painted[..3].iter().all(|n| *n > 500) && painted[3] < 100);
+    // Reversing an edge must not project its material fade into the interior.
+    let mut reverse = Grass::terrain(camera.position);
+    reverse
+        .apply_zone(
+            paint,
+            vec![],
+            false,
+            vec![],
+            zone.iter().copied().rev().collect(),
+            |_, _| None,
+        )
+        .expect("reverse L");
+    let reversed = probe(&reverse, "reverse");
+    for (a, b) in painted.into_iter().zip(reversed) {
+        assert!(a.abs_diff(b) <= 2);
+    }
+    // A triangle with the same bounding circle cuts most of the upper bar
+    // and a smaller sliver from the lower arm. The notch must stay bare.
+    let eraser = vec![zone[1], zone[4], zone[0]];
+    field
+        .apply_zone(
+            genos_foliage::grass::Stroke {
+                density: 0,
+                ..paint
+            },
+            vec![],
+            false,
+            vec![],
+            eraser,
+            |_, _| None,
+        )
+        .expect("erase triangle");
+    let erased = probe(&field, "erase");
+    for i in [0, 1] {
+        assert!(erased[i] > painted[i] / 8 && erased[i] < painted[i] / 2);
+    }
+    assert!(erased[2] > painted[2] / 2 && erased[2] < painted[2]);
+    assert!(erased[3] < 100);
 }
 
 #[test]
@@ -2476,6 +2235,11 @@ fn grass_clumps_thin_across_the_valley_from_35_m() {
 }
 
 #[test]
+fn native_glass_water_follows_the_magnified_horizon() {
+    vegetation::scoped_water();
+}
+
+#[test]
 fn native_glass_resolves_the_chart_and_preserves_the_periphery() {
     vegetation::native_glass_resolves_the_chart_and_preserves_the_periphery();
 }
@@ -2518,3 +2282,304 @@ fn transient_defocus_softens_the_presented_world_and_releases_it() {
 }
 
 include!("gate_presented/optics.rs");
+
+fn leaf_patch(backlit: bool) -> Vec<f64> {
+    use genos_render::foliage::Plant;
+    use genos_scene::{AmbientMode, Light, Vec3};
+
+    let (_gpu, mut owner) = open();
+    let mut world = card::empty_world();
+    world.scene.lighting.cone.enabled = false;
+    world.scene.lighting.ambient.mode = AmbientMode::Off;
+    world.scene.lighting.direct.enabled = true;
+    world.scene.lighting.shadows.enabled = false;
+    world.scene.push_light(Light {
+        position: Vec3::ZERO,
+        direction: Vec3::new(0.6, 0., if backlit { 0.8 } else { -0.8 }),
+        color: [4.; 3],
+    });
+    let base = [0., 0., 0.];
+    let tip = [0., 1., 0.];
+    world
+        .add_plants(
+            vec![base, [0.4, 0.5, 0.], tip, tip, [-0.4, 0.5, 0.], base],
+            vec![[0., 0., 1.]; 6],
+            vec![[0.09, 0.25, 0.04]; 6],
+            &[Plant {
+                root: Vec3::ZERO,
+                height: 0.35,
+                yaw: 0.,
+            }],
+        )
+        .expect("plant");
+    let mut camera = Camera::new(0., 0., 0.);
+    camera.set_pose(Vec3::new(0., 0.175, 0.33), 0., 0.);
+    let pixels = settled(
+        &mut owner.window,
+        &mut owner.device,
+        &world,
+        &camera,
+        DebugView::default(),
+    )
+    .luma();
+    let width = usize::try_from(owner.device.width()).expect("width");
+    let height = pixels.len() / width;
+    pixels
+        .chunks_exact(width)
+        .skip(height / 2 - 16)
+        .take(32)
+        .flat_map(|row| row[width / 2 - 16..width / 2 + 16].iter().copied())
+        .collect()
+}
+
+#[test]
+fn small_leaves_have_surface_detail() {
+    let patch = leaf_patch(false);
+    let range =
+        patch.iter().copied().fold(0., f64::max) - patch.iter().copied().fold(255., f64::min);
+    assert!(range > 9., "leaf patch range {range} (guard leaf_detail)");
+}
+
+#[test]
+fn leaves_transmit_backlight() {
+    let mean = |p: Vec<f64>| p.iter().sum::<f64>() / 1024.;
+    let front = mean(leaf_patch(false));
+    let back = mean(leaf_patch(true));
+    assert!(
+        front > 10. && back > front + 4.,
+        "front {front}, back {back} (guard leaf_light)"
+    );
+}
+
+#[allow(dead_code, reason = "reuse the fixed exposure backdrop and quad")]
+mod scope_fixture;
+
+#[test]
+fn transient_snow_releases_the_background_in_one_frame() {
+    use scope_fixture as sf;
+    let (_gpu, mut owner) = open();
+    owner.device.set_antialias(genos_render::Antialias::Taa);
+    let mut camera = Camera::new(0., 0., 0.);
+    camera.view_tan = sf::BASE_TAN;
+    let (right, up, forward) = genos_render::scope::basis(&camera);
+    let mut world = sf::dark_world();
+    let quad = |distance, offset, half, emission| {
+        sf::mesh(
+            sf::quad(
+                camera.position + forward * distance + right * offset,
+                right,
+                up,
+                [half; 2],
+            ),
+            [0.; 3],
+            [emission; 3],
+            genos_render::identity_pose(),
+            None,
+        )
+    };
+    world.objects.push(quad(20., 0., 30., 0.03));
+    let mut sample = |world: &World| {
+        let frame = PresentedFrame::from_draw(&mut owner.window, &mut owner.device, world, &camera);
+        let y = frame.luma();
+        let center = |x: usize| {
+            (88..92)
+                .map(|row| y[row * 320 + x - 2..row * 320 + x + 2].iter().sum::<f64>())
+                .sum::<f64>()
+                / 16.
+        };
+        [center(160), center(192)]
+    };
+    for _ in 0..8 {
+        sample(&world);
+    }
+    let clear = sample(&world);
+    let flake = world.objects.len();
+    world.objects.push(quad(5., 0., 0.18, 1.));
+    world.mark_transient_mesh(flake);
+    let first = sample(&world);
+    world.objects[flake] = quad(5., 1.025, 0.18, 1.);
+    world.mark_transient_mesh(flake);
+    let moved = sample(&world);
+    world.objects.pop();
+    let after = sample(&world);
+    eprintln!("snow clear {clear:?} first {first:?} moved {moved:?} after {after:?}");
+    assert!(
+        first[0] > clear[0] + 50. && moved[1] > clear[1] + 50.,
+        "(guard transient_history)"
+    );
+    assert!(
+        (moved[0] - clear[0]).abs() <= 1.,
+        "(guard transient_history)"
+    );
+    assert!(
+        (after[1] - clear[1]).abs() <= 1.,
+        "(guard transient_history)"
+    );
+
+    // Keep the flake over one pixel long enough to exhaust the single
+    // preserved sample. Change the backdrop while the pixel is hidden.
+    world.objects.push(quad(5., 0., 0.18, 1.));
+    world.mark_transient_mesh(flake);
+    sample(&world);
+    world.objects[flake - 1] = quad(20., 0., 30., 0.);
+    sample(&world);
+    world.objects.pop();
+    let uncovered = sample(&world);
+    assert!(
+        uncovered[0] <= 1.,
+        "old backdrop {uncovered:?} (guard transient_history)"
+    );
+}
+
+#[test]
+fn haze_over_deep_water_is_independent_of_the_seabed() -> Result<(), String> {
+    use genos_scene::{
+        Floor, Vec3,
+        weather::{Column, WeatherGrid},
+    };
+
+    let (_gpu, mut owner) = open();
+    owner.device.set_debug_view(DebugView {
+        mode: ViewMode::Albedo,
+        ..DebugView::default()
+    });
+    let mut camera = Camera::new(0., 0., 0.);
+    camera.position.y = 20.;
+    camera.pitch = -1.;
+    let mut air = Column::new(0., 50., 5., [0.; 2]);
+    air.layers[0].aerosol_per_m = 0.03;
+    let field = WeatherGrid::new([-500., -500.], [1, 1], 1000., vec![air])?;
+    let mut draw = |color, wet, haze| -> Result<[u8; 3], String> {
+        let mut scene = Scene::empty(Floor {
+            position: Vec3::new(0., -80., 0.),
+            half_x: 300.,
+            half_z: 300.,
+            color,
+        });
+        scene.fog.enabled = false;
+        scene.lighting.cone.enabled = false;
+        scene.reflections.water = wet;
+        scene.water.add_ocean(0., 80., vec![])?;
+        let mut world = World::from_scene(scene);
+        if haze {
+            world.set_weather(Some(&field))?;
+        }
+        let frame =
+            PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+        let w = usize::try_from(owner.device.width()).expect("width");
+        let h = usize::try_from(owner.device.height()).expect("height");
+        let at = (h / 2 * w + w / 2) * 4;
+        Ok([frame.pixels[at], frame.pixels[at + 1], frame.pixels[at + 2]])
+    };
+    let red = [1., 0., 0.];
+    let green = [0., 1., 0.];
+    let distance = |a: [u8; 3], b: [u8; 3]| {
+        a.into_iter()
+            .zip(b)
+            .map(|(x, y)| x.abs_diff(y))
+            .max()
+            .unwrap_or(0)
+    };
+    let a = draw(red, false, true)?;
+    let b = draw(green, false, true)?;
+    let c = draw(red, true, true)?;
+    let d = draw(green, true, true)?;
+    let clear = draw(green, true, false)?;
+    eprintln!("bed {a:?} {b:?}, water {c:?} {d:?}, clear {clear:?}");
+    assert!(distance(a, b) > 10, "bed colours must be distinguishable");
+    assert!(distance(d, clear) > 5, "haze must affect water");
+    assert!(
+        distance(c, d) <= 2,
+        "bed leaked through the air over deep water"
+    );
+    Ok(())
+}
+
+#[path = "gate_presented/streaks.rs"]
+mod streaks;
+
+#[test]
+fn translucent_streaks_obey_depth_and_share_the_particle_pass() {
+    streaks::check();
+}
+
+#[test]
+fn curved_runway_keeps_sunlight_and_real_shadows() {
+    use genos_load::{GltfMesh, GltfScene, MeshInstance, PbrMaterial, Primitive};
+    use genos_scene::{HdrSettings, Light, LightingPreset, LightingSettings, Vec3};
+
+    let (_gpu, mut owner) = open_size(129, 129);
+    let mut world = card::empty_world();
+    world.terrain_horizon_m = 64000.;
+    world.scene.lighting = LightingSettings::preset(LightingPreset::High);
+    world.scene.hdr = HdrSettings::legacy_bytes();
+    world.scene.push_light(Light {
+        position: Vec3::ZERO,
+        direction: Vec3::new(-1., -1., 0.),
+        color: [3.; 3],
+    });
+    let centre = Vec3::new(-80620., 22., 73200.);
+    let mesh = |r: f32| GltfMesh {
+        primitives: vec![Primitive {
+            positions: vec![[-r, 0., -r], [-r, 0., r], [r, 0., r], [r, 0., -r]],
+            normals: vec![[0., 1., 0.]; 4],
+            indices: vec![0, 1, 2, 0, 2, 3],
+            material: Some(0),
+            ..Primitive::default()
+        }],
+        ..GltfMesh::default()
+    };
+    let instance = |mesh, at: Vec3| {
+        let mut transform = genos_render::identity_pose();
+        transform[12..15].copy_from_slice(&[at.x, at.y, at.z]);
+        MeshInstance {
+            mesh,
+            transform,
+            node_name: None,
+            skin: None,
+        }
+    };
+    let model = GltfScene {
+        meshes: vec![mesh(10.), mesh(2.)],
+        instances: vec![
+            instance(0, centre),
+            instance(1, centre + Vec3::new(6., 6., 0.)),
+        ],
+        materials: vec![PbrMaterial {
+            metallic: 0.,
+            ..PbrMaterial::default()
+        }],
+        ..GltfScene::default()
+    };
+    let blocker = world
+        .add_landscape_instances(&model)
+        .find_map(|(i, k)| (i == 1).then_some(k))
+        .expect("overhead blocker");
+    let mut camera = Camera::opening();
+    camera.far = 65000.;
+    camera.view_tan = 0.035;
+    let view = DebugView {
+        mode: ViewMode::Direct,
+        ..DebugView::default()
+    };
+    for distance in [150_f32, 240., 400., 1000.] {
+        camera.set_pose(
+            centre + Vec3::new(0., distance * 0.15, distance),
+            0.,
+            -0.15_f32.atan(),
+        );
+        let mut sample = |hidden| {
+            world.objects[blocker].hidden = hidden;
+            let frame = settled(&mut owner.window, &mut owner.device, &world, &camera, view);
+            frame.luma()[64 * 129 + 64]
+        };
+        let lit = sample(true);
+        let shaded = sample(false);
+        eprintln!("runway distance={distance} lit={lit} shaded={shaded}");
+        assert!(
+            lit > 80. && shaded < lit * 0.25,
+            "distance {distance} (guard {})",
+            genos_render::LANDSCAPE_SUN
+        );
+    }
+}

@@ -8,7 +8,26 @@ use genos_json::{encode, parse, Value};
 
 use crate::model::MeshAsset;
 
-const SECTIONS: [(&str, &str); 5] = [("parts", "set_part"), ("lods", "set_lod"), ("slots", "set_slot"), ("clips", "set_clip"), ("collision", "set_shape")];
+const SECTIONS: [(&str, &str); 6] = [
+    ("parts", "set_part"),
+    ("lods", "set_lod"),
+    ("slots", "set_slot"),
+    ("clips", "set_clip"),
+    ("collision", "set_shape"),
+    ("assembly", "set_assembly_part"),
+];
+
+const KNOWN_SECTIONS: [&str; 9] = [
+    "geometry_mode",
+    "gi_proxy",
+    "parts",
+    "lods",
+    "slots",
+    "rig",
+    "clips",
+    "collision",
+    "assembly",
+];
 
 impl MeshAsset {
     /// The asset as JSON text.
@@ -31,10 +50,18 @@ impl MeshAsset {
     /// Names the section and place that was refused, and why.
     pub fn from_json(value: &Value) -> Result<Self, String> {
         let Value::Object(pairs) = value else { return Err("a mesh asset is an object".into()) };
-        if let Some((key, _)) = pairs.iter().find(|(key, _)| !["parts", "lods", "slots", "rig", "clips", "collision"].contains(&key.as_str())) {
+        if let Some((key, _)) = pairs.iter().find(|(key, _)| !KNOWN_SECTIONS.contains(&key.as_str())) {
             return Err(format!("a mesh asset has no section {key}"));
         }
         let mut asset = Self::default();
+        if let Some(mode) = value.get("geometry_mode").filter(|v| !v.is_null()) {
+            let request = Value::Object(vec![("command".into(), Value::String("set_geometry_mode".into())), ("mode".into(), mode.clone())]);
+            asset.run(&request).map_err(|e| format!("geometry_mode: {e}"))?;
+        }
+        if let Some(proxy) = value.get("gi_proxy").filter(|v| !v.is_null()) {
+            let request = Value::Object(vec![("command".into(), Value::String("set_gi_proxy".into())), ("proxy".into(), proxy.clone())]);
+            asset.run(&request).map_err(|e| format!("gi_proxy: {e}"))?;
+        }
         let list = |name: &str| -> Result<&[Value], String> {
             match value.get(name) {
                 None => Ok(&[]),

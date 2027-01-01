@@ -2,7 +2,9 @@
 //! planted defect is named by its code and the path to it.
 
 use genos_json::{parse, Value};
-use genos_meshasset::{check, Documents, Known, MeshAsset};
+use genos_meshasset::{
+    check, AssemblyPart, DensityTag, Documents, GeometryMode, Known, MeshAsset,
+};
 
 fn json(text: &str) -> Value {
     parse(text).unwrap_or(Value::Null)
@@ -294,4 +296,136 @@ fn an_asset_saved_as_text_loads_back_the_same_and_a_bad_file_is_refused_with_its
     assert!(err.contains("no section mesh"), "{err}");
     let err = MeshAsset::from_text(r#"{"parts":{}}"#).err().unwrap_or_default();
     assert!(err.contains("parts is a list"), "{err}");
+}
+
+#[test]
+fn virtual_geometry_gi_proxy_and_assembly_round_trip_and_keep_legacy_text_compatible() {
+    let mut docs = Documents::new();
+    docs.open("oak", MeshAsset::default()).ok();
+    let built = run(
+        &mut docs,
+        "oak",
+        r#"[
+          {"command":"set_geometry_mode","mode":"virtual"},
+          {"command":"set_gi_proxy","proxy":"mesh/oak_gi_proxy"},
+          {"command":"set_slot","name":"bark","material":"mat/bark"},
+          {"command":"set_slot","name":"foliage","material":"mat/leaf"},
+          {"command":"set_part","name":"trunk","mesh":"mesh/oak_trunk","slot":"bark"},
+          {"command":"set_part","name":"canopy","mesh":"mesh/oak_canopy","slot":"foliage"},
+          {"command":"set_rig","bones":[{"name":"root"},{"name":"bough","parent":"root"}]},
+          {"command":"set_shape","name":"trunk_col","layer":"physics","form":{"kind":"capsule","radius":0.4,"half_height":2.5}},
+          {"command":"set_assembly_part","name":"main_trunk","part":"trunk","position":[0,0,0],"rotation":[0,0,0,1],"scale":[1,1,1],"bone":"root","density":"wood"},
+          {"command":"set_assembly_part","name":"crown_a","part":"canopy","position":[0.5,3.25,-0.25],"rotation":[0,0.70710677,0,0.70710677],"scale":[1.25,1.0,1.25],"bone":"bough","density":"leaf"},
+          {"command":"set_assembly_part","name":"rock_base","part":"trunk"}
+        ]"#,
+    );
+    assert!(built.is_ok(), "virtual setup failed: {built:?}");
+    let asset = docs.value("oak").cloned().unwrap_or_default();
+    assert_eq!(asset.geometry_mode, GeometryMode::Virtual);
+    assert_eq!(asset.gi_proxy.as_deref(), Some("mesh/oak_gi_proxy"));
+    assert_eq!(asset.assembly.len(), 3);
+    assert_eq!(asset.assembly[0].density, DensityTag::Wood);
+    assert_eq!(asset.assembly[1].density, DensityTag::Leaf);
+    assert_eq!(asset.assembly[2].density, DensityTag::Solid);
+    assert_eq!(asset.assembly[2].rotation, [0.0, 0.0, 0.0, 1.0]);
+    assert_eq!(asset.assembly[2].scale, [1.0, 1.0, 1.0]);
+
+    let text = asset.to_text();
+    let restored = MeshAsset::from_text(&text).unwrap_or_default();
+    assert_eq!(restored, asset);
+    assert_eq!(restored.to_text(), text);
+
+    // Clear GI proxy and remove an assembly part, then undo both.
+    assert!(run(&mut docs, "oak", r#"{"command":"clear_gi_proxy"}"#).is_ok());
+    assert!(run(&mut docs, "oak", r#"{"command":"remove_assembly_part","name":"rock_base"}"#).is_ok());
+    let edited = docs.value("oak").cloned().unwrap_or_default();
+    assert_eq!(edited.gi_proxy, None);
+    assert_eq!(edited.assembly.len(), 2);
+    assert!(docs.undo("oak", "agent").is_ok());
+    assert_eq!(docs.value("oak").map(|a| a.assembly.len()), Ok(3));
+
+    // Legacy text without geometry_mode, gi_proxy, or assembly loads as Discrete with empty assembly.
+    let legacy = r#"{"parts":[{"name":"body","mesh":"mesh/body","slot":"mat"}],"lods":[{"level":0,"keeps":1,"distance":0,"meshes":{}}],"slots":[{"name":"mat","material":"mat/steel","maps":{},"tints":[]}],"rig":[],"clips":[],"collision":[]}"#;
+    let loaded_legacy = MeshAsset::from_text(legacy).unwrap_or_default();
+    assert_eq!(loaded_legacy.geometry_mode, GeometryMode::Discrete);
+    assert_eq!(loaded_legacy.gi_proxy, None);
+    assert_eq!(loaded_legacy.assembly, Vec::new());
+    assert_eq!(loaded_legacy.parts.len(), 1);
+}
+
+#[test]
+fn virtual_mode_checks_optional_lods_decoupled_collision_and_assembly_references() {
+    let mut docs = Documents::new();
+    docs.open("pine", MeshAsset::default()).ok();
+    let built = run(
+        &mut docs,
+        "pine",
+        r#"[
+          {"command":"set_geometry_mode","mode":"virtual"},
+          {"command":"set_slot","name":"bark","material":"mat/bark"},
+          {"command":"set_part","name":"trunk","mesh":"mesh/trunk","slot":"bark"},
+          {"command":"set_rig","bones":[{"name":"root"}]},
+          {"command":"set_shape","name":"trunk_box","layer":"physics","form":{"kind":"box","half":[0.3,2.0,0.3]}},
+          {"command":"set_assembly_part","name":"trunk_inst","part":"trunk","bone":"root","density":"wood"}
+        ]"#,
+    );
+    assert!(built.is_ok(), "{built:?}");
+    let known = r#"{"meshes":["mesh/trunk"],"materials":["mat/bark"],"textures":[],"clips":[]}"#;
+    assert_eq!(codes(&mut docs, "pine", known), Vec::new(), "empty lods + simple collision + valid assembly passes");
+
+    // If any manual LOD is present in Virtual mode, it is still validated.
+    run(&mut docs, "pine", r#"{"command":"set_lod","level":1,"keeps":0.5,"distance":20}"#).ok();
+    assert!(has(&codes(&mut docs, "pine", known), "lod_missing_base", "lods"));
+    run(&mut docs, "pine", r#"{"command":"remove_lod","level":1}"#).ok();
+
+    // Missing simple collision fails.
+    run(&mut docs, "pine", r#"{"command":"remove_shape","name":"trunk_box"}"#).ok();
+    assert!(has(&codes(&mut docs, "pine", known), "virtual_collision_missing", "collision"));
+
+    // Raw render-mesh collision fails in Virtual mode.
+    run(&mut docs, "pine", r#"{"command":"set_shape","name":"raw","layer":"physics","form":{"kind":"part","part":"trunk"}}"#).ok();
+    let found = codes(&mut docs, "pine", known);
+    assert!(has(&found, "virtual_collision_raw_mesh", "collision/raw"));
+    assert!(has(&found, "virtual_collision_missing", "collision"));
+
+    // Assembly referencing a missing part or missing bone fails.
+    run(
+        &mut docs,
+        "pine",
+        r#"[
+          {"command":"set_shape","name":"trunk_box","layer":"physics","form":{"kind":"box","half":[0.3,2.0,0.3]}},
+          {"command":"remove_shape","name":"raw"},
+          {"command":"set_assembly_part","name":"bad_part","part":"missing_branch","bone":"missing_bone","density":"leaf"}
+        ]"#,
+    )
+    .ok();
+    let found = codes(&mut docs, "pine", known);
+    assert!(has(&found, "assembly_part_unknown", "assembly/bad_part"));
+    assert!(has(&found, "assembly_bone_missing", "assembly/bad_part"));
+
+    // Direct struct defects: empty name, non-finite transform, zero scale.
+    let mut manual = docs.value("pine").cloned().unwrap_or_default();
+    manual.assembly.push(AssemblyPart {
+        name: String::new(),
+        part: "trunk".into(),
+        position: [f32::NAN, 0.0, 0.0],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        scale: [1.0, 1.0, 1.0],
+        bone: None,
+        density: DensityTag::Solid,
+    });
+    manual.assembly.push(AssemblyPart {
+        name: "flat_branch".into(),
+        part: "trunk".into(),
+        position: [0.0, 1.0, 0.0],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        scale: [1.0, 0.0, 1.0],
+        bone: None,
+        density: DensityTag::Wood,
+    });
+    let report = check(&manual, &Known::default());
+    let pairs: Vec<(String, String)> = report.findings.into_iter().map(|f| (f.code.to_owned(), f.path)).collect();
+    assert!(has(&pairs, "assembly_name_empty", "assembly/2"));
+    assert!(has(&pairs, "assembly_transform_non_finite", "assembly/2"));
+    assert!(has(&pairs, "assembly_scale_zero", "assembly/flat_branch"));
 }

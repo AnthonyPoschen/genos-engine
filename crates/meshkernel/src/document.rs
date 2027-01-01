@@ -278,7 +278,7 @@ pub fn starting_mesh(spec: &Value) -> Result<Mesh, String> {
     only(spec, &["primitive", "import"])?;
     match (spec.get("primitive"), spec.get("import")) {
         (Some(_), Some(_)) => Err("give a primitive or an import, not both".into()),
-        (Some(primitive), None) => primitive_mesh(primitive),
+        (Some(primitive), None) => primitive_mesh(primitive, crate::settings::DEFAULT_MAX_FACES),
         (None, Some(path)) => {
             let path = Path::new(path.as_str().ok_or("import is a path")?);
             if crate::save::is_binary_path(path) {
@@ -301,7 +301,8 @@ fn add_primitive(mesh: &mut Mesh, command: &Value) -> Result<Value, String> {
     if command.get("at").is_some() && command.get("position").is_some() {
         return Err("give at or position, not both; at is the name to use".into());
     }
-    let built = primitive_mesh(command.get("primitive").ok_or("add_primitive needs primitive: {kind, ...}")?)?;
+    let spec = command.get("primitive").ok_or("add_primitive needs primitive: {kind, ...}")?;
+    let built = primitive_mesh(spec, mesh.settings.max_faces.saturating_sub(mesh.model.faces.len()))?;
     let turn = vec3(command, "rotate", [0.0; 3])?.map(f64::to_radians);
     let at = if command.get("position").is_some() {
         vec3(command, "position", [0.0; 3])?
@@ -378,12 +379,46 @@ fn add_template_cmd(mesh: &mut Mesh, command: &Value) -> Result<Value, String> {
     ]))
 }
 
-fn primitive_mesh(spec: &Value) -> Result<Mesh, String> {
+fn sections<const N: usize>(
+    spec: &Value,
+    kind: &str,
+    layout: &str,
+) -> Result<Vec<[f64; N]>, String> {
+    let rows = spec
+        .get("sections")
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("{kind} needs sections"))?;
+    let mut sections = Vec::with_capacity(rows.len());
+    for (i, row) in rows.iter().enumerate() {
+        let wrong = || format!("{kind} sections[{i}] needs [{layout}]");
+        let fields = row
+            .as_array()
+            .filter(|fields| fields.len() == N)
+            .ok_or_else(wrong)?;
+        let mut section = [0.0; N];
+        for (value, field) in section.iter_mut().zip(fields) {
+            *value = field.as_f64().ok_or_else(wrong)?;
+        }
+        sections.push(section);
+    }
+    Ok(sections)
+}
+
+fn grid_caps(spec: &Value) -> Result<bool, String> {
+    match spec.get("caps") {
+        None => Ok(false),
+        Some(v) if v.as_str() == Some("grid") => Ok(true),
+        Some(_) => Err("caps must be grid or omitted".into()),
+    }
+}
+
+fn primitive_mesh(spec: &Value, face_budget: usize) -> Result<Mesh, String> {
     let kind = spec
         .get("kind")
         .and_then(Value::as_str)
-        .ok_or("a primitive needs kind: cuboid, cylinder, uv_sphere, grid, lathe or prism")?;
-    match kind {
+        .ok_or("a primitive needs kind: cuboid, cylinder, uv_sphere, grid, lathe, loft, strip or prism")?;
+    let refinement = refinement_limits(spec, face_budget)?;
+    let built = match kind {
         "cuboid" => {
             only(spec, &["kind", "size"])?;
             primitives::cuboid(vec3(spec, "size", [1.0; 3])?)
@@ -414,21 +449,65 @@ fn primitive_mesh(spec: &Value) -> Result<Mesh, String> {
             )
         }
         "lathe" => {
-            only(spec, &["kind", "profile", "segments", "closed"])?;
+            only(spec, &["kind", "profile", "segments", "closed", "caps", "min_angle_deg", "triangle_budget"])?;
             let closed = match spec.get("closed") {
                 None | Some(Value::Null) => false,
                 Some(v) => v.as_bool().ok_or("closed is true or false")?,
             };
-            primitives::lathe(&points2(spec, "profile")?, count(spec, "segments", 24)?, closed)
+            let segments = count(spec, "segments", 24)?;
+            let mut profile = points2(spec, "profile")?;
+            if let Some((angle, budget)) = refinement {
+                profile = primitives::space_rings(&profile, segments, closed, angle, budget)?;
+            }
+            primitives::lathe_caps(&profile, segments, closed, grid_caps(spec)?, face_budget)
+        }
+        "loft" => {
+            only(spec, &["kind", "sections", "segments", "caps"])?;
+            let rows = sections(spec, "loft", "height, center_x, center_z, radius_x, radius_z")?;
+            primitives::loft_caps(&rows, count(spec, "segments", 24)?, grid_caps(spec)?, face_budget)
+        }
+        "strip" => {
+            only(spec, &["kind", "sections", "depth", "bevel"])?;
+            let rows = sections(spec, "strip", "ax, ay, bx, by")?;
+            primitives::beveled_strip(&rows, number(spec, "depth", 1.0)?, number(spec, "bevel", 0.0)?, face_budget)
         }
         "prism" => {
-            only(spec, &["kind", "outline", "depth", "bevel", "segments"])?;
-            primitives::prism(&points2(spec, "outline")?, number(spec, "depth", 1.0)?, number(spec, "bevel", 0.0)?, count(spec, "segments", 2)?)
+            only(spec, &["kind", "outline", "depth", "bevel", "segments", "min_angle_deg", "triangle_budget"])?;
+            let outline = points2(spec, "outline")?;
+            let bevel = number(spec, "bevel", 0.0)?;
+            let segments = count(spec, "segments", 2)?;
+            if let Some((_, budget)) = refinement {
+                let steps = if bevel > 0.0 { u64::from(segments) } else { 0 };
+                let sides = u64::try_from(outline.len()).unwrap_or(u64::MAX).saturating_mul(2 + 4 * steps);
+                if sides > u64::try_from(budget).unwrap_or(u64::MAX) {
+                    return Err(format!("prism sides need {sides} triangles, budget is {budget}"));
+                }
+            }
+            primitives::prism(&outline, number(spec, "depth", 1.0)?, bevel, segments)
         }
         other => Err(format!(
-            "{other} is not a primitive; use cuboid, cylinder, uv_sphere, grid, lathe or prism"
+            "{other} is not a primitive; use cuboid, cylinder, uv_sphere, grid, lathe, loft, strip or prism"
         )),
+    }?;
+    match refinement {
+        Some((angle, budget)) => primitives::refined(built, angle, budget),
+        None => Ok(built),
     }
+}
+
+fn refinement_limits(spec: &Value, face_budget: usize) -> Result<Option<(f64, usize)>, String> {
+    if spec.get("min_angle_deg").is_none() && spec.get("triangle_budget").is_none() {
+        return Ok(None);
+    }
+    let angle = number(spec, "min_angle_deg", 0.0)?;
+    if !(angle > 0.0 && angle <= 60.0) {
+        return Err("min_angle_deg must be above 0 and at most 60".into());
+    }
+    let budget = count(spec, "triangle_budget", 0)?;
+    if budget == 0 {
+        return Err("min_angle_deg requires a positive triangle_budget".into());
+    }
+    Ok(Some((angle, face_budget.min(usize::try_from(budget).unwrap_or(usize::MAX)))))
 }
 
 /// A list of `[a, b]` number pairs under `key`.
@@ -564,7 +643,18 @@ fn flip_faces_cmd(mesh: &mut Mesh, command: &Value) -> Result<Value, String> {
 }
 
 fn subdivide_cmd(mesh: &mut Mesh, command: &Value) -> Result<Value, String> {
-    only(command, &["command", "levels", "creases", "crease_angle", "sharpness"])?;
+    only(command, &["command", "levels", "creases", "crease_angle", "sharpness", "parts"])?;
+    let mut scope = std::collections::BTreeSet::new();
+    if let Some(parts) = command.get("parts") {
+        let names = parts.as_array().filter(|a| !a.is_empty()).ok_or("parts must be a nonempty list of part names")?;
+        for name in names {
+            let vertices = mesh.part_vertices(name.as_str().ok_or("parts must contain part names")?, true)?;
+            if vertices.is_empty() {
+                return Err("a subdivision part has no vertices".into());
+            }
+            scope.extend(vertices);
+        }
+    }
     let levels = usize::try_from(count(command, "levels", 1)?).unwrap_or(usize::MAX);
     let mut creases = Vec::new();
     // `crease_angle`: every edge whose faces turn by more than this many
@@ -572,7 +662,12 @@ fn subdivide_cmd(mesh: &mut Mesh, command: &Value) -> Result<Value, String> {
     if let Some(angle) = command.get("crease_angle").filter(|v| !v.is_null()) {
         let angle = angle.as_f64().filter(|a| (0.0..180.0).contains(a)).ok_or("crease_angle is degrees, 0 to under 180")?;
         let sharpness = number(command, "sharpness", f64::from(u32::try_from(levels).unwrap_or(4)))?;
-        creases.extend(mesh.sharp_edges(angle).into_iter().map(|edge| (edge, sharpness)));
+        if !sharpness.is_finite() || sharpness < 0.0 {
+            return Err("sharpness must be finite and nonnegative".into());
+        }
+        creases.extend(mesh.sharp_edges(angle).into_iter()
+            .filter(|[a,b]| scope.is_empty() || (scope.contains(a) && scope.contains(b)))
+            .map(|edge| (edge, sharpness)));
     }
     for item in command
         .get("creases")
@@ -597,7 +692,7 @@ fn subdivide_cmd(mesh: &mut Mesh, command: &Value) -> Result<Value, String> {
     {
         return Err("creases is a list of [vertex, vertex, sharpness]".into());
     }
-    Ok(checked(&mesh.subdivide(levels, &creases)?, mesh))
+    Ok(checked(&mesh.subdivide_scope(levels, &creases, &scope)?, mesh))
 }
 
 /// The commands on UVs, skin and the checks. `None` when `name` is not one of them.

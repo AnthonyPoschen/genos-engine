@@ -1,0 +1,52 @@
+#version 450
+
+// Reversed-Z Hi-Z min-depth pyramid builder (ADR 0050).
+// In reversed-Z, near = 1.0 and infinity = 0.0, so the farthest occluder in a
+// 2x2 quad is the MINIMUM depth. Odd source dimensions include the trailing
+// column/row so no uncovered texel can be skipped.
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(push_constant) uniform HizParams {
+    uvec2 src_size;
+    uvec2 dst_size;
+} params;
+
+layout(binding = 0) uniform sampler2D src_depth;
+layout(r32f, binding = 1) writeonly uniform image2D dst_depth;
+
+void main() {
+    uvec2 dst = gl_GlobalInvocationID.xy;
+    if (dst.x >= params.dst_size.x || dst.y >= params.dst_size.y) {
+        return;
+    }
+
+    ivec2 max_src = ivec2(params.src_size) - ivec2(1);
+    ivec2 base = ivec2(dst) * 2;
+
+    float d00 = texelFetch(src_depth, min(base + ivec2(0, 0), max_src), 0).r;
+    float d10 = texelFetch(src_depth, min(base + ivec2(1, 0), max_src), 0).r;
+    float d01 = texelFetch(src_depth, min(base + ivec2(0, 1), max_src), 0).r;
+    float d11 = texelFetch(src_depth, min(base + ivec2(1, 1), max_src), 0).r;
+    float d = min(min(d00, d10), min(d01, d11));
+
+    bool odd_x = (params.src_size.x & 1u) != 0u && (dst.x + 1u == params.dst_size.x);
+    bool odd_y = (params.src_size.y & 1u) != 0u && (dst.y + 1u == params.dst_size.y);
+
+    if (odd_x) {
+        float d20 = texelFetch(src_depth, min(base + ivec2(2, 0), max_src), 0).r;
+        float d21 = texelFetch(src_depth, min(base + ivec2(2, 1), max_src), 0).r;
+        d = min(d, min(d20, d21));
+    }
+    if (odd_y) {
+        float d02 = texelFetch(src_depth, min(base + ivec2(0, 2), max_src), 0).r;
+        float d12 = texelFetch(src_depth, min(base + ivec2(1, 2), max_src), 0).r;
+        d = min(d, min(d02, d12));
+    }
+    if (odd_x && odd_y) {
+        float d22 = texelFetch(src_depth, min(base + ivec2(2, 2), max_src), 0).r;
+        d = min(d, d22);
+    }
+
+    imageStore(dst_depth, ivec2(dst), vec4(d, 0.0, 0.0, 0.0));
+}

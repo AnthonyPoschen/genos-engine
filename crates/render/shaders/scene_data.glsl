@@ -19,7 +19,14 @@ struct Occ {
     // and sine of the turn about +Y (a square solid's yaw; 1 and 0 for no turn).
     vec4 bounce;
 };
-layout(std430, set = 0, binding = 0) readonly buffer SceneData {
+#ifndef GENOS_SCENE_BINDING
+#define GENOS_SCENE_BINDING 0
+#endif
+layout(std430, set = 0, binding = GENOS_SCENE_BINDING)
+#ifndef GENOS_SHADOW_BUILD
+readonly
+#endif
+buffer SceneData {
     uint lamp_count;
     uint occ_count;
     uint obj_count;
@@ -27,7 +34,7 @@ layout(std430, set = 0, binding = 0) readonly buffer SceneData {
     vec4 eye; // xyz position, w terrain horizon in metres (zero disables the fade)
     // xyz the fire's place, w its strength; rgb its colour.
     vec4 fire_pos;
-    vec4 fire_color;
+    vec4 fire_color; // w is atmospheric extinction per km (zero for legacy scenes)
     // xyz is the floor center. w is half extent on X.
     vec4 floor_center;
     // x is half extent on Z. yzw is the floor color.
@@ -55,9 +62,31 @@ layout(std430, set = 0, binding = 0) readonly buffer SceneData {
     // A lamp cell holds (first word, count). The directory layout is in scene_rays.glsl.
     uvec4 grid_at;
     vec4 scope_mask; // NDC centre, radius in half heights, magnification
-    vec4 scope_offset; // xy clip translation per unit w
+    vec2 scope_offset; // xy clip translation per unit w
+    uint night_at; // moon and stellar rotation, zero when disabled
+    uint weather_at; // regional weather tail word, zero when absent
+    vec4 monitor_eye; // w is one for a live feed
+    vec4 monitor_forward;
+    vec4 monitor_right;
+    vec4 monitor_down;
+    vec4 monitor_inverse[6]; // three inverse homography rows per display
+    vec4 clouds; // xz displacement, base altitude, coverage
     uvec4 tail[];
 } scene;
+
+int monitor_panel(vec2 ndc, out vec2 uv) {
+    vec3 p = vec3(ndc, 1.);
+    for (int i = 0; i < 6; i += 3) {
+        vec3 q = vec3(dot(scene.monitor_inverse[i].xyz, p),
+                      dot(scene.monitor_inverse[i+1].xyz, p),
+                      dot(scene.monitor_inverse[i+2].xyz, p));
+        if (max(abs(q.x), abs(q.y)) < q.z) {
+            uv = q.xy / q.z;
+            return i / 3;
+        }
+    }
+    return -1;
+}
 
 vec3 scene_world(vec3 p) {
     return scene.relative_z != 0.0 ? p + scene.eye.xyz : p;

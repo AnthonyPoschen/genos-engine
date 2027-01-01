@@ -87,6 +87,12 @@ fn all_levels_cover_the_patch_with_matching_border_segments() {
         (CELL_M, 8, [1; 4]),
         (CELL_M, 16, [1; 4]),
     ];
+    for step in [8, 16] {
+        for mask in 0..16 {
+            let stride = [0, 1, 2, 3].map(|i| if mask & (1 << i) != 0 { step } else { 1 });
+            cases.push((CELL_M, step, stride));
+        }
+    }
     for factor in [4, 8, 16] {
         for step in [1, 2, 4, 8].into_iter().filter(|s| 2 * s <= factor) {
             for mask in 0..16 {
@@ -127,4 +133,26 @@ fn all_levels_cover_the_patch_with_matching_border_segments() {
             assert_eq!(n, 1);
         }
     }
+}
+
+#[test]
+fn regional_edges_match_across_levels_and_camera_cells() {
+    use super::Key;
+    for x in -14..=14 {
+        for z in -14..=14 {
+            let camera = [x, z];
+            let a = Key::regional(0, [0, 0], camera);
+            let east = Key::regional(1, [1, 0], camera);
+            let south = Key::regional(1, [0, 1], camera);
+            assert_eq!(a.rim[2], east.rim[0]);
+            assert_eq!(a.rim[1], south.rim[3]);
+        }
+    }
+    let far = Key::regional(0, [10, 10], [0, 0]);
+    let mut count = 0;
+    triangles(257, usize::from(far.step), far.rim.map(usize::from), |_| count += 1);
+    assert_eq!(count, 512);
+    let mut fine_rim = 0;
+    triangles(257, 16, [1; 4], |_| fine_rim += 1);
+    assert_eq!(fine_rim, 1592);
 }

@@ -1,0 +1,286 @@
+{
+  "groups": {
+    "wearer": "face ear_l ear_r eye_l eye_r undershirt forearms hands shorts legs socks",
+    "undershirt": "tee tee_collar",
+    "hands": "hand_l hand_r",
+    "legs": "leg_l leg_r",
+    "socks": "sock_l sock_r",
+    "field_coat": "coat placket shirt_collar breast_pockets",
+    "long_sleeves": "sleeve_l sleeve_r cuff_l cuff_r button flag",
+    "field_trousers": "trousers cargo_l cargo_r cargo_flap gusset",
+    "leather_gloves": "glove_l glove_r",
+    "desert_boots": "boot_l boot_r",
+    "field_belt": "belt keepers buckle",
+    "utility": "belt_pocket belt_flap belt_snap",
+    "woodland_vest": "vest collar shoulder straps side_band tape loops",
+    "left_pouch": "pocket_l flap_l tab_l snap_l",
+    "right_pouch": "pocket_r flap_r tab_r snap_r",
+    "water_pack": "pack pack_lid pack_strap hose hose_clip",
+    "covered_helmet": "cover binding marker chin_strap nape slider chin_cup",
+    "dust_goggles": "goggles goggle_band clasp",
+    "patrol_cap": "crown bill cap_band cap_seams"
+  },
+  "slots": [
+    {
+      "name": "body",
+      "order": 0,
+      "optional": false,
+      "default": "base",
+      "options": [
+        {
+          "name": "base",
+          "parts": [
+            "wearer"
+          ],
+          "hides": []
+        }
+      ]
+    },
+    {
+      "name": "bottom",
+      "order": 1,
+      "optional": true,
+      "default": "desert",
+      "options": [
+        {
+          "name": "desert",
+          "parts": [
+            "field_trousers"
+          ],
+          "hides": [
+            "shorts",
+            "legs"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "gloves",
+      "order": 1,
+      "optional": true,
+      "default": "leather",
+      "options": [
+        {
+          "name": "leather",
+          "parts": [
+            "leather_gloves"
+          ],
+          "hides": [
+            "hands"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "boots",
+      "order": 2,
+      "optional": true,
+      "default": "tan",
+      "options": [
+        {
+          "name": "tan",
+          "parts": [
+            "desert_boots"
+          ],
+          "hides": [
+            "socks"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "top",
+      "order": 2,
+      "optional": true,
+      "default": "blouse",
+      "options": [
+        {
+          "name": "blouse",
+          "parts": [
+            "field_coat",
+            "long_sleeves"
+          ],
+          "hides": [
+            "undershirt",
+            "forearms",
+            "under_shirt"
+          ]
+        },
+        {
+          "name": "rolled",
+          "parts": [
+            "field_coat",
+            "short_sleeves"
+          ],
+          "hides": [
+            "undershirt",
+            "under_shirt"
+          ]
+        }
+      ],
+      "none": {
+        "shapes": {
+          "pads_on_tee": 1.0
+        }
+      }
+    },
+    {
+      "name": "belt",
+      "order": 3,
+      "optional": true,
+      "default": "webbing",
+      "options": [
+        {
+          "name": "webbing",
+          "parts": [
+            "field_belt"
+          ],
+          "hides": []
+        }
+      ],
+      "none": {
+        "hides": [
+          "utility"
+        ]
+      }
+    },
+    {
+      "name": "armour",
+      "order": 4,
+      "optional": true,
+      "default": "woodland",
+      "options": [
+        {
+          "name": "woodland",
+          "parts": [
+            "woodland_vest"
+          ],
+          "hides": [
+            "breast_pockets",
+            "shirt_collar",
+            "under_collar",
+            "under_vest"
+          ]
+        }
+      ],
+      "none": {
+        "hides": [
+          "left_pouch",
+          "right_pouch",
+          "water_pack"
+        ]
+      }
+    },
+    {
+      "name": "pouch_l",
+      "order": 5,
+      "optional": true,
+      "default": "general",
+      "options": [
+        {
+          "name": "general",
+          "parts": [
+            "left_pouch"
+          ],
+          "hides": []
+        }
+      ]
+    },
+    {
+      "name": "pouch_r",
+      "order": 5,
+      "optional": true,
+      "default": "general",
+      "options": [
+        {
+          "name": "general",
+          "parts": [
+            "right_pouch"
+          ],
+          "hides": []
+        }
+      ]
+    },
+    {
+      "name": "belt_bag",
+      "order": 5,
+      "optional": true,
+      "default": "utility",
+      "options": [
+        {
+          "name": "utility",
+          "parts": [
+            "utility"
+          ],
+          "hides": []
+        }
+      ]
+    },
+    {
+      "name": "back",
+      "order": 5,
+      "optional": true,
+      "default": "hydration",
+      "options": [
+        {
+          "name": "hydration",
+          "parts": [
+            "water_pack"
+          ],
+          "hides": []
+        }
+      ]
+    },
+    {
+      "name": "helmet",
+      "order": 6,
+      "optional": true,
+      "default": "covered",
+      "options": [
+        {
+          "name": "covered",
+          "parts": [
+            "covered_helmet"
+          ],
+          "hides": []
+        },
+        {
+          "name": "cap",
+          "parts": [
+            "patrol_cap"
+          ],
+          "hides": [
+            "dust_goggles"
+          ]
+        }
+      ],
+      "none": {
+        "hides": [
+          "dust_goggles"
+        ]
+      }
+    },
+    {
+      "name": "eyewear",
+      "order": 7,
+      "optional": true,
+      "default": "raised",
+      "options": [
+        {
+          "name": "raised",
+          "parts": [
+            "dust_goggles"
+          ],
+          "hides": []
+        },
+        {
+          "name": "shades",
+          "parts": [
+            "shades"
+          ],
+          "hides": []
+        }
+      ]
+    }
+  ]
+}

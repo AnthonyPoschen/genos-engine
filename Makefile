@@ -66,10 +66,10 @@ restir-ref:
 # docs/systems/*/plan.md: a References section, and local links that resolve.
 # docs/systems/core-networking/plan.md is allowlisted until that plan lands.
 lint-docs:
-	python3 scripts/lint-plan-docs.py --self-test
-	python3 scripts/lint-plan-docs.py
+	cargo run -q -p genos-tools --bin lint-plan-docs -- --self-test
+	cargo run -q -p genos-tools --bin lint-plan-docs --
 
-# Clippy, cargo-deny, semgrep, and the env-mirror registry.
+# Clippy, cargo-deny, source rules, and the env-mirror registry.
 lint:
 	./scripts/lint.sh
 
@@ -77,11 +77,11 @@ lint:
 # Needs the Sponza asset and a GPU; opens one proof window that takes no focus.
 sponza-gate:
 	cargo build --release -p genos-lighting
-	python3 tools/lighting/sponza_gate.py $(if $(ONLY),--only $(ONLY),) $(if $(REFERENCE),--reference,)
+	cargo run -q -p genos-lighting-tools --bin sponza_gate -- $(if $(ONLY),--only $(ONLY),) $(if $(REFERENCE),--reference,)
 
 # Bounce light in a room no lamp lights while the stress scene's lamps move,
 # PASS or FAIL each. Needs a GPU; opens one proof window that takes no focus.
 moving-lamp-gate:
 	cargo build --release -p genos-lighting
-	python3 tools/lighting/moving_lamp_gate.py $(if $(ONLY),--only $(ONLY),)
-	$(if $(ONLY),,python3 tools/lighting/moving_lamp_gate.py --only leaks --size 2526x1376)
+	cargo run -q -p genos-lighting-tools --bin moving_lamp_gate -- $(if $(ONLY),--only $(ONLY),)
+	$(if $(ONLY),,cargo run -q -p genos-lighting-tools --bin moving_lamp_gate -- --only leaks --size 2526x1376)

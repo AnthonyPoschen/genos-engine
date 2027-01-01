@@ -12,7 +12,7 @@ pub enum Species {
 
 // A slice of terrain_noise in gbuffer.frag. Use the same lattice for the
 // colour of the distant meadow so a dry stand stays dry during the approach.
-fn noise(x: f32, z: f32) -> f32 {
+pub(super) fn noise(x: f32, z: f32) -> f32 {
     let cell = |v: f32| floor_i32(v.into()).cast_unsigned();
     let stride = 0x9e37_79b9;
     let key = cell(x).wrapping_add(cell(z).wrapping_mul(stride));
@@ -28,7 +28,7 @@ fn noise(x: f32, z: f32) -> f32 {
     (a + (row(key.wrapping_add(stride)) - a) * fade(z)) * 2. - 1.
 }
 
-fn random(key: u32) -> f32 {
+pub(super) fn random(key: u32) -> f32 {
     f32::from_bits(1.0_f32.to_bits() | (mix(key) >> 9)) - 1.
 }
 
@@ -78,14 +78,25 @@ impl Stroke {
     /// bunch per candidate and must sample the full square.
     pub(super) fn candidates(
         self,
+        origin: [f32; 2],
+        size: f32,
+        count: u32,
+    ) -> impl Iterator<Item = Root> {
+        self.selected_candidates(origin, size, count, |_, _| true)
+    }
+
+    // Reject unsuitable mesh rolls before sampling the habitat and plant height.
+    pub(super) fn selected_candidates(
+        self,
         [x, z]: [f32; 2],
         size: f32,
         count: u32,
+        mut accept: impl FnMut(f32, f32) -> bool,
     ) -> impl Iterator<Item = Root> {
         let mut state = mix(self.seed ^ mix(x.to_bits())).wrapping_add(mix(z.to_bits()));
         let mut crown = [0.; 2];
         let mut radius = 0.;
-        (0..count).map(move |i| {
+        (0..count).filter_map(move |i| {
             let [mut u, mut v, scale, mut dx, mut dz] = std::array::from_fn(|_| {
                 state = state.wrapping_add(0x9e37_79b9);
                 random(state)
@@ -106,6 +117,9 @@ impl Stroke {
             }
             let px = (x + u * size).min((x + size).next_down());
             let pz = (z + v * size).min((z + size).next_down());
+            if !accept(px, pz) {
+                return None;
+            }
             let position = Vec3::new(px, 0., pz);
             let (growth, spread) = match stand(position).0 {
                 Species::Fescue => (scale * scale, 0.95),
@@ -113,13 +127,13 @@ impl Stroke {
                 Species::WildOat => (1. - (1. - scale).powi(2), 0.38),
             };
             let [min, max] = self.length;
-            Root {
+            Some(Root {
                 position,
                 direction: Vec3::new(dx * spread, 1., dz * spread),
                 length: min + growth * (max - min),
                 width: self.width,
                 uv: [(px - x) / size, (pz - z) / size],
-            }
+            })
         })
     }
 }

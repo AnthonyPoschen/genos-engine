@@ -1,6 +1,4 @@
-#![cfg_attr(test, expect(clippy::unwrap_used, reason = "a test aborts when a fixture fails"))]
-
-//! glTF 2.0 loading against small fixtures written by `fixtures/make_gltf.py`.
+//! glTF 2.0 loading against small fixtures written by `cargo run -p genos-load --example make_gltf -- --out crates/load/fixtures`.
 
 use std::path::{Path, PathBuf};
 

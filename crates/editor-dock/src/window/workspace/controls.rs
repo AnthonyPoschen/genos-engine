@@ -37,6 +37,8 @@ pub(super) enum Act {
     Gizmo(&'static str),
     Meshes,
     Setting(crate::debug_panel::Setting),
+    LightGizmos(bool),
+    Antialias(&'static str),
     Scope(bool),
     Sort,
     Range,
@@ -63,6 +65,8 @@ pub(super) enum Act {
     Before(bool),
     Pin(bool),
     Finish(bool),
+    ClearMarks,
+    Cell(super::cell_panel::CellAction),
 }
 
 impl Editor {
@@ -72,7 +76,7 @@ impl Editor {
         }
         match self.workspace.surface {
             Surface::Scene => self.clear_selection(),
-            Surface::Ask | Surface::Inspect | Surface::Find | Surface::Move | Surface::Settings => {
+            Surface::Ask | Surface::Inspect | Surface::Find | Surface::Move | Surface::Settings | Surface::Cells => {
                 self.show_surface("viewport")?;
             }
         }
@@ -97,7 +101,8 @@ impl Editor {
                 | Surface::Find
                 | Surface::Inspect
                 | Surface::Move
-                | Surface::Settings => (),
+                | Surface::Settings
+                | Surface::Cells => (),
             }
         }
         self.dismiss_workspace()
@@ -134,6 +139,14 @@ impl Editor {
                 }
             }
             Act::Panel(handle, action) => self.panel_action(handle, action, [x, y])?,
+            Act::LightGizmos(on) => self.set_light_gizmos(on),
+            Act::Antialias(mode) => {
+                if self.forced_antialias.is_none() {
+                    self.set_antialias(mode)?;
+                }
+                self.panel.back();
+                self.workspace.scroll = 0;
+            }
             Act::Setting(setting) => {
                 if self.panel.activate(setting, x) {
                     self.workspace.scroll = 0;
@@ -170,6 +183,8 @@ impl Editor {
                 self.finder.query.clear();
                 self.search_again();
             }
+            Act::ClearMarks => self.clear_marks(),
+            Act::Cell(action) => self.cell_action(action),
             Act::Page(forward) => self.page_results(forward),
             Act::Choose(index) => self.choose_result(index)?,
             Act::PlayChoice(index) => self.choose_play_item(index),
@@ -206,6 +221,10 @@ impl Editor {
     }
 
     fn type_query(&mut self, key: EditorKey) -> Result<(), String> {
+        if self.workspace.group_input.is_some() && !self.workspace.composing() {
+            self.type_group(key);
+            return Ok(());
+        }
         let find = !self.workspace.composing() && self.workspace.surface == Surface::Find;
         let text = if find {
             &mut self.finder.query
@@ -348,7 +367,7 @@ impl Editor {
             }
             if pressed
                 && !self.tools.active()
-                && !matches!(self.workspace.surface, Surface::Scene | Surface::Move)
+                && !matches!(self.workspace.surface, Surface::Scene | Surface::Move | Surface::Cells)
             {
                 self.remember_card(card);
                 self.dismiss_workspace()?;
@@ -410,6 +429,10 @@ impl Editor {
                 self.finish_tool(false)?;
             } else if self.workspace.scene_ask && self.workspace.composing() {
                 self.workspace.clear_draft();
+            } else if self.workspace.group_input.is_some() || self.workspace.confirm_delete.is_some() {
+                self.cell_action(super::cell_panel::CellAction::Cancel);
+            } else if self.cells_open() && self.workspace.focus_group().is_some() {
+                self.cell_action(super::cell_panel::CellAction::Back);
             } else if self.workspace.surface == Surface::Settings && self.panel.back() {
                 self.workspace.scroll = 0;
             } else {

@@ -1,7 +1,3 @@
-#![cfg_attr(
-    test,
-    expect(clippy::expect_used, reason = "a test aborts when a fixture fails")
-)]
 #![expect(
     clippy::missing_errors_doc,
     reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
@@ -13,10 +9,6 @@
 #![expect(
     clippy::redundant_closure_for_method_calls,
     reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
-)]
-#![cfg_attr(
-    test,
-    expect(clippy::unwrap_used, reason = "a test aborts when a fixture fails")
 )]
 
 //! Named commands a client sends and the frame thread runs.

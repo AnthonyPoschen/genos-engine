@@ -21,10 +21,6 @@
 )]
 #![cfg_attr(
     test,
-    expect(clippy::panic, reason = "a test aborts when a fixture fails")
-)]
-#![cfg_attr(
-    test,
     expect(clippy::unwrap_used, reason = "a test aborts when a fixture fails")
 )]
 

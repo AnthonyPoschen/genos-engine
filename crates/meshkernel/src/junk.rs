@@ -50,6 +50,8 @@ pub struct JunkReport {
     pub faces: usize,
     pub degenerate: usize,
     pub slivers: usize,
+    pub sliver_triangles: usize,
+    pub min_angle_deg: Option<f64>,
     pub folds: usize,
     /// Fold edges passed over because they are marked intended creases
     /// (only with `skip_intended`).
@@ -59,6 +61,16 @@ pub struct JunkReport {
 }
 
 impl JunkReport {
+    pub(crate) fn slivers_by_part(&self, mesh: &Mesh) -> Vec<(Option<String>, usize)> {
+        let mut counts = BTreeMap::new();
+        for sliver in self.worst.iter().filter(|j| j.kind == "sliver") {
+            *counts.entry(mesh.part_of_face(sliver.face)).or_default() += 1;
+        }
+        let mut groups: Vec<_> = counts.into_iter().collect();
+        groups.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+        groups
+    }
+
     /// Whether nothing was flagged.
     #[must_use]
     pub fn clean(&self) -> bool {
@@ -66,7 +78,7 @@ impl JunkReport {
     }
 }
 
-fn smallest_angle(tri: [V3; 3]) -> f64 {
+pub(crate) fn smallest_angle(tri: [V3; 3]) -> f64 {
     let mut least = 180.0f64;
     for k in 0..3 {
         let (a, b) = (sub(tri[(k + 1) % 3], tri[k]), sub(tri[(k + 2) % 3], tri[k]));
@@ -87,6 +99,12 @@ impl Mesh {
     /// # Errors
     /// A `sliver_deg` outside 0 to 60 or a `fold_deg` outside 0 to 180.
     pub fn junk_report(&self, scope: &BTreeSet<u64>, sliver_deg: f64, fold_deg: f64, top: usize, skip_intended: bool) -> Result<JunkReport, String> {
+        let mut report = self.junk_findings(scope, sliver_deg, fold_deg, skip_intended)?;
+        report.worst.truncate(top);
+        Ok(report)
+    }
+
+    pub(crate) fn junk_findings(&self, scope: &BTreeSet<u64>, sliver_deg: f64, fold_deg: f64, skip_intended: bool) -> Result<JunkReport, String> {
         if !(0.0..=60.0).contains(&sliver_deg) {
             return Err("sliver_deg is 0 to 60".into());
         }
@@ -116,7 +134,13 @@ impl Mesh {
                 report.worst.push(Junk { kind: "degenerate", face: *f, other: None, at, deg: 0.0 });
                 continue;
             }
-            let least = (1..points.len() - 1).map(|k| smallest_angle([points[0], points[k], points[k + 1]])).fold(180.0, f64::min);
+            let mut least = 180.0_f64;
+            for pair in points[1..].windows(2) {
+                let angle = smallest_angle([points[0], pair[0], pair[1]]);
+                report.sliver_triangles += usize::from(angle < sliver_deg);
+                least = least.min(angle);
+            }
+            report.min_angle_deg = Some(report.min_angle_deg.map_or(least, |previous| previous.min(least)));
             if least < sliver_deg {
                 report.slivers += 1;
                 report.worst.push(Junk { kind: "sliver", face: *f, other: None, at, deg: least });
@@ -154,7 +178,6 @@ impl Mesh {
             _ => 180.0 + j.deg,
         };
         report.worst.sort_by(|a, b| rank(a).total_cmp(&rank(b)));
-        report.worst.truncate(top);
         Ok(report)
     }
 }

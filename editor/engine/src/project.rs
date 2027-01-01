@@ -1,4 +1,5 @@
 mod git;
+mod launcher;
 
 use std::fs;
 use std::os::unix::fs::MetadataExt;

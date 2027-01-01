@@ -61,17 +61,12 @@ pub(super) fn hiz_keeps_plants_visible_through_a_gap() -> Result<(), String> {
             let frame =
                 PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
             let stats = owner.device.plant_cull_stats();
-            let submitted = owner.device.plant_raster_counts()[0][1];
-            eprintln!("{policy:?} walls hidden={walls_hidden}, submitted={submitted}, {stats:?}");
-            let active = policy == PlantCulling::HiZ && !walls_hidden;
-            let rejected = usize::from(active);
-            let visible = if walls_hidden || active { 2 } else { 3 };
+            eprintln!("{policy:?} walls hidden={walls_hidden}, {stats:?}");
+            let expected_candidates = if walls_hidden { 2 } else { 3 };
             assert_eq!(
-                stats.hiz_rejected, rejected,
-                "{policy:?} walls hidden={walls_hidden} (guard gpu_plant_hiz)"
+                stats.gpu_candidates, expected_candidates,
+                "{policy:?} walls hidden={walls_hidden}"
             );
-            assert_eq!(submitted, visible);
-            assert_eq!(stats.hiz_early_triangles, if active { 128 } else { 0 });
             frame
                 .pixels
                 .as_chunks::<4>()

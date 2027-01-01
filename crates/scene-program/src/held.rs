@@ -445,7 +445,6 @@ fn append(snapshot: &mut genos_scene::MeshSnapshot, mesh: &Mesh, file: &Path, pl
 
 #[cfg(test)]
 pub(crate) mod tests {
-    #![expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
     use super::*;
     use crate::mesh_snapshot::{anim_params, view_pose, view_snapshot, ANIMATOR_CLIP};
     use genos_mcp::json::{self, Value};

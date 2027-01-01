@@ -21,11 +21,11 @@
 #               other --param values only bakes)
 # --write       copy the textured documents over --from and --body
 #
-# Steps per document: seams.py (cuts on garment seams and hidden lines),
-# the engine unwrap (LSCM + area pass, cut where over the limits), pack.py
-# (density weights, one atlas per group), bake.py (genos-mesh-build per run,
+# Steps per document: soldier-tex-seams (cuts on garment seams and hidden lines),
+# the engine unwrap (LSCM + area pass, cut where over the limits), soldier-tex-pack
+# (density weights, one atlas per group), soldier-tex-bake (genos-mesh-build per run,
 # merge, map layers), then mesh_do: the part materials and one part texture
-# per root part (commands.py).
+# per root part (soldier-tex-commands).
 set -e
 FROM=assets/source/soldier/dressed_cage.gmesh
 BODY=assets/source/soldier/body_cage.gmesh
@@ -52,29 +52,30 @@ if [ -z "$MAPS" ]; then
 fi
 T=tools/character/soldier_tex
 MESH_DO=target/release/examples/mesh_do
-PY="nice -n 19 ionice -c 3 python3 -I"
+TEX="nice -n 19 ionice -c 3 cargo run -q --release -p genos-character-outfit --bin"
 mkdir -p "$OUT" "$MAPS"
+ABS_OUT=$(cd "$OUT" && pwd)
 
 # texture_doc SRC NAME CONFIG PREFIX: OUT/NAME.gmesh, maps MAPS/PREFIX<atlas>_*.png
 texture_doc() {
 	SRC=$1; N=$2; CFG=$3; PRE=$4
 	cp "$SRC" "$OUT/$N.gmesh"
-	$MESH_DO "$OUT/$N.gmesh" "{\"command\":\"save\",\"path\":\"$PWD/$OUT/$N.json\"}" --no-save >/dev/null
+	$MESH_DO "$OUT/$N.gmesh" "{\"command\":\"save\",\"path\":\"$ABS_OUT/$N.json\"}" --no-save >/dev/null
 	KEEP=--keep-complete
 	if [ "$NEWUV" = 1 ]; then KEEP=; fi
-	if $PY $T/seams.py "$OUT/$N.json" --config "$CFG" $KEEP; then
+	if $TEX soldier-tex-seams -- "$OUT/$N.json" --config "$CFG" $KEEP; then
 		nice -n 19 $MESH_DO "$OUT/$N.json" '{"command":"unwrap_uvs","texture_size":2048}' | head -c 300; echo
-		$PY $T/pack.py "$OUT/$N.json" --config "$CFG" --report "$OUT/${N}_pack.txt"
+		$TEX soldier-tex-pack -- "$OUT/$N.json" --config "$CFG" --report "$OUT/${N}_pack.txt"
 	else
 		[ $? = 10 ] || exit 1
 	fi
-	$T/heavy.sh 8G $PY $T/bake.py "$OUT/$N.json" --config "$CFG" --out "$OUT/bake_$N" $PARAMS
+	$T/heavy.sh 8G $TEX soldier-tex-bake -- "$OUT/$N.json" --config "$CFG" --out "$OUT/bake_$N" $PARAMS
 	for f in "$OUT/bake_$N"/*_albedo.png "$OUT/bake_$N"/*_normal.png "$OUT/bake_$N"/*_orm.png "$OUT/bake_$N"/*_tint_mask.png; do
 		cp "$f" "$MAPS/$PRE$(basename "$f")"
 	done
 	cp "$OUT/bake_$N/legend.json" "$MAPS/${PRE}materials.json"
-	$MESH_DO "$OUT/$N.json" "{\"command\":\"save\",\"path\":\"$PWD/$OUT/$N.gmesh\"}" --no-save >/dev/null
-	$PY $T/commands.py "$MAPS" --prefix "$PRE" --config "$CFG" >"$OUT/${N}_cmds.json"
+	$MESH_DO "$OUT/$N.json" "{\"command\":\"save\",\"path\":\"$ABS_OUT/$N.gmesh\"}" --no-save >/dev/null
+	$TEX soldier-tex-commands -- "$MAPS" --prefix "$PRE" --config "$CFG" >"$OUT/${N}_cmds.json"
 	$MESH_DO "$OUT/$N.gmesh" "$OUT/${N}_cmds.json" | tail -c 300; echo
 	# The JSON copies hold the document's key; genos-assets check reports duplicated keys.
 	rm -f "$OUT/$N.json" "$OUT/$N.json.history.json" "$OUT/$N.gmesh.history.json" "$OUT/${N}_cmds.json"

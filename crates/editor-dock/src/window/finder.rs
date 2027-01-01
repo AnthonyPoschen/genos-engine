@@ -143,7 +143,9 @@ fn world_positions(scene: &Scene) -> BTreeMap<SceneHandle, (Option<Vec3>, Option
         }
     }
     for (handle, model) in scene.models() {
-        let [x, y, z] = model.center;
+        let Some(([x, y, z], _)) = scene.model_world_bounds(handle) else {
+            continue;
+        };
         positions.insert(handle, (Some(Vec3::new(x, y, z)), Some(model.asset.as_str())));
     }
     positions

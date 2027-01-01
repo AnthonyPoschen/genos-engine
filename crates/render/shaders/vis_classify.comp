@@ -1,0 +1,135 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+
+// Phase 3 / Production Cutover: 1x1 pixel material classification pass with 8x8 tile
+// shared-memory compaction. Reads the unified 64-bit Visibility Buffer, resolves
+// cluster_idx through VisibleClusters (zero integer division), deduplicates materials
+// per 8x8 tile in shared memory, executes one global atomicAdd per unique material in
+// the tile, and scatters coalesced pixel coordinates into per-material worklists.
+
+#include "nanite_common.glsl"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(push_constant) uniform ClassifyPush {
+    uint width;
+    uint height;
+    uint max_materials;
+    uint bin_capacity;
+    uint pass_mode;
+} pc;
+
+layout(std430, binding = 0) readonly buffer VisibilityBuffer {
+    uint64_t vis_buffer[];
+};
+
+layout(std430, binding = 1) readonly buffer Clusters {
+    GpuClusterRecord clusters[];
+};
+
+layout(std430, binding = 2) buffer BinCounts {
+    uint bin_counts[];
+};
+
+layout(std430, binding = 3) writeonly buffer BinPixels {
+    uint bin_pixels[];
+};
+
+layout(std430, binding = 4) readonly buffer VisibleClusters {
+    uvec2 visible_clusters[];
+};
+
+layout(std430, binding = 5) buffer BinCursors {
+    uint bin_cursors[];
+};
+
+layout(std430, binding = 6) readonly buffer InstanceTransforms {
+    GpuInstanceTransform instances[];
+};
+
+shared uint s_mat[64];
+shared uint s_tile_unique_mats[64];
+shared uint s_tile_unique_counts[64];
+shared uint s_tile_global_bases[64];
+shared uint s_lane_unique_idx[64];
+shared uint s_lane_local_off[64];
+shared uint s_unique_total;
+
+void main() {
+    uvec2 px = gl_GlobalInvocationID.xy;
+    uint lane = gl_LocalInvocationIndex;
+
+    uint my_mat = NANITE_INVALID_ID;
+    if (px.x < pc.width && px.y < pc.height) {
+        uint64_t packed = vis_buffer[px.y * pc.width + px.x];
+        if (packed != 0ul) {
+            uint vis_id = uint(packed & 0xFFFFFFFFul);
+            uint vis_slot = vis_id >> 8u;
+            uvec2 vc = visible_clusters[vis_slot];
+            uint resolved = nanite_resolve_material_id(instances[vc.x], clusters[vc.y]);
+            my_mat = min(resolved, max(pc.max_materials, 1u) - 1u);
+        }
+    }
+
+    s_mat[lane] = my_mat;
+    if (lane == 0u) {
+        s_unique_total = 0u;
+    }
+    barrier();
+
+    if (lane == 0u) {
+        uint unique_count = 0u;
+        for (uint i = 0u; i < 64u; ++i) {
+            uint m = s_mat[i];
+            if (m == NANITE_INVALID_ID) {
+                s_lane_unique_idx[i] = NANITE_INVALID_ID;
+                s_lane_local_off[i] = 0u;
+                continue;
+            }
+            uint found = NANITE_INVALID_ID;
+            for (uint u = 0u; u < unique_count; ++u) {
+                if (s_tile_unique_mats[u] == m) {
+                    found = u;
+                    break;
+                }
+            }
+            if (found == NANITE_INVALID_ID) {
+                found = unique_count;
+                s_tile_unique_mats[found] = m;
+                s_tile_unique_counts[found] = 0u;
+                unique_count += 1u;
+            }
+            uint local_off = s_tile_unique_counts[found];
+            s_tile_unique_counts[found] = local_off + 1u;
+            s_lane_unique_idx[i] = found;
+            s_lane_local_off[i] = local_off;
+        }
+        s_unique_total = unique_count;
+    }
+    barrier();
+
+    if (pc.pass_mode == 0u) {
+        if (lane < s_unique_total) {
+            uint m = s_tile_unique_mats[lane];
+            uint cnt = s_tile_unique_counts[lane];
+            atomicAdd(bin_counts[m], cnt);
+        }
+        return;
+    }
+
+    if (lane < s_unique_total) {
+        uint m = s_tile_unique_mats[lane];
+        uint cnt = s_tile_unique_counts[lane];
+        s_tile_global_bases[lane] = atomicAdd(bin_cursors[m], cnt);
+    }
+    barrier();
+
+    if (my_mat != NANITE_INVALID_ID) {
+        uint u_idx = s_lane_unique_idx[lane];
+        uint dst = s_tile_global_bases[u_idx] + s_lane_local_off[lane];
+        if (dst < pc.bin_capacity) {
+            bin_pixels[dst] = (px.y << 16u) | px.x;
+        }
+    }
+}

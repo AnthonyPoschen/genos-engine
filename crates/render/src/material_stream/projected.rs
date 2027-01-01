@@ -6,15 +6,29 @@ use super::{
 };
 use crate::pack::{Pack, PackedDraw};
 use genos_load::Streamer;
+use std::sync::{Arc, Weak};
+
+pub(super) const LARGE_VIEW: usize = 8192;
 
 type Missing<'a> = HashMap<u64, (&'a [[f32; 3]], &'a [[f32; 2]])>;
 
+// Unadmitted placements have no packed geometry key. Weak references keep
+// both addresses unique without retaining the underlying vertex buffers.
+struct SharedChart {
+    vertices: Weak<Vec<[f32; 3]>>,
+    uv: Weak<Vec<[f32; 2]>>,
+    density: Option<f32>,
+    seen: u64,
+}
+
 #[derive(Default)]
 pub(crate) struct DemandCache {
+    pub(super) finest: [Option<usize>; 2],
     reference: bool,
     validate: bool,
     densities: HashMap<u64, (Option<f32>, u64)>,
     groups: HashMap<usize, Group>,
+    charts: HashMap<(usize, usize), SharedChart>,
     tick: u64,
     world: u64,
     hits: usize,
@@ -92,6 +106,14 @@ fn pixels_per_metre(bounds: Bounds, matrix: &[f32; 16], viewport: [f32; 2]) -> f
 }
 
 impl DemandCache {
+    pub(crate) fn empty_peer(&self) -> Self {
+        Self {
+            reference: self.reference,
+            validate: self.validate,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn new(args: &[&str], mirror: Option<&str>) -> Self {
         let mode = args.windows(2).rev().find(|pair| pair[0] == "--mip-mode")
             .map(|pair| pair[1]).or(mirror);
@@ -133,7 +155,7 @@ impl DemandCache {
         }
     }
 
-    fn begin(&mut self, world: &World) {
+    pub(super) fn begin(&mut self, world: &World) {
         if self.world != world.identity() {
             *self = Self {
                 world: world.identity(),
@@ -142,17 +164,40 @@ impl DemandCache {
                 ..Self::default()
             };
         }
-        self.tick = self.tick.wrapping_add(1);
-        if self.tick.is_multiple_of(120) {
-            self.densities
-                .retain(|_, (_, seen)| self.tick.wrapping_sub(*seen) <= 240);
-        }
         self.hits = 0;
         self.misses = 0;
     }
 
+    pub(super) fn recheck(&self, frame: &mut Frame<'_>, pack: &Pack) {
+        for index in self.finest.into_iter().flatten() {
+            // Admission retains object order. Check the current draw key so
+            // a replaced object never inherits its predecessor's UV density.
+            let Ok(at) = pack.draw_object.binary_search(&index) else { continue };
+            let PackedDraw::Shape { key, model, .. } = &pack.draws[at] else { continue };
+            let Some((Some(density), _)) = self.densities.get(key) else { continue };
+            let object = &frame.world.objects[index];
+            if object.hidden || !in_view(frame.view_proj, object.bounds) {
+                continue;
+            }
+            // The single part can prove full detail without projecting the
+            // rest of its group. A miss falls back to the group calculation.
+            let pixels = pixels_per_metre(object.bounds, frame.view_proj, frame.viewport);
+            Self::project(frame, index, *density, pixels * stretch(model));
+        }
+    }
+
     pub(super) fn prepare(&mut self, frame: &mut Frame<'_>, pack: &Pack) {
-        self.begin(frame.world);
+        // Age geometry only on scans. Otherwise a long run of mip-zero
+        // proofs would evict the whole scene before the next turn.
+        self.tick = self.tick.wrapping_add(1);
+        if self.tick.is_multiple_of(120) {
+            self.charts.retain(|_, chart| {
+                chart.vertices.strong_count() > 0 && chart.uv.strong_count() > 0
+                    && self.tick.wrapping_sub(chart.seen) <= 240
+            });
+            self.densities
+                .retain(|_, (_, seen)| self.tick.wrapping_sub(*seen) <= 240);
+        }
         let mut draws = Vec::new();
         let mut missing = HashMap::new();
         for (&index, draw) in pack.draw_object.iter().zip(&pack.draws) {
@@ -224,26 +269,47 @@ impl DemandCache {
             let Some(density) = self.densities[&key].0 else {
                 continue;
             };
-            let step = (density / (self.groups[&id].pixels * scale)).clamp(1.0e-12, 1.0e10);
-            if !step.is_finite() {
-                continue;
+            if Self::project(frame, index, density, self.groups[&id].pixels * scale) {
+                self.hits += 1;
             }
-            self.hits += 1;
-            frame.hits.insert(
-                index,
-                Hit {
-                    projected: true,
-                    distance: bounds_distance(frame.world.objects[index].bounds, frame.eye),
-                    visible: true,
-                    derivatives: Some(Derivatives {
-                        dudx: step,
-                        dvdx: 0.,
-                        dudy: 0.,
-                        dvdy: step,
-                    }),
-                },
-            );
         }
+    }
+
+    pub(super) fn unpacked(&mut self, frame: &mut Frame<'_>, index: usize) -> bool {
+        let item = &frame.world.objects[index];
+        let DrawKind::Mesh { vertices, texcoords, pose, .. } = &item.kind else {
+            return false;
+        };
+        let key = (Arc::as_ptr(vertices).addr(), Arc::as_ptr(texcoords).addr());
+        let chart = self.charts.entry(key).or_insert_with(|| SharedChart {
+            vertices: Arc::downgrade(vertices),
+            uv: Arc::downgrade(texcoords),
+            density: density::uv_per_metre(vertices, texcoords),
+            seen: self.tick,
+        });
+        chart.seen = self.tick;
+        let Some(density) = chart.density else { return false };
+        let pixels = pixels_per_metre(item.bounds, frame.view_proj, frame.viewport);
+        Self::project(frame, index, density, pixels * stretch(pose))
+    }
+
+    fn project(frame: &mut Frame<'_>, index: usize, density: f32, pixels: f32) -> bool {
+        let step = (density / pixels).clamp(1.0e-12, 1.0e10);
+        if !step.is_finite() {
+            return false;
+        }
+        frame.hits.insert(index, Hit {
+            projected: true,
+            distance: bounds_distance(frame.world.objects[index].bounds, frame.eye),
+            visible: true,
+            derivatives: Some(Derivatives {
+                dudx: step,
+                dvdx: 0.,
+                dudy: 0.,
+                dvdy: step,
+            }),
+        });
+        true
     }
 
     fn build(&mut self, frame: &Frame<'_>, missing: Missing<'_>) {
@@ -279,14 +345,32 @@ impl DemandCache {
         camera: &Camera,
         (size, matrix): ([u32; 2], &[f32; 16]),
         lens: Option<(&[f32; 16], f32)>,
-        pack: &Pack,
+        (pack, readback): (&Pack, bool),
         streamer: &Streamer,
     ) -> FrameDemand {
         let reference = || frame_views(world, camera, size[0], size[1], matrix, lens);
         if self.reference {
             return reference();
         }
-        let demand = calculate(world, camera, size, matrix, lens, Some((self, pack)));
+        let fast = !readback && !self.validate && world.objects.len() > LARGE_VIEW;
+        let demand = calculate(world, camera, size, matrix, lens, Some((self, pack)), fast.then_some(streamer));
+        // A full scan can find a fine chart outside the nearest group.
+        // Remember only the object index. Recompute its demand next frame.
+        if fast {
+            let mut best = [f32::INFINITY; 2];
+            for part in &demand.parts {
+                if !part.visible || part.texture >= best.len() {
+                    continue;
+                }
+                if let Some(d) = part.derivatives {
+                    let step = super::footprint(d);
+                    if step > 0. && step < best[part.texture] {
+                        best[part.texture] = step;
+                        self.finest[part.texture] = Some(part.object);
+                    }
+                }
+            }
+        }
         if self.validate {
             let old = reference();
             assert_eq!(old.parts.len(), demand.parts.len());
@@ -392,9 +476,7 @@ mod tests {
         assert!(cache.groups.values().all(|g| g.pixels >= 500.));
     }
 
-    #[test]
-    #[expect(clippy::expect_used, reason = "the fixture requires a valid group and projected derivatives")]
-    fn grouped_materials_share_projection_keep_distinct_uv_scales_and_respond_to_zoom() {
+    fn two_charts() -> (World, usize) {
         let mut world = World::from_scene(Scene::empty(Floor {
             position: Vec3::ZERO,
             half_x: 1.,
@@ -416,17 +498,73 @@ mod tests {
                     half: [0.5, 0.5, 0.1],
                 },
                 kind: DrawKind::Mesh {
-                    vertices: [[0., 0., 0.5], [0.5, 0., 0.5], [0., 0.5, 0.5]].repeat(3),
-                    texcoords: [[0., 0.], [scale, 0.], [0., scale]].repeat(3),
+                    vertices: [[0., 0., 0.5], [0.5, 0., 0.5], [0., 0.5, 0.5]].repeat(3).into(),
+                    texcoords: [[0., 0.], [scale, 0.], [0., scale]].repeat(3).into(),
                     surface: Some(0),
-                    normals: Vec::new(),
-                    colors: Vec::new(),
+                    normals: Default::default(),
+                    colors: Default::default(),
                     pose: identity_pose(),
                     color: [1.; 3],
                     emission: [0.; 3],
                 },
             });
         }
+        (world, first)
+    }
+
+    #[test]
+    fn unadmitted_placements_track_scale_and_local_edits() {
+        let (mut world, first) = two_charts();
+        let camera = Camera::new(0., 0., 0.);
+        let matrix = identity_pose();
+        let mut pack = crate::pack::pack_frame(
+            &world, &matrix, [0.; 3], &mut crate::budget::FrameMemory::default(),
+        );
+        pack.draw_object.clear();
+        pack.draws.clear();
+        world.objects[first + 1] = world.objects[first].clone();
+        if let DrawKind::Mesh { pose, .. } = &mut world.objects[first + 1].kind {
+            pose[0] = 0.5;
+            pose[5] = 0.5;
+            pose[10] = 0.5;
+        }
+        let mut cache = DemandCache::default();
+        let mut sample = |world: &World| {
+            let estimated = calculate(
+                world, &camera, [64, 64], &matrix, None, Some((&mut cache, &pack)), None,
+            );
+            let exact = frame_views(world, &camera, 64, 64, &matrix, None);
+            let rho = |p: &super::super::PartDemand| {
+                genos_load::texel_rho(32, 32, p.derivatives.expect("visible"))
+            };
+            for (a, b) in estimated.parts.iter().zip(&exact.parts) {
+                assert!(rho(a) <= rho(b));
+            }
+            [rho(&estimated.parts[0]), rho(&estimated.parts[1])]
+        };
+        let [base, smaller] = sample(&world);
+        assert!((smaller - base * 2.).abs() < 1e-5);
+        if let DrawKind::Mesh { texcoords, .. } = &mut world.objects[first + 1].kind {
+            for coord in Arc::make_mut(texcoords) {
+                *coord = coord.map(|v| v * 0.25);
+            }
+        }
+        let [unchanged, edited] = sample(&world);
+        assert_eq!(base, unchanged);
+        assert!((edited - smaller * 0.25).abs() < 1e-5);
+        if let DrawKind::Mesh { vertices, .. } = &mut world.objects[first + 1].kind {
+            for vertex in Arc::make_mut(vertices) {
+                vertex[0] *= 0.5;
+                vertex[1] *= 0.5;
+            }
+        }
+        let [_, resized] = sample(&world);
+        assert!((resized - edited * 2.).abs() < 1e-5);
+    }
+
+    #[test]
+    fn grouped_materials_share_projection_keep_distinct_uv_scales_and_respond_to_zoom() {
+        let (mut world, first) = two_charts();
         world.set_texture_group(first..first + 2, first).expect("valid texture group");
         let camera = Camera::new(0., 0., 0.);
         let matrix = identity_pose();
@@ -444,6 +582,7 @@ mod tests {
             &matrix,
             None,
             Some((&mut cache, &pack)),
+            None,
         );
         assert_eq!((cache.groups.len(), cache.hits, cache.misses), (1, 2, 2));
         let detail = |part: &super::super::PartDemand| {
@@ -457,6 +596,7 @@ mod tests {
             &matrix,
             Some((&matrix, 4.)),
             Some((&mut cache, &pack)),
+            None,
         );
         assert_eq!(cache.misses, 0);
         let old = frame_views(&world, &camera, 8, 8, &matrix, Some((&matrix, 4.)));
@@ -472,8 +612,53 @@ mod tests {
             &matrix,
             None,
             Some((&mut cache, &pack)),
+            None,
         );
         assert!(!hidden.parts[0].visible);
         assert!(hidden.parts[1].visible);
+        // Fully resident and magnified. The visible group alone proves
+        // full detail. Missing mips must still take the full priority scan.
+        for levels in [&[4096_u64][..], &[4096, 1024][..]] {
+            let mut streamer = Streamer::new(0, 0., 0);
+            streamer.add_texture(32, 32, levels);
+            let demand = calculate(
+                &world,
+                &camera,
+                [1024, 1024],
+                &matrix,
+                None,
+                Some((&mut cache, &pack)),
+                Some(&streamer),
+            );
+            assert_eq!(demand.parts.len(), levels.len());
+            let d = demand.views[0].derivatives.expect("visible atlas");
+            assert_eq!(streamer.wanted_for(0, d), Some(0));
+            let warm = calculate(
+                &world,
+                &camera,
+                [1024, 1024],
+                &matrix,
+                Some((&matrix, 4.)),
+                Some((&mut cache, &pack)),
+                Some(&streamer),
+            );
+            let zoomed = warm.views[0].derivatives.expect("visible atlas through lens");
+            assert!((zoomed.dudx * 4. - d.dudx).abs() < 1.0e-6);
+            // Reuse the same world and renderer. A turn can invalidate the
+            // winner even when the geometry and atlas stay resident.
+            let mut away = matrix;
+            away[12] = 4.;
+            let turned = calculate(
+                &world,
+                &camera,
+                [1024, 1024],
+                &away,
+                None,
+                Some((&mut cache, &pack)),
+                Some(&streamer),
+            );
+            assert!(!turned.views[0].visible);
+            assert!(turned.views[0].derivatives.is_none());
+        }
     }
 }

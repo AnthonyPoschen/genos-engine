@@ -21,10 +21,5 @@ t1=$(date +%s)
 flock "$lock" systemd-run --user --wait -q -P -p MemoryMax="${mem}G" -p Nice=19 -p IOSchedulingClass=idle --working-directory="$PWD" -- \
   "$root/target/release/genos-mesh-build" --size "$size" --format json --name "$name" --materials "$root/assets/materials" --source "$src" --out "$out" $extra >"$out/build.log" 2>&1 || { tail -c 600 "$out/build.log"; exit 1; }
 t2=$(date +%s)
-python3 -c '
-import json, sys
-r = json.load(open(sys.argv[1])); b = r["bake"]
-print("high_faces", r["high_faces"], "low_faces", r["low_faces"], "misses", b["ray_misses"], "ray_ms", b["elapsed_ms"], "material_ms", b["material_elapsed_ms"], "total_ms", r["total_elapsed_ms"])
-print([(m["name"], m["texels"]) for m in r["materials"]])
-' "$out/build_report.json"
+"$root/target/release/examples/weapon_build" report "$out/build_report.json"
 echo "subdivide $((t1 - t0)) s, bake $((t2 - t1)) s (with lock wait)"

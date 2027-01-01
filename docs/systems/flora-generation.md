@@ -12,6 +12,8 @@ This work covers procedural vegetation and the viewer's optic. General virtual g
 
 [Experiment history and results](geometry/flora-progress.md) · [Viewer options and counters](geometry.md) · [Interactive foliage and wind](foliage.md)
 
+The [world inventory](flora-inventory.md) lists missing forms, regional candidates and the steps to verify one species.
+
 ## Inspect the forest
 
 Use Linux with Wayland, Vulkan and the soldier and M4 Git LFS assets.
@@ -43,7 +45,9 @@ Use separate `--out` directories for comparisons. Repeating a view in the same d
 ## Generate a shape once
 
 The [recipe generator](../../crates/foliage/src/procedural.rs) builds a plant in local coordinates with a nominal height of one.
-The [valley palette](../../debug/geometry/src/flora.rs) selects a kind and a 32-bit seed per slot.
+Games and the viewer share the [engine catalogue](../../crates/foliage/src/catalogue.rs).
+Use `genos_foliage::catalogue::RECIPES.get(id)` for a saved slot or iterate over `&RECIPES[GRASSES]` for grass.
+Each recipe has a stable kind and seed. Copy it to adjust growth before calling `generate()`.
 
 | Slots | Kind | Default primary count | Shape |
 |---|---|---:|---|
@@ -63,6 +67,57 @@ Changing camera direction or the order of mesh requests leaves the recipes intac
 For a repeatable world, save the generator revision, kind, seed, growth values, placement and fork choice.
 The tests establish repeatability within one build. Floating-point meshes can differ across platforms or generator revisions.
 A server can omit cosmetic geometry and wind. The [foliage system](foliage.md) handles breakable trees and contact with painted grass separately.
+
+## Choose plants by biome
+
+Use [BiomeFlora](../../crates/foliage/src/biome.rs) to choose a species for each suitable site.
+The [regional profiles](flora-inventory.md#regional-profiles) describe which plants can appear together.
+Each candidate lists its WCVP ID, nominal height in metres, selection weight and 3–10 reusable recipe IDs.
+A [dedicated model](flora-inventory.md#how-the-engine-stores-a-model) overrides the generic shapes across all regions. The game supplies the site, spacing and orientation.
+
+```rust
+use genos_foliage::{biome::{BiomeFlora, Planting}, procedural::Detail};
+use genos_math::Vec3;
+use genos_render::{foliage::Plant, World};
+
+fn plant_region(world: &mut World, region: &str, sites: &[(u32, Vec3, f32)]) -> Result<(), String> {
+    let profile = BiomeFlora::find(region).ok_or("unknown biome")?;
+    let mut planting = Planting::default();
+    for &(key, root, yaw) in sites {
+        let species = profile.choose(key);
+        planting.place(species, key, Plant { root, yaw, height: species.height_m });
+    }
+    for (_, base, placements) in planting.into_batches() {
+        let mesh = base.mesh(Detail::Source);
+        world.add_plants(mesh.vertices, mesh.normals, mesh.colors, &placements)?;
+    }
+    Ok(())
+}
+```
+
+Use a persistent world site key. The key selects a candidate and one of its existing variants.
+A grass base contains a whole tuft. All its placements share the blades and seed heads.
+For a larger clump, add nearby tuft placements with distinct keys and yaw angles.
+To keep one species throughout the clump, call `choose` once at the centre and reuse that candidate.
+
+Collect sites across regions in one `Planting` before calling `into_batches`.
+The iterator generates one base per occupied recipe ID. Equal IDs share one batch even across species.
+For multiple detail levels, use `base.levels()` once per batch and register the result as below.
+Keep those batches between frames. Separate calls create separate meshes.
+Each draw accepts up to 65,535 placements. Partition larger populations before registration.
+The game still owns terrain suitability, streaming and the lifetime of registered meshes.
+
+Run `cargo test -p genos-foliage-view denser_sites_only_add_instances` to compare 1,000 and 10,000 sites.
+These source meshes used the same vertex storage at both densities.
+
+| Profile | Meshes | Position, normal and colour bytes |
+|---|---:|---:|
+| `nz-short-tussock` | 6 | 224,208 |
+| `mojave-scrub` | 10 | 15,530,400 |
+| `southern-rockies-ponderosa` | 20 | 52,258,608 |
+
+The headless check measures the arrays passed to the renderer. It excludes placement records, spatial indices, GPU allocations and other detail levels.
+Per-instance memory still grows with density.
 
 ## Add a batch to a game
 

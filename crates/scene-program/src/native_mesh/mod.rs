@@ -15,13 +15,14 @@ mod spawn;
 pub(crate) mod stage;
 mod static_mesh;
 pub(crate) mod textures;
+pub use textures::release_texture_cache;
 pub use crate::placed::Transform;
-pub use animated::{AnimatedInstance, AnimatedMesh};
+pub use animated::{AnimatedInstance, AnimatedMesh, PreparedAnimatedMesh};
 use corrected_skin::CorrectedSkin;
 use geometry::bounds_of;
 pub use geometry::{triangulate_snapshot, Triangulated};
 pub use spawn::{Instance, NativeScene};
-pub use static_mesh::{StaticInstance, StaticMesh};
+pub use static_mesh::{PreparedStaticMesh, ResidentStaticMesh, StaticInstance, StaticMesh};
 
 /// A visible outfit in its current pose. The editor can select diagnostic channels.
 pub struct MeshDraw<'a> {
@@ -323,11 +324,11 @@ fn push_mesh_object(objects: &mut Vec<Object>, mesh: Triangulated, surface: Cach
         }
     } else {
         DrawKind::Mesh {
-            vertices: mesh.vertices,
-            normals: mesh.normals,
-            texcoords,
+            vertices: mesh.vertices.into(),
+            normals: mesh.normals.into(),
+            texcoords: texcoords.into(),
             color: surface.flat_color,
-            colors: vertex_colors,
+            colors: vertex_colors.into(),
             pose: genos_render::identity_pose(),
             emission: [0.0; 3],
             surface: surface.index,

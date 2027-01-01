@@ -1,0 +1,24 @@
+diff --git i/crates/render/src/cone_gpu.rs w/crates/render/src/cone_gpu.rs
+index feb719b7..1ce9e79e 100644
+--- i/crates/render/src/cone_gpu.rs
++++ w/crates/render/src/cone_gpu.rs
+@@ -1757,6 +1757,10 @@ impl Gpu {
+             self.cone_dispatch_indirect(2, push(c), CONE_IND_PROBES_AT + u64::from(c) * 3);
+         }
+         self.cone_stamp(6);
++        // Spend fewer updates on coarse cones only in a stationary view.
++        let stable_view = period > 1 && !geometry_changed
++            && self.cone.prev_planes == cone_frustum_planes(&self.cone.view_proj)
++            && self.scope_lens[2] == 0 && self.cone.moving_occluders.len() <= 1;
+         let trace = if self.cone.occluders.is_empty() || !crate::gate::guard(crate::gate::CONE_WALL_VISIBILITY) {
+             CONE_TRACE_NO_OCCLUDERS
+         } else {
+@@ -1773,7 +1777,7 @@ impl Gpu {
+                     trace_push[8] |= CONE_REUSE_VISIBILITY;
+                 }
+                 trace_push[10] = ground;
+-                trace_push[11] = period;
++                trace_push[11] = if stable_view && c >= 2 { period * 2 } else { period };
+                 self.cone_dispatch_indirect(trace, trace_push, CONE_IND_CONES_AT + u64::from(c) * 3);
+             }
+             self.cone_stamp(7 + c);

@@ -1,0 +1,461 @@
+//! Submit plant species with screen-space detail selection.
+use super::{
+    BoneDualQuat, CachedFoliageMeta, DrawKind, MAT_BASE, MAT_PBR, NaniteMaterialDesc,
+    NanitePlantInput, NaniteWorldCompiler, PlantBatchSubmission, PlantPlacement, PoolEntry,
+    PoolKey, World, build_foliage_clusters, cluster_payload_bytes, wind_bucket_base,
+};
+use crate::foliage::nanite_foliage::{CachedFoliageMesh, reduced};
+use crate::foliage::spatial::BatchKind;
+
+impl NaniteWorldCompiler {
+    /// Push one instanced foliage/plant species batch into Nanite (near/mid `128v/128t`
+    /// clusters with 4-bone skeletal dynamic wind + distant 4x4x4 `GpuVoxelBrick`s).
+    /// Returns the number of placements accepted.
+    pub(crate) fn push_plant_batch(
+        &mut self,
+        world: &World,
+        input: &NanitePlantInput<'_>,
+    ) -> usize {
+        if input.placements.is_empty() {
+            return 0;
+        }
+        let Some(DrawKind::Mesh {
+            vertices,
+            normals,
+            colors,
+            surface,
+            ..
+        }) = input
+            .obj_index
+            .and_then(|i| world.objects.get(i))
+            .map(|o| &o.kind)
+        else {
+            return 0;
+        };
+        if vertices.is_empty() {
+            return 0;
+        }
+
+        let mut material = NaniteMaterialDesc::from_world_surface(
+            input.color,
+            input.emission,
+            [0.0; 4],
+            [0.0; 4],
+            input.roughness,
+            input.metallic,
+            input.material_flags | MAT_BASE | MAT_PBR,
+            true,
+            0.0,
+        );
+
+        let kind = surface
+            .and_then(|slot| world.plants.get(&slot))
+            .map_or(BatchKind::Plant, |b| b.kind);
+        // The two bits select surface detail and thin-sheet lighting independently.
+        if !matches!(kind, BatchKind::Rigid) {
+            let detail = crate::gate::guard(crate::gate::LEAF_DETAIL);
+            let light = crate::gate::guard(crate::gate::LEAF_LIGHT);
+            material.extra_flags[1] = u32::from(detail) | (u32::from(light) << 1);
+        }
+        let is_branched = input.branches.head > 0 || input.branches.tail > 0;
+        let total = input.placements.len();
+        if !is_branched {
+            return self.push_plant_slice(
+                input.key,
+                vertices,
+                normals,
+                colors,
+                input.object_id,
+                material,
+                input.placements,
+                input.eye,
+                input.focal_px,
+                input.magnification,
+                kind,
+            );
+        }
+
+        let alt_count = usize::try_from(input.branches.alternate)
+            .unwrap_or(0)
+            .min(total);
+        let orig_count = total.saturating_sub(alt_count);
+        let head = usize::try_from(input.branches.head)
+            .unwrap_or(0)
+            .min(vertices.len());
+        let tail = usize::try_from(input.branches.tail)
+            .unwrap_or(0)
+            .min(vertices.len());
+        let orig_end = vertices.len().saturating_sub(tail);
+
+        let mut accepted = 0_usize;
+        if orig_count > 0 && orig_end > 0 {
+            accepted += self.push_plant_slice(
+                input.key ^ 0x51A0_0001,
+                &vertices[..orig_end],
+                &normals[..orig_end.min(normals.len())],
+                &colors[..orig_end.min(colors.len())],
+                input.object_id,
+                material,
+                &input.placements[..orig_count],
+                input.eye,
+                input.focal_px,
+                input.magnification,
+                kind,
+            );
+        }
+        if alt_count > 0 && head < vertices.len() {
+            accepted += self.push_plant_slice(
+                input.key ^ 0x51A0_0002,
+                &vertices[head..],
+                &normals[head.min(normals.len())..],
+                &colors[head.min(colors.len())..],
+                input.object_id,
+                material,
+                &input.placements[orig_count..],
+                input.eye,
+                input.focal_px,
+                input.magnification,
+                kind,
+            );
+        }
+        accepted
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        clippy::too_many_lines,
+        reason = "internal helper caches one foliage species slice and splits near clusters vs distant voxels"
+    )]
+    fn push_plant_slice(
+        &mut self,
+        cache_key: u64,
+        vertices: &[[f32; 3]],
+        normals: &[[f32; 3]],
+        colors: &[[f32; 3]],
+        object_id: u32,
+        material: NaniteMaterialDesc,
+        placements: &[BoneDualQuat],
+        eye: [f32; 3],
+        focal_px: f32,
+        magnification: f32,
+        kind: BatchKind,
+    ) -> usize {
+        self.cache_plant(cache_key, || {
+            build_foliage_clusters(vertices, normals, colors, 0)
+        });
+        let Some(meta) = self.foliage_meta_cache.get(&cache_key) else {
+            return 0;
+        };
+        let has_clusters = meta.tri_slice.cluster_count > 0;
+        let has_voxels = meta.voxel_cluster_idx.is_some();
+        if !has_clusters && !has_voxels {
+            return 0;
+        }
+
+        let mut tri_placements = Vec::with_capacity(placements.len());
+        let mut voxel_placements = Vec::new();
+        let mut reduced_placements = [Vec::new(), Vec::new(), Vec::new()];
+        for rec in placements {
+            let root = [rec.real[0], rec.real[1], rec.real[2]];
+            let height = rec.real[3].max(1.0e-3);
+            let cos_yaw = rec.dual[0];
+            let sin_yaw = rec.dual[1];
+            let dx = root[0] - eye[0];
+            let dy = root[1] - eye[1];
+            let dz = root[2] - eye[2];
+            let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+            // Wide grass patches already have sparse, coarse triangle LODs.
+            // Cubic crown voxels would turn those blades into solid walls.
+            let use_voxel =
+                kind == BatchKind::Plant && has_voxels && meta.tri_slice.cluster_count > 1 && {
+                    // Stagger the handoff by root so adjacent crowns do not all
+                    // become 4³ bricks together. Preserve detail through zoom.
+                    let seed = root[0].to_bits().rotate_left(13) ^ root[2].to_bits();
+                    let rank = f32::from(
+                        u16::try_from(seed.wrapping_mul(0x9e37_79b9) >> 16).unwrap_or_default(),
+                    ) / 65535.;
+                    dist > 48.
+                        && height * meta.voxel_brick.extent * focal_px < dist * (8. + 6. * rank)
+                };
+            let item = PlantPlacement {
+                root,
+                height,
+                cos_yaw,
+                sin_yaw,
+                settled: kind == BatchKind::Rigid || (kind == BatchKind::Grass && dist > 260.),
+                wind_base: wind_bucket_base(root, cos_yaw, sin_yaw),
+            };
+            // Both views share these placements. The active scope contributes
+            // its magnified focal length, promoting the same roots to full detail.
+            let projected = height * focal_px;
+            let level =
+                [1000., 2000., 4000.].partition_point(|&limit| dist >= limit * magnification);
+            if kind == BatchKind::Shrub && level > 0 {
+                reduced_placements[level - 1].push(item);
+            } else if kind == BatchKind::Infill
+                && vertices.len() == 16 * 21
+                && projected < dist * 26.
+            {
+                reduced_placements[usize::from(projected < dist * 10.)].push(item);
+            } else if use_voxel {
+                voxel_placements.push(item);
+            } else if has_clusters {
+                tri_placements.push(item);
+            } else if has_voxels {
+                voxel_placements.push(item);
+            }
+        }
+        let mut accepted = 0;
+        for (level, group) in reduced_placements.into_iter().enumerate() {
+            if group.is_empty() {
+                continue;
+            }
+            let key = cache_key
+                ^ if kind == BatchKind::Shrub {
+                    [
+                        0x5352_5542_0000_0001,
+                        0x5352_5542_0000_0002,
+                        0x5352_5542_0000_0003,
+                    ][level]
+                } else {
+                    [0x4752_4153_0000_0001, 0x4752_4153_0000_0002][level]
+                };
+            self.cache_plant(key, || {
+                if kind == BatchKind::Shrub {
+                    reduced::shrub(vertices, normals, colors, level)
+                } else {
+                    reduced::infill(vertices, normals, colors, level == 1)
+                }
+            });
+            if self.foliage_meta_cache.contains_key(&key) {
+                accepted += group.len();
+                self.frame_plants.push(PlantBatchSubmission {
+                    cache_key: key,
+                    object_id,
+                    material,
+                    tri_placements: group,
+                    voxel_placements: Vec::new(),
+                });
+            } else {
+                tri_placements.extend(group);
+            }
+        }
+        if !tri_placements.is_empty() || !voxel_placements.is_empty() {
+            accepted += tri_placements.len() + voxel_placements.len();
+            self.frame_plants.push(PlantBatchSubmission {
+                cache_key,
+                object_id,
+                material,
+                tri_placements,
+                voxel_placements,
+            });
+        }
+        accepted
+    }
+
+    fn cache_plant(&mut self, cache_key: u64, generate: impl FnOnce() -> CachedFoliageMesh) {
+        if self.foliage_meta_cache.contains_key(&cache_key) {
+            if let Some(entry) = self.pool_map.get_mut(&PoolKey::FoliageTri(cache_key)) {
+                entry.last_used_frame = self.frame_seq;
+            }
+            if let Some(entry) = self.pool_map.get_mut(&PoolKey::FoliageVoxel(cache_key)) {
+                entry.last_used_frame = self.frame_seq;
+            }
+        } else {
+            let built = self
+                .precomputed
+                .plants
+                .remove(&cache_key)
+                .unwrap_or_else(generate);
+            if built.clusters.is_empty() {
+                return;
+            }
+            let tri_alloc = self.append_clusters_to_pool(
+                &built.clusters,
+                &built.vertices,
+                &built.indices,
+                false,
+            );
+            let voxel_alloc = if built.voxel_brick.occupied_count() > 0 {
+                Some(self.append_clusters_to_pool(&[built.voxel_cluster], &[], &[], false))
+            } else {
+                None
+            };
+            let tri_bytes = cluster_payload_bytes(
+                built.clusters.len(),
+                built.vertices.len(),
+                built.indices.len(),
+            );
+            self.pool_map.insert(
+                PoolKey::FoliageTri(cache_key),
+                PoolEntry {
+                    slice: tri_alloc.slice,
+                    vertex_span: tri_alloc.vertex_span,
+                    index_span: tri_alloc.index_span,
+                    bytes: tri_bytes,
+                    last_used_frame: self.frame_seq,
+                    pinned: false,
+                },
+            );
+            let voxel_cluster_idx = voxel_alloc.map(|va| {
+                self.pool_map.insert(
+                    PoolKey::FoliageVoxel(cache_key),
+                    PoolEntry {
+                        slice: va.slice,
+                        vertex_span: va.vertex_span,
+                        index_span: va.index_span,
+                        bytes: 112,
+                        last_used_frame: self.frame_seq,
+                        pinned: false,
+                    },
+                );
+                va.slice.cluster_base
+            });
+            self.foliage_meta_cache.insert(
+                cache_key,
+                CachedFoliageMeta {
+                    tri_slice: tri_alloc.slice,
+                    voxel_cluster_idx,
+                    voxel_brick: built.voxel_brick,
+                    avg_color: built.avg_color,
+                },
+            );
+        }
+    }
+}
+
+#[test]
+fn zoom_refines_the_same_distant_crown_and_grass_keeps_its_gaps() {
+    let mut compiler = NaniteWorldCompiler::default();
+    let vertices = [[0., 0., 0.], [1., 0., 0.], [0., 1., 1.]].repeat(256);
+    let normals = vec![[0., 1., 0.]; vertices.len()];
+    let placements = [BoneDualQuat {
+        real: [0., 0., 0., 8.],
+        dual: [1., 0., 0., 0.],
+    }];
+    let mut submit = |focal, kind| {
+        let material = NaniteMaterialDesc::from_world_surface(
+            [1.; 3],
+            [0.; 3],
+            [0.; 4],
+            [0.; 4],
+            1.,
+            0.,
+            MAT_BASE | MAT_PBR,
+            true,
+            0.,
+        );
+        assert_eq!(
+            compiler.push_plant_slice(
+                99,
+                &vertices,
+                &normals,
+                &normals,
+                1,
+                material,
+                &placements,
+                [0., 0., 900.],
+                focal,
+                1.,
+                kind,
+            ),
+            1
+        );
+        let batch = compiler.frame_plants.pop().unwrap();
+        (batch.tri_placements.len(), batch.voxel_placements.len())
+    };
+    assert_eq!(submit(480., BatchKind::Plant), (0, 1));
+    assert_eq!(submit(2500., BatchKind::Plant), (1, 0));
+    assert_eq!(submit(480., BatchKind::Grass), (1, 0));
+}
+
+#[test]
+fn zoom_changes_triangle_cost_without_removing_painted_roots() {
+    let mut compiler = NaniteWorldCompiler::default();
+    let material = NaniteMaterialDesc::from_world_surface(
+        [1.; 3],
+        [0.; 3],
+        [0.; 4],
+        [0.; 4],
+        1.,
+        0.,
+        MAT_BASE | MAT_PBR,
+        true,
+        0.,
+    );
+    let mut shrub = Vec::new();
+    for i in 0..50u16 {
+        let x = f32::from(i) / 50.;
+        let y = f32::from(i + 1) / 50.;
+        shrub.extend([
+            [x, 0., 0.],
+            [x, 1., 0.],
+            [y, 0., 0.],
+            [y, 0., 0.],
+            [x, 1., 0.],
+            [y, 1., 0.],
+        ]);
+    }
+    let turf = [[-0.1, 0., 0.], [0.1, 0., 0.], [0., 1., 0.]].repeat(112);
+    let root = |z| BoneDualQuat {
+        real: [0., 0., z, 1.],
+        dual: [1., 0., 0., 0.],
+    };
+    let mut submit = |key, kind, vertices: &[[f32; 3]], focal, zoom| {
+        let roots = if kind == BatchKind::Shrub {
+            vec![30., 999., 1000., 2000., 4000.]
+        } else {
+            vec![10., 30., 100.]
+        }
+        .into_iter()
+        .map(root)
+        .collect::<Vec<_>>();
+        let normals = vec![[0., 1., 0.]; vertices.len()];
+        assert_eq!(
+            compiler.push_plant_slice(
+                key, vertices, &normals, &normals, 1, material, &roots, [0.; 3], focal, zoom, kind,
+            ),
+            roots.len()
+        );
+        let mut result = Vec::new();
+        for batch in compiler.frame_plants.drain(..) {
+            let triangles = compiler.pool_map[&PoolKey::FoliageTri(batch.cache_key)]
+                .index_span
+                .len
+                / 3;
+            for placement in batch.tri_placements {
+                result.push((placement.root[2], triangles));
+            }
+        }
+        result.sort_by(|a, b| a.0.total_cmp(&b.0));
+        result
+    };
+    assert_eq!(
+        submit(1, BatchKind::Shrub, &shrub, 600., 1.),
+        [
+            (30., 100),
+            (999., 100),
+            (1000., 70),
+            (2000., 30),
+            (4000., 10)
+        ]
+    );
+    assert_eq!(
+        submit(1, BatchKind::Shrub, &shrub, 4800., 8.),
+        [
+            (30., 100),
+            (999., 100),
+            (1000., 100),
+            (2000., 100),
+            (4000., 100)
+        ]
+    );
+    assert_eq!(
+        submit(2, BatchKind::Infill, &turf, 600., 1.),
+        [(10., 112), (30., 48), (100., 16)]
+    );
+    assert_eq!(
+        submit(2, BatchKind::Infill, &turf, 4000., 1.),
+        [(10., 112), (30., 112), (100., 112)]
+    );
+}

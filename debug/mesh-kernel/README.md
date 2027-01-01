@@ -16,7 +16,34 @@ It drives one native document through the `Documents` store, as an agent does ov
 
 Each phase reports its wall time and its peak resident memory (`VmHWM`). The benchmark resets the peak between phases. Each stroke reports its wall time, the CPU time of the thread that runs it (`/proc/thread-self/schedstat`; a large dab also uses helper threads, which this leaves out), and the vertices it moved over all its dabs (`stroke_touched`). A stroke's cost follows that count. On a shared machine the CPU time is the steadier figure. It writes `metrics.json` under `./genos-debug/mesh-scale/`. `--out <dir>` changes that directory. The saved file is removed unless `--keep` is given. `--gate` exits 1 when a stroke (plain or mirrored) is slower than `--gate-stroke-s`, a phase peaks over `--gate-peak-gb`, or an undo is not exact.
 
-`--master` takes a `.gmesh`, a mesh document `.json`, or a mesh-workbench project. `--subdivide N` subdivides the master N levels (Catmull-Clark) before the sculpt level, so a light master is as dense as a sculpt master. The sphere that `--target-faces` adds lies with its poles along x, off the mirror plane, and has square quads.
+`--master` takes a `.gmesh`, a mesh document `.json`, a native primitive `.primitive.json`, or a mesh-workbench project. `--subdivide N` subdivides the master N levels (Catmull-Clark) before the sculpt level, so a light master is as dense as a sculpt master. The sphere that `--target-faces` adds lies with its poles along x, off the mirror plane, and has square quads.
+
+## Test a native loft
+
+Save this primitive as `loft.primitive.json`. Each section gives `[y, center_x, center_z, radius_x, radius_z]`. Increase `y` at each section.
+
+```json
+{"kind":"loft","sections":[[0,0,0,1,0.5],[1,0,0.1,0.6,0.4],[2,0,0,0.8,0.5]],"segments":8}
+```
+
+Run 2 strokes with and without the mirror. Check for 18 faces on the base mesh and exact undo in both runs.
+
+```sh
+cargo run -p genos-mesh-kernel-debug -- --master loft.primitive.json \
+  --strokes 2 --undo 1 --mirror-strokes 2 --mirror-undo 1 --selects 0
+```
+
+## Test thin faces
+
+Save this example as `strip.primitive.json`. Its original four long quads each contain a triangle below 10°.
+
+```json
+{"kind":"prism","outline":[[0,0],[1,0],[1,0.04],[0,0.04]],"depth":0.06,"min_angle_deg":10,"triangle_budget":256}
+```
+
+Run `genos-mesh-scale --master strip.primitive.json --strokes 0 --undo 0 --mirror-strokes 0 --mirror-undo 0 --selects 0`. Set the budget to 12 to check refusal. Run `cargo test -p genos-meshkernel --test hard_surface thin_prism` to check the angles, surface and undo.
+
+## Scale check
 
 The 5 million face check runs on the test mannequin (the soldier master it used before was removed with the first soldier):
 

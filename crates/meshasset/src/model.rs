@@ -170,18 +170,102 @@ pub struct Shape {
     pub senses: Vec<String>,
 }
 
+/// How a mesh asset is cooked and rendered.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum GeometryMode {
+    /// Traditional discrete LOD chain.
+    #[default]
+    Discrete,
+    /// Virtualized geometry (cluster DAG) with decoupled simple collision.
+    Virtual,
+}
+
+impl GeometryMode {
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Discrete => "discrete",
+            Self::Virtual => "virtual",
+        }
+    }
+
+    /// # Errors
+    /// `text` is not a geometry mode name.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        [Self::Discrete, Self::Virtual]
+            .into_iter()
+            .find(|m| m.name() == text)
+            .ok_or_else(|| format!("{text} is not a geometry mode; use discrete or virtual"))
+    }
+}
+
+/// Physical density tag for an assembly part (used for cook-time wind and mass).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum DensityTag {
+    #[default]
+    Solid,
+    Wood,
+    Leaf,
+}
+
+impl DensityTag {
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Solid => "solid",
+            Self::Wood => "wood",
+            Self::Leaf => "leaf",
+        }
+    }
+
+    /// # Errors
+    /// `text` is not a density tag name.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        [Self::Solid, Self::Wood, Self::Leaf]
+            .into_iter()
+            .find(|d| d.name() == text)
+            .ok_or_else(|| format!("{text} is not a density tag; use solid, wood or leaf"))
+    }
+}
+
+/// A reusable part instance inside a Nanite Assembly.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AssemblyPart {
+    pub name: String,
+    /// References a part in [`MeshAsset::parts`].
+    pub part: String,
+    pub position: [f32; 3],
+    /// Unit quaternion `[x, y, z, w]`.
+    pub rotation: [f32; 4],
+    pub scale: [f32; 3],
+    pub bone: Option<String>,
+    pub density: DensityTag,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MeshAsset {
+    pub geometry_mode: GeometryMode,
+    /// Optional coarse part or mesh name used for `.gbake` GI SDFs.
+    pub gi_proxy: Option<String>,
     pub parts: Vec<Part>,
     pub lods: Vec<Lod>,
     pub slots: Vec<Slot>,
     pub rig: Vec<Bone>,
     pub clips: Vec<Clip>,
     pub collision: Vec<Shape>,
+    pub assembly: Vec<AssemblyPart>,
 }
 
 fn point(p: [f64; 3]) -> Value {
     array(p.iter().map(|c| float(*c)).collect())
+}
+
+fn vec3_f32(v: [f32; 3]) -> Value {
+    array(v.iter().map(|c| float(f64::from(*c))).collect())
+}
+
+fn vec4_f32(v: [f32; 4]) -> Value {
+    array(v.iter().map(|c| float(f64::from(*c))).collect())
 }
 
 fn words(items: &[String]) -> Value {
@@ -235,13 +319,27 @@ impl MeshAsset {
                 ("static", json_bool(s.attach == Attach::Static)),
             ])
         });
+        let assembly = self.assembly.iter().map(|a| {
+            object([
+                ("name", string(a.name.clone())),
+                ("part", string(a.part.clone())),
+                ("position", vec3_f32(a.position)),
+                ("rotation", vec4_f32(a.rotation)),
+                ("scale", vec3_f32(a.scale)),
+                ("bone", a.bone.clone().map_or(Value::Null, string)),
+                ("density", string(a.density.name())),
+            ])
+        });
         object([
+            ("geometry_mode", string(self.geometry_mode.name())),
+            ("gi_proxy", self.gi_proxy.clone().map_or(Value::Null, string)),
             ("parts", array(parts.collect())),
             ("lods", array(lods.collect())),
             ("slots", array(slots.collect())),
             ("rig", array(rig.collect())),
             ("clips", array(clips.collect())),
             ("collision", array(collision.collect())),
+            ("assembly", array(assembly.collect())),
         ])
     }
 }

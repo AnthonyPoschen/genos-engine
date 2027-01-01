@@ -599,7 +599,6 @@ impl<'a> R<'a> {
 }
 
 #[cfg(test)]
-#[expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
 mod tests {
     use super::{decode_skin, encode_skin, SkinCook, SkinPrimitive};
     use crate::{Channel, ChannelPath, Clip, Interpolation, Joint, Skin, IDENTITY_BIND};

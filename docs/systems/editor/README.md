@@ -1,6 +1,8 @@
 # Editor
 
-The Linux editor opens on the live scene. Find, Ask and scene settings stay in the top left. A selection brings up the actions and agent tools for that object.
+The Linux editor opens on the live scene. Find, Cells, Ask and scene settings stay in the top left. A selection brings up the actions and agent tools for that object.
+
+Open **Flora Studio** from the terrain viewport to [design and preview terrain groups](../terrain.md#paint-grass-and-place-trees). Save a shared library or return to the map to draw a zone.
 
 ## Goal
 
@@ -19,7 +21,66 @@ Find an object or project asset, inspect it, move a selection or ask an agent fo
 - The rotation gizmo turns the object around its drawn center and saves its local rotation and any resulting change to its position.
 - The scale gizmo saves the changed axes of the local scale and leaves the authored dimensions alone.
 
+## Background model cooking
+
+When the interactive editor loads a `.glb` or `.gltf` file, a background worker checks its `.gcook` file.
+It writes missing or stale geometry beside the model. The current scene keeps its loaded geometry.
+The next load can use the new file.
+
+The worker checks file sizes and modification times once a second for up to 16,384 distinct model paths per session.
+It watches each model, its external inputs and its output. It skips assets that the editor never loads.
+If two models share an output path, the worker reports the conflict and watches only the first model.
+The editor reports writes and failures in its log. Closing the editor drains the queue.
+Headless checks and standalone games skip this worker. They can still use valid cooked geometry.
+Run `genos-cook --sidecar FILE` to refresh a model before a headless check.
+
+## Antialiasing
+
+In `genos-editor`, open **Settings → Rendering → Anti-aliasing**. Choose
+Off, FXAA, TAA 2x, TAA 4x or TAA 8x. The editor applies the mode immediately
+and saves it with the [last view](#return-to-the-last-view). Play uses the
+game preference. A launch override appears as a read-only value with `--aa`.
+
+In the `genos-engine` project window, choose **Settings → Rendering → Antialiasing**.
+The editor saves this display preference separately from the project.
+For a private project-server `screenshot`, pass `aa` as `off`, `fxaa`,
+`taa2x`, `taa4x`, `taa8x` (default, also `taa`), `fsr` or `dlaa`. See the [optional adapters](../../../tools/native-aa/README.md). A temporal screenshot draws 16 warmup
+frames before it reads back the image.
+
+For `genos-editor` and installed games, `--aa off|fxaa|taa2x|taa4x|taa8x|fsr|dlaa` overrides the
+project choice for that run, including Play and frame captures. For example,
+`genos-editor --headless --aa taa --frames 96 --out genos-debug/taa` saves
+the last frame at native resolution. The editor and games default to TAA. Projects
+can return a mode from `Preview::antialias`. Its default implementation reads
+the existing `Preview::fxaa` preference. See [the renderer](../renderer.md)
+for the supported picture formats.
+
 ## The window
+
+### Return to the last view
+
+A normal launch remembers the scene, camera position and direction, orbit
+distance, FPS counter, light gizmos and debug light wireframes for this
+checkout. The editor saves changes every two seconds and on exit under
+`genos/editor-sessions` in your user configuration directory. Play and
+vehicle cameras do not replace the editor camera.
+
+Open **Settings** to switch **FPS counter** or **Light gizmos** on or off.
+Hidden lamp and sun handles cannot intercept selections. The lights still
+illuminate the scene. **Performance → Light wireframes** controls the
+separate diagnostic drawing.
+
+Use `--scene NAME` for the scene opening camera or `--drive` for a specific
+setup. Both leave the saved session unchanged. Use `--fresh` for a temporary
+session with no saved state. Captures run separately by default. Add
+`--resume` to exercise the ordinary session with `--headless --frames 120`.
+Explicit scenes and drives always take precedence. A launcher can pass
+`--default-scene NAME` for the first run or when the saved scene is missing.
+
+Run `cargo test -p genos-editor --test session_log -- --include-ignored`
+with Vulkan to check a restart across named and scripted launches.
+
+### Window layout
 
 `make editor` runs `genos-editor` (`editor/src/main.rs`). The scene fills the window. The editor uses a desktop TrueType font where available and falls back to the engine’s small font.
 
@@ -33,6 +94,16 @@ Find an object or project asset, inspect it, move a selection or ask an agent fo
 - Click **Color** to replace the light controls with a picker in the same card. The header stays put. You can pin or move the card while picking. Back or Escape returns to the light controls. See [submenu placement](workspace-ui.md#place-a-submenu) to configure a different layout.
 - Drag in the color field or hue strip, or click a preset. Reset restores the color you opened with. Click outside, press Escape or use × to close only the picker. Escape during a drag cancels that drag.
 - A drag previews the light live and saves one undoable scene edit on release. Reopening the scene restores the resulting linear RGB. Lights that the Warmth slider can reproduce, including neutral white, open in White. A dark light starts in White at zero brightness. Other lights open in RGB.
+- Click **Cells** and choose a cell width. Click the ground to toggle marks. On terrain wider than 256 m per cell, you can mix regional and 256 m marks. Adding a regional cell replaces the detail marks it contains. Remove the regional mark before marking individual cells inside it. A selection holds up to 4,096 marks.
+- Click **Save group**, type a name and press Enter. Open a saved group to see its perimeter and immediate children. **Edit cells** exposes individual marks. **Update** saves them and **Cancel** restores the saved group. Use the back button or Escape to go up a level.
+- **Grid** draws regional boundaries independently. An orange plus marks a regional cell with no saved regional membership. Hidden groups count. When terrain heights are unavailable, distant clicks on the displayed grid use the sea-level plane. Zoom in for precise placement.
+- Choose **+ New subgroup**, mark cells inside the parent and save. You return to the parent to add siblings. Open a child to subdivide again. **Show all** and **Hide all** control the listed groups. **Move** offers compatible parents or the top level. Names are unique within a scene. **Rename** updates child links. To delete a group, move its children first, click × and confirm.
+- Choose **Fine >** to mark 128, 64, 32 or 16 m squares. Each step halves the width. Coarser marks replace smaller ones they cover. These are editor annotations only. For example, map a runway with a row of 64 m squares and a tower with one 16 m square.
+- **Cell notes** shows a local grid at the chosen size. Green outlines identify saved notes. Click a square and press Enter to save one line of up to 1,024 characters. Use Up and Down to read longer notes. A blank entry removes the note. **Done** recalls the original marks. Remove affected notes before shrinking a group.
+- Use **Show** beside any group to draw its cells without replacing the current marks. The color strip beside **Hide** identifies its outlines. Adjacent cells share one thin line. A heavier line traces the group boundary. When visible groups share a cell on the same grid, extra colors run alongside its edges and rejoin at the corners. Yellow marks stay on the grid. Colors stay fixed while a group is visible. The eight colors repeat. Visibility lasts for this scene session. **Hide** removes that overlay and keeps your yellow marks.
+- To check one cell, clear the selection and mark the cell. The heading gives its indices. Groups with a + cover all or part of that cell and appear first. Scroll to see more groups. A detail cell can also belong to a group through its regional parent.
+- Recall a group to read its description and target elevation. Click the description or elevation field to edit it. Use one line of up to 160 characters for the description. Enter two signed whole numbers in metres for the range, such as `-40 1200`. Press Enter to save the field or erase its contents and press Enter to remove it. The range documents intent and does not change the terrain. **Update** saves your marks separately.
+- **Clear** removes temporary marks. Escape cancels a name edit or closes the panel. Changing scenes clears temporary marks. Saved groups live in `.genos/cell-groups/<scene>.json` under the project root. A group from a different terrain scale cannot be recalled. [Agent inspection](agent-inspection.md) describes the marks in Ask and `editor.context`.
 - Ask queues text, a [voice recording](ask-audio.md) or both. Toolbar Ask stays under the toolbar from composition through review. Its microphone records a walkthrough with timed selections, pins and camera views. Ask on a selection keeps the recording tied to that subject. Text alone uses the selection at submission.
 - [Registered agents](agent-presence.md) report whether they are listening. The author sees who claims each request. Pending requests, recordings, timelines and pinned tools last for this session. The editor does not start an agent.
 - The sliders icon opens Settings below the toolbar. Toggle **FPS counter** in the first row. Scene, Rendering and Performance open live controls. Joint limits appears when a skeleton provides per-bone controls. Meshes opens the viewer. Changes holds undo, redo and agent edit controls. Back or Escape returns one level. See [the menu and navigation proposal](settings-plan.md) and [how to add a Settings row](workspace-ui.md#add-a-settings-row).
@@ -93,6 +164,36 @@ an object without starting an orbit. A double-click on the sun turns the
 camera toward it. Framing an object or starting an orbit ends Walk.
 Releasing orbit returns to Free.
 
+### Measure the renderer during a capture
+
+Add `--performance-profile` to the editor command and redirect stdout to
+a file. The editor streams the renderer's samples after each draw. The
+game launcher writes its own profile file and includes game loop timings.
+
+Match `GPU_MS` and `CONE_MS` by `collected_at` and `slot`. With two
+frames in flight, the results describe the submission two frames earlier.
+The cone stages sit inside GPU lighting. Subtract their sum from lighting
+on each frame before computing percentiles for the remaining work.
+This remainder includes composition and other lighting work. It does
+not isolate atmospheric scattering. Compare the same camera and weather
+tick with atmospheric rendering disabled to measure the total difference.
+
+### Capture terrain after a camera jump
+
+For a headless capture with opening `--drive` commands, the editor checks
+the final camera position before counting frames. If the local height
+samples are missing, it waits for the terrain window there. This can add
+startup time. Interactive navigation still streams terrain in the background.
+When the opening commands start Play, the project owns the camera and
+prepares any terrain it needs. The editor skips the parked camera so its
+terrain window cannot change the first frame of indirect lighting.
+
+To check a distant site, point `--drive '{"do":"camera","target":[x,y,z],"yaw":0,"pitch":-1.2,"distance":400}'`
+at a ridge beyond the opening terrain window. Replace the coordinates
+with metres in your scene. Compare `--headless --frames 20` with a longer
+capture. Both should show the same ridge. A sea surface in the short
+capture alone indicates a race between terrain loading and capture.
+
 ### Paint grass on terrain
 
 Press B over a terrain viewport or launch with `--grass-brush`. Drag to paint, hold Shift to erase and use Ctrl+Z for the last drag. The wheel changes the radius and Ctrl+wheel changes the length. The [terrain record](../terrain.md#paint-grass-and-place-trees) explains the export path and how to reuse a brush history.
@@ -144,10 +245,50 @@ throttle, LB with RT reverses and LT applies the brake. The first 1%
 of trigger travel counts as released. Braking overrides throttle and
 telemetry records the applied fraction in `brake_pressure`.
 
-[RoadCar](../../../editor/src/road_motion.rs) uses the resident terrain,
+[RoadCar](../../../crates/vehicles/src/road_motion.rs) uses the resident terrain,
 steps and decks below each wheel. Missing ground stops travel. With
 suspension enabled, a 120 Hz step integrates linear and angular velocity,
 including during flight and rollovers. The chase camera pulls in near walls and overhangs.
+
+#### Project-owned wheeled vehicles
+
+The [headless solver](../../../crates/vehicles/src/lib.rs) lives in
+`genos-vehicles`. Games supply model settings, chassis bounds and loads.
+A server can borrow the terrain and parked hulls for each `step_on` call.
+Use `set_read_only_world(true)` during prediction and replay. Use
+`correct_rigid` on the stored chassis at the acknowledged tick for small
+corrections. Use `reset_rigid` after a teleport. Both accept yaw, pitch and
+roll in radians and world velocity in metres per second. Use `present_rigid`
+to display an authoritative pose without applying suspension a second time.
+
+Use `PreviewVehicle` for a complete vehicle preview. Use
+[`RoadVehicle`](../../../crates/vehicles/src/road_motion/chassis.rs) for a project
+that already owns its draws, attachments and camera. Both use the same
+`RoadCar` and settings parser. The latter requires suspension. Set
+`steering.axle` to `front` (default) or `rear`. Steering input still
+describes the desired turn. On a rear-steered vehicle the back wheels
+turn away from the bend. Set `drivetrain.rear_share` independently.
+Zero drives only the front wheels, including at low speed.
+
+For vehicles with suspension, call `set_contact_conditions(grip_fraction, water_mm)`
+before driving a `PreviewVehicle` or stepping a `RoadVehicle`. Both apply
+the grip multiplier and extra film depth to the configured tyre settings.
+Repeated updates at the same depth leave the film unchanged. Pass `(1., 0.)`
+when leaving a weather grid to restore the original grip and film.
+Run `cargo test -p genos-vehicles recurring_rain` to check 120 wet updates
+followed by a dry contact with a nonzero initial film.
+
+Supply terrain height at each contact and pass the current obstacle index
+and parked hulls to `contacts`. Pass `loads` the complete list of supported
+masses before the next step. For a rigid attachment use its local mass
+centre as both the support and centre. This keeps the weight moment about
+the combined centre correct. Pass an empty slice after unloading.
+Use `body()` for all attachments and `wheels()` in front left, front right,
+rear left, rear right order. Check `readout("motion")` and
+`readout("wheels")` to compare mass, centre of gravity and tyre forces.
+
+Run `cargo test -p genos-editor rear_steering_keeps` to check steering
+geometry and launch torque on the two axles.
 
 #### Vehicle contacts
 
@@ -232,7 +373,7 @@ and `damage.press_force_n` during a push. `damage.last_impact` keeps the
 normal, speed, impulse, energy split, end struck and number of released
 bodies. `motion.rubble_delta_mps` measures the velocity change from contact
 with moving pieces during the last update. Run
-`cargo test --release -p genos-editor --lib road_motion` for
+`cargo test --release -p genos-vehicles --lib road_motion` for
 the stair restart, airborne contact, rebound and breakage regressions.
 
 The [preview](../../../editor/src/vehicle.rs) moves three boxes with the
@@ -241,7 +382,7 @@ approximate the vehicle silhouette using the track, wheelbase and tyre radius.
 Check the ground in side light while driving and inspect the cab for false
 shadows. Reloading the scene or rebuilding its fixed geometry clears the preview.
 
-Run `cargo test -p genos-editor road_motion` for steering, reverse, tyre
+Run `cargo test -p genos-vehicles road_motion` for steering, reverse, tyre
 contact, ground changes and the terrain boundary. For a visual check, start
 parked, press V, drive on a bend and press C. Check the dashboard sightline
 and wheel contact. Park and use `scene.camera` to inspect the opposite side.
@@ -387,7 +528,7 @@ grip. Load sensitivity reduces the gain in grip as wheel load increases
 towards saturation. The water film is uniform. Pressure, tread drainage
 and speed determine the estimated loss of grip to water lift.
 
-With no `surfaces` table, the [tyre contact model](../../../editor/src/road_motion/traction.rs)
+With no `surfaces` table, the [tyre contact model](../../../crates/vehicles/src/road_motion/traction.rs)
 uses a curved rise in side force. Half of `peak_slip_rad` requests 75%
 of peak force. Beyond the peak, the force falls toward `sliding_ratio`.
 Slip angle also limits how much traction the motor can use. The contact
@@ -553,15 +694,47 @@ the leverage. Test the real wheel transforms on a diagonal ledge with
 `cargo test -p genos-editor --lib ride_tests`. A travel
 readout alone missed a hub shifting sideways relative to the body.
 
+### Move a prop in a terrain model
+
+Open the terrain scene in the native editor. Leave Cells mode and click the prop
+or select its numbered name in Find. Choose Move and drag an axis. Release
+to save. Rotate, Scale and Undo use the same placement. Check the new position
+with Inspect. Other copies keep the same mesh and their original transforms.
+
+The gizmo updates the material draws and selection bounds during the drag.
+The editor rebuilds the resident collision index on release. Large scenes
+can pause during this step. See [eligible nodes](../terrain.md#editable-placements)
+and [saved placement keys](../scene.md#editor-overrides).
+
+Run `cargo test -p genos-editor-dock --test live terrain_child` to check
+picking, dragging and undo. Run `cargo test -p genos-scene-program terrain_child_moves`
+to check the picture's draw poses, bounds, collision and a fresh load from disk.
+
 ### What the editor saves
 
 Release a slider, tuning row or gizmo to save the changed fields in the open `.scene` file. You can quit with the tool open. Closing with Done, X or Escape keeps your changes as one undo step. Before temporarily shows the values from when you opened the tool. Discard restores those values in the scene and on disk. Undo and redo also update the file.
 
-The editor saves [field overrides](../scene.md#editor-overrides) on existing lights, solids, walls and the floor, plus instance labels for placed models. Returning a field to its source value removes its override. The scene still inherits every untouched property from the source. Adding or removing objects, editing mesh assets and changing global preferences have separate lifecycles.
+The editor saves [field overrides](../scene.md#editor-overrides) on existing lights, solids, walls and the floor, plus transforms for editable terrain props and instance labels for placed models. Returning a field to its source value removes its override. The scene still inherits every untouched property from the source. Adding or removing objects, editing mesh assets and changing global preferences have separate lifecycles.
 
 If the file cannot be written, the view keeps the change and shows **Scene changes unsaved**. Check `editor.context` for `save_error` or read stderr for the path and reason. Correct the file problem and make another adjustment in the same scene to retry before closing it.
 
 Pointer input from `--press` or a `pointer` drive follows the same save path. Use a scratch scene for automated clicks. Scripted `preview` actions alone leave the file untouched.
+
+### Capture a moving project preview
+
+Implement `Preview::capture_time_ms` with the route's elapsed milliseconds.
+Return `None` during staging. Pass `--capture-ms 1000,36000,120000` with
+a positive `--frames` limit and the usual Play command. The editor saves
+the first presented view at or after each target as `preview-001000.png`,
+`preview-036000.png` and `preview-120000.png`. It writes the last view
+to `editor.png` too and quits. The run fails if two targets fall in a
+single frame or the limit arrives before the final target.
+
+`preview_frame` records the editor frame number, project time and wall
+time since launch just before drawing. Subtract successive wall times
+to measure frame intervals. They include synchronous PNG writes and
+tracing. `preview_capture` gives the requested and actual project time.
+For a complete frame sequence use `--capture-frames` separately.
 
 ## Code
 
@@ -806,7 +979,7 @@ failed launches, terminal output, retention and a blocked log directory.
 
 ## Probes
 
-Run `cargo run -p genos-editor-debug -- --check` to pin a light, open Inspect, check that the picker replaces the controls in place, choose a color and dismiss the picker before going back at the same position, exercise Find, check registration and exclusive claims, verify recording status, add and remove a bound control, discard a height preview, replay a lamp move and undo on the original scene, and verify that Settings overlays the full viewport. The resulting `metrics.json` includes the final `workspace`. Inspect the live panel, visible results, distances, request snapshots and preview fields through `editor.context`.
+Run `cargo run -p genos-editor-debug -- --check` to pin a light, open Inspect, check that the picker replaces the controls in place, choose a color and dismiss the picker before going back at the same position, exercise Find, check registration and exclusive claims, verify recording status, add and remove a bound control, discard a height preview, replay a lamp move and undo on the original scene, replace a contained detail mark and read both grids from `editor.context`, and verify that Settings overlays the full viewport. The resulting `metrics.json` includes the final `workspace`. Inspect the live panel, visible results, distances, request snapshots and preview fields through `editor.context`.
 
 Closing a lamp tool used to undo the adjustment. `cargo test -p genos-editor-dock --test workspace` checks actual slider releases, X, Escape, Before, Discard and save failures. `cargo test -p genos-scene-program scene_edits_survive` reloads a scratch file through the catalogue and checks the lamp color and solid position, a failed save and a return to the defaults.
 
@@ -829,7 +1002,15 @@ Use these repeatable `--drive` commands for screen checks.
 | `{"do":"camera","mode":"walk","speed_mps":20}` | Follow terrain at 20 m/s. Omit `speed_mps` to keep the last Walk speed. |
 | `{"do":"camera","mode":"free"}` | Resume flight at the last Free speed. |
 | `{"do":"focus"}` and `{"do":"unfocus"}` | Orbit the selection or resume free movement. |
-| `{"do":"workspace","panel":"find"}` | Open a panel. Other values are `viewport`, `inspect`, `move`, `ask` and `settings`. |
+| `{"do":"workspace","panel":"find"}` | Open a panel. Other values are `viewport`, `inspect`, `move`, `ask`, `cells` and `settings`. |
+| `{"do":"cells"}` | Open **Cells**. `mark` takes `[x, z]` cell indices, `at` takes world metres, and `clear` removes every mark. Set `grid` to `regional` or `detail` before marking. |
+| `{"do":"cells","group":"show","name":"West road"}` | Show a saved overlay or use `hide` to remove it. Neither changes the selection. |
+| `{"do":"cells","group":"description","name":"West road","to":"Orchards"}` | Save the description. For elevations use `"group":"elevation","to":"-40 1200"`. Empty text clears the field. |
+| `{"do":"cells","group":"save","name":"West road"}` | Save the marks. Use `recall`, `update` or `rename` with the same name. For `rename`, supply `to` with the new name. |
+| `{"do":"cells","show_grid":true}` | Show the regional grid. Use false to hide it. |
+| `{"do":"cells","group":"parent","name":"West road","to":"Valley"}` | Nest a saved group or detach with an empty string. |
+| `{"do":"cells","group":"note","name":"West road","to":"Preserve the mill"}` | Set the group's note for the one marked detail cell. |
+| `{"do":"cells","group":"delete","name":"West road","confirm":true}` | Delete one group after confirmation. |
 | `{"do":"find","query":"light","nearest":true,"radius":10}` | Filter the open scene by metres. Omit `radius` for all distances. |
 | `{"do":"find","scope":"assets","query":"wood","choose":0}` | Inspect the first project match. Omit the zero-based `choose` to leave the list open. |
 | `{"do":"ask","text":"Adjust the height"}` | Queue a request for the current subject. |

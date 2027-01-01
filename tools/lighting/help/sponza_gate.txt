@@ -1,0 +1,18 @@
+Sponza lighting regression gate.
+
+Starts genos-lighting headless on the Sponza scene and checks, over the command
+port, each picture fault fixed on 23 Nov 2026. Prints one PASS or FAIL line per
+check with the measured value, its limit, and the value the broken build gave.
+Exit 0 when every check passes, 1 on a failure, 3 when the gate cannot run
+(no binary, no asset, the program did not start).
+
+  --bin PATH        genos-lighting binary (default target/release/genos-lighting)
+  --port N          command port (default 18790)
+  --out DIR         where the program writes its files (default genos-debug/sponza-gate)
+  --attach          use a program already listening on --port; do not start or stop one
+  --only NAMES      comma list of checks to run (default all)
+  --reference       also grade the atrium against the CPU path trace (about 2 minutes)
+  -h, --help        this text
+
+Needs the Sponza asset (git lfs pull --include="assets/built/sponza/**") and a
+GPU. It opens one proof window that takes no focus. Timing is not graded.

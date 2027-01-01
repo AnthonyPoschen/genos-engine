@@ -17,7 +17,7 @@ if [ "$4" != "--keep-before" ]; then
 	flock "$LOCK" sh tools/character/soldier_tex/render.sh "$BEFORE" $T/views.txt "$OUT/before" 384x512
 fi
 flock "$LOCK" sh tools/character/soldier_tex/render.sh "$AFTER" $T/views.txt "$OUT/after" 384x512
-S="python3 -I tools/character/soldier_tex/sheet.py"
+S="cargo run -q --release -p genos-character-outfit --bin soldier-tex-sheet --"
 B=$OUT/before
 A=$OUT/after
 K="@0.1,0.12,0.9,0.95"

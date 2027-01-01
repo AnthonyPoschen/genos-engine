@@ -73,3 +73,41 @@ fn retention_skips_active_and_unrelated_files() -> io::Result<()> {
     assert_eq!(fs::read_dir(sessions)?.count(), 22);
     Ok(())
 }
+
+#[test]
+#[ignore = "requires a Vulkan renderer"]
+fn named_setups_leave_the_normal_viewport_untouched() -> Result<(), Box<dyn std::error::Error>> {
+    let root = scratch::unique_temp_dir();
+    let run = |args: &[&str]| -> io::Result<()> {
+        let output = Command::new(env!("CARGO_BIN_EXE_genos-editor"))
+            .env("XDG_CONFIG_HOME", &root)
+            .env_remove("GENOS_FPS_COUNTER")
+            .args(["--resume", "--headless", "--mcp-port", "0", "--frames", "65", "--size", "960x600", "--out"])
+            .arg(&root)
+            .args(args)
+            .output()?;
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        Ok(())
+    };
+    // Open Settings, enable the counter, and hide the handles.
+    run(&["--default-scene", "camera", "--press", "331,36", "--press", "318,136", "--press", "318,175"])?;
+    let file = fs::read_dir(root.join("genos/editor-sessions"))?
+        .next().ok_or("missing saved view")??.path();
+    // Settings → Rendering → Anti-aliasing → TAA 4x.
+    run(&["--press", "331,36", "--press", "120,253", "--press", "120,136", "--press", "120,253"])?;
+    let original = fs::read_to_string(&file)?;
+    let view = genos_json::parse(&original)?;
+    assert_eq!(view.get("scene").and_then(genos_json::Value::as_str), Some("camera"));
+    assert_eq!(view.get("fps"), Some(&genos_json::bool(true)));
+    assert_eq!(view.get("antialias").and_then(genos_json::Value::as_str), Some("taa4x"));
+    run(&["--aa", "fxaa"])?;
+    assert_eq!(fs::read_to_string(&file)?, original);
+    assert_eq!(view.get("light_gizmos"), Some(&genos_json::bool(false)));
+    run(&["--scene", "room"])?;
+    assert_eq!(fs::read_to_string(&file)?, original);
+    run(&["--drive", r#"{"do":"camera","target":[1,2,3],"distance":4}"#])?;
+    assert_eq!(fs::read_to_string(&file)?, original);
+    run(&["--default-scene", "room"])?;
+    assert_eq!(fs::read_to_string(&file)?, original);
+    Ok(())
+}

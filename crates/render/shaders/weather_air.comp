@@ -1,0 +1,35 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_GOOGLE_include_directive : require
+#define GENOS_SHADOW_BUILD
+#define GENOS_AIR_BUILD
+#include "scene_data.glsl"
+#include "weather_grid.glsl"
+#include "gbuffer_layout.glsl"
+
+layout(push_constant) uniform Push { uvec4 dims; } pc;
+layout(local_size_x=8,local_size_y=8) in;
+
+// Rebuild after the G-buffer, before lighting clears any pixel. Each
+// sample ends on the current surface, including the last partial interval.
+void main() {
+    uvec2 t = gl_GlobalInvocationID.xy;
+    uvec4 config = scene.tail[scene.weather_at-4u];
+    uint dest = (config.x & SKY_INDEX_MASK) - (AIR_DIMS.y-t.y)*AIR_DIMS.x + t.x;
+    uvec2 p = min(t*air_stride(pc.dims.xy),pc.dims.xy-1u);
+    uint d = gbuf_word(p.y*pc.dims.x+p.x,0u);
+    float metres = uintBitsToFloat(d);
+    if (d == ~0u || metres < MIN_SURFACE_AIR_RANGE_M) {
+        scene.tail[dest] = uvec4(0);
+        return;
+    }
+    vec2 ndc = ((vec2(p)+0.5)/vec2(pc.dims.xy)*2.0-1.0)
+             * vec2(scene.view_forward.w,-1.0)*scene.view_right.w;
+    vec3 ray = normalize(scene.view_forward.xyz+ndc.x*scene.view_right.xyz+ndc.y*scene.view_up.xyz);
+    vec4 lighting;
+    vec4 depth = weather_path(scene.eye.xyz,ray,metres,false,uintBitsToFloat(config.yzw),lighting);
+    // Use the sky filter's spare w channel for range in 16 m units.
+    scene.tail[dest] = uvec4(packHalf2x16(vec2(exp(-depth.x),depth.y)),
+        packHalf2x16(vec2(min(depth.z,MAX_PACKED_AIR_DEPTH),metres/AIR_RANGE_UNIT_M)),
+        packHalf2x16(lighting.xy),packHalf2x16(lighting.zw));
+}

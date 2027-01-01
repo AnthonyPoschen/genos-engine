@@ -12,7 +12,7 @@ pub const DEFAULT_MAX_FACES: usize = 10_000_000;
 /// The settings of one open mesh document.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MeshSettings {
-    /// The most faces a subdivision (`subdivide`, `multires_add`) may make.
+    /// The face ceiling for subdivision and for adding a loft to a document.
     pub max_faces: usize,
 }
 

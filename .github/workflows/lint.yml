@@ -22,7 +22,7 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 
 jobs:
-  # Decide what this change needs (scripts/ci-affected.py). Pull requests run
+  # Decide what this change needs (scripts/ci-tools.sh affected). Pull requests run
   # only the crates and jobs the diff against the merge base reaches. Pushes,
   # workflow or CI-script changes, Cargo.lock and unknown paths run
   # everything. LFS art that no crate names is lint-only (docs/ci/affected.md). An empty or missing output also means "run it": every `if`
@@ -47,7 +47,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
-        run: python3 scripts/ci-affected.py --event "$EVENT" --base "$BASE" --head "$HEAD" --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
+        run: scripts/ci-tools.sh affected --event "$EVENT" --base "$BASE" --head "$HEAD" --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
 
   lint:
     needs: changes
@@ -59,19 +59,12 @@ jobs:
         with:
           components: clippy
       - name: shader and Wayland tools
-        run: bash scripts/ci-apt.sh glslc glslang-tools spirv-tools wayland-protocols libwayland-dev libxkbcommon-dev libvulkan-dev libx11-dev libxi-dev libxfixes-dev pkg-config build-essential python3-pip python3-venv
+        run: bash scripts/ci-apt.sh glslc glslang-tools spirv-tools wayland-protocols libwayland-dev libxkbcommon-dev libvulkan-dev libx11-dev libxi-dev libxfixes-dev pkg-config build-essential sqlite3
       - name: cargo-deny 0.20.2
         run: |
           curl -fsSL -o /tmp/cargo-deny.tgz https://github.com/EmbarkStudios/cargo-deny/releases/download/0.20.2/cargo-deny-0.20.2-x86_64-unknown-linux-musl.tar.gz
           tar -xzf /tmp/cargo-deny.tgz -C /tmp
           sudo install -m 755 /tmp/cargo-deny-0.20.2-x86_64-unknown-linux-musl/cargo-deny /usr/local/bin/cargo-deny
-      - name: semgrep 1.184.0
-        run: |
-          # A venv, not the system pip: Ubuntu 24.04 rejects pip install (PEP 668).
-          # 1.184.0 is the semgrep the last green ubuntu-latest lint installed.
-          python3 -m venv "${RUNNER_TEMP}/semgrep"
-          "${RUNNER_TEMP}/semgrep/bin/pip" install --disable-pip-version-check 'semgrep==1.184.0'
-          echo "${RUNNER_TEMP}/semgrep/bin" >> "$GITHUB_PATH"
       # File size and the compose SPIR-V ceiling run inside lint.sh
       # (scripts/max-file-size.sh). Raising a recorded ceiling is the
       # baseline-growth job, and that commit may only touch baseline files.
@@ -129,7 +122,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Wayland, Weston, and lavapipe
         run: |
-          bash scripts/ci-apt.sh glslc glslang-tools spirv-tools wayland-protocols libwayland-dev libxkbcommon-dev libvulkan-dev libx11-dev libxi-dev libxfixes-dev pkg-config mesa-vulkan-drivers weston build-essential python3-pip
+          bash scripts/ci-apt.sh glslc glslang-tools spirv-tools wayland-protocols libwayland-dev libxkbcommon-dev libvulkan-dev libx11-dev libxi-dev libxfixes-dev pkg-config mesa-vulkan-drivers weston build-essential
       - name: build the windowed binaries
         run: cargo build -p genos-camera -p genos-stress -p genos-lighting
       - name: quit gap under headless Weston
@@ -153,7 +146,7 @@ jobs:
       - name: lavapipe and a headless Weston
         if: ${{ needs.changes.outputs.noise_gate != 'false' }}
         run: |
-          bash scripts/ci-apt.sh mesa-vulkan-drivers weston libwayland-dev wayland-protocols libxkbcommon-dev libvulkan-dev libx11-dev libxi-dev libxfixes-dev pkg-config glslc glslang-tools spirv-tools libasound2-dev build-essential python3-pip
+          bash scripts/ci-apt.sh mesa-vulkan-drivers weston libwayland-dev wayland-protocols libxkbcommon-dev libvulkan-dev libx11-dev libxi-dev libxfixes-dev pkg-config glslc glslang-tools spirv-tools libasound2-dev build-essential
       - name: s7 at 96x54
         if: ${{ needs.changes.outputs.noise_gate != 'false' }}
         run: |
@@ -192,7 +185,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: lavapipe and a headless Weston
         run: |
-          bash scripts/ci-apt.sh mesa-vulkan-drivers weston libwayland-dev wayland-protocols libxkbcommon-dev libvulkan-dev libx11-dev libxi-dev libxfixes-dev pkg-config glslc glslang-tools spirv-tools libasound2-dev build-essential python3-pip
+          bash scripts/ci-apt.sh mesa-vulkan-drivers weston libwayland-dev wayland-protocols libxkbcommon-dev libvulkan-dev libx11-dev libxi-dev libxfixes-dev pkg-config glslc glslang-tools spirv-tools libasound2-dev build-essential
       - name: cargo-nextest 0.9.152
         run: |
           curl -fsSL -o "$RUNNER_TEMP/cargo-nextest.tgz" https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.152/cargo-nextest-0.9.152-x86_64-unknown-linux-musl.tar.gz
@@ -234,7 +227,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: lavapipe, Weston, validation layers
         run: |
-          bash scripts/ci-apt.sh mesa-vulkan-drivers weston libwayland-dev wayland-protocols libxkbcommon-dev libvulkan-dev libx11-dev libxi-dev libxfixes-dev vulkan-validationlayers pkg-config glslc glslang-tools spirv-tools build-essential python3
+          bash scripts/ci-apt.sh mesa-vulkan-drivers weston libwayland-dev wayland-protocols libxkbcommon-dev libvulkan-dev libx11-dev libxi-dev libxfixes-dev vulkan-validationlayers pkg-config glslc glslang-tools spirv-tools build-essential
       - name: instance stride, geometry coverage (poison), vk validation
         # Caps (LP_NUM_THREADS=1, CARGO_BUILD_JOBS=1, potato, --release) live
         # in scripts/ci-gpu-integrity.sh so a 16 GiB house pod is not OOMKilled.
@@ -277,7 +270,7 @@ jobs:
       - name: lavapipe and a headless Weston
         if: ${{ needs.changes.outputs.gate_knockout != 'false' }}
         run: |
-          bash scripts/ci-apt.sh mesa-vulkan-drivers weston libwayland-dev wayland-protocols libxkbcommon-dev libvulkan-dev pkg-config glslc glslang-tools build-essential python3-pip
+          bash scripts/ci-apt.sh mesa-vulkan-drivers weston libwayland-dev wayland-protocols libxkbcommon-dev libvulkan-dev pkg-config glslc glslang-tools build-essential
       - name: presented-frame gates and knockout
         if: ${{ needs.changes.outputs.gate_knockout != 'false' }}
         run: |

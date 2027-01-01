@@ -164,7 +164,16 @@ fn media_scene() -> (FogSettings, FogView, GridSize, DirectSun) {
 #[must_use]
 pub fn shaft_image(traced_shadows: bool) -> FogImage {
     let (settings, view, size, sun, lamp, scene) = shaft_scene();
-    let columns = integrate_lit(&settings, &view, size, sun, &[lamp], &scene, traced_shadows);
+    let columns = integrate_lit(
+        &settings,
+        &view,
+        size,
+        sun,
+        &[lamp],
+        &scene,
+        traced_shadows,
+        None,
+    );
     columns_image(size, &columns)
 }
 
@@ -369,6 +378,7 @@ fn blob_luma(frame: u32) -> Vec<f32> {
                     lamps: &[],
                     scene: &scene,
                     traced_shadows: false,
+                    frame: None,
                 },
                 x,
                 y,
@@ -511,6 +521,44 @@ fn empty_scene() -> Scene {
         }
 }
 
+pub(crate) fn frame_far(settings: &FogSettings, view: &FogView) -> f32 {
+    settings.volumes.iter().take(8).fold(Z_FAR, |far, volume| {
+        let center = dot(sub(volume.position, view.origin), view.forward);
+        let radius = match volume.shape {
+            FogShape::Sphere => volume.extents[0],
+            FogShape::Box => dot(volume.extents, view.forward.map(f32::abs)),
+        };
+        far.max(center + radius)
+    })
+}
+
+fn segment_weight(volume: &FogVolume, p: [f32; 3], delta: [f32; 3]) -> f32 {
+    if volume.shape == FogShape::Box && volume.falloff <= 0.0 {
+        let mut near = 0.0_f32;
+        let mut far = 1.0_f32;
+        for ((offset, step), half) in sub(volume.position, p)
+            .into_iter()
+            .zip(delta)
+            .zip(volume.extents)
+        {
+            let inv = if step.abs() < 1e-12 {
+                1e12
+            } else {
+                step.recip()
+            };
+            let a = (offset - half) * inv;
+            let b = (offset + half) * inv;
+            near = near.max(a.min(b));
+            far = far.min(a.max(b));
+        }
+        return (far - near).max(0.0);
+    }
+    (0..8)
+        .map(|i| falloff(volume, add(p, scale(delta, (unit(i) + 0.5) / 8.0))))
+        .sum::<f32>()
+        / 8.0
+}
+
 /// Shadowed column integral. Sun and lamp visibility use `trace::sees`.
 #[must_use]
 pub fn integrate_traced(
@@ -521,7 +569,16 @@ pub fn integrate_traced(
     lamps: &[FogPointLamp],
     scene: &Scene,
 ) -> Vec<FogColumn> {
-    integrate_lit(settings, view, size, sun, lamps, scene, true)
+    integrate_lit(
+        settings,
+        view,
+        size,
+        sun,
+        lamps,
+        scene,
+        true,
+        Some(frame_far(settings, view)),
+    )
 }
 
 fn integrate_lit(
@@ -532,6 +589,7 @@ fn integrate_lit(
     lamps: &[FogPointLamp],
     scene: &Scene,
     traced_shadows: bool,
+    frame: Option<f32>,
 ) -> Vec<FogColumn> {
     let mut columns = Vec::new();
     for y in 0..size.height {
@@ -545,6 +603,7 @@ fn integrate_lit(
                     lamps,
                     scene,
                     traced_shadows,
+                    frame,
                 },
                 x,
                 y,
@@ -563,6 +622,7 @@ struct ColumnJob<'a> {
     lamps: &'a [FogPointLamp],
     scene: &'a Scene,
     traced_shadows: bool,
+    frame: Option<f32>,
 }
 
 fn lit_column(job: &ColumnJob<'_>, x: u32, y: u32) -> FogColumn {
@@ -574,21 +634,32 @@ fn lit_column(job: &ColumnJob<'_>, x: u32, y: u32) -> FogColumn {
         lamps,
         scene,
         traced_shadows,
+        frame,
     } = *job;
     let dir = ray_dir(view, size, x, y);
     let mut samples = Vec::new();
+    let edge = |i| match frame {
+        Some(_) if i == 0 => 0.0,
+        Some(far) => Z_NEAR * (far / Z_NEAR).powf(unit(i) / unit(size.slices)),
+        None => slice_edge(i, size.slices),
+    };
     for z in 0..size.slices {
-        let z0 = slice_edge(z, size.slices);
-        let z1 = slice_edge(z + 1, size.slices);
+        let z0 = edge(z);
+        let z1 = edge(z + 1);
         let p0 = point_at(view, size, x, y, z0);
         let p1 = point_at(view, size, x, y, z1);
         let delta = sub(p1, p0);
         let distance = length(delta);
         let centre = point_at(view, size, x, y, f32::midpoint(z0, z1));
-        let sigma = extinction_at(settings, p0, delta, dir[1], distance, centre);
-        let sigma_height = sigma
-            - settings.volumes.iter().fold(0.0, |sum, volume| {
-                sum + volume.density.max(0.0) * falloff(volume, centre)
+        let sigma_height = height_extinction(settings, p0, delta, dir[1], distance);
+        let sigma = sigma_height
+            + settings.volumes.iter().take(8).fold(0.0, |sum, volume| {
+                let weight = if frame.is_some() {
+                    segment_weight(volume, p0, delta)
+                } else {
+                    falloff(volume, centre)
+                };
+                sum + volume.density.max(0.0) * weight
             });
         let mut source = light_source(&LightQuery {
             settings,
@@ -602,6 +673,7 @@ fn lit_column(job: &ColumnJob<'_>, x: u32, y: u32) -> FogColumn {
             lamps,
             scene,
             traced_shadows,
+            frame,
         });
         let _ = world_cache_inscatter(settings.gi);
         if distance <= 1.0e-8 {
@@ -613,7 +685,7 @@ fn lit_column(job: &ColumnJob<'_>, x: u32, y: u32) -> FogColumn {
             distance,
         });
     }
-    let far = point_at(view, size, x, y, Z_FAR);
+    let far = point_at(view, size, x, y, frame.unwrap_or(Z_FAR));
     let mu = dot(dir, sun.toward).clamp(-1.0, 1.0);
     let tail_tau = if settings.density <= 0.0 {
         0.0
@@ -644,6 +716,7 @@ struct LightQuery<'a> {
     lamps: &'a [FogPointLamp],
     scene: &'a Scene,
     traced_shadows: bool,
+    frame: Option<f32>,
 }
 
 fn light_source(query: &LightQuery<'_>) -> [f32; 3] {
@@ -663,7 +736,7 @@ fn light_source(query: &LightQuery<'_>) -> [f32; 3] {
         query.settings,
         query.sigma_height,
         query.p0,
-        query.centre,
+        query.frame.is_some(),
         query.p1,
         sun_mu,
     );
@@ -686,7 +759,7 @@ fn light_source(query: &LightQuery<'_>) -> [f32; 3] {
             query.settings,
             query.sigma_height,
             query.p0,
-            query.centre,
+            query.frame.is_some(),
             query.p1,
             mu,
         ) * falloff_l
@@ -703,13 +776,18 @@ fn phase_coeff(
     settings: &FogSettings,
     sigma_height: f32,
     p0: [f32; 3],
-    _centre: [f32; 3],
+    frame: bool,
     p1: [f32; 3],
     mu: f32,
 ) -> f32 {
     let mut coeff =
         sigma_height * settings.albedo.clamp(0.0, 1.0) * phase_hg_f32(settings.phase_g, mu);
-    for volume in &settings.volumes {
+    for volume in settings.volumes.iter().take(8) {
+        if frame {
+            let local = volume.density.max(0.0) * segment_weight(volume, p0, sub(p1, p0));
+            coeff += local * volume.albedo.clamp(0.0, 1.0) * phase_hg_f32(volume.phase_g, mu);
+            continue;
+        }
         let mut local = 0.0_f32;
         for tap in 0..8 {
             let t = (unit(tap) + 0.5) / 8.0;
@@ -722,15 +800,14 @@ fn phase_coeff(
     coeff
 }
 
-fn extinction_at(
+fn height_extinction(
     settings: &FogSettings,
     p0: [f32; 3],
     delta: [f32; 3],
     dir_y: f32,
     distance: f32,
-    centre: [f32; 3],
 ) -> f32 {
-    let sigma_height = if distance <= 1.0e-8 || settings.density <= 0.0 {
+    if distance <= 1.0e-8 || settings.density <= 0.0 {
         0.0
     } else {
         height_optical_depth_f32(
@@ -742,12 +819,7 @@ fn extinction_at(
             dir_y,
             distance,
         ) / distance
-    };
-    let mut sigma = sigma_height;
-    for volume in &settings.volumes {
-        sigma += volume.density.max(0.0) * falloff(volume, centre);
     }
-    sigma
 }
 
 fn tail_tau(settings: &FogSettings, y0: f32, cos_theta: f32) -> f32 {

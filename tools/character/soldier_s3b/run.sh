@@ -9,15 +9,15 @@
 #
 # --out DIR   work folder (default ./genos-debug/soldier/s3b)
 # --write     copy the bound document to assets/source/soldier/dressed_cage.gmesh
-# --correctives  also record the bone-driven corrective shapes (correctives.py;
+# --correctives  also record the bone-driven corrective shapes (correctives;
 #               off by default: on 2026-12-10 they raised the failing pairs, 16 to 20)
-# --bend LO,HI  passed to bind.py rules (a chest footprint on the torso fades out
+# --bend LO,HI  passed to bind rules (a chest footprint on the torso fades out
 #               from rest y HI down to LO; edge,FADE fades each chest kit part out
 #               over FADE below its own lower edge; none keeps it)
-# --chest-rule torso|all  passed to bind.py rules (torso: a chest footprint moves
+# --chest-rule torso|all  passed to bind rules (torso: a chest footprint moves
 #               only spine and pelvis to chest, and the carrier cloth rides the plates)
 # --no-shapes  skip the hand-sculpted corrective shapes (shapes/*.json,
-#               recorded with hand_fix.py apply after the weights)
+#               recorded with hand-fix apply after the weights)
 #
 # Prints the bind report (PASS or FAIL lines). The bound document is DIR/dressed.gmesh.
 set -e
@@ -45,28 +45,28 @@ mkdir -p "$OUT"
 cp assets/source/soldier/dressed_cage.gmesh "$OUT/dressed.gmesh"
 $MESH_DO "$OUT/dressed.gmesh" "{\"command\":\"save\",\"path\":\"$OUT/dressed.json\"}" --no-save > /dev/null
 $MESH_DO "$OUT/fit/bound.gmesh" "{\"command\":\"save\",\"path\":\"$OUT/fit/bound.json\"}" --no-save > /dev/null
-python3 -I $T/bind.py prep "$OUT/dressed.json" "$OUT/fit/bound.json" assets/rigs/humanoid.skeleton "$OUT/bind_steps.json"
+cargo run -q --release -p genos-character --bin soldier-s3b -- bind prep "$OUT/dressed.json" "$OUT/fit/bound.json" assets/rigs/humanoid.skeleton "$OUT/bind_steps.json"
 $MESH_DO "$OUT/dressed.json" "$OUT/bind_steps.json" > "$OUT/bind_reply.json"
-python3 -I $T/bind.py rules "$OUT/dressed.json" $BEND $RULE
-python3 -I $T/bind.py report "$OUT/dressed.json" || true
+cargo run -q --release -p genos-character --bin soldier-s3b -- bind rules "$OUT/dressed.json" $BEND $RULE
+cargo run -q --release -p genos-character --bin soldier-s3b -- bind report "$OUT/dressed.json" || true
 # Close the cuffs, collar, hems, boot and glove tops on the layer under them,
 # rebuild the cover hides around the openings, and check the sight lines.
-python3 -I $T/openings.py close "$OUT/dressed.json"
-python3 -I $T/openings.py cover "$OUT/dressed.json"
-python3 -I $T/openings.py check "$OUT/dressed.json" || true
+cargo run -q --release -p genos-character --bin soldier-s3b -- openings close "$OUT/dressed.json"
+cargo run -q --release -p genos-character --bin soldier-s3b -- openings cover "$OUT/dressed.json"
+cargo run -q --release -p genos-character --bin soldier-s3b -- openings check "$OUT/dressed.json" || true
 $MESH_DO "$OUT/dressed.json" "{\"command\":\"save\",\"path\":\"$OUT/dressed.gmesh\"}" --no-save > /dev/null
 if [ "$SHAPES" = 1 ]; then
 	# One bone corrective per fault, sculpted by hand from the posed checks.
-	python3 -I $T/posed_check.py "$OUT/dressed.gmesh" --clips-only --out "$OUT/posed"
+	cargo run -q --release -p genos-character-animation --bin posed-check -- "$OUT/dressed.gmesh" --clips-only --out "$OUT/posed"
 	for f in $T/shapes/*.json; do
-		python3 -I $T/hand_fix.py --clips "$OUT/posed/pose_clips.json" apply "$OUT/dressed.gmesh" "$f"
+		cargo run -q --release -p genos-character --bin soldier-s3b -- hand-fix --clips "$OUT/posed/pose_clips.json" apply "$OUT/dressed.gmesh" "$f"
 	done
 fi
 if [ "$CORR" = 1 ]; then
 	# Correctives: stage 1 at the normal poses, stage 2 on top at the extremes.
-	python3 -I $T/posed_check.py "$OUT/dressed.gmesh" --clips-only --out "$OUT/posed"
-	python3 -I $T/correctives.py "$OUT/dressed.gmesh" "$OUT/stage1.gmesh" --stage 1 --clips "$OUT/posed/pose_clips.json"
-	python3 -I $T/correctives.py "$OUT/stage1.gmesh" "$OUT/stage2.gmesh" --stage 2 --clips "$OUT/posed/pose_clips.json"
+	cargo run -q --release -p genos-character-animation --bin posed-check -- "$OUT/dressed.gmesh" --clips-only --out "$OUT/posed"
+	cargo run -q --release -p genos-character --bin soldier-s3b -- correctives "$OUT/dressed.gmesh" "$OUT/stage1.gmesh" --stage 1 --clips "$OUT/posed/pose_clips.json"
+	cargo run -q --release -p genos-character --bin soldier-s3b -- correctives "$OUT/stage1.gmesh" "$OUT/stage2.gmesh" --stage 2 --clips "$OUT/posed/pose_clips.json"
 	cp "$OUT/stage2.gmesh" "$OUT/dressed.gmesh"
 	rm -f "$OUT/stage1.gmesh" "$OUT/stage2.gmesh"
 fi

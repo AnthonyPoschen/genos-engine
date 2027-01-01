@@ -1,0 +1,22 @@
+Moving-lamp bounce gate.
+
+Starts genos-lighting headless on the lighting-stress scene, whose lamps move
+every frame, and grades the room that no lamp lights directly (x 0..8, z 0..8).
+Prints one PASS or FAIL line per check with the measured value, its limit, and
+the value the broken build gave. Exit 0 when every check passes, 1 on a
+failure, 3 when the gate cannot run (no binary, the program did not start).
+
+  --bin PATH        genos-lighting binary (default target/release/genos-lighting)
+  --port N          command port (default 18791)
+  --out DIR         where the program writes its files (default genos-debug/moving-lamp-gate)
+  --attach          use a program already listening on --port; do not start or stop one
+  --only NAMES      comma list of checks to run (default all but leaks)
+  --size WxH        picture size of the program it starts (default 1280x720)
+  -h, --help        this text
+
+The leaks check grades light from outside the room on its walls. The fault
+needs pixels that land on the end of a surface, and at 1280x720 this pose has
+none, so `make moving-lamp-gate` runs it alone at 2526x1376.
+
+Needs a GPU. It opens one proof window that takes no focus; run it under a
+private headless compositor to keep the desktop clear. Timing is not graded.

@@ -351,7 +351,7 @@ impl Menu {
         if let Err(e) = result {
             self.message = Some(e);
         }
-        if matches!(key, Setting::Fps | Setting::FpsHz | Setting::View) {
+        if matches!(key, Setting::Fps | Setting::FpsHz | Setting::View | Setting::Antialias) {
             Effect::None
         } else {
             Effect::Redraw

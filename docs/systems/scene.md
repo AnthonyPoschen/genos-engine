@@ -124,7 +124,16 @@ override model 1 name Crate by the stairs
 
 Ordinals start at zero within the wall, solid, light or model list. Suns share the light list and use the kind `sun`. The floor is `floor 0`. A reused slot adds `:GENERATION` to the ordinal. The loader skips missing or mismatched targets. If a source script reorders objects of the same kind, review its overrides because a given ordinal can now refer to a different object.
 
-The `name` field labels one placed object in the editor. In this example, the second model appears as **Crate by the stairs**. The model keeps its source name and asset path. Other instances keep their own names. A label accepts 1 to 128 printable characters. The editor collapses runs of whitespace to one space. Restoring the original name removes the override. A model accepts only `name` through this path. Temporary mesh documents have no saved target.
+The `name` field labels one placed object in the editor. In this example, the second model appears as **Crate by the stairs**. The model keeps its source name and asset path. Other instances keep their own names. A label accepts 1 to 128 printable characters. The editor collapses runs of whitespace to one space. Restoring the original name removes the override. Ordinary models accept only `name` through this path. Temporary mesh documents have no saved target.
+
+[Terrain props](terrain.md#editable-placements) use `override terrain-child KEY FIELD VALUE`.
+The key is the first 16 hexadecimal digits of a digest of the scene-relative
+model path, node name and original world matrix. Each changed axis, rotation,
+scale component or label has its own row. Reordering the file or editing mesh
+geometry keeps a placement key. Changing the original transform, node name
+or asset path changes the key. An unmatched override stays dormant.
+Run `cargo test -p genos-scene --test saved_models a_terrain_child` to check
+that an absent or reordered sibling cannot inherit a move.
 
 The editor loads labels through `Overrides::instance_names`. Use `editor.context` to check the selected object's name, stable id and any `save_error`. The runtime applies the other fields through `Overrides::apply`.
 

@@ -1,5 +1,3 @@
-#![cfg_attr(test, expect(clippy::expect_used, reason = "a test aborts when a fixture fails"))]
-
 //! The renderer reports which device drew the frame, so a gate can refuse to
 //! grade a software device as if it were the RTX 4070.
 

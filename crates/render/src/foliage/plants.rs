@@ -1,7 +1,7 @@
 //! One immutable mesh per species variant. Compact the placements for the current
 //! frustum into binding 8, which already carries other foliage data.
 use super::spatial::{Batch, Visibility};
-use super::{identity_pose, BoneDualQuat, Bounds, DrawKind, Object, Surface, Vec3, World};
+use super::{BoneDualQuat, Bounds, DrawKind, Object, Surface, Vec3, World, identity_pose};
 use crate::world::in_view;
 
 #[derive(Clone, Copy, Debug)]
@@ -20,6 +20,7 @@ pub(crate) struct Placement {
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct PlantWind {
     pub(crate) strength: f32,
+    pub(crate) direction: [f32; 2],
     pub(crate) wave: (f32, f32),
     pub(crate) ripple: (f32, f32),
 }
@@ -61,8 +62,11 @@ impl Placement {
         let wave = phase_sin * wind.wave.1 - phase_cos * wind.wave.0;
         let ripple = sin * wind.ripple.1 + cos * wind.ripple.0;
         let amplitude = flex(record.real[3]) * wind.strength;
-        record.dual[2] = amplitude * (0.8 * wave + 0.2 * ripple);
-        record.dual[3] = amplitude * (0.3 * wave - 0.35 * ripple);
+        let [x, z] = wind.direction;
+        let along = 0.38 + 0.45 * wave + 0.1 * ripple;
+        let across = 0.16 * ripple;
+        record.dual[2] = amplitude * (x * along - z * across);
+        record.dual[3] = amplitude * (z * along + x * across);
         record
     }
 }
@@ -75,12 +79,24 @@ impl World {
         self.plant_wind = if seconds.is_finite() && strength.is_finite() && strength > 0. {
             PlantWind {
                 strength: strength.min(1.),
+                direction: [1., 0.],
                 wave: (0.81 * seconds).sin_cos(),
                 ripple: (1.73 * seconds).sin_cos(),
             }
         } else {
             PlantWind::default()
         };
+    }
+
+    /// Sample the broad gust envelope once for the shared plant palettes.
+    /// Per-placement phases add spatial variation within the wind field.
+    pub fn set_foliage_wind(&mut self, seconds: f32, wind: &genos_foliage::Wind) {
+        let velocity = wind.sample(Vec3::ZERO, seconds);
+        let speed = velocity.x.hypot(velocity.z);
+        self.set_plant_wind(seconds, speed / 6.);
+        if self.plant_wind.strength > 0. {
+            self.plant_wind.direction = [velocity.x / speed, velocity.z / speed];
+        }
     }
 
     /// Add one static, upright, vertex-coloured mesh in unit-height local space.
@@ -117,48 +133,7 @@ impl World {
         {
             return Err("expected coloured plant triangles and 1..65535 placements".into());
         }
-        let mut radius = 0.0_f32;
-        let mut bottom = f32::MAX;
-        let mut top = f32::MIN;
-        for &[x, y, z] in &vertices {
-            radius = radius.max(x.hypot(z));
-            bottom = bottom.min(y);
-            top = top.max(y);
-        }
-        let mut low = [f32::MAX; 3];
-        let mut high = [f32::MIN; 3];
-        let mut placements = Vec::with_capacity(plants.len());
-        for &Plant { root, height, yaw } in plants {
-            if height <= 0.
-                || ![root.x, root.y, root.z, height, yaw]
-                    .into_iter()
-                    .all(f32::is_finite)
-            {
-                return Err("expected finite plant transform with positive height".into());
-            }
-            let (sin, cos) = yaw.sin_cos();
-            let bounds = Bounds {
-                center: [root.x, root.y + height * f32::midpoint(bottom, top), root.z],
-                half: [
-                    radius * height,
-                    height * (top - bottom) * 0.5,
-                    radius * height,
-                ],
-            };
-            let envelope = padded(bounds, height * flex(height));
-            for k in 0..3 {
-                low[k] = low[k].min(envelope.center[k] - envelope.half[k]);
-                high[k] = high[k].max(envelope.center[k] + envelope.half[k]);
-            }
-            let (phase_sin, phase_cos) = (0.21 * root.x + 0.12 * root.z).sin_cos();
-            placements.push(Placement {
-                bounds,
-                record: BoneDualQuat {
-                    real: [root.x, root.y, root.z, height],
-                    dual: [cos, sin, phase_sin, phase_cos],
-                },
-            });
-        }
+        let (bounds, placements) = placements(&vertices, plants)?;
         let slot = self.surfaces.len();
         self.surfaces.push(Surface {
             two_sided: true,
@@ -171,15 +146,12 @@ impl World {
         self.objects.push(Object {
             hidden: false,
             affects_light: false,
-            bounds: Bounds {
-                center: std::array::from_fn(|i| f32::midpoint(low[i], high[i])),
-                half: std::array::from_fn(|i| (high[i] - low[i]) * 0.5),
-            },
+            bounds,
             kind: DrawKind::Mesh {
-                vertices,
-                normals,
-                colors,
-                texcoords: Vec::new(),
+                vertices: vertices.into(),
+                normals: normals.into(),
+                colors: colors.into(),
+                texcoords: Default::default(),
                 pose: identity_pose(),
                 color: [1.; 3],
                 emission: [0.; 3],
@@ -188,6 +160,75 @@ impl World {
         });
         Ok(index)
     }
+}
+
+fn placements(vertices: &[[f32; 3]], plants: &[Plant]) -> Result<(Bounds, Vec<Placement>), String> {
+    let mut radius = 0.0_f32;
+    let mut bottom = f32::MAX;
+    let mut top = f32::MIN;
+    for &[x, y, z] in vertices {
+        radius = radius.max(x.hypot(z));
+        bottom = bottom.min(y);
+        top = top.max(y);
+    }
+    let mut low = [f32::MAX; 3];
+    let mut high = [f32::MIN; 3];
+    let mut placements = Vec::with_capacity(plants.len());
+    for &Plant { root, height, yaw } in plants {
+        if height <= 0.
+            || ![root.x, root.y, root.z, height, yaw]
+                .into_iter()
+                .all(f32::is_finite)
+        {
+            return Err("expected finite plant transform with positive height".into());
+        }
+        let (sin, cos) = yaw.sin_cos();
+        let bounds = Bounds {
+            center: [root.x, root.y + height * f32::midpoint(bottom, top), root.z],
+            half: [
+                radius * height,
+                height * (top - bottom) * 0.5,
+                radius * height,
+            ],
+        };
+        let envelope = padded(bounds, height * flex(height));
+        for k in 0..3 {
+            low[k] = low[k].min(envelope.center[k] - envelope.half[k]);
+            high[k] = high[k].max(envelope.center[k] + envelope.half[k]);
+        }
+        let (phase_sin, phase_cos) = (0.21 * root.x + 0.12 * root.z).sin_cos();
+        placements.push(Placement {
+            bounds,
+            record: BoneDualQuat {
+                real: [root.x, root.y, root.z, height],
+                dual: [cos, sin, phase_sin, phase_cos],
+            },
+        });
+    }
+    Ok((
+        Bounds {
+            center: std::array::from_fn(|i| f32::midpoint(low[i], high[i])),
+            half: std::array::from_fn(|i| (high[i] - low[i]) * 0.5),
+        },
+        placements,
+    ))
+}
+
+pub(super) fn replant(world: &mut World, object: usize, plants: &[Plant]) {
+    let obj = &mut world.objects[object];
+    let DrawKind::Mesh {
+        vertices,
+        surface: Some(slot),
+        ..
+    } = &obj.kind
+    else {
+        unreachable!("a planted object must retain its species mesh");
+    };
+    let (bounds, data) = placements(vertices, plants)
+        .unwrap_or_else(|error| unreachable!("invalid placements for object {object}: {error}"));
+    obj.bounds = bounds;
+    obj.hidden = false;
+    world.plants.insert(*slot, Batch::new(*slot, data, [0.; 3]));
 }
 
 /// Vertex order is [original forks, common limbs, alternate forks]. Each
@@ -208,6 +249,11 @@ pub(crate) fn append_visible(
     wind: PlantWind,
     records: &mut Vec<BoneDualQuat>,
 ) -> ((u32, u32), u32, u32) {
+    let wind = if batch.kind == super::spatial::BatchKind::Rigid {
+        PlantWind::default()
+    } else {
+        wind
+    };
     let first = records.len();
     // Lens-only, shared, main-only. Both passes use contiguous ranges.
     let mut inner = first;

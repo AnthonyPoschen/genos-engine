@@ -1,0 +1,20 @@
+[package]
+name = "genos-vehicles"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Four-wheel vehicle motion on terrain."
+
+[lints]
+workspace = true
+
+[dependencies]
+genos-foliage = { path = "../foliage" }
+genos-json = { path = "../json" }
+genos-math = { path = "../math" }
+genos-physics = { path = "../physics" }
+genos-scene = { path = "../scene" }
+genos-terrain = { path = "../terrain" }
+
+[dev-dependencies]
+genos-load = { path = "../load" }

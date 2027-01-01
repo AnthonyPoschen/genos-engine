@@ -10,6 +10,7 @@
 // Particle cards, fog cards and unlit quads are not in GI yet: they discard.
 #extension GL_GOOGLE_include_directive : require
 #extension GL_EXT_control_flow_attributes : require
+#include "curvature.glsl"
 layout(early_fragment_tests) in;
 
 layout(location = 0) in vec3 v_pos;
@@ -33,6 +34,7 @@ layout(location = 0) out vec4 out_color;
 
 #include "scene_data.glsl"
 #include "scene_rays.glsl"
+#include "weather_surface.glsl"
 #include "lighting_pack.glsl"
 #include "material_atlas.glsl"
 #include "gbuffer_layout.glsl"
@@ -128,13 +130,6 @@ vec2 detail_mesh_uv(vec3 ray, vec3 n, vec3 dx, vec3 dy, vec2 du, vec2 dv) {
     return fract(detail_uv(v_uv, delta));
 }
 
-vec4 color_levels(sampler2D atlas, ivec2 grid, uint last_lod, vec4 rect, vec2 uv, float level) {
-    int lower = int(floor(level));
-    vec4 a = material_bilinear(atlas, grid, last_lod, rect, uv, lower);
-    if (fract(level) == 0.0) return a;
-    return mix(a, material_bilinear(atlas, grid, last_lod, rect, uv, lower + 1), fract(level));
-}
-
 // A close surface can keep the entire atlas sharp. Filter each opaque
 // footprint separately. At a grazing angle, take more samples along its
 // longer axis to preserve detail across the shorter one.
@@ -155,15 +150,25 @@ vec4 filtered_material(sampler2D atlas, ivec2 grid, uint resident, uint last_lod
     float major = sqrt(major2);
     float minor = abs(x.x * y.y - x.y * y.x) / major;
     float width = max(max(1.0, minor), major / float(atlas_mode.anisotropy));
-    float level = min(last, log2(width));
-    int taps = int(round(major / width));
-    if (taps <= 1) return color_levels(atlas, grid, last_lod, rect, uv, min(last, log2(major)));
-    vec2 direction = normalize(xx > yy ? vec2(major2 - yy, xy) : vec2(xy, major2 - xx));
-    vec2 axis = direction.x * dx + direction.y * dy;
+    int taps = max(1, int(round(major / width)));
+    float level = min(last, log2(taps == 1 ? major : width));
+    int lower = int(floor(level));
+    float blend = fract(level);
+    MaterialLevel base = material_level(atlas, grid, last_lod, rect, lower);
+    MaterialLevel next = base;
+    if (blend > 0.0) next = material_level(atlas, grid, last_lod, rect, lower + 1);
+    vec2 axis = vec2(0.0);
+    if (taps > 1) {
+        vec2 direction = normalize(xx > yy ? vec2(major2 - yy, xy) : vec2(xy, major2 - xx));
+        axis = direction.x * dx + direction.y * dy;
+    }
     vec4 sum = vec4(0.0);
     for (int i = 0; i < taps; ++i) {
         float t = (float(i) + midpoint) / float(taps) - midpoint;
-        sum += color_levels(atlas, grid, last_lod, rect, uv + t * axis, level);
+        vec2 at = uv + t * axis;
+        vec4 color = material_tap(atlas, grid, rect, at, base);
+        if (blend > 0.0) color = mix(color, material_tap(atlas, grid, rect, at, next), blend);
+        sum += color;
     }
     return sum / float(taps);
 }
@@ -241,8 +246,13 @@ void terrain_material(vec3 world, vec3 from_eye, vec3 dx, vec3 dy, inout vec3 al
     // Blend progressively larger grains instead of aliasing one fine map
     // or leaving the horizon with only the interpolated vertex colours.
     float remaining = 1.0;
+    float repeats_to_eye = length(from_eye) / near_period;
     for (int band = 0; band < 4; ++band) {
-        float amount = remaining * (1.0 - smoothstep(grain_begin, grain_end, texels));
+        float coarse = smoothstep(grain_begin, grain_end, texels);
+        if (atlas_mode.color_last_lod > 0u && band < 3) {
+            coarse *= smoothstep(4.0, 12.0, repeats_to_eye);
+        }
+        float amount = remaining * (1.0 - coarse);
         if (amount > 0.0) {
             // Trace each projection independently so slopes cannot skew one another.
             if (weight.x > 0.0) detail += amount * weight.x * terrain_grain(detail_uv(p.zy, ray.zy), dx.zy, dy.zy);
@@ -257,6 +267,7 @@ void terrain_material(vec3 world, vec3 from_eye, vec3 dx, vec3 dy, inout vec3 al
         dx /= band_scale;
         dy /= band_scale;
         texels /= band_scale;
+        repeats_to_eye /= band_scale;
     }
     albedo *= max(vec3(0), 1.0 + grain_strength * detail);
     n = normalize(n - normal_strength * (relief - n * dot(n, relief)));
@@ -373,6 +384,7 @@ void main() {
     // eye on a face that is seen from the front. A two-sided material keeps
     // its normal and its colour; its shade takes the light on either side.
     vec3 from_eye = scene.relative_z != 0.0 ? v_pos : v_pos - scene.eye.xyz;
+    if (scope_portal.raster.w < -1.) from_eye -= scene.monitor_eye.xyz - scene.eye.xyz;
     bool inside_out = false;
     // Heightfields already passed the winding test. Derivatives of large world
     // coordinates can reverse the apparent face of a patch close to the eye.
@@ -390,14 +402,19 @@ void main() {
     uint surface_normal = 0u;
     float rough = v_rough;
     float metal = v_metal;
-#ifndef PLANT_DRAW
     bool textured = v_uv.x >= 0.0 && v_atlas.z > 0.5;
+    PatchMap patches = PatchMap(uvec2(0), vec2(0.), 0.);
+    vec3 turf = vec3(0.);
+    vec4 paint = vec4(0.);
+    if (v_grass_cover != 0u && (v_mat & MAT_TERRAIN) != 0u) {
+        grass_cover(v_grass_cover - 1u, world, from_eye, albedo, turf, paint, patches);
+    }
     if (textured && (v_mat & MAT_TERRAIN) != 0u) {
         surface_normal = lighting_pack_surface_normal(n);
         terrain_material(world - v_displacement, from_eye, pos_dx, pos_dy, albedo, n);
     } else if (textured) {
         vec2 uv = v_uv;
-        if ((v_mat & MAT_DETAIL_HEIGHT) != 0u && v_cutoff == 0.0) {
+        if ((v_mat & MAT_DETAIL_HEIGHT) != 0u && v_cutoff <= 0.0) {
             uv = detail_mesh_uv(detail_ray(from_eye, n), n, pos_dx, pos_dy, uv_dx, uv_dy);
         }
         // Alpha-tested coverage must match the depth prepass.
@@ -440,10 +457,6 @@ void main() {
             }
         }
     }
-    if (v_grass_cover != 0u && (v_mat & MAT_TERRAIN) != 0u) {
-        grass_cover(v_grass_cover - 1u, world, from_eye, albedo);
-    }
-#endif
     bool two_sided = v_shade > 1.15;
     uvec2 p = uvec2(gl_FragCoord.xy);
     if (p.x >= gbuf.header.x || p.y >= gbuf.header.y) {
@@ -457,6 +470,14 @@ void main() {
     uint i = p.y * gbuf.header.x + p.x;
     // Along the pixel's ray: from the eye, or in a parallel view
     // (scene.view_up.w > 0) from the plane through the eye.
+    turf.xz /= max(.0001, 1. - paint.a);
+    turf_material(from_eye.xz + mod(scene.eye.xz, 8.), turf.y, turf.x, turf.z, patches, albedo, n);
+    albedo = albedo * (1. - paint.a) + paint.rgb;
+    float film = 0.0;
+    if (!inside_out && (v_mat & MAT_VIEWMODEL) == 0u) {
+        film = weather_surface(world, normalize(v_normal), v_cutoff > 0.0, v_mat, max(-v_cutoff, 0.0), albedo, n, rough, metal);
+    }
+    if (scene.relative_z != 0.) from_eye = curve_relative(from_eye);
     float dist = scene.view_up.w > 0.0
         ? max(dot(from_eye, scene.view_forward.xyz), 1.0e-6)
         : max(length(from_eye), 1.0e-6);
@@ -465,7 +486,7 @@ void main() {
     // shading fields take atomicMin; object id must follow the same winner so a
     // farther mover fragment cannot leave its oid on a nearer static surface.
     uint prev_dist = atomicMin(gbuf.words[i * GBUF_STRIDE], dist_bits);
-    atomicMin(gbuf.words[i * GBUF_STRIDE + 1u], lighting_pack_normal(n));
+    atomicMin(gbuf.words[i * GBUF_STRIDE + 1u], weather_normal(lighting_pack_normal(n), film));
     // The base colour is kept in 8 linear bits, so a dark gradient had a few
     // visible steps (a base colour of 0.03 is byte 8). An ordered dither of
     // under half a step, fixed to the pixel, turns the steps into a fine
@@ -478,13 +499,11 @@ void main() {
         stored_albedo = vec3(0.0);
     }
     uint color = packUnorm4x8(vec4(stored_albedo, two_sided ? 1.0 / 255.0 : 0.0));
-#ifndef PLANT_DRAW
     if (v_occlusion_rect.z > 0.0) {
         float visibility = material_normal_fetch(v_occlusion_rect, fract(v_occlusion_uv)).r;
         float strength = float((v_mat >> 8u) & 255u) / GBUF_UNORM_BYTE;
         color |= gbuf_pack_occlusion(strength * (1.0 - visibility));
     }
-#endif
     atomicMin(gbuf.words[i * GBUF_STRIDE + 2u], color);
     const uint gbuf_mat_pbr = 16u;
     uint flags = ((v_mat & 1u) != 0u ? GBUF_FLAG_BASE : 0u) | ((v_mat & gbuf_mat_pbr) != 0u ? GBUF_FLAG_PBR : 0u);

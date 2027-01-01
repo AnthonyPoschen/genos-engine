@@ -387,3 +387,102 @@ fn horseshoe_grows_with_power_and_only_the_centre_lights_up() {
         assert!((0..4).any(bright), "missing central aim mark at {power}x");
     }
 }
+
+/// The chart is behind the viewing eye and only visible to the remote camera.
+#[test]
+fn two_displays_share_a_remote_zoom_and_keep_the_middle_clear() {
+    use genos_render::monitor::{MonitorView, Screen};
+    let (_gpu, mut owner) = open();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    let eye = base_camera();
+    let (right, up, forward) = eye.basis();
+    let screens = [-0.33, 0.33].map(|offset| Some(Screen {
+        center: eye.position + forward + right * offset,
+        right: right * 0.24,
+        up: up * 0.16,
+    }));
+    let mut camera = eye.clone();
+    camera.yaw += std::f32::consts::PI;
+    camera.position += right * 10.;
+    let (world, _) = sf::chart_world(&camera, false);
+    let mut previous = 0;
+    for (name, tan) in [("panels.ppm", 0.4), ("zoom.ppm", 0.4 / 60.)] {
+        camera.view_tan = tan;
+        renderer.set_monitor(Some(MonitorView { camera: camera.clone(), screens }));
+        let frame = settle_n(window, renderer, &world, &eye, SETTLE);
+        dump(name, &frame);
+        let luma = frame.luma();
+        let row = &luma[240 * 640..241 * 640];
+        let lit = |line: &[f64]| line.iter().filter(|v| **v > 100.).count();
+        let left = lit(&row[..300]);
+        let right = lit(&row[340..]);
+        assert_eq!(lit(&row[300..340]), 0);
+        assert!(left.abs_diff(right) <= 2 && left > previous, "{name} left {left} right {right}");
+        previous = left;
+    }
+}
+
+#[test]
+fn atlas_stays_on_the_display_when_the_eye_turns() {
+    use genos_math::{Mat4, Vec3};
+    use genos_render::{
+        OverlayAtlas,
+        monitor::{AtlasPanel, Screen},
+    };
+
+    let (_gpu, mut owner) = open();
+    let renderer = &mut *owner.device;
+    let window = &mut *owner.window;
+    let mut eye = base_camera();
+    let model = Mat4::from_translation(eye.position);
+    let screen = Screen {
+        center: -Vec3::Z,
+        right: Vec3::X * 0.24,
+        up: Vec3::Y * 0.16,
+    };
+    let mut world = sf::dark_world();
+    world.objects.push(sf::mesh(
+        sf::quad(screen.center, Vec3::X, Vec3::Y, [0.24, 0.16]),
+        [1.; 3],
+        [2.; 3],
+        model.cols,
+        None,
+    ));
+    renderer
+        .set_overlay_atlas(Some(&OverlayAtlas {
+            width: 1,
+            height: 1,
+            rgba: vec![255; 4],
+            key: 7,
+        }))
+        .expect("white panel");
+    for (yaw, pitch, roll) in [(0., 0., 0.), (0.32, -0.18, 0.23), (-0.4, 0.13, -0.2)] {
+        eye.yaw = yaw;
+        eye.pitch = pitch;
+        eye.roll = roll;
+        world.objects.last_mut().expect("display").hidden = false;
+        renderer.set_atlas_panels([None; 2]);
+        let mesh = settle_n(window, renderer, &world, &eye, SETTLE).luma();
+        world.objects.last_mut().expect("display").hidden = true;
+        renderer.set_atlas_panels([
+            Some(AtlasPanel {
+                model,
+                screen,
+                uv: [0., 0., 1., 1.],
+            }),
+            None,
+        ]);
+        let map = settle_n(window, renderer, &world, &eye, SETTLE).luma();
+        let covered = mesh.iter().filter(|v| **v > 100.).count();
+        let mismatch = mesh
+            .iter()
+            .zip(&map)
+            .filter(|(a, b)| (**a > 100.) != (**b > 100.))
+            .count();
+        assert!(
+            covered > 1000 && mismatch < 500,
+            "yaw {yaw}: {mismatch} pixels differ across {covered} display pixels"
+        );
+    }
+}

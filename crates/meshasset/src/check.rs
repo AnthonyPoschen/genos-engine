@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use genos_json::{array, object, string, Value};
 
-use crate::model::{Attach, Form, Layer, MeshAsset};
+use crate::model::{Attach, Form, GeometryMode, Layer, MeshAsset};
 
 /// What the host says exists. A `None` list is unknown: the checks that need
 /// it are reported as not checked.
@@ -51,6 +51,7 @@ pub fn check(asset: &MeshAsset, known: &Known) -> Report {
     slots(asset, &mut report);
     rig(asset, &mut report);
     collision(asset, &mut report);
+    assembly(asset, &mut report);
     clips(asset, &mut report);
     references(asset, known, &mut report);
     report
@@ -62,7 +63,11 @@ fn levels(asset: &MeshAsset, report: &mut Report) {
     }
     let mut sorted: Vec<_> = asset.lods.iter().collect();
     sorted.sort_by_key(|l| l.level);
-    if sorted.first().map(|l| l.level) != Some(0) {
+    let require_base = match asset.geometry_mode {
+        GeometryMode::Discrete => true,
+        GeometryMode::Virtual => !sorted.is_empty(),
+    };
+    if require_base && sorted.first().map(|l| l.level) != Some(0) {
         report.add("lod_missing_base", "lods".into(), "there is no level 0, the full mesh".into());
     }
     let parts: BTreeSet<&str> = asset.parts.iter().map(|p| p.name.as_str()).collect();
@@ -179,6 +184,72 @@ fn collision(asset: &MeshAsset, report: &mut Report) {
         }
         if shape.layer == Layer::Trigger && shape.senses.is_empty() {
             report.add("trigger_senses_nothing", path, format!("trigger {} lists no tag that may set it off", shape.name));
+        }
+    }
+    if asset.geometry_mode == GeometryMode::Virtual {
+        for shape in &asset.collision {
+            if !is_simple_form(&shape.form) {
+                report.add(
+                    "virtual_collision_raw_mesh",
+                    format!("collision/{}", shape.name),
+                    format!("virtual-geometry shape {} uses raw render part mesh; use a simple collision shape", shape.name),
+                );
+            }
+        }
+        if !asset.collision.iter().any(|s| is_simple_form(&s.form)) {
+            report.add(
+                "virtual_collision_missing",
+                "collision".into(),
+                "virtual-geometry assets require at least one simple collision shape (box, sphere, capsule or hull)".into(),
+            );
+        }
+    }
+}
+
+fn is_simple_form(form: &Form) -> bool {
+    match form {
+        Form::Box { .. } | Form::Sphere { .. } | Form::Capsule { .. } | Form::Hull { .. } => true,
+        Form::Part { .. } => false,
+    }
+}
+
+fn assembly(asset: &MeshAsset, report: &mut Report) {
+    let parts: BTreeSet<&str> = asset.parts.iter().map(|p| p.name.as_str()).collect();
+    let bones: BTreeSet<&str> = asset.rig.iter().map(|b| b.name.as_str()).collect();
+    for (index, item) in asset.assembly.iter().enumerate() {
+        let path = if item.name.is_empty() {
+            report.add("assembly_name_empty", format!("assembly/{index}"), "assembly part has an empty name".into());
+            format!("assembly/{index}")
+        } else {
+            format!("assembly/{}", item.name)
+        };
+        let finite = item.position.iter().all(|v| v.is_finite())
+            && item.rotation.iter().all(|v| v.is_finite())
+            && item.scale.iter().all(|v| v.is_finite());
+        if finite {
+            if item.scale.contains(&0.0) {
+                report.add("assembly_scale_zero", path.clone(), format!("assembly part {} has a zero scale component", item.name));
+            }
+            let rot_len_sq: f32 = item.rotation.iter().map(|v| v * v).sum();
+            if rot_len_sq <= 1e-12 {
+                report.add("assembly_rotation_zero", path.clone(), format!("assembly part {} has a zero-length rotation quaternion", item.name));
+            }
+        } else {
+            report.add("assembly_transform_non_finite", path.clone(), format!("assembly part {} has a non-finite transform", item.name));
+        }
+        if !parts.contains(item.part.as_str()) {
+            report.add(
+                "assembly_part_unknown",
+                path.clone(),
+                format!("assembly part {} references part {}, which the asset does not have", item.name, item.part),
+            );
+        }
+        if let Some(bone) = item.bone.as_deref().filter(|b| !bones.contains(b)) {
+            report.add(
+                "assembly_bone_missing",
+                path,
+                format!("assembly part {} is attached to bone {bone}, which is not in the rig", item.name),
+            );
         }
     }
 }

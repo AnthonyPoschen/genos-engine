@@ -8,8 +8,8 @@
 # `cargo build --release -p genos-meshkernel --example mesh_do`):
 #   sh tools/character/soldier_rig6/run.sh [--seat --clips POSE_CLIPS.json] [--from DOC.gmesh] [--out DIR] [--write]
 #
-# --seat        add the seat corrective (seat_spec.py, then hand_fix.py)
-# --clips FILE  the pose clips of a fresh bake (posed_check.py --clips-only); --seat needs it
+# --seat        add the seat corrective (character-fit seat-spec, then soldier-s3b hand-fix)
+# --clips FILE  the pose clips of a fresh bake (posed-check --clips-only); --seat needs it
 # --from DOC    the dressed soldier after rig round 5 (default: the asset)
 # --out DIR     work folder (default ./genos-debug/soldier/rig6/run)
 # --write       copy the result to assets/source/soldier/dressed_cage.gmesh
@@ -31,15 +31,16 @@ while [ $# -gt 0 ]; do
 	esac
 done
 if [ "$SEAT" = 1 ] && [ -z "$CLIPS" ]; then echo "--seat needs --clips" >&2; exit 2; fi
-T=tools/character/soldier_rig6
+cargo build -q --release -p genos-character --bin character-fit
 MESH_DO=target/release/examples/mesh_do
 mkdir -p "$OUT"
+OUT=$(realpath "$OUT")
 cp "$FROM" "$OUT/rig6.gmesh"
-$MESH_DO "$OUT/rig6.gmesh" "{\"command\":\"save\",\"path\":\"$PWD/$OUT/rig6.json\"}" --no-save > /dev/null
-python3 -I $T/joint_field.py "$OUT/rig6.json" --zones crotch,seat
-if [ "$SEAT" = 1 ]; then python3 -I $T/seat_spec.py "$OUT/rig6.json" "$OUT/seat.json"; fi
-$MESH_DO "$OUT/rig6.json" "{\"command\":\"save\",\"path\":\"$PWD/$OUT/rig6.gmesh\"}" --no-save > /dev/null
-if [ "$SEAT" = 1 ]; then python3 -I tools/character/soldier_s3b/hand_fix.py --clips "$CLIPS" apply "$OUT/rig6.gmesh" "$OUT/seat.json"; fi
+$MESH_DO "$OUT/rig6.gmesh" "{\"command\":\"save\",\"path\":\"$OUT/rig6.json\"}" --no-save > /dev/null
+target/release/character-fit joint-field "$OUT/rig6.json" --zones crotch,seat
+if [ "$SEAT" = 1 ]; then target/release/character-fit seat-spec "$OUT/rig6.json" "$OUT/seat.json"; fi
+$MESH_DO "$OUT/rig6.json" "{\"command\":\"save\",\"path\":\"$OUT/rig6.gmesh\"}" --no-save > /dev/null
+if [ "$SEAT" = 1 ]; then cargo run -q --release -p genos-character --bin soldier-s3b -- hand-fix --clips "$CLIPS" apply "$OUT/rig6.gmesh" "$OUT/seat.json"; fi
 if [ "$WRITE" = 1 ]; then cp "$OUT/rig6.gmesh" assets/source/soldier/dressed_cage.gmesh; fi
 # The JSON copies hold the document's key; genos-assets check reports duplicated keys.
 rm -f "$OUT"/*.json "$OUT"/*.history.json

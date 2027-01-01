@@ -12,13 +12,11 @@ bool depth_occluded(vec4 x, vec4 y, vec4 z, vec4 w, vec4 center, vec3 extent,
     float nearest=d-radius;
     const float minDistance = 0.05;
     if (!(nearest>minDistance)) return false;
-    // z/w = 1 + (z-w)/w. Bound the small difference before dividing so
-    // distance variation across the box cannot inflate its nearest depth.
-    vec4 delta=z-w;
+    // Reversed-Z conservative nearest (largest) depth over the box.
     const float depthMargin = 0.000002;
     float error=depthMargin*(1.+dot(abs(w),abs(center))/nearest);
-    float depth=1.+min(0.,dot(delta,center)+relativeZ-dot(abs(delta.xyz),extent))/nearest-error;
-    if (!(depth>0.)) return false;
+    float depth=(dot(z,center)+relativeZ+dot(abs(z.xyz),extent))/nearest+error;
+    if (!(depth>0. && depth<1.)) return false;
 
     vec2 c=vec2(dot(x,center),dot(y,center));
     vec2 r=vec2(dot(abs(x.xyz),extent),dot(abs(y.xyz),extent));
@@ -37,13 +35,13 @@ bool depth_occluded(vec4 x, vec4 y, vec4 z, vec4 w, vec4 center, vec3 extent,
     for (uint j=a.y;j<=b.y;++j) {
         for (uint i=a.x;i<=b.x;++i) {
             uint tile=(j*((pixels.x+15)/16)+i)*17;
-            if (depths[tile+16]<depth) continue;
+            if (depths[tile+16]>depth) continue;
             uvec2 origin=uvec2(i,j)*4;
             uvec2 start=max(first,origin)-origin, end=min(last-origin,uvec2(3));
             if (all(equal(start,uvec2(0))) && all(equal(end,uvec2(3)))) return false;
             for (uint v=start.y;v<=end.y;++v)
                 for (uint u=start.x;u<=end.x;++u)
-                    if (!(depths[tile+4*v+u]<depth)) return false;
+                    if (!(depths[tile+4*v+u]>depth)) return false;
         }
     }
     return true;

@@ -460,10 +460,6 @@ fn env_tracer(value: Option<&str>) -> Option<ReflectionTracer> {
 }
 
 #[cfg(test)]
-#[expect(
-    clippy::expect_used,
-    reason = "a failed settings parse aborts the test"
-)]
 mod tests {
     use super::{Caustics, ReflectionCli, ReflectionEnv, ReflectionSettings, ReflectionTracer};
     use genos_math::optics::ReflectionPreset;

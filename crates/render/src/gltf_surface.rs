@@ -1,8 +1,3 @@
-#![cfg_attr(
-    test,
-    expect(clippy::expect_used, reason = "a test aborts when a fixture fails")
-)]
-
 //! A glTF model as world-space triangles for the CPU tracers.
 //!
 //! Every mesh instance is placed by its node transform and the caller's pose.

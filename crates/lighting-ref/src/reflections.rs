@@ -775,7 +775,6 @@ fn trim_zeros(raw: String) -> String {
 }
 
 #[cfg(test)]
-#[expect(clippy::panic, reason = "a failed fixture aborts the test")]
 mod tests {
     use super::{grade, resolve_out, write_report, Fixture, Status};
 

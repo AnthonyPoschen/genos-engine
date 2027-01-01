@@ -4,10 +4,6 @@
 //! Headless, stats only. `--check` writes `metrics.json` under
 //! `./genos-debug/networking/` unless `--out` names another directory.
 
-#![cfg_attr(
-    test,
-    expect(clippy::unwrap_used, reason = "a test aborts when a fixture fails")
-)]
 
 use std::fmt::Write as _;
 use std::path::PathBuf;

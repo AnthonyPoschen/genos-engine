@@ -1,0 +1,19 @@
+[package]
+name = "genos-character"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+glam = { version = "0.30", features = ["serde"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+serde = { version = "1", features = ["derive"] }
+num-traits = "0.2"
+tempfile = "3"
+clap = { version = "4", features = ["derive", "env"] }
+genos-meshkernel = { path = "../../crates/meshkernel" }
+genos-json = { path = "../../crates/json" }
+genos-workbench = { path = "../../crates/workbench" }

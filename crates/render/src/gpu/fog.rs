@@ -1,7 +1,5 @@
-//! Froxel inject and integrate. The extinction image is 3D. The column buffer
-//! is one vec4 per view column. History is reserved in the byte count and is
-//! not read. A frame records the pass after the depth prepass and copies the
-//! columns into the resident scene so the compose shader can apply them.
+//! Inject extinction and integrate fog. A frame writes cumulative RGBA16F slices
+//! directly after the packed scene. Standalone probes keep their RGBA32F columns.
 
 use std::ffi::c_void;
 
@@ -20,6 +18,8 @@ const MAX_VOLUMES: usize = 8;
 const MAX_LAMPS: usize = 8;
 const PARAM_BYTES: usize = 144 + 48 * MAX_VOLUMES + 32 * MAX_LAMPS;
 const MAX_COLUMNS: u64 = 160 * 90;
+const MAX_PAIRS: u64 = MAX_COLUMNS * 24;
+const WRITE_DEPTH: u32 = 64;
 
 pub(super) struct FrameJob {
     params: Vec<u8>,
@@ -37,7 +37,7 @@ pub(super) struct Targets {
     image: Image,
     columns: Buffer,
     history: Buffer,
-    params: Buffer,
+    pub(super) params: Buffer,
     scene: Buffer,
     ext_read: Buffer,
     bytes: u64,
@@ -63,7 +63,10 @@ pub(super) struct Targets {
 impl Gpu {
     pub(super) fn set_froxel_frame(&mut self, scene: &Scene, camera: &Camera, aspect: f32) {
         // The froxels are a perspective frustum. A parallel view draws no fog.
-        if !scene.fog.dispatches() || camera.parallel_half > 0.0 {
+        if !scene.fog.dispatches()
+            || camera.parallel_half > 0.0
+            || !crate::gate::guard(crate::gate::FOG_DEPTH)
+        {
             self.froxel_frame = None;
             self.froxel_vram = 0;
             return;
@@ -81,7 +84,16 @@ impl Gpu {
         view.up = [up.x, up.y, up.z];
         let (sun, lamps) = sun_and_lamps(scene);
         self.froxel_frame = Some(FrameJob {
-            params: encode_params(&scene.fog, &view, size, &sun, &lamps, 0, 0, 0.0),
+            params: encode_params(
+                &scene.fog,
+                &view,
+                size,
+                &sun,
+                &lamps,
+                WRITE_DEPTH,
+                0,
+                crate::fog_pass::frame_far(&scene.fog, &view),
+            ),
             width: size.width,
             height: size.height,
             slices: size.slices,
@@ -156,8 +168,7 @@ impl Gpu {
         Ok(())
     }
 
-    /// Record inject and integrate on the frame command buffer, then copy the
-    /// columns into the resident scene ahead of compose.
+    /// Record inject and integrate before compose reads the cumulative grid.
     pub(super) fn record_froxel(&mut self) -> Result<(), String> {
         let Some(job) = self.froxel_frame.clone_job() else {
             return Ok(());
@@ -167,13 +178,15 @@ impl Gpu {
             height: job.height,
             slices: job.slices,
         };
+        if !columns_fit(size.width, size.height, size.slices) {
+            return Err(format!("froxel grid exceeds frame storage: {size:?}"));
+        }
         self.ensure_froxel(size)?;
-        let (query, image, columns, column_mem, params, set, layout, inject, integrate) = {
+        let (query, image, column_mem, params, set, layout, inject, integrate) = {
             let targets = self.froxel.as_ref().ok_or("froxel targets missing")?;
             (
                 targets.query,
                 targets.image.image,
-                targets.columns.buffer,
                 targets.columns.memory,
                 targets.params.memory,
                 targets.set,
@@ -187,17 +200,15 @@ impl Gpu {
         self.write_froxel_set(self.frame_scene[0].buffer)?;
         let cmd = self.cmd;
         // The depth prepass has read the scene. Host writes cover the params and the cleared columns.
-        self.barrier_on(cmd, 0x4000 | 0x8000, 0x800, 0x4000 | 0x20, 0x20);
+        self.barrier_on(cmd, 0x4000 | 0x8000, 0x800, 0x4000 | 0x20 | 0x40, 0x20 | 0x40);
         self.transition_froxel_image(cmd, image)?;
         self.stamp_froxel(cmd, query, 0, 0x1);
         self.dispatch_froxel(
             cmd, layout, set, inject, integrate, job.width, job.height, job.slices,
         );
         self.stamp_froxel(cmd, query, 1, 0x800);
-        if columns_fit(job.width, job.height) {
-            self.publish_frame_columns(cmd, columns, job.width, job.height, job.slices)?;
-            self.froxel_wrote = true;
-        }
+        self.publish_frame_columns(cmd, &job)?;
+        self.froxel_wrote = true;
         self.froxel_pending = !query.is_null() && self.timestamp_period > 0.0;
         if let Some(targets) = self.froxel.as_ref() {
             self.froxel_vram = targets.bytes;
@@ -215,14 +226,7 @@ impl Gpu {
     }
 
     /// Device-side `pad0` plus the column tail. Compose sees fog only after this.
-    fn publish_frame_columns(
-        &mut self,
-        cmd: Handle,
-        columns: Handle,
-        width: u32,
-        height: u32,
-        slices: u32,
-    ) -> Result<(), String> {
+    fn publish_frame_columns(&mut self, cmd: Handle, job: &FrameJob) -> Result<(), String> {
         self.barrier_on(
             cmd,
             0x800,
@@ -231,31 +235,14 @@ impl Gpu {
             0x800 | 0x1000 | 0x2000,
         );
         let word = tail_word().to_ne_bytes();
-        let head = column_header(width, height, slices);
+        let head = column_header(job);
         let dst = self.frame_scene[0].buffer;
         self.write_device(cmd, dst, 12, &word)?;
         // Two transfer writes of frame_scene. Sync validation without range
         // tracking treats them as one buffer even though the ranges differ.
         self.barrier_on(cmd, 0x1000, 0x1000, 0x1000, 0x1000);
         self.write_device(cmd, dst, scene_offset(), &head)?;
-        // The 16-byte header and the column copy are both transfer writes of
-        // frame_scene. Order them before the copy.
-        self.barrier_on(cmd, 0x1000, 0x1000, 0x1000, 0x1000);
-        unsafe {
-            let region = CopyRegion {
-                src: 0,
-                dst: scene_offset().saturating_add(16),
-                size: column_bytes(width, height),
-            };
-            (self.fns.cmd_copy_buffer)(
-                cmd,
-                columns,
-                self.frame_scene[0].buffer,
-                1,
-                std::ptr::from_ref(&region).cast(),
-            );
-        }
-        self.barrier_on(cmd, 0x1000, 0x800, 0x1000, 0x20);
+        self.barrier_on(cmd, 0x1000 | 0x800, 0x800, 0x1000 | 0x40, 0x20);
         Ok(())
     }
 
@@ -291,7 +278,7 @@ impl Gpu {
             });
         }
         self.ensure_froxel(job.size)?;
-        let mut flags = job.flags;
+        let mut flags = job.flags & !WRITE_DEPTH;
         if job.scene.is_none() {
             flags |= FOG_SKIP_SHADOW;
         }
@@ -591,7 +578,8 @@ impl Gpu {
         let history = self.make_history(size, image_bytes, columns.size)?;
         let bytes = image_bytes
             .saturating_add(columns.size)
-            .saturating_add(history.size);
+            .saturating_add(history.size)
+            .saturating_add(depth_bytes(size));
         let mut retired = {
             let targets = self.froxel.as_mut().ok_or("froxel targets missing")?;
             let retired = (
@@ -623,7 +611,8 @@ impl Gpu {
         let mut history = self.make_history(size, image_bytes, columns.size)?;
         let bytes = image_bytes
             .saturating_add(columns.size)
-            .saturating_add(history.size);
+            .saturating_add(history.size)
+            .saturating_add(depth_bytes(size));
         self.destroy_image(&mut image);
         self.destroy_buffer(&mut columns);
         self.destroy_buffer(&mut history);
@@ -644,7 +633,7 @@ impl Gpu {
         } else {
             design_bytes(size)
         };
-        let used = image_bytes.saturating_add(column_bytes);
+        let used = image_bytes.saturating_add(column_bytes).saturating_add(depth_bytes(size));
         let pad = design.saturating_sub(used);
         if pad == 0 {
             return Ok(Buffer::empty());
@@ -769,12 +758,19 @@ impl Gpu {
                 stages: 0x20,
                 samplers: std::ptr::null(),
             },
+            Binding {
+                binding: 4,
+                kind: 7,
+                count: 1,
+                stages: 0x20,
+                samplers: std::ptr::null(),
+            },
         ];
         let info = SetInfo {
             s_type: 32,
             next: std::ptr::null(),
             flags: 0,
-            count: 4,
+            count: 5,
             bindings: bindings.as_ptr(),
         };
         let mut layout = std::ptr::null_mut();
@@ -898,7 +894,7 @@ impl Gpu {
             size_count: u32,
             sizes: *const Size,
         }
-        let sizes = [Size { kind: 7, count: 3 }, Size { kind: 3, count: 1 }];
+        let sizes = [Size { kind: 7, count: 4 }, Size { kind: 3, count: 1 }];
         let info = PoolInfo {
             s_type: 33,
             next: std::ptr::null(),
@@ -1043,7 +1039,12 @@ impl Gpu {
         let scene_info = BufInfo {
             buffer: scene,
             offset: 0,
-            range: u64::MAX,
+            range: scene_offset(),
+        };
+        let depth_info = BufInfo {
+            buffer: scene,
+            offset: scene_offset(),
+            range: tail_bytes(),
         };
         let params_info = BufInfo {
             buffer: targets.params.buffer,
@@ -1109,9 +1110,25 @@ impl Gpu {
                 buffer: &column_info,
                 texel: std::ptr::null(),
             },
+            Write {
+                s_type: 35,
+                next: std::ptr::null(),
+                set: targets.set,
+                binding: 4,
+                element: 0,
+                count: 1,
+                kind: 7,
+                image: std::ptr::null(),
+                buffer: if scene == self.frame_scene[0].buffer {
+                    &depth_info
+                } else {
+                    &column_info
+                },
+                texel: std::ptr::null(),
+            },
         ];
         unsafe {
-            (self.fns.update_desc)(self.device, 4, writes.as_ptr().cast(), 0, std::ptr::null());
+            (self.fns.update_desc)(self.device, 5, writes.as_ptr().cast(), 0, std::ptr::null());
         }
         if let Some(targets) = self.froxel.as_mut() {
             let params = targets.params.buffer;
@@ -1520,13 +1537,6 @@ impl CloneJob for Option<FrameJob> {
     }
 }
 
-#[repr(C)]
-struct CopyRegion {
-    src: u64,
-    dst: u64,
-    size: u64,
-}
-
 fn groups(n: u32, local: u32) -> u32 {
     n.saturating_add(local.saturating_sub(1)) / local.max(1)
 }
@@ -1537,18 +1547,25 @@ fn column_bytes(width: u32, height: u32) -> u64 {
         .saturating_mul(16)
 }
 
-fn columns_fit(width: u32, height: u32) -> bool {
-    u64::from(width).saturating_mul(u64::from(height)) <= MAX_COLUMNS
+fn columns_fit(width: u32, height: u32, slices: u32) -> bool {
+    let columns = u64::from(width) * u64::from(height);
+    columns <= MAX_COLUMNS && columns * u64::from(slices.div_ceil(2)) <= MAX_PAIRS
+}
+
+fn depth_bytes(size: GridSize) -> u64 {
+    column_bytes(size.width, size.height).saturating_mul(u64::from(size.slices.div_ceil(2)) + 2)
 }
 
 fn tail_bytes() -> u64 {
-    16_u64.saturating_add(MAX_COLUMNS.saturating_mul(16))
+    16 * (17 + 2 * MAX_COLUMNS + MAX_PAIRS)
 }
 
 fn scene_offset() -> u64 {
-    u64::try_from(pack::SCENE_CAPACITY)
-        .unwrap_or(0)
-        .saturating_sub(tail_bytes())
+    u64::try_from(pack::SCENE_CAPACITY).unwrap_or(0)
+}
+
+pub(super) fn frame_scene_bytes() -> u64 {
+    scene_offset() + tail_bytes()
 }
 
 fn tail_word() -> u32 {
@@ -1557,12 +1574,26 @@ fn tail_word() -> u32 {
     u32::try_from(offset.saturating_sub(tail) / 16).unwrap_or(0)
 }
 
-fn column_header(width: u32, height: u32, slices: u32) -> [u8; 16] {
-    let mut head = [0u8; 16];
-    head[0..4].copy_from_slice(&width.to_ne_bytes());
-    head[4..8].copy_from_slice(&height.to_ne_bytes());
-    head[8..12].copy_from_slice(&slices.to_ne_bytes());
-    head[12..16].copy_from_slice(&1u32.to_ne_bytes());
+fn column_header(job: &FrameJob) -> Vec<u8> {
+    let mut head = Vec::with_capacity(16 * (1 + 2 * MAX_VOLUMES));
+    for word in [job.width, job.height, job.slices, 0] {
+        push_u32(&mut head, word);
+    }
+    let mut boxes = 0_u32;
+    for volume in job.settings.volumes.iter().take(MAX_VOLUMES) {
+        if volume.shape == FogShape::Box && volume.falloff <= 0.0 && volume.density > 0.0 {
+            for (center, eye) in volume.position.into_iter().zip(job.view.origin) {
+                push_f32(&mut head, center - eye);
+            }
+            push_f32(&mut head, volume.density);
+            for half in volume.extents {
+                push_f32(&mut head, half);
+            }
+            push_f32(&mut head, 0.0);
+            boxes += 1;
+        }
+    }
+    head[12..16].copy_from_slice(&boxes.to_ne_bytes());
     head
 }
 
@@ -1713,7 +1744,7 @@ fn sun_and_lamps(scene: &Scene) -> (DirectSun, Vec<FogPointLamp>) {
                 let len = span.sqrt();
                 sun = DirectSun {
                     toward: [-direction.x / len, -direction.y / len, -direction.z / len],
-                    color,
+                    color: scene.lighting.solar_irradiance(color, -direction.y / len),
                 };
                 sun_set = true;
             }
@@ -1879,10 +1910,12 @@ mod tests {
         let offset = scene_offset();
         let tail = tail_bytes();
         let cap = u64::try_from(pack::SCENE_CAPACITY).unwrap_or(0);
-        assert_eq!(offset + tail, cap);
+        assert_eq!(offset, cap);
+        assert_eq!(offset + tail, frame_scene_bytes());
         assert_eq!(offset % 16, 0);
         assert!(tail_word() > 0);
-        assert!(columns_fit(160, 90));
+        assert!(columns_fit(160, 90, 48));
+        assert!(!columns_fit(160, 90, 49));
     }
 
     #[test]

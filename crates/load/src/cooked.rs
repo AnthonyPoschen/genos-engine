@@ -6,12 +6,14 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::cluster_dag::{decode_cluster_dag, ClusterDag};
 use crate::lod::MeshLod;
 use crate::{hex, object_path, sha256, GltfMesh, MeshInstance, Primitive};
 
 const GCOOK_MAGIC: &[u8; 4] = b"GCK1";
 /// `.gcook` format. The cook writes this same constant (`FORMAT_VERSION` is a re-export).
-pub const GCOOK_VERSION: u32 = 2;
+pub const GCOOK_VERSION: u32 = 3;
+const GCOOK_VERSION_V2: u32 = 2;
 const GTEX_MAGIC: &[u8; 4] = b"GTX1";
 const GTEX_VERSION: u32 = 1;
 const NONE: u32 = u32::MAX;
@@ -50,12 +52,15 @@ impl From<std::io::Error> for CookedError {
 /// Geometry and instances from one `.gcook`. Materials stay in the source.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CookedGeometry {
+    pub inputs: Vec<(String, [u8; 32])>,
     pub asset_id: [u8; 32],
     /// Level 0 of each mesh. The draw path reads this.
     pub meshes: Vec<GltfMesh>,
     /// One chain per mesh, parallel to [`Self::meshes`].
     pub lods: Vec<Vec<MeshLod>>,
     pub instances: Vec<MeshInstance>,
+    /// One Nanite Cluster DAG per mesh (`.gcook` v3), or empty for v2 records.
+    pub cluster_dags: Vec<ClusterDag>,
 }
 
 /// One cooked image: KTX2 blocks, finest mip first. `format` is a `VkFormat`.
@@ -275,19 +280,29 @@ pub fn textures_path(dir: &Path, asset_id: &[u8; 32]) -> PathBuf {
 ///
 /// A bad magic, version, length, or trailer.
 pub fn decode_geometry(bytes: &[u8]) -> Result<CookedGeometry, CookedError> {
+    read_geometry(bytes, false)
+}
+
+pub(crate) fn read_geometry(bytes: &[u8], compact: bool) -> Result<CookedGeometry, CookedError> {
+    if bytes.starts_with(crate::runtime_model::MAGIC) {
+        let inner = crate::runtime_model::Model::open(bytes)?.geometry()?;
+        if !inner.starts_with(GCOOK_MAGIC) { return Err(CookedError::Corrupt("inner record")); }
+        return read_geometry(&inner, compact);
+    }
     let body = checked_body(bytes)?;
     let mut r = R { b: body, at: 0 };
     if r.take(4)? != GCOOK_MAGIC {
         return Err(CookedError::Corrupt("gcook magic"));
     }
-    if r.u32()? != GCOOK_VERSION {
+    let version = r.u32()?;
+    if version != GCOOK_VERSION && version != GCOOK_VERSION_V2 {
         return Err(CookedError::Corrupt("gcook version"));
     }
     let asset_id = r.array()?;
     let _settings = r.array::<32>()?;
+    let mut inputs = Vec::new();
     for _ in 0..r.len()? {
-        let _uri = r.str()?;
-        let _hash = r.array::<32>()?;
+        inputs.push((r.str()?, r.array::<32>()?));
     }
     let mut meshes = Vec::new();
     let mut chains = Vec::new();
@@ -332,14 +347,24 @@ pub fn decode_geometry(bytes: &[u8]) -> Result<CookedGeometry, CookedError> {
     for _ in 0..notes {
         let _ = r.str()?;
     }
+    let mut cluster_dags = Vec::new();
+    if version == GCOOK_VERSION {
+        let dag_count = r.len()?;
+        cluster_dags.reserve(dag_count);
+        for _ in 0..dag_count {
+            cluster_dags.push(decode_cluster_dag(&mut r, compact)?);
+        }
+    }
     if r.at != body.len() {
         return Err(CookedError::Corrupt("gcook trailing"));
     }
     Ok(CookedGeometry {
+        inputs,
         asset_id,
         meshes,
         lods: chains,
         instances,
+        cluster_dags,
     })
 }
 
@@ -460,13 +485,13 @@ fn unhex(s: &str) -> Result<[u8; 32], CookedError> {
     Ok(out)
 }
 
-struct R<'a> {
-    b: &'a [u8],
-    at: usize,
+pub(crate) struct R<'a> {
+    pub(crate) b: &'a [u8],
+    pub(crate) at: usize,
 }
 
 impl<'a> R<'a> {
-    fn take(&mut self, n: usize) -> Result<&'a [u8], CookedError> {
+    pub(crate) fn take(&mut self, n: usize) -> Result<&'a [u8], CookedError> {
         let end = self
             .at
             .checked_add(n)
@@ -478,22 +503,46 @@ impl<'a> R<'a> {
         self.at = end;
         Ok(s)
     }
-    fn u32(&mut self) -> Result<u32, CookedError> {
+    pub(crate) fn u8(&mut self) -> Result<u8, CookedError> {
+        Ok(self.take(1)?[0])
+    }
+    pub(crate) fn u16(&mut self) -> Result<u16, CookedError> {
+        Ok(u16::from_le_bytes(
+            self.take(2)?
+                .try_into()
+                .map_err(|_| CookedError::Corrupt("short"))?,
+        ))
+    }
+    pub(crate) fn u32(&mut self) -> Result<u32, CookedError> {
         Ok(u32::from_le_bytes(
             self.take(4)?
                 .try_into()
                 .map_err(|_| CookedError::Corrupt("short"))?,
         ))
     }
-    fn len(&mut self) -> Result<usize, CookedError> {
+    pub(crate) fn i32(&mut self) -> Result<i32, CookedError> {
+        Ok(i32::from_le_bytes(
+            self.take(4)?
+                .try_into()
+                .map_err(|_| CookedError::Corrupt("short"))?,
+        ))
+    }
+    pub(crate) fn f32(&mut self) -> Result<f32, CookedError> {
+        Ok(f32::from_bits(self.u32()?))
+    }
+    pub(crate) fn len(&mut self) -> Result<usize, CookedError> {
         let n = u64::from_le_bytes(
             self.take(8)?
                 .try_into()
                 .map_err(|_| CookedError::Corrupt("short"))?,
         );
-        usize::try_from(n).map_err(|_| CookedError::Corrupt("length"))
+        let n = usize::try_from(n).map_err(|_| CookedError::Corrupt("length"))?;
+        if n > self.b.len() {
+            return Err(CookedError::Corrupt("length"));
+        }
+        Ok(n)
     }
-    fn array<const N: usize>(&mut self) -> Result<[u8; N], CookedError> {
+    pub(crate) fn array<const N: usize>(&mut self) -> Result<[u8; N], CookedError> {
         self.take(N)?
             .try_into()
             .map_err(|_| CookedError::Corrupt("short"))
@@ -537,9 +586,9 @@ impl<'a> R<'a> {
             weights: Vec::new(),
         })
     }
-    fn vecs<const N: usize>(&mut self) -> Result<Vec<[f32; N]>, CookedError> {
+    pub(crate) fn vecs<const N: usize>(&mut self) -> Result<Vec<[f32; N]>, CookedError> {
         let n = self.len()?;
-        let mut out = Vec::with_capacity(n);
+        let mut out = Vec::with_capacity(n.min(self.b.len() / 4));
         for _ in 0..n {
             let mut v = [0.0; N];
             for x in &mut v {

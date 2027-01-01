@@ -1,5 +1,3 @@
-#![cfg_attr(test, expect(clippy::expect_used, reason = "a test aborts when a fixture fails"))]
-
 //! Promoted emitters and the closed-room furnace.
 //!
 //! A cache hit adds emission to the irradiance it reads. A region smaller than

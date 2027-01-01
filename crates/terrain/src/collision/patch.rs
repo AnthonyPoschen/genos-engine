@@ -30,7 +30,7 @@ impl Surface {
         }
     }
 
-    fn label(name: &str) -> Option<Self> {
+    pub(crate) fn label(name: &str) -> Option<Self> {
         match name.to_ascii_lowercase().as_str() {
             "asphalt" | "pavement" => Some(Self::Pavement),
             "metal" => Some(Self::Metal),
@@ -49,6 +49,8 @@ impl Surface {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SurfaceContact {
     pub surface: Option<Surface>,
+    /// Fraction of the available road drain capacity, in percent.
+    pub drain_percent: u8,
     layer: Layer,
 }
 
@@ -75,7 +77,7 @@ impl SurfaceContact {
 
 #[derive(Default, Debug)]
 pub(super) struct Patches {
-    index: Index,
+    pub(super) index: Index,
     surfaces: Vec<SurfaceContact>,
 }
 
@@ -105,6 +107,8 @@ impl Patches {
                 }
                 (label != Surface::Mud || name.trim().eq_ignore_ascii_case("mud")).then_some(label)
             });
+            let drain_percent =
+                PbrMaterial::drain_percent(name, part.material.and_then(|m| materials.get(m)));
             if surface.is_none() && layer == Layer::Overlay {
                 continue;
             }
@@ -113,7 +117,7 @@ impl Patches {
                 return Err(error);
             }
             self.surfaces
-                .resize(self.index.faces.len(), SurfaceContact { surface, layer });
+                .resize(self.index.faces.len(), SurfaceContact { surface, drain_percent, layer });
         }
         Ok(())
     }
@@ -138,6 +142,31 @@ impl Triangle {
 }
 
 impl Obstacles {
+    pub fn set_grades(&self, grades: std::sync::Arc<crate::grade::Grades>) {
+        *self
+            .grades
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = grades;
+    }
+
+    fn grade_contact(&self, point: Vec3) -> SurfaceContact {
+        let grades = self
+            .grades
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let p = [point.x, point.z];
+        let hit = grades
+            .modifiers
+            .iter()
+            .filter(|m| (point.y - m.plane(p)).abs() <= 0.05 && m.distance(p) <= 0.)
+            .max_by_key(|m| m.priority);
+        SurfaceContact {
+            surface: hit.and_then(|m| m.surface),
+            layer: Layer::Terrain,
+            drain_percent: 0,
+        }
+    }
+
     /// Query with the actual contact point selected by the wheel solver.
     #[must_use]
     pub fn surface_at(&self, point: Vec3) -> Option<Surface> {
@@ -175,7 +204,7 @@ impl Obstacles {
                 closest = Some(candidate);
             }
         });
-        closest.map_or_else(SurfaceContact::default, |(_, _, id)| {
+        closest.map_or_else(|| self.grade_contact(point), |(_, _, id)| {
             self.patches.surfaces[id]
         })
     }
@@ -276,7 +305,7 @@ mod tests {
             instances: vec![
                 place("yard.gravel", 0., 0.014),
                 place("panel.metal.ground", 0., 0.030),
-                place("bridge.asphalt.deck", 0., 0.40),
+                place("bridge.drain=70.asphalt.deck", 0., 0.40),
                 place("track.gravel", 3., 0.014),
                 place("unnamed.deck", 3., 0.030),
             ],
@@ -293,6 +322,8 @@ mod tests {
         assert_eq!(panel.surface, Some(Surface::Metal));
         let bridge = at(0.2, 0.9);
         assert_eq!(bridge.source(), "deck");
+        assert_eq!(bridge.drain_percent, 70);
+        assert_eq!(panel.drain_percent, 0);
         assert_eq!(bridge.surface, Some(Surface::Pavement));
         let unlabelled = at(3.2, 0.5);
         assert_eq!(unlabelled.source(), "deck");

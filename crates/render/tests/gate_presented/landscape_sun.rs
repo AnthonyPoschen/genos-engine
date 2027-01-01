@@ -1,10 +1,43 @@
 use super::{Camera, DebugView, ViewMode, World, card, open, settled};
 
 pub(super) fn landscape_props_block_the_sun_until_hidden() {
+    panel_shadow(false);
+}
+
+#[test]
+fn a_distant_point_lamp_needs_a_clear_path_on_first_approach() {
+    panel_shadow(true);
+}
+
+#[test]
+fn landscape_sun_stays_on_a_rotated_wall_during_distant_camera_motion() {
+    use genos_scene::Vec3;
+
+    let (_gpu, mut owner) = open();
+    let centre = Vec3::new(-80_940.91, 58.5, 74_227.16);
+    let (mut world, mut camera, _, caster) = panel_scene_at(false, centre, -0.7);
+    world.objects[caster].hidden = true;
+    let view = DebugView { mode: ViewMode::Direct, ..DebugView::default() };
+    let mid = (owner.device.height() / 2) * owner.device.width() + owner.device.width() / 2;
+    for step in 0..12_u16 {
+        let distance = 3.0 + f32::from(step) / 128.0;
+        camera.set_pose(centre + Vec3::new(0., 0., distance), 0., 0.);
+        let frame = settled(&mut owner.window, &mut owner.device, &world, &camera, view);
+        let light = frame.luma()[usize::try_from(mid).expect("pixel index")];
+        assert!(light > 60., "unobstructed wall at {distance} m: {light}");
+    }
+}
+
+fn panel_scene(paired: bool) -> (World, Camera, genos_scene::Vec3, usize) {
+    panel_scene_at(paired, genos_scene::Vec3::new(-12_230.0, 207.25, -16_440.0), 0.)
+}
+
+fn panel_scene_at(
+    paired: bool, centre: genos_scene::Vec3, yaw: f32,
+) -> (World, Camera, genos_scene::Vec3, usize) {
     use genos_load::{GltfMesh, GltfScene, MeshInstance, PbrMaterial, Primitive};
     use genos_scene::{HdrSettings, Light, LightingPreset, LightingSettings, Vec3};
 
-    let (_gpu, mut owner) = open();
     let mut world = card::empty_world();
     world.terrain_horizon_m = 64_000.0;
     world.scene.lighting = LightingSettings::preset(LightingPreset::High);
@@ -14,7 +47,6 @@ pub(super) fn landscape_props_block_the_sun_until_hidden() {
         direction: Vec3::new(0.0, -1.0, -1.0),
         color: [3.0; 3],
     });
-    let centre = Vec3::new(-12_230.0, 207.25, -16_440.0);
     let mut camera = Camera::opening();
     camera.set_pose(centre + Vec3::new(0.0, 0.0, 3.0), 0.0, 0.0);
     camera.far = 65_000.0;
@@ -31,6 +63,11 @@ pub(super) fn landscape_props_block_the_sun_until_hidden() {
     };
     let instance = |mesh, at: Vec3| {
         let mut transform = genos_render::identity_pose();
+        let (sin, cos) = yaw.sin_cos();
+        transform[0] = cos;
+        transform[2] = -sin;
+        transform[8] = sin;
+        transform[10] = cos;
         transform[12..15].copy_from_slice(&[at.x, at.y, at.z]);
         MeshInstance {
             mesh,
@@ -42,7 +79,7 @@ pub(super) fn landscape_props_block_the_sun_until_hidden() {
     let mut receiver = panel(0.0, 0.0, 0.0, 2.5).to_vec();
     receiver.extend(panel(-1.5, 1.8, 1.8, 0.4));
     let above_view = centre + Vec3::new(0.0, 1.8, 1.8);
-    let model = GltfScene {
+    let mut model = GltfScene {
         meshes: vec![
             mesh(receiver, vec![0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7]),
             mesh(panel(0.0, 0.0, 0.0, 0.4).to_vec(), vec![0, 1, 2, 0, 2, 3]),
@@ -54,11 +91,39 @@ pub(super) fn landscape_props_block_the_sun_until_hidden() {
         }],
         ..GltfScene::default()
     };
+    if paired {
+        // The trim is independent of the collision panel. Hiding just
+        // the solid opens the distant path while close shadows keep trim.
+        model.instances[1].node_name = Some("wall.solid".into());
+        let mut trim = instance(1, above_view);
+        trim.node_name = Some("wall".into());
+        model.instances.push(trim);
+        // A breakable pane collides with bodies but is transparent to light.
+        let mut pane = mesh(panel(0., 0., 0., 0.4).to_vec(), vec![0, 1, 2, 0, 2, 3]);
+        pane.primitives[0].material = Some(1);
+        model.materials.push(PbrMaterial {
+            name: Some("glass".into()),
+            base_color: [0.38, 0.62, 0.66, 0.13],
+            alpha_mode: genos_load::AlphaMode::Blend,
+            ..PbrMaterial::default()
+        });
+        model.meshes.push(pane);
+        let mut window = instance(2, above_view);
+        window.node_name = Some("pane.glass.solid".into());
+        model.instances.push(window);
+    }
     let caster = world
         .add_landscape_instances(&model)
         .find_map(|(instance, object)| (instance == 1).then_some(object))
         .expect("offscreen panel");
 
+    (world, camera, centre, caster)
+}
+
+fn panel_shadow(point: bool) {
+    use genos_scene::Vec3;
+    let (_gpu, mut owner) = open();
+    let (mut world, mut camera, centre, caster) = panel_scene(point);
     let mut sample = |world: &World, camera: &Camera, far, shadows| {
         owner.device.set_view_quality(far, shadows);
         let view = DebugView {
@@ -72,6 +137,31 @@ pub(super) fn landscape_props_block_the_sun_until_hidden() {
         let light = frame.luma();
         [light[mid - width / 4], light[mid], light[mid + width / 4]]
     };
+    if point {
+        world.scene.lighting.cone.bounce = false;
+        world.scene.lighting.cone.sun = false;
+        world.scene.lighting.cone.lamp_map_tiles = 0;
+        let light = world.scene.light_mut(0);
+        light.position = centre + Vec3::new(0., 3.6, 3.6);
+        light.direction = Vec3::ZERO;
+        light.color = [2.; 3];
+        camera.set_pose(centre + Vec3::new(0., 0., 150.), 0., 0.);
+        camera.view_tan /= 50.;
+        let blocked = sample(&world, &camera, None, None)[1];
+        world.objects[caster].hidden = true;
+        let clear = sample(&world, &camera, None, None)[1];
+        eprintln!("distant lamp blocked {blocked}, clear {clear}");
+        assert!(clear > 60. && blocked < clear * 0.1);
+        camera.set_pose(centre + Vec3::new(0., 0., 75.), 0., 0.);
+        camera.view_tan *= 2.;
+        let partial = sample(&world, &camera, None, None)[1];
+        assert!(partial > clear * 0.1 && partial < clear * 0.9, "trim transition: {partial}");
+        camera.set_pose(centre + Vec3::new(0., 0., 3.), 0., 0.);
+        camera.view_tan *= 25.;
+        let trim = sample(&world, &camera, None, None)[1];
+        assert!(trim < clear * 0.1, "near trim shadow lost: {trim}");
+        return;
+    }
     let [_, without_shadow, _] = sample(&world, &camera, None, Some(0));
     let mut distant = camera.clone();
     distant.set_pose(centre + Vec3::new(0.0, 0.0, 150.0), 0.0, 0.0);
@@ -80,6 +170,18 @@ pub(super) fn landscape_props_block_the_sun_until_hidden() {
     let [_, medium, _] = sample(&world, &distant, None, Some(2));
     let [_, _, clipped] = sample(&world, &camera, Some(2.), Some(3));
     let [self_shadow, shadow, lit] = sample(&world, &camera, None, None);
+    for (dx, blocked) in [(3., false), (-3., true), (3., false), (-3., true)] {
+        let genos_render::DrawKind::Mesh { pose, .. } = &mut world.objects[caster].kind else {
+            unreachable!("panel is a mesh")
+        };
+        pose[12] += dx;
+        let center = sample(&world, &camera, None, None)[1];
+        assert!((center < lit * 0.25) == blocked, "moving shadow at center: {center}");
+    }
+    // Keep the blocker in place while disabling and restoring shadows.
+    let disabled = sample(&world, &camera, None, Some(0))[1];
+    let restored = sample(&world, &camera, None, None)[1];
+    assert!((disabled - lit).abs() < 3. && restored < lit * 0.25, "shadow toggle: {disabled}, {restored}");
     world.objects[caster].hidden = true;
     let [remaining, clear, reference] = sample(&world, &camera, None, None);
     eprintln!(
@@ -108,4 +210,182 @@ fn panel(x: f32, y: f32, z: f32, half: f32) -> [[f32; 3]; 4] {
         [x + half, y + half, z],
         [x - half, y + half, z],
     ]
+}
+
+#[test]
+fn splitting_a_lamp_preserves_the_light_reflected_onto_a_wall() {
+    use genos_scene::{Light, Vec3};
+    let (_gpu, mut owner) = open();
+    let mut wall = super::wall_bounce(&mut owner);
+    let mut measure = |count: u16| {
+        let mut world = super::ground_bounce_scene(0., 0., super::BounceScene::Open);
+        world.scene.sky = None;
+        for _ in 0..count {
+            world.scene.push_light(Light {
+                position: Vec3::new(0., 3., 1.5),
+                direction: Vec3::ZERO,
+                color: [0.6 / f32::from(count); 3],
+            });
+        }
+        wall(&world)
+    };
+    let single = measure(1);
+    let split = measure(35);
+    eprintln!("wall bounce with one lamp {single:?}, with 35 lamps {split:?}");
+    assert!(single[0] > 20 && single[0] < 240);
+    assert!(single.into_iter().zip(split).all(|(a, b)| a.abs_diff(b) <= 2));
+}
+
+pub(super) fn a_near_lamp_survives_a_crowded_landscape_and_still_casts_shadows() {
+    use genos_scene::{Light, Vec3};
+
+    let (_gpu, mut owner) = open();
+    let (mut world, mut camera, centre, caster) = panel_scene(false);
+    world.scene.lighting.cone.bounce = false;
+    world.scene.lighting.cone.sun = false;
+    world.scene.lighting.cone.lamp_map_tiles = 0;
+    world.scene.light_mut(0).color = [0.; 3];
+    for _ in 0..70 {
+        world.scene.push_light(Light {
+            position: centre + Vec3::new(0., 0., -2.),
+            direction: Vec3::ZERO,
+            color: [0.1; 3],
+        });
+    }
+    let lamp_index = world.scene.lights().count();
+    world.scene.push_light(Light {
+        position: centre + Vec3::new(0., 3.6, 3.6),
+        direction: Vec3::ZERO,
+        color: [2.; 3],
+    });
+    let mut sample = |world: &World, camera: &Camera| {
+        let view = DebugView {
+            mode: ViewMode::Direct,
+            ..DebugView::default()
+        };
+        let frame = settled(&mut owner.window, &mut owner.device, world, camera, view);
+        let width = usize::try_from(owner.device.width()).expect("width");
+        let height = usize::try_from(owner.device.height()).expect("height");
+        let mid = (height / 2) * width + width / 2;
+        let light = frame.luma();
+        let band = &light[mid - width / 16..=mid + width / 16];
+        (band.iter().copied().fold(f64::MAX, f64::min), light[mid])
+    };
+    let (_, blocked) = sample(&world, &camera);
+    // Promote the panel to the moving tree, then bring it back through the
+    // indexed lamp's neighbourhood. Both stale and missed shadows matter.
+    for (dx, in_shadow) in [(24.0, false), (-24.0, true)] {
+        let genos_render::DrawKind::Mesh { pose, .. } = &mut world.objects[caster].kind else {
+            unreachable!("panel is a mesh")
+        };
+        pose[12] += dx;
+        let (_, center) = sample(&world, &camera);
+        assert!(if in_shadow { center < 6.0 } else { center > 60.0 }, "moving panel at {dx}, light {center}");
+    }
+    world.objects[caster].hidden = true;
+    let (low, clear) = sample(&world, &camera);
+    assert!(clear > 60. && blocked < clear * 0.1, "blocked {blocked}, clear {clear} (guard {})", genos_render::LANDSCAPE_SUN);
+    assert!(low > clear * 0.9, "dark patch {low}, centre {clear}");
+    camera.set_pose(centre + Vec3::new(0., 0., 8.), 0., 0.);
+    let (moved, _) = sample(&world, &camera);
+    assert!(moved > clear * 0.9, "after moving {moved}, before {clear}");
+
+    // The same offscreen panel must block a diagonal ray inside the
+    // indexed range (51 m) and beyond it (76 m). Scale power with distance².
+    for scale in [10.0, 15.0] {
+        let lamp = world.scene.light_mut(lamp_index);
+        lamp.position = centre + Vec3::new(0., 3.6 * scale, 3.6 * scale);
+        lamp.color = [2. * scale * scale; 3];
+        world.objects[caster].hidden = false;
+        let (_, dark) = sample(&world, &camera);
+        world.objects[caster].hidden = true;
+        let (_, lit) = sample(&world, &camera);
+        assert!(lit > 60. && dark < lit * 0.1, "lamp scale {scale}, blocked {dark}, clear {lit}");
+    }
+}
+
+pub(super) fn temporal_aa_stabilises_a_pan_across_thin_ribs() {
+    use genos_load::{GltfMesh, GltfScene, MeshInstance, PbrMaterial, Primitive};
+    use genos_scene::Vec3;
+    use std::f32::consts::FRAC_1_SQRT_2;
+
+    let (_gpu, mut owner) = open();
+    let (mut world, mut camera, centre, _) = panel_scene(false);
+    world.scene.light_mut(0).direction = Vec3::new(0., 0., -1.);
+    world.scene.lighting.cone.bounce = false;
+
+    // Each dark rib covers about 1.5 pixels, with a light gap of three.
+    let mut instances = Vec::new();
+    for index in -12_i16..=12 {
+        let mut transform = genos_render::identity_pose();
+        let x = centre.x + f32::from(index) * 0.087;
+        transform[12..15].copy_from_slice(&[x, centre.y, centre.z]);
+        instances.push(MeshInstance {
+            mesh: 0,
+            transform,
+            node_name: None,
+            skin: None,
+        });
+    }
+    let model = GltfScene {
+        meshes: vec![GltfMesh {
+            primitives: vec![Primitive {
+                positions: vec![
+                    [0., -1., 0.01],
+                    [0.03, -1., 0.04],
+                    [0.03, 1., 0.04],
+                    [0., 1., 0.01],
+                ],
+                normals: vec![[-FRAC_1_SQRT_2, 0., FRAC_1_SQRT_2]; 4],
+                indices: vec![0, 1, 2, 0, 2, 3],
+                material: Some(0),
+                ..Primitive::default()
+            }],
+            ..GltfMesh::default()
+        }],
+        instances,
+        materials: vec![PbrMaterial {
+            metallic: 0.,
+            base_color: [0.01, 0.01, 0.01, 1.],
+            ..PbrMaterial::default()
+        }],
+        ..GltfScene::default()
+    };
+    world.add_landscape_instances(&model).for_each(drop);
+    owner.device.set_antialias(genos_render::Antialias::Taa);
+    let mut previous = settled(
+        &mut owner.window,
+        &mut owner.device,
+        &world,
+        &camera,
+        DebugView::default(),
+    )
+    .luma();
+    let width = usize::try_from(owner.device.width()).expect("width");
+    let mid = previous.len() / 2 + width / 2;
+    let mut jumps = Vec::new();
+    let mut contrast = Vec::new();
+    // No settling between steps. Pan by one eighth of a pixel each frame.
+    for step in 1_i16..=32 {
+        let yaw = f32::from(step) * camera.view_tan / (90. * 8.);
+        camera.set_pose(centre + Vec3::new(0., 0., 3.), yaw, 0.);
+        let current =
+            super::PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera)
+                .luma();
+        for i in mid - 40..mid + 40 {
+            jumps.push((current[i] - previous[i]).abs());
+            contrast.push((current[i] - current[i + 1]).abs());
+        }
+        previous = current;
+    }
+    jumps.sort_by(f64::total_cmp);
+    contrast.sort_by(f64::total_cmp);
+    let jump = jumps[jumps.len() * 95 / 100];
+    let edge = contrast[contrast.len() * 95 / 100];
+    eprintln!("rib pan p95 jump {jump}, edge {edge}");
+    // The pattern must move and keep visible edges without flashing.
+    assert!(
+        (5.0..40.0).contains(&jump) && edge > 50.,
+        "jump {jump}, edge {edge} (guard temporal_aa)"
+    );
 }

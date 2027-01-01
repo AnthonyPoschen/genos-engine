@@ -1,0 +1,56 @@
+[
+  [
+    "submental_fullness",
+    null,
+    1.5,
+    "Ellenbogen and Karlin 1980: a straight submental line, no fat pad between the chin and the throat (the 2026-12-11 head: 2.0)"
+  ],
+  [
+    "submental_drop",
+    0.0,
+    12.0,
+    "primary photo: the throat 5.7 mm under the chin's lower point (the 2026-12-11 head: 19.6)"
+  ],
+  [
+    "cervicomental_angle",
+    80.0,
+    125.0,
+    "guard: Ellenbogen 105 to 120 with the head level; the primary photo reads about 130 with the head bent down"
+  ],
+  [
+    "jaw_border_turn_mid",
+    30.0,
+    null,
+    "Ellenbogen: a distinct lower border of the mandible (convex turn in 10 mm; the 2026-12-11 head: 11.6)"
+  ],
+  [
+    "jaw_border_turn_gonial",
+    20.0,
+    null,
+    "Ellenbogen: the mandibular angle visible under the ear (convex turn in 10 mm; the 2026-12-11 head: 4.5)"
+  ],
+  [
+    "mandibular_plane_angle",
+    12.0,
+    35.0,
+    "the gonial angle above the chin: FH to mandibular plane 25 +-5 (cephalometric norm, bone)"
+  ],
+  [
+    "neck_circumference",
+    375.0,
+    425.0,
+    "guard: ANSUR II neck circumference, men 1.76 to 1.80 m: 399.1 +-25.2"
+  ],
+  [
+    "neck_to_jaw_width",
+    0.85,
+    1.1,
+    "primary photo front: neck 0.86 of the jaw; a muscular neck about as wide as the jaw"
+  ],
+  [
+    "scm_front_hollow",
+    2.0,
+    null,
+    "guard: Ellenbogen, the sternocleidomastoid's front border visible; a hollow over the sternal notch"
+  ]
+]

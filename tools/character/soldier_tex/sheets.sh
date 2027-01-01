@@ -17,7 +17,7 @@ AFTER=$2
 OUT=$3
 TUNED=${4:-}
 T=tools/character/soldier_tex
-S="python3 -I $T/sheet.py"
+S="cargo run -q --release -p genos-character-outfit --bin soldier-tex-sheet --"
 sh $T/render.sh "$BEFORE" $T/views.txt "$OUT/before"
 sh $T/render.sh "$AFTER" $T/views.txt "$OUT/after"
 B=$OUT/before

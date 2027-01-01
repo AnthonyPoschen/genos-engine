@@ -123,6 +123,7 @@ const uint CONE_LAMP_DROPPED = 48u; // lamp points that found no lamp-hash slot
 const uint CONE_LAMP_LAYOUT = 89u;  // the lamp hash's size and word offset
 const uint CONE_SUN_COUNT = 50u;    // pixels listed for the sun pass (cone_sun.comp)
 const uint CONE_SUN_LAYOUT = 91u;   // the sun list's word offset: a pixel index a word
+const uint CONE_REUSE_COUNT = 54u; // gather pixels at the other end of the fill list
 const uint CONE_FILL_COUNT = 51u;   // pixels listed for the fill pass (cone_fill.comp)
 const uint CONE_KEPT = 56u;     // cones kept from last frame, per cascade (cone_trace.comp)
 // Last frame's tables. The work buffer holds two frames' cascades, this
@@ -159,6 +160,10 @@ const uint CONE_SEEN_LAYOUT = 103u;
 // in the low half and the share of it seen in the high half.
 const uint CONE_PIXEL_LAMPS = 4u;
 const uint CONE_GATHER_WORDS = 5u;
+const uint CONE_REUSE_WORDS = 3u + CONE_PIXEL_LAMPS;
+const uint CONE_INDEXED_LAMPS = 2048u;
+// Only the octant lookup is bounded. Longer rays walk from the world root.
+const float CONE_START_REACH = 64.0;
 // Half the width of a lamp's shadow edge, as a share of the blend from a
 // probe that sees the lamp to one that does not.
 const float CONE_LAMP_EDGE = 0.5;
@@ -453,7 +458,15 @@ const float CONE_KEY_SAFE_CELLS = float(CONE_KEY_SPAN - 3) * CONE_NEAREST;
 float cone_screen_level(vec3 away, float eye_box) {
     float per_pixel = CONE_HALVES * scene.view_right.w / float(pc.dims.y);
     float px = float(pc.params.w);
-    float spacing = CONE_NEAREST * px * per_pixel * max(length(away), CONE_TINY);
+    float distance_to_eye = length(away);
+    // A terrain horizon spans several octaves past the cone reach. Past
+    // the field every neighbour needs a probe, exhausting cascade zero
+    // and dropping cells even in the foreground. Double the spacing
+    // over the outer half of the reach, sharing the same budget.
+    if (scene.eye.w > 0.0) {
+        px *= 1.0 + smoothstep(CONE_HALF * CONE_REACH, CONE_REACH, distance_to_eye);
+    }
+    float spacing = CONE_NEAREST * px * per_pixel * max(distance_to_eye, CONE_TINY);
     return log2(max(spacing, eye_box / CONE_KEY_SAFE_CELLS) / CONE_BASE);
 }
 
@@ -555,8 +568,8 @@ vec3 cone_bin_dir(uint bin, uint theta) {
 }
 
 // ---- The lamps ----
-// Every point lamp is written each frame into a hash keyed by field level and
-// cell (cone_lamps.comp), so the march reads a lamp where it is now. An entry:
+// Legacy lamp hash layout. The renderer disables it with a zero size and
+// reads lamps from the scene grid. An entry contains the
 // key, then the area and the light its points add, in fixed point.
 
 const uint CONE_LAMP_POINTS = 256u;
@@ -604,14 +617,11 @@ uint cone_gather_at() {
 uint cone_fill_at() {
     return cwork.w[CONE_GATHER_LAYOUT + 1u];
 }
-// The gather grid: one gathered pixel for each square of `scale` pixels.
-uvec2 cone_gather_cells(uint scale) {
-    return (pc.dims.xy + scale - 1u) / scale;
+// Each lamp owns one start per direction octant in this frame's world tree.
+uint cone_starts_at() {
+    return cone_gather_at() - CONE_INDEXED_LAMPS * 8u;
 }
-// The pixel a grid cell gathers at: the middle of its square.
-uvec2 cone_gather_pixel(uvec2 cell, uint scale) {
-    return min(cell * scale + scale / 2u, pc.dims.xy - 1u);
-}
+#include "cone_gather_layout.glsl"
 // The sun list (cone_resolve.comp fills it, cone_sun.comp reads it).
 uint cone_sun_at() {
     return cwork.w[CONE_SUN_LAYOUT];
@@ -676,24 +686,7 @@ bool cone_lamp_about(int level, ivec3 base) {
 uint cone_seen_of(uint probe) {
     return cwork.w[CONE_SEEN_LAYOUT] + probe * CONE_TARGETS;
 }
-// The share of a lamp a pixel is lit by, from the blended share its probes
-// see: the edge where the blend crosses a half, CONE_LAMP_EDGE either side.
-float cone_lamp_share(float blended) {
-    return smoothstep(CONE_HALF - CONE_LAMP_EDGE, CONE_HALF + CONE_LAMP_EDGE, blended);
-}
-// A gathered pixel's lamp word, and its parts.
-const uint CONE_LAMP_WORD_ID = 0xffffu;
-const uint CONE_LAMP_WORD_SHIFT = 16u;
-const float CONE_LAMP_WORD_STEPS = 65535.0;
-uint cone_lamp_word(uint id, float seen) {
-    return (id & CONE_LAMP_WORD_ID) | (uint(clamp(seen, 0.0, 1.0) * CONE_LAMP_WORD_STEPS + CONE_HALF) << CONE_LAMP_WORD_SHIFT);
-}
-uint cone_lamp_word_id(uint word) {
-    return word & CONE_LAMP_WORD_ID;
-}
-float cone_lamp_word_seen(uint word) {
-    return float(word >> CONE_LAMP_WORD_SHIFT) / CONE_LAMP_WORD_STEPS;
-}
+#include "cone_lamp_word.glsl"
 // Last frame's probe of cascade c at `lod`, `cell` and `face` (its index in
 // last frame's tables), or CONE_NO_BRICK: keyed from last frame's eye.
 uint cone_prev_find(int c, int lod, ivec3 cell, int face) {
@@ -2353,13 +2346,11 @@ float cone_lamp_lit(uint lamp, vec3 from, vec3 pos, bool back, int wanted, int r
     return got + left * other;
 }
 
-// The share of the sun the field holds for the pixel's side at `pos`:
-// the sun shares the light pass marched for the voxel faces around it
-// (cone_light.comp), trilinear over the finest level the field holds there,
-// the faces turned the way the pixel's normal is. So the sun on a pixel is the
-// sun the field's voxels see and send on as bounce (Anthony, 25 Nov 2026: the
-// sun has to be in the field). Up a level where none of the eight has a face.
+// Interpolate the same face shares cone_light.comp uses for bounce.
+// Use the finest level with a matching face among the eight neighbours.
+// An empty field contributes no shadow. Landscape and mover tests still run.
 float field_sun(vec3 pos, vec3 n) {
+    if (ctab.info.z == 0u && ctab.info.w == 0u) return 1.0;
     int face = cone_face(n);
     for (int level = cone_held_level(CONE_FINEST, pos); level <= CONE_COARSEST; level++) {
         float s = cone_size(level);

@@ -71,6 +71,7 @@ impl Source {
                 next.push(Key {
                     source,
                     cell: [x + i32::from(col), z + i32::from(row)],
+                    rim: [1; 4],
                     step: inset.lod.step(eye, [col, row], old),
                 });
             }
@@ -87,6 +88,7 @@ pub(super) struct Border {
 }
 
 pub(super) struct Grid {
+    pub grading: super::grading::Grading,
     pub tile: Tile,
     pub border: Option<Border>,
 }
@@ -113,7 +115,13 @@ impl Border {
 }
 
 impl Grid {
-    pub fn load(source: &Source, cell: Cell, loaded: &Tiles) -> Result<Self, String> {
+    pub fn load(
+        source: &Source,
+        cell: Cell,
+        loaded: &Tiles,
+        spacing: f32,
+        grades: &genos_terrain::grade::Grades,
+    ) -> Result<Self, String> {
         let tile = source.data.load_cell(cell)?;
         let border = if let Some(i) = source.inset {
             let parent = loaded
@@ -131,7 +139,16 @@ impl Grid {
         } else {
             None
         };
-        Ok(Self { tile, border })
+        let mut grid = Self {
+            tile,
+            border,
+            grading: Default::default(),
+        };
+        if source.inset.is_none() && !grades.modifiers.is_empty() {
+            grid.grading =
+                super::grading::Grading::build(&grid, cell, spacing, source.spec.offset_y, grades)?;
+        }
+        Ok(grid)
     }
 
     // Interpolate the actual parent edge, including its quantisation.
@@ -147,7 +164,7 @@ impl Grid {
     }
 
     // The diagonal runs from (+1, 0) to (0, +1), as in triangles().
-    fn surface(&self, x: f32, z: f32) -> f32 {
+    pub(super) fn surface(&self, x: f32, z: f32) -> f32 {
         let [col, row] = [x, z].map(|p| {
             let index = genos_math::floor_i32(f64::from(p));
             u16::try_from(index.clamp(0, i32::from(CELL_M - 1))).unwrap_or(0)
@@ -180,7 +197,13 @@ impl Ground {
             let cell = cell_at([x, z], spacing);
             if let Some(grid) = self.tiles.get(&(source, cell)) {
                 let [ox, oz] = cell.map(|v| v as f32 * f32::from(CELL_M));
-                let terrain = s.spec.offset_y + grid.surface(x / spacing - ox, z / spacing - oz);
+                let u = (x - ox * spacing) / spacing;
+                let v = (z - oz * spacing) / spacing;
+                let terrain = s.spec.offset_y
+                    + grid
+                        .grading
+                        .height(u, v)
+                        .unwrap_or_else(|| grid.surface(x / spacing - ox, z / spacing - oz));
                 return Some(self.obstacles.support_height(Vec3::new(x, y, z), terrain));
             }
         }

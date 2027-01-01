@@ -6,6 +6,7 @@
 //! process id. A client that did not start the process reads that record,
 //! skips a record whose process is gone, and speaks MCP on the URL.
 
+pub mod audio;
 pub mod command;
 mod control;
 mod discover;
@@ -15,6 +16,8 @@ pub mod json;
 mod lighting;
 mod live;
 pub mod open_scenes;
+#[cfg(target_os = "linux")]
+pub mod terrain_view;
 mod project;
 mod rpc;
 

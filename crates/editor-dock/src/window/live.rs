@@ -319,7 +319,17 @@ impl Editor {
     }
 
     /// Take a scene an agent edited. The selection drops a handle that died.
-    pub fn adopt_scene(&mut self, mut scene: genos_scene::Scene) {
+    pub fn adopt_scene(&mut self, scene: Scene) {
+        self.adopt(scene, false);
+    }
+
+    /// Refresh the running scene between frames. Unlike a document edit,
+    /// this cannot carry new names or other external row overrides.
+    pub fn adopt_runtime_scene(&mut self, scene: Scene) {
+        self.adopt(scene, true);
+    }
+
+    fn adopt(&mut self, mut scene: Scene, runtime: bool) {
         self.reconcile_tool(&mut scene);
         if self.hold {
             if self.held.as_ref().is_some_and(|held| held.0 != self.scene_name) {
@@ -327,6 +337,12 @@ impl Editor {
             }
             let count = self.held.as_ref().map_or(0, |held| held.2);
             self.held = Some((self.scene_name.clone(), scene, count.saturating_add(1)));
+            return;
+        }
+        // Runtime weather changes the sky and sun while the user works.
+        // Rebuilding the hierarchy here would also cancel an active drag.
+        if runtime && self.scene.shares_rows_except_light_directions(&scene) {
+            self.scene = scene;
             return;
         }
         let old = std::mem::replace(&mut self.scene, scene);
@@ -527,7 +543,7 @@ impl Editor {
         }
         let mut subjects = Vec::new();
         for handle in self.selected() {
-            if self.world_of(handle).is_none() {
+            if self.world_of(handle).is_none() || (!self.light_gizmos && super::light_index(&self.scene, handle).is_some()) {
                 continue;
             }
             let local = self.scene.local_transform(handle);
@@ -799,12 +815,16 @@ impl Editor {
         }
         if pressed && in_view {
             self.live.note.clear();
-            return self.press(viewport, x, y, input.shift || input.ctrl);
+            return self.press(viewport, x, y, input.shift || input.ctrl, height);
         }
         Ok(())
     }
 
-    fn press(&mut self, viewport: Rect, x: f32, y: f32, toggle: bool) -> Result<(), String> {
+    fn press(&mut self, viewport: Rect, x: f32, y: f32, toggle: bool, height: &dyn Fn(Vec3) -> Option<f32>) -> Result<(), String> {
+        if self.workspace.surface == super::workspace::Surface::Cells {
+            self.mark_cell_click(x, y, height);
+            return Ok(());
+        }
         // A double click focuses the object even over a gizmo handle.
         if !toggle && self.live.cam.is_double(self.live.now_ms, [x, y]) {
             if let Some(handle) = self.thing_at(viewport, x, y) {
@@ -849,7 +869,7 @@ impl Editor {
         } else {
             let ray = self.picture().ray(Pixel::new(x, y));
             let direction = ray.direction.normalize();
-            let hit = super::pick::pick_ray(&self.scene, ray.origin, direction);
+            let hit = self.viewport_pick(ray.origin, direction);
             if hit.handle.is_some() {
                 self.apply_pick(ray.origin, direction, toggle)?;
             } else {
@@ -872,7 +892,7 @@ impl Editor {
             return Some(handle);
         }
         let ray = self.picture().ray(Pixel::new(x, y));
-        super::pick::pick_ray(&self.scene, ray.origin, ray.direction.normalize()).handle
+        self.viewport_pick(ray.origin, ray.direction.normalize()).handle
     }
 
     fn turn_by(&mut self, dx: f32, dy: f32) {
@@ -1085,6 +1105,12 @@ impl Editor {
     /// Paint the workspace and the gizmo strokes, or the full-screen mesh view.
     #[must_use]
     pub fn paint(&mut self) -> EditorPaint {
+        self.paint_on_terrain(&|_| None)
+    }
+
+    /// Paint the workspace with marked terrain cells draped on the ground.
+    #[must_use]
+    pub fn paint_on_terrain(&mut self, height: &dyn Fn(Vec3) -> Option<f32>) -> EditorPaint {
         self.sync_gizmos();
         self.refresh_viewer();
         if self.viewer.is_some() {
@@ -1093,7 +1119,7 @@ impl Editor {
             return EditorPaint { rects: reorder(rects), strokes, viewport: window };
         }
         self.update_matches();
-        self.paint_workspace()
+        self.paint_workspace(height)
     }
 
     /// A ring round each object an agent just changed, growing as it fades out.
@@ -1138,4 +1164,34 @@ fn reorder(rects: Vec<Paint>) -> Vec<Paint> {
         .partition(|paint| paint.w > SCALE * 2.0 || paint.h > SCALE * 2.0);
     big.extend(small);
     big
+}
+
+#[test]
+fn weather_keeps_an_orbit_drag_but_a_scene_edit_still_reconciles() {
+    let mut editor = Editor::new();
+    editor.open_demo();
+    editor.live.drag = Drag::Orbit;
+    let mut noon = editor.scene().clone();
+    noon.light_mut(0).direction = -Vec3::Y;
+    noon.lighting.time_of_day = 12.;
+    editor.adopt_runtime_scene(noon);
+    assert!(editor.pointer_drag());
+    assert_eq!(editor.scene().light(0).direction, -Vec3::Y);
+    let mut dusk = editor.scene().clone();
+    dusk.light_mut(0).direction = -Vec3::X;
+    assert_ne!(&dusk, editor.scene());
+    editor.adopt_runtime_scene(dusk);
+    assert!(editor.pointer_drag());
+    let mut edited = editor.scene().clone();
+    edited.light_mut(0).color = [0.125; 3];
+    editor.adopt_runtime_scene(edited);
+    assert!(!editor.pointer_drag());
+    assert_eq!(editor.scene().light(0).color, [0.125; 3]);
+
+    let mut removed = editor.scene().clone();
+    let handle = removed.solid_handle(0);
+    editor.selection = handle;
+    removed.remove_solid(0);
+    editor.adopt_runtime_scene(removed);
+    assert!(handle.is_some() && editor.selection.is_none());
 }

@@ -3,7 +3,7 @@ name: window-macos-rerun
 # The macOS arm64 hosted runners are sometimes short of capacity. GitHub then
 # cancels the `smoke` job after about 15 minutes with no runner, no steps and
 # no log (issue #595). This workflow starts the cancelled job again. It does
-# not start a job that ran and failed. scripts/ci-rerun-unacquired.py makes
+# not start a job that ran and failed. scripts/ci-tools.sh rerun-unacquired makes
 # the decision.
 #
 # workflow_run uses the copy of this file on the default branch, so a change
@@ -31,4 +31,4 @@ jobs:
           REPO: ${{ github.repository }}
           RUN_ID: ${{ github.event.workflow_run.id }}
           ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
-        run: python3 scripts/ci-rerun-unacquired.py --repo "$REPO" --run-id "$RUN_ID" --attempt "$ATTEMPT" --max-attempts 4
+        run: scripts/ci-tools.sh rerun-unacquired --repo "$REPO" --run-id "$RUN_ID" --attempt "$ATTEMPT" --max-attempts 4

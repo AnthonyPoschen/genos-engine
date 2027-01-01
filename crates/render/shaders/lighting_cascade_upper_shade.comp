@@ -37,9 +37,9 @@ bool lighting_cascade_hit_is_lamp(vec3 hp) {
     return false;
 }
 
-vec3 lighting_cascade_parent_eval(vec3 dir, vec3 n_axis) {
+vec3 lighting_cascade_parent_eval(vec3 dir, vec3 n_axis, vec3 pos) {
     if (!sh_ok) {
-        return has_sky() ? scene.sky.rgb : vec3(0.0);
+        return has_sky() ? scene.sky.rgb * lunar_visibility(pos) : vec3(0.0);
     }
     return sh_bins[lighting_cascade_bin_of(dir, n_axis)];
 }
@@ -138,7 +138,7 @@ void main() {
             float t = uintBitsToFloat(ckeys.key[at]);
             vec3 hp = pos + n * 0.02 + dir * t;
             if (t < 0.0 || lighting_cascade_hit_is_lamp(hp)) {
-                li = lighting_cascade_parent_eval(dir, n);
+                li = lighting_cascade_parent_eval(dir, n, pos);
             } else {
                 vec3 hn = lighting_unpack_normal(ckeys.key[at + 1u]);
                 vec3 reflectance = unpackUnorm4x8(ckeys.key[at + 2u]).rgb * (1.0 / LIGHTING_PI);

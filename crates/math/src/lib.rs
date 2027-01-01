@@ -8,6 +8,7 @@
 
 pub mod bloom;
 pub mod brdf;
+pub mod curvature;
 mod floor;
 pub mod joint_limit;
 mod mat;

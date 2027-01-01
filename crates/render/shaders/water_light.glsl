@@ -1,8 +1,55 @@
+#include "atmosphere.glsl"
 // RGB approximation for a homogeneous water column. All distances in metres.
 // The light falls off vertically before it reaches a point in the column.
 // The view ray then carries the remaining light and the scattered sunlight.
 const vec3 EXTINCTION = vec3(0.51, 0.235, 0.176);
 const vec3 DOWNWARD = vec3(0.295, 0.097, 0.065);
+
+// Share the integrated paths over distant sea. The normal, Fresnel
+// response, celestial discs and wave animation remain per fragment.
+bool sea_cached = false;
+vec4 sea_view, sea_view_light, sea_sky, sea_sky_light;
+void sample_sea_air() {
+    if (scene.weather_at == 0u || water.eye.y < 0.0 || water.clouds.w > 0.0) return;
+    uint base = scene.tail[scene.weather_at-4u].x & SKY_INDEX_MASK;
+    if (base == 0u) return;
+    float radius = length(v_pos.xz);
+    float level = water.eye.y + v_pos.y + water.sun.w*curve_drop(v_pos.xz);
+    const float MIN_CACHE_RADIUS_M = 128.0;
+    const float MAX_CACHE_RADIUS_M = 131072.0;
+    const float MAX_WAVE_HEIGHT_M = 4.0;
+    if (radius < MIN_CACHE_RADIUS_M || radius > MAX_CACHE_RADIUS_M || abs(level) > MAX_WAVE_HEIGHT_M) return;
+    vec2 p = vec2(fract(atan(v_pos.z,v_pos.x)/6.28318530718)*float(SEA_DIMS.x),
+                  (log2(radius)-7.0)*(float(SEA_DIMS.y-1u)/10.0));
+    uvec2 cell = min(uvec2(p),SEA_DIMS-uvec2(1,2));
+    uint row = base + SKY_DIMS.x*SKY_DIMS.y + cell.y*SEA_DIMS.x;
+    uint a = row+cell.x, b = row+(cell.x+1u)%SEA_DIMS.x;
+    uint offset = SEA_DIMS.x*SEA_DIMS.y;
+    float unused;
+    if (sea_in_view_space()) {
+        float z = dot(v_pos,sky_forward());
+        if (z <= 0.0) return;
+        vec2 uv = vec2(dot(v_pos,scene.view_right.xyz),dot(v_pos,scene.view_up.xyz))/(z*sky_scale());
+        if (any(greaterThan(abs(uv),vec2(1.0)))) return;
+        vec2 q = (uv*0.5+0.5)*vec2(SEA_DIMS-1u);
+        uvec2 c = min(uvec2(q),SEA_DIMS-2u);
+        uint start = base + SKY_DIMS.x*SKY_DIMS.y + c.y*SEA_DIMS.x+c.x;
+        sea_view = sky_filter(start,start+1u,SEA_DIMS.x,q-vec2(c),sea_view_light,unused);
+    } else {
+        sea_view = sky_filter(a,b,SEA_DIMS.x,p-vec2(cell),sea_view_light,unused);
+    }
+    sea_sky = sky_filter(a+offset,b+offset,SEA_DIMS.x,p-vec2(cell),sea_sky_light,unused);
+    sea_cached = true;
+}
+
+// These two paths depend on the surface point, not the direction of
+// scattering. Share them across refraction, crests and the submerged view.
+float water_sunlight, water_moonlight;
+void sample_water_light() {
+    vec3 point = water.eye.xyz + v_pos;
+    water_sunlight = sea_cached ? sea_sky.w : cloud_sun(water.clouds, point, water.sun.xyz);
+    water_moonlight = lunar_visibility(point, sea_cached ? sea_sky.w : -1.0);
+}
 
 vec3 water_light(vec3 ray) {
     const float diffuse_sun = 0.205;
@@ -15,7 +62,7 @@ vec3 water_light(vec3 ray) {
     float forward = pow(max(0.0, dot(ray, water.sun.xyz)), phase_exponent);
     float angle = fill + sky_gain * clamp(ray.y + grazing_fill, 0.0, 1.0);
     float direct = diffuse_sun + up_gain * max(ray.y, 0.0) + forward_gain * forward;
-    return v_appearance.rgb * (water.ambient.rgb * angle + water.sunlight.rgb * direct);
+    return v_appearance.rgb * (water.ambient.rgb * water_moonlight * angle + water.sunlight.rgb * direct * water_sunlight);
 }
 
 // Analytic integral of exp(-extinction*t - downward*depth(t)) along
@@ -34,6 +81,24 @@ vec3 through_water(vec3 background, float distance, float start_depth, vec3 ray,
 // Approximate the bright horizon and the wider halo around the reflected
 // sun. The wave and ripple normals already supply the changing direction.
 vec3 sky_reflection(vec3 reflected) {
+    if (water.sunlight.w > 0.0) {
+        vec3 direct = water.sunlight.rgb / max(water.sun.y, 0.01);
+        // A disc can be much narrower and brighter than an angular
+        // interval. Keep its actual reflected path through a cloud edge.
+        const float DISC_COSINE = 0.99995;
+        const float NIGHT_SUN_Y = -0.06;
+        bool disc = dot(reflected,water.sun.xyz) > DISC_COSINE;
+        if (scene.night_at != 0u && water.sun.y < NIGHT_SUN_Y)
+            disc = dot(reflected,uintBitsToFloat(scene.tail[scene.night_at].xyz)) > DISC_COSINE;
+        if (sea_cached && !disc) {
+            float y = water.eye.y+v_pos.y;
+            vec3 air = sky_radiance(y,reflected,water.sun.xyz,direct,water.ambient.rgb,water.sunlight.w,false);
+            vec3 sky = sky_radiance(y,reflected,water.sun.xyz,direct,water.ambient.rgb,water.sunlight.w,true);
+            return regional_radiance(sea_sky,sea_sky_light,reflected,air,sky,direct,water.ambient.rgb,water.sun.xyz);
+        }
+        return reflected_air(water.eye.xyz + v_pos, reflected, water.sun.xyz, direct,
+                             water.ambient.rgb, water.sunlight.w, water.clouds, 1.0);
+    }
     const vec3 horizon = vec3(1.08, 0.94, 0.83);
     const vec3 zenith = vec3(0.46, 0.61, 0.86);
     const float halo_power = 14.0;
@@ -58,5 +123,5 @@ vec3 crest_light(vec3 incident, vec3 normal) {
     float alignment = max(0.0, dot(incident.xz, water.sun.xz));
     float side = max(0.0, dot(normal, water.sun.xyz));
     float grazing = mix(1.0, overhead, clamp(dot(normal, -incident), 0.0, 1.0));
-    return v_appearance.rgb * tint * water.sunlight.rgb * crest * grazing * (alignment + wrap * side);
+    return v_appearance.rgb * tint * water.sunlight.rgb * water_sunlight * crest * grazing * (alignment + wrap * side);
 }

@@ -1,9 +1,11 @@
 use super::{finder::Target, tools::ToolChoice, view_rect, Editor, OrbitCamera, Rect};
 use genos_json::{array, bool as flag, float, int, object, string, Value};
+use super::cells::{groups::Groups, Grid, Marks};
 
 mod agents;
 mod audio;
 mod cards;
+mod cell_panel;
 mod components;
 mod composer;
 mod controls;
@@ -34,6 +36,7 @@ pub(super) enum Surface {
     Move,
     Ask,
     Settings,
+    Cells,
 }
 
 impl Surface {
@@ -45,6 +48,7 @@ impl Surface {
             Self::Move => "move",
             Self::Ask => "ask",
             Self::Settings => "settings",
+            Self::Cells => "cells",
         }
     }
 }
@@ -53,6 +57,45 @@ impl Surface {
 pub(super) struct HostRequests {
     pub(super) history: Option<&'static str>,
     settings: bool,
+}
+
+#[derive(Default)]
+pub(super) enum CellTask {
+    #[default]
+    Mark,
+    Browse,
+    Move,
+    Subgroup(String),
+    Notes,
+}
+
+impl Workspace {
+    pub(super) fn focus_group(&self) -> Option<&String> {
+        self.pending_parent().or(self.active_group.as_ref())
+    }
+
+    pub(super) fn browsing_group(&self) -> bool {
+        matches!(self.cell_task, CellTask::Browse | CellTask::Move)
+    }
+
+    pub(super) fn note_mode(&self) -> bool {
+        matches!(self.cell_task, CellTask::Notes)
+    }
+
+    pub(super) fn pending_parent(&self) -> Option<&String> {
+        match &self.cell_task {
+            CellTask::Subgroup(parent) => Some(parent),
+            CellTask::Mark | CellTask::Notes | CellTask::Browse | CellTask::Move => None,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct WorldGrid {
+    pub(super) shown: bool,
+    pub(super) bounds: Vec<([i32; 2], [u32; 2])>,
+    pub(super) in_view: Marks,
+    pub(super) focus: Option<[f32; 2]>,
 }
 
 #[derive(Default)]
@@ -86,6 +129,17 @@ pub(super) struct Workspace {
     ask_return: Option<(Surface, usize)>,
     notice: String,
     until: u64,
+    pub(super) cell_m: Option<f32>,
+    pub(super) marked: Marks,
+    pub(super) grid: Grid,
+    pub(super) world_grid: WorldGrid,
+    pub(super) cell_task: CellTask,
+    pub(super) active_group: Option<String>,
+    pub(super) groups: Groups,
+    pub(super) visible_groups: std::collections::BTreeMap<String, usize>,
+    pub(super) group_error: Option<String>,
+    pub(super) group_input: Option<cell_panel::NameEdit>,
+    pub(super) confirm_delete: Option<String>,
 }
 
 struct Request {
@@ -103,6 +157,7 @@ struct Subject {
     camera: Value,
     recorded_pins: Value,
     timeline: Option<timeline::Timeline>,
+    marked_cells: Value,
 }
 
 impl Request {
@@ -114,6 +169,7 @@ impl Request {
             ("selection", self.subject.selection.clone()),
             ("asset", self.subject.asset.clone()),
             ("camera", self.subject.camera.clone()),
+            ("marked_cells", self.subject.marked_cells.clone()),
             ("claimed_by", claimed_by.map_or(Value::Null, string)),
         ]);
         if let (Some(clip), Value::Object(fields)) = (&self.audio, &mut request) {
@@ -163,6 +219,12 @@ impl Workspace {
             *host = HostRequests::default();
         }
         self.clear_draft();
+        self.marked.clear();
+        self.visible_groups.clear();
+        self.world_grid = WorldGrid::default();
+        self.cell_task = CellTask::Mark;
+        self.grid = Grid::Regional;
+        self.active_group = None;
         self.reset_navigation();
     }
 
@@ -178,6 +240,8 @@ impl Workspace {
         self.slider = None;
         self.component_drag = None;
         self.rename = None;
+        self.group_input = None;
+        self.confirm_delete = None;
         self.pin_drag = None;
         self.placement = None;
         self.submenu = None;
@@ -195,7 +259,7 @@ impl Workspace {
     }
 
     pub(super) fn typing(&self) -> bool {
-        self.rename.is_some() || self.composing() || self.surface == Surface::Find
+        self.group_input.is_some() || self.rename.is_some() || self.composing() || self.surface == Surface::Find
     }
 
     pub(super) fn drafting(&self) -> bool {
@@ -232,6 +296,7 @@ impl Editor {
             "find" => Surface::Find,
             "settings" => Surface::Settings,
             "ask" => Surface::Ask,
+            "cells" => Surface::Cells,
             "move" if self.selection.is_some() => Surface::Move,
             "inspect"
                 if self.selection.is_some()
@@ -254,6 +319,11 @@ impl Editor {
         self.workspace.submenu = None;
         self.panel.home();
         self.workspace.surface = surface;
+        self.workspace.group_input = None;
+        self.workspace.confirm_delete = None;
+        if surface == Surface::Cells {
+            self.reload_groups();
+        }
         self.workspace.notice.clear();
         if surface == Surface::Find {
             self.stop_glide();
@@ -354,6 +424,7 @@ impl Editor {
             camera: self.camera_json(),
             recorded_pins: Value::Null,
             timeline: None,
+            marked_cells: self.marked_cells_json(),
         }
     }
 
@@ -389,7 +460,7 @@ impl Editor {
         Ok(())
     }
 
-    fn notify(&mut self, text: &str) {
+    pub(super) fn notify(&mut self, text: &str) {
         text.clone_into(&mut self.workspace.notice);
         self.workspace.until = self.live.now_ms.saturating_add(4000);
     }
@@ -479,6 +550,7 @@ impl Editor {
             ),
             ("selection", self.selection_targets()),
             ("asset", self.assets.selected_path().map_or(Value::Null, string)),
+            ("marked_cells", self.cell_context()),
             ("find", self.search_json()),
             ("recording", self.workspace.recording_status()),
             ("toolbar_ask", flag(self.workspace.scene_ask)),
@@ -518,6 +590,7 @@ impl Editor {
         match action {
             "workspace" => self.show_surface(text("panel")?),
             "ask" => self.ask(text("text")?),
+            "cells" => self.drive_cells(args),
             "tool" => {
                 let mut tool = args.clone();
                 if let Value::Object(pairs) = &mut tool {

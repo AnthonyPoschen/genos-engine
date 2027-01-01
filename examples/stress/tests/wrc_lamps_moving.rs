@@ -1,8 +1,3 @@
-#![cfg_attr(
-    test,
-    expect(clippy::expect_used, reason = "a test aborts when a fixture fails")
-)]
-
 //! Lamps that never stop moving in the default surface cache: the cache's
 //! per-round work. A lamp change settles in a burst (more relights a round);
 //! a scene that keeps changing must not pay that burst forever. Counts the

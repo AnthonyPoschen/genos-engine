@@ -30,23 +30,23 @@ cp "$BODY" "$OUT/body.gmesh"
 $MESH_DO "$OUT/body.gmesh" "{\"command\":\"save\",\"path\":\"$OUT/body.json\"}" --no-save > /dev/null
 SKEL="$OUT/humanoid.skeleton"
 [ -f assets/rigs/humanoid.skeleton ] && [ ! -f "$SKEL" ] && cp assets/rigs/humanoid.skeleton "$SKEL"
-python3 -I $T/fit_skeleton.py "$OUT/body.json" "$SKEL"
-python3 -I $T/check_skeleton.py "$OUT/body.json" "$SKEL" --out "$OUT/skeleton_check.json" || true
+cargo run -q --release -p genos-character --bin soldier-s3a-fit-skeleton -- "$OUT/body.json" "$SKEL"
+cargo run -q --release -p genos-character --bin soldier-s3a-check-skeleton -- "$OUT/body.json" "$SKEL" --out "$OUT/skeleton_check.json" || true
 if [ "$WRITE" = 1 ]; then cp "$SKEL" assets/rigs/humanoid.skeleton; fi
 # Bind: the bones, bone heat (4 influences), then the RIG.md weight rules.
-python3 -I $T/commands.py bones "$SKEL" "$OUT/bones.json" > /dev/null
+cargo run -q --release -p genos-character --bin soldier-s3a-commands -- bones "$SKEL" "$OUT/bones.json" > /dev/null
 cp "$BODY" "$OUT/bound.gmesh"
 $MESH_DO "$OUT/bound.gmesh" "$OUT/bones.json" > /dev/null
 $MESH_DO "$OUT/bound.gmesh" "[{\"command\":\"auto_weights\",\"count\":4},{\"command\":\"save\",\"path\":\"$OUT/bound.json\"}]" > /dev/null
 rm -f "$OUT"/rules_*.json
-python3 -I $T/weight_rules.py "$OUT/bound.json" "$SKEL" "$OUT/rules.json"
+cargo run -q --release -p genos-character --bin soldier-s3a-weight-rules -- "$OUT/bound.json" "$SKEL" "$OUT/rules.json"
 for f in "$OUT"/rules_*.json; do $MESH_DO "$OUT/bound.gmesh" "$f" > /dev/null; done
 $MESH_DO "$OUT/bound.gmesh" "{\"command\":\"save\",\"path\":\"$OUT/bound.json\"}" --no-save > /dev/null
-python3 -I $T/weights_report.py "$OUT/bound.json" || true
+cargo run -q --release -p genos-character --bin soldier-s3a-weights-report -- "$OUT/bound.json" || true
 # Skeleton over the body, then the poses.
-python3 -I $T/commands.py renders "$OUT" "$OUT/renders.json" > /dev/null
+cargo run -q --release -p genos-character --bin soldier-s3a-commands -- renders "$OUT" "$OUT/renders.json" > /dev/null
 $MESH_DO "$OUT/bound.gmesh" "$OUT/renders.json" --no-save > /dev/null
-python3 -I $T/pose_check.py "$OUT/bound.gmesh" "$SKEL" --out "$OUT/poses" || true
+cargo run -q --release -p genos-character --bin soldier-s3a-pose-check -- "$OUT/bound.gmesh" "$SKEL" --out "$OUT/poses" || true
 # The JSON copies hold the body's document key; genos-assets check reports duplicated keys.
 rm -f "$OUT/body.json" "$OUT/bound.json"
 echo "renders: $OUT/skel_*.png, $OUT/poses/*.png"

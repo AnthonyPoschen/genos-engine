@@ -192,3 +192,117 @@ fn the_outline_of_a_face_patch_is_its_border_loop() {
         .execute("g", "agent", &parse(none).unwrap_or(Value::Null), None)
         .is_err());
 }
+
+#[test]
+fn inset_relief_moves_opposite_panels_along_their_own_normals() -> Result<(), String> {
+    for (region, relief) in [(false, -0.1), (true, 0.1)] {
+        let mut docs = open();
+        run(&mut docs, r#"[{"command":"select_mode","mode":"face"},{"command":"select","by":"box","min":[-1,-1,0.4],"max":[1,1,1]},{"command":"select","by":"box","op":"add","min":[-1,-1,-1],"max":[1,1,-0.4]}]"#)?;
+        let before = docs.value("c")?.model.vertices.clone();
+        run(&mut docs, &format!(
+            r#"{{"command":"select_inset","thickness":0.2,"region":{region},"relief":{relief}}}"#
+        ))?;
+        let mesh = docs.value("c")?;
+        assert_eq!(mesh.model.vertices.len(), 16);
+        for (id, p) in &before {
+            assert_eq!(mesh.model.vertices.get(id), Some(p));
+        }
+        for sign in [-1.0, 1.0] {
+            let height = sign * (0.5 + relief);
+            assert_eq!(mesh.model.vertices.values().filter(|p| (p[2] - height).abs() < 1e-9).count(), 4);
+        }
+        docs.undo("c", "agent")?;
+        assert_eq!(docs.value("c")?.model.vertices, before);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_reversed_relief_rim_is_refused_without_changing_the_mesh() -> Result<(), String> {
+    let mut docs = open();
+    run(&mut docs, r#"{"command":"select","by":"ids","mode":"face","faces":[1]}"#)?;
+    let before = docs.value("c")?.model.clone();
+    let command = r#"{"command":"select_inset","region":true,"thickness":0.6,"relief":0.1}"#;
+    assert!(run(&mut docs, command).is_err_and(|error| error.contains("rim face")));
+    let after = &docs.value("c")?.model;
+    assert_eq!(before.vertices, after.vertices);
+    assert_eq!(before.faces, after.faces);
+    Ok(())
+}
+
+#[test]
+fn cylindrical_rim_uses_arc_length_and_radial_depth() -> Result<(), String> {
+    // One side of the cube spans a quarter turn around Y.
+    let mut docs = open();
+    run(&mut docs, r#"{"command":"select","mode":"face","by":"box","min":[-1,-1,0.4],"max":[1,1,1]}"#)?;
+    let before = docs.value("c")?.model.clone();
+    for (axis,width) in [("[0,0,0]",0.1),("[0,1,0]",0.51),("[1,1,0]",0.1)] {
+        let cmd = format!(r#"{{"command":"select_inset","region":true,"cylinder":{{"axis":{axis}}},"thickness":{width}}}"#);
+        assert!(run(&mut docs,&cmd).is_err());
+        assert_eq!(docs.value("c")?.model.vertices,before.vertices);
+    }
+    run(&mut docs, r#"{"command":"select_inset","region":true,"cylinder":{"axis":[0,-2,0]},"thickness":0.1,"relief":-0.04}"#)?;
+    let after = &docs.value("c")?.model;
+    assert_eq!(after.vertices.len(),12);
+    let radius = 0.5_f64.sqrt();
+    for (id, &[x,y,z]) in &after.vertices {
+        if !before.vertices.contains_key(id) {
+            assert!((y.abs()-0.4).abs()<1e-9);
+            assert!((x.hypot(z)-radius+0.04).abs()<1e-9);
+            assert!(((std::f64::consts::FRAC_PI_4-x.abs().atan2(z))*radius-0.1).abs()<1e-9);
+        }
+    }
+    docs.undo("c","agent")?;
+    assert_eq!(docs.value("c")?.model.faces,before.faces);
+    Ok(())
+}
+
+#[test]
+fn rounded_panel_follows_the_wall_and_preserves_radial_depth() -> Result<(), String> {
+    let mut docs = open();
+    run(&mut docs, r#"{"command":"select","mode":"face","by":"box","min":[-1,-1,0.4],"max":[1,1,1]}"#)?;
+    let before = docs.value("c")?.model.clone();
+    let cmd = r#"{"command":"select_inset","region":true,"cylinder":{"axis":[0,1,0]},"thickness":0.08,"relief":-0.03,"round_outline":1}"#;
+    assert!(run(&mut docs, &cmd.replace("outline\":1", "outline\":9")).is_err());
+    assert_eq!(docs.value("c")?.model.vertices, before.vertices);
+    run(&mut docs, cmd)?;
+    let after = &docs.value("c")?.model;
+    assert_eq!(after.vertices.len(), 12);
+    let radius = 0.5_f64.sqrt();
+    for (id, &[x,y,z]) in &after.vertices {
+        if z < 0.0 { continue; }
+        let inner = !before.vertices.contains_key(id);
+        let width = if inner { 0.08 } else { 0.0 };
+        let depth = if inner { 0.03 } else { 0.0 };
+        assert!((x.hypot(z) - radius + depth).abs() < 1e-9);
+        assert!((y.abs() - 0.25 + width).abs() < 1e-9);
+        assert!((x.abs().atan2(z) - std::f64::consts::FRAC_PI_8 + width/radius).abs() < 1e-9);
+    }
+    docs.undo("c", "agent")?;
+    assert_eq!(docs.value("c")?.model.vertices, before.vertices);
+    Ok(())
+}
+
+#[test]
+fn a_panel_across_the_angle_seam_rounds_corners_but_keeps_side_midpoints() -> Result<(), String> {
+    let mesh = primitives::lathe(&[[1.0, -1.0], [1.0, 0.0], [1.0, 1.0]], 12, false)?;
+    let mut docs = Documents::new();
+    docs.open("c", mesh).map_err(|e| format!("{e:?}"))?;
+    run(&mut docs, r#"{"command":"select","mode":"face","by":"ids","faces":[6,7,18,19]}"#)?;
+    run(&mut docs, r#"{"command":"select_inset","region":true,"cylinder":{"axis":[0,1,0]},"thickness":0.08,"relief":-0.03,"round_outline":1}"#)?;
+    let model = &docs.value("c")?.model;
+    let mut corners = 0;
+    let mut midpoints = 0;
+    for &[x, y, z] in model.vertices.values() {
+        if x < -0.9 && (y.abs() - 0.75).abs() < 1e-9 {
+            assert!((x.hypot(z) - 1.0).abs() < 1e-9);
+            assert!((z.abs().atan2(-x) - std::f64::consts::FRAC_PI_8).abs() < 1e-9);
+            corners += 1;
+        }
+        if (x + 1.0).abs() < 1e-9 && (y.abs() - 1.0).abs() < 1e-9 {
+            midpoints += 1;
+        }
+    }
+    assert_eq!((corners, midpoints), (4, 2));
+    Ok(())
+}

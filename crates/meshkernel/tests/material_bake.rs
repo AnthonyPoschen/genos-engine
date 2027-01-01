@@ -183,7 +183,7 @@ fn genos_mesh_build_writes_the_full_pbr_set_and_the_legend() {
     let out = root.join("built");
     let output = Command::new(env!("CARGO_BIN_EXE_genos-mesh-build"))
         .current_dir(&root)
-        .args(["--source", "src", "--out", "built", "--name", "pair", "--size", "32", "--ao-samples", "2", "--materials", "mats", "--param", "rubber.wear=0.5"])
+        .args(["--mode", "cage", "--source", "src", "--out", "built", "--name", "pair", "--size", "32", "--ao-samples", "2", "--materials", "mats", "--param", "rubber.wear=0.5"])
         .output();
     let Ok(output) = output else {
         assert_eq!("run genos-mesh-build", "ok");

@@ -464,7 +464,7 @@ fn base_head_ear_is_shaped_like_an_ear() -> Result<(), String> {
     // (assets/source/head/ear_lateral.csv) measures 0.86 at a 15 degree lean
     // (an earlier gate of 1.2 failed every real ear). The outline and the
     // ridges are gated against that tracing by
-    // tools/character/head_template/ear_gate.py.
+    // target/release/ear-gate.
     let (top_over_bottom, floor_below, floor_forward, lift) = ear_shape(&base_head(false)?)?;
     assert!((0.8..=1.15).contains(&top_over_bottom), "upper half {top_over_bottom:.2} times as wide as the lower half");
     assert!(floor_below >= 0.003, "concha floor {floor_below:.4} m below the ear's middle");

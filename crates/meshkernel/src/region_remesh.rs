@@ -56,7 +56,7 @@ fn ek(a: u64, b: u64) -> [u64; 2] {
     [a.min(b), a.max(b)]
 }
 
-fn normal(at: &BTreeMap<u64, V3>, tri: [u64; 3]) -> V3 {
+pub(crate) fn normal(at: &BTreeMap<u64, V3>, tri: [u64; 3]) -> V3 {
     let (first, second, third) = (at[&tri[0]], at[&tri[1]], at[&tri[2]]);
     cross(sub(second, first), sub(third, first))
 }
@@ -77,7 +77,7 @@ const SHAPE: f64 = 0.08;
 const FLAT: f64 = 1e-4;
 
 /// Edge → the triangles (indices) using it.
-fn edge_map(tris: &[[u64; 3]]) -> BTreeMap<[u64; 2], Vec<usize>> {
+pub(crate) fn edge_map(tris: &[[u64; 3]]) -> BTreeMap<[u64; 2], Vec<usize>> {
     let mut out: BTreeMap<[u64; 2], Vec<usize>> = BTreeMap::new();
     for (i, t) in tris.iter().enumerate() {
         for k in 0..3 {

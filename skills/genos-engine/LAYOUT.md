@@ -69,6 +69,8 @@ and an adjacent pair. The collision must name both ranges and exit 1.
 1. `genos-assets sync`, then `genos-assets check`: 0 findings. Warnings name a manifest with no role or description, an attachment with no mount, a slot the mesh document lacks, and a slot option that does not fit its slot.
 2. `genos-assets related <name>`: the files fold under it and the fits are the ones you meant.
 
+For `key_duplicate`, decide which document keeps the original key before running `genos-assets check --fix` in a clean checkout. For Dunlin, both `head.json` files kept their keys and the three variants received new ones. Review the registry diff separately because the command also synchronizes unrelated entries. Verify that only the intended keys changed and rerun `genos-assets check`.
+
 ## Make something shared
 
 When a family holds something another thing could use (an optic inside `assets/weapons/m4/`):

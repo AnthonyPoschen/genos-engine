@@ -9,6 +9,10 @@ Genos Engine is a game engine and a Linux editor. An agent works through the edi
 
 ## Connect
 
+For mesh work, prefer [project MCP mesh tools](../../docs/systems/project-server.md#edit-a-mesh)
+on the current connection. Load [mesh-editing](../mesh-editing/SKILL.md).
+Use `mesh.native_help` to find operations before writing a script.
+
 If `worktree.current` is available, use the [project server](../../docs/systems/project-server.md).
 Check `worktree.list` against the assigned checkout and call `worktree.select`
 with its absolute project path before editing. A resumed chat can still point
@@ -52,7 +56,7 @@ For a stuck object, capture `editor.context` with `{}` before moving or resettin
 
 Read Ask with `editor.context` and `{}`. When listening for work, [register a distinct display name](../../docs/systems/editor/agent-presence.md) with `{"register":"Ada"}`. Poll with `{"agent":"ID"}` every 10 seconds, including during work. Use the returned ID. Claim a request with `{"agent":"ID","claim":1}` before starting.
 
-Use the request's saved scene, camera, selection and asset. For [audio](../../docs/systems/editor/ask-audio.md), fetch `{"audio":1}` using the request id. The request's `pinned_panels` show which objects were open at the start of recording. If the request has a `timeline`, also pass `timeline.read` to `editor.context`. Follow each stream's own `next_offset` until null. Match “this light” or “that tree” to the selection at the spoken time using `at_ms` from the start of the WAV. A walkthrough can cross several objects and assets. Each event's `pinned_panels` lists the comparison group at that time. Check `target_id` and `selection` to tell which object the author clicked or tuned. Only apply a change to the whole group when the author requests it. Check for omitted events and verify handles before editing.
+Use the request's saved scene, camera, selection, asset and `marked_cells`. For standalone terrain read `editor.context` → `terrain_view.marked_cells` on the project bridge. Check `group_view.path`, `view.overlays` and `layers`. Combine `cells`, `detail_cells` and `planning` using each grid's own width. A 16 m tower note applies only inside that footprint. For authorized planning use [editor.cell_plan](../../docs/systems/project-server.md#plan-terrain-subgroups) to read saved groups, preview a parent-first batch and apply it with its preview token. For [audio](../../docs/systems/editor/ask-audio.md), fetch `{"audio":1}` using the request id. The request's `pinned_panels` show which objects were open at the start of recording. If the request has a `timeline`, also pass `timeline.read` to `editor.context`. Follow each stream's own `next_offset` until null. Match “this light” or “that tree” to the selection at the spoken time using `at_ms` from the start of the WAV. A walkthrough can cross several objects and assets. Each event's `pinned_panels` lists the comparison group at that time. Check `target_id` and `selection` to tell which object the author clicked or tuned. Only apply a change to the whole group when the author requests it. Check for omitted events and verify handles before editing.
 
 For a gizmo drag, follow `drag` from `start` through the 1-second `held` samples to `end`. Match `target_id`, `action` (for example `translate.z`) and world `position` to the audio. A preview does not commit an edit. Check `changes` on release. Older recordings can contain only the click and release. Even with `omitted: 0`, a gap does not prove the object stood still.
 
@@ -66,7 +70,8 @@ Check `editor.ui` → `effective.inspectors` before adding controls. The default
 - Add the server to your agent's MCP config as `genos-editor` (HTTP). If the tools do not answer, the editor is not running; ask the user to start it. Do not open windows or move the pointer on the user's desktop yourself.
 - Command-line tools work with no editor running:
   - `genos-assets` - the asset index: `catalogue`, `search`, `related`, `fits`, `layout`, `new`, `refs`, `check`, `actions`, `key`, `sync`, `forget`.
-  - `genos-mesh-build` - bakes a high-poly master onto a game mesh with PBR maps.
+  - `genos-mesh-build` - builds a game mesh and PBR maps from a high-poly master. Defaults to `--mode virtual` (preserves high-poly source geometry with decoupled simple collision and a coarse GI proxy); pass `--mode cage` for legacy or skinned cage builds.
+  - `genos-meshcheck` - validates topology, UVs, rigs, and Nanite readiness (`genos-meshcheck --nanite --asset-role <hero|prop|architecture|foliage>`).
 - Give a trial bake an explicit `--out`. In this repository the positional `genos-mesh-build NAME` form targets `assets/built/NAME`. The `--source` form defaults to the debug directory.
 
 ## A project's assets
@@ -96,7 +101,7 @@ Assets are organised by thing, not by file type. A **family** folder holds what 
 
 ## Every piece of work ends the same way
 
-1. Run the stage gates in `mesh-critique/GATES.md`: a check must fail on a fault you can see before you trust it, and you look at the renders yourself at grazing angles.
+1. Run the stage gates in `mesh-critique/GATES.md` (including `genos-meshcheck --nanite` for virtualized assets): a check must fail on a fault you can see before you trust it, and you look at the renders yourself at grazing angles.
 2. Run `genos-assets check` (0 findings).
 3. Run `session-retro`.
 
@@ -124,7 +129,7 @@ A long art session costs about (model requests) x (context size). One soldier st
 
 ## Two kinds of session
 
-- **Game project.** You build the project's own assets with the engine's tools. Paths in these skills that start with `docs/`, `crates/` or `assets/test/`, and `cargo run` commands, belong to the engine repository. In a project, use the installed tools (`genos-editor`, `genos-assets`, `genos-mesh-build`) and the project's own `assets/` folders. The engine's test fixtures (`test_*` files) show each file format; do not ship them as game art.
+- **Game project.** You build the project's own assets with the engine's tools. Paths in these skills that start with `docs/`, `crates/` or `assets/test/`, and `cargo run` commands, belong to the engine repository. In a project, use the installed tools (`genos-editor`, `genos-assets`, `genos-mesh-build`, `genos-meshcheck`) and the project's own `assets/` folders. The engine's test fixtures (`test_*` files) show each file format; do not ship them as game art.
 - **Engine repository.** You also change the engine. Follow the repository's `AGENTS.md` for its rules (rubric, tests, lint, pull requests). When a session finds a missing tool, add it there with a test, and fix the skill in the same pull request.
 
 When a skill is wrong or missing something, say so in the session retro. In the engine repository, fix the skill in the same pull request as the tool change.

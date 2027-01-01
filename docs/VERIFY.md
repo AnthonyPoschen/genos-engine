@@ -6,10 +6,21 @@ The agent reads one line. The pictures, diffs, and numbers stay on disk.
 
 These checks are on **probation**. Review a verdict against its evidence
 directory before trusting it. A miss, a false pass, or a false fail becomes a
-test in `scripts/verdict/tests/test_misses.py` before the threshold changes.
+test in `scripts/verdict/tests/cli.rs` before the threshold changes.
 A check graduates only after a run of correct verdicts.
 
 ## Contract
+
+Run `cargo run --quiet -p genos-verdict -- --help` for the command list.
+The live checks use Git, `sha256sum`, `timeout` and `curl`. The PR watcher
+uses `gh` or a local `--prs-file PATH`. Use `--repo DIR` to select another
+checkout and `--cache-dir DIR` to change the cache location.
+The live noise and A/B commands accept the same GPU probe options as
+`precheck`. Use `--binary PATH` for noise or `--binary-name NAME` for A/B.
+The test `cargo test -p genos-verdict` drives a local lighting stand-in
+through 3 cold starts and 8 pairs of captures. It checks the 600-frame
+settle cap for the floor and the 180-frame cap for each comparison.
+The old test expected 180 for both, although the floor used 600.
 
 Every script prints one line and nothing else on stdout:
 
@@ -67,10 +78,10 @@ lists that flag (the proof window floats and does not take focus). Quit is MCP
 
 ## Precheck
 
-`scripts/verdict/precheck.py` runs before anything uses the GPU.
+`genos-verdict precheck` runs before anything uses the GPU.
 
 ```sh
-python3 scripts/verdict/precheck.py --base master --key noise-floor --display wayland-1
+cargo run --quiet -p genos-verdict -- precheck --base master --key noise-floor --display wayland-1
 ```
 
 1. `git merge-tree --write-tree` against `--base`. A conflict is `FAIL`.
@@ -88,7 +99,7 @@ probe reads `/proc` and, when present, `gpu_busy_percent` or `nvidia-smi`.
 
 ## Noise floor
 
-`scripts/verdict/noise-floor.py` repeats one unchanged commit `--repeats` times.
+`genos-verdict noise-floor` repeats one unchanged commit `--repeats` times.
 It writes `repeats.csv`, `numbers.csv`, and `spread.json` (min, max, mean, and
 the spread of frame time, plus picture spread when captures exist).
 
@@ -97,7 +108,7 @@ A cold start that does not settle within `--settle-frames` (default 600) is
 is the noise floor later scripts compare against.
 
 ```sh
-python3 scripts/verdict/noise-floor.py \
+cargo run --quiet -p genos-verdict -- noise-floor \
   --base master --repeats 3 --scene lighting-stress --checkpoint hall \
   --display wayland-1
 ```
@@ -116,7 +127,7 @@ the in-tree FLIP (the same departures as `genos-lighting-ref`, not NVIDIA's
 
 ## A/B verdict
 
-`scripts/verdict/ab-verdict.py BASE HEAD` builds both commits when `--live`
+`genos-verdict ab-verdict BASE HEAD` builds both commits when `--live`
 is set. A live run calls precheck first, so a merge conflict, a busy GPU, or
 a cache hit never starts a build. When `--noise-floor` is omitted it then
 runs `noise-floor` on the BASE binary (3 repeats of stress/hall unless
@@ -135,12 +146,12 @@ Stdout is the overall line. `scenes.csv` is one verdict per scene.
 saved `views.csv` and `spread.json` and does not build.
 
 ```sh
-python3 scripts/verdict/ab-verdict.py gi-v2 HEAD --display wayland-1 --live
+cargo run --quiet -p genos-verdict -- ab-verdict master HEAD --display wayland-1 --live
 ```
 
 ## Checkpoint catalog
 
-`scripts/verdict/checkpoint-catalog.py` scores blur and FLIP for each catalog
+`genos-verdict checkpoint-catalog` scores blur and FLIP for each catalog
 checkpoint. The fail lines and `human_band` come from
 `crates/lighting-ref/lighting-ref.conf`. A value inside the band is `UNSURE`.
 One repeat is `UNSURE` (one sample is not a pass). The repeat spread is
@@ -151,12 +162,12 @@ next run into noise. The rows are the repeats of this run, not a file under
 `./genos-debug/reference/`.
 
 ```sh
-python3 scripts/verdict/checkpoint-catalog.py --fixture run/ --repeats 3
+cargo run --quiet -p genos-verdict -- checkpoint-catalog --fixture run/ --repeats 3
 ```
 
 ## Fixed pose
 
-`scripts/verdict/pose-diff.py` compares two captures of one checkpoint. The
+`genos-verdict pose-diff` compares two captures of one checkpoint. The
 capture command is `{"ui": false}`: the debug menu, the menu tab, the
 frame-rate plate, and tool overlays stay out of the picture. A diff image and
 `numbers.csv` (mean absolute error, FLIP, blurred relative luminance) are the
@@ -165,20 +176,20 @@ capture, with no previous picture, is `UNSURE`. The previous picture is not a
 locked golden.
 
 ```sh
-python3 scripts/verdict/pose-diff.py --scene lighting-stress --checkpoint hall \
+cargo run --quiet -p genos-verdict -- pose-diff --scene lighting-stress --checkpoint hall \
   --display wayland-1 --before previous.png --after pose.png
 ```
 
 ## PR watch
 
-`scripts/verdict/pr-watch.py` prints the open PRs whose head sha changed since
+`genos-verdict pr-watch` prints the open PRs whose head sha changed since
 the last run. The first run records a baseline and passes, so a watcher does
 not wake on history. Later, `PASS no new heads` means stay asleep. `UNSURE new
 heads count=N` means wake, and `new-heads.txt` lists `number sha url`. State
 is `./genos-debug/verdict/pr-watch/state.json` unless `--state` is set.
 
 ```sh
-python3 scripts/verdict/pr-watch.py
+cargo run --quiet -p genos-verdict -- pr-watch
 ```
 
 ## RTX 4070 benchmark
@@ -255,7 +266,7 @@ sample is UNSURE. Different `GPU_MS` picture sizes are UNSURE for lighting ms,
 including when a `--profile-passes` CSV is the sample.
 
 FAIL wins over UNSURE when one metric is outside and another is missing.
-The fast test is `python3 scripts/verdict/tests/test_4070.py`. A threshold
+The fast test is `cargo test -p genos-verdict --test cli rtx4070`. A threshold
 change adds a fixture there first.
 
 The owner's machine produces the directory. Lavapipe times are not this

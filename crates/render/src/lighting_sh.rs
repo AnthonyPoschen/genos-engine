@@ -312,10 +312,6 @@ fn normalize(a: [f32; 3]) -> [f32; 3] {
 }
 
 #[cfg(test)]
-#[expect(
-    clippy::expect_used,
-    reason = "a neighbour read that drops every corner is a failed contract"
-)]
 mod tests {
     use super::*;
 

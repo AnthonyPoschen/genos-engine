@@ -17,7 +17,7 @@
 # --update lowers that ceiling to the constant. It does not raise it.
 #
 # Raising a recorded number is a baseline-growth change. The growth gate
-# (scripts/lint-baseline-growth.py) allows it only when the pull request
+# (scripts/ci-tools.sh baseline-growth) allows it only when the pull request
 # has the label baseline-growth-approved, the line above the entry is
 # `# owner: <who> — <why>`, and the commit that raises it touches only
 # baseline files.

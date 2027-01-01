@@ -13,7 +13,7 @@ fn capacity(height: f32, step: f32, max: usize) -> usize {
 }
 
 impl Editor {
-    pub(in crate::window) fn paint_workspace(&mut self) -> EditorPaint {
+    pub(in crate::window) fn paint_workspace(&mut self, height: &dyn Fn(Vec3) -> Option<f32>) -> EditorPaint {
         let viewport = view_rect(self.viewport);
         let mut frame = self.workspace_frame();
         frame.show_overflow(self.viewport);
@@ -33,6 +33,7 @@ impl Editor {
             .into_iter()
             .filter_map(|(r, act)| matches!(act, Act::Block).then_some(r))
             .collect();
+        strokes.extend(self.cell_strokes(height));
         strokes.extend(self.indicator_strokes(viewport, &covers));
         // The renderer draws lines last. Keep world annotations under floating panels.
         for r in covers {
@@ -57,9 +58,9 @@ impl Editor {
         if let Some(pixel) = self.icon_pixel(h) {
             return Some(pixel);
         }
-        let point = self.scene.models().find(|(id, _)| *id == h).map_or_else(
+        let point = self.scene.model_world_bounds(h).map_or_else(
             || self.scene.world_matrix(h).transform_point(self.pivot_offset(h)),
-            |(_, m)| Vec3::new(m.center[0], m.center[1], m.center[2]),
+            |([x, y, z], _)| Vec3::new(x, y, z),
         );
         self.project(point)
             .filter(|[x, y]| view_rect(self.viewport).contains(*x, *y))
@@ -108,6 +109,7 @@ impl Editor {
                 Surface::Ask => self.draw_ask(&mut ui, at),
                 Surface::Move => self.draw_move(&mut ui),
                 Surface::Settings => self.draw_settings(&mut ui),
+                Surface::Cells => self.draw_cells(&mut ui),
                 Surface::Scene => (),
             }
         }
@@ -123,7 +125,7 @@ impl Editor {
         let width = self.panel_width("toolbar");
         let play = self.play_command();
         let play_w = if play.is_some() { 64. } else { 0. };
-        let compact = width - play_w < 365.;
+        let compact = width - play_w < 425.;
         let pending = self.workspace.requests.len();
         let ask = if pending == 0 {
             "Ask".to_owned()
@@ -133,7 +135,8 @@ impl Editor {
         let name = self.scene_label();
         let find_w = if compact { 75. } else { 124. };
         let ask_w = if pending == 0 { 54. } else { 77. };
-        let controls = find_w + ask_w + 54.0 + play_w;
+        let cells_w = 58.0;
+        let controls = find_w + ask_w + cells_w + 54.0 + play_w;
         let room = (width - controls).max(38.0);
         let name_w = if play.is_some() { room } else { (ui.font.width(name) + 51.0).min(room) };
         let bar = self.place_panel("toolbar", rect(GAP, GAP, name_w + controls, 44.0));
@@ -169,6 +172,19 @@ impl Editor {
             if pending > 0 || self.workspace.scene_ask { MINT } else { BG },
         );
         let x = x + ask_w + 5.0;
+        let cells = rect(x, y, cells_w - 4.0, 34.0);
+        let cells_bg = if ui.hot(cells)
+            || self.workspace.surface == Surface::Cells
+            || !self.workspace.marked.is_empty()
+        {
+            SOFT
+        } else {
+            BG
+        };
+        ui.round(cells, 7.0, cells_bg);
+        ui.text(rect(x + 8.0, y, cells_w - 16.0, 34.0), "Cells", TEXT, cells_bg);
+        ui.hits.push((cells, Act::Show("cells")));
+        let x = x + cells_w;
         let settings = rect(x, y, 40.0, 34.0);
         if ui.hot(settings) || self.workspace.surface == Surface::Settings {
             ui.round(settings, 7.0, SOFT);
@@ -481,6 +497,7 @@ impl Editor {
                 .len()
                 .saturating_sub(self.request_capacity()),
             Surface::Settings => self.settings_limit(),
+            Surface::Cells => self.group_count().saturating_sub(self.group_capacity()),
             Surface::Move | Surface::Find => 0,
         }
     }

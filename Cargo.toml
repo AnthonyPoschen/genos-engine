@@ -1,6 +1,13 @@
 [workspace]
 resolver = "2"
 members = [
+    "scripts/rust-package",
+    "scripts/rust-tools",
+    "scripts/verdict",
+    "tools/lighting",
+    "tools/character",
+    "tools/character/outfit",
+    "tools/character/animation",
     "crates/input",
     "crates/math",
     "crates/fog-ref",
@@ -12,6 +19,7 @@ members = [
     "crates/meshkernel",
     "crates/scene-program",
     "crates/terrain",
+    "crates/vehicles",
     "crates/foliage",
     "crates/mesh",
     "crates/bake",
@@ -50,6 +58,8 @@ members = [
     "examples/camera",
     "examples/stress",
     "debug/scene-lib",
+    "debug/weather",
+    "debug/atmosphere",
     "debug/terrain",
     "debug/foliage",
     "debug/geometry",
@@ -58,6 +68,7 @@ members = [
     "editor",
     "editor/engine",
     "debug/particles",
+    "debug/heat",
     "debug/physics",
     "debug/water",
     "debug/animation",
@@ -90,7 +101,7 @@ undocumented_unsafe_blocks = "deny"
 disallowed_methods = "deny"
 disallowed_types = "deny"
 # Lossy `as` stays a warning on the sites already in the tree.
-# scripts/lint-clippy.py denies a count above lint/lossy-cast-baseline.txt.
+# scripts/rust-tools/src/bin/lint-clippy.rs denies a count above lint/lossy-cast-baseline.txt.
 cast_possible_truncation = "warn"
 cast_possible_wrap = "warn"
 cast_sign_loss = "warn"

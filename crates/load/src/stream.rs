@@ -417,12 +417,26 @@ impl Streamer {
         base_ms: f32,
         frame_budget_ms: f32,
     ) {
+        self.step_with_staging(budget, views, base_ms, frame_budget_ms, false);
+    }
+
+    /// Shared-memory devices need room for the staging copy on the same heap.
+    pub fn step_with_staging(
+        &mut self,
+        budget: &Budget,
+        views: &[TextureView],
+        base_ms: f32,
+        frame_budget_ms: f32,
+        local_staging: bool,
+    ) {
         self.frame = self.frame.saturating_add(1);
         self.complete_uploads();
         self.apply_views(views);
         self.evict_pressure(budget);
         let admit = self.admit(base_ms, frame_budget_ms);
-        self.load(budget, admit);
+        let free = budget.ceiling().saturating_sub(budget.heap_usage);
+        let upload = if local_staging { free / 2 } else { free };
+        self.load(budget, admit, upload);
         self.count_sample_holes();
     }
 
@@ -590,17 +604,19 @@ impl Streamer {
         admit
     }
 
-    fn load(&mut self, budget: &Budget, mut admit: u64) {
-        if !self.transfer_ready && !self.pending.is_empty() {
+    fn load(&mut self, budget: &Budget, mut admit: u64, mut upload: u64) {
+        if !self.transfer_ready {
             return;
         }
         // The starvation floor. `admit` comes from the time a frame leaves
         // under its budget, so a scene that runs over budget admitted nothing,
-        // ever, and its textures stayed at their coarsest mip. After
-        // STARVE_FRAMES such frames with nothing in flight, the next mip of
-        // the nearest texture is let through whatever its size. One mip, then
-        // the count starts again, so the ceiling still holds between them.
+        // ever, and its textures stayed at their coarsest mip.
+        // After STARVE_FRAMES with nothing in flight, group the nearest
+        // texture's tiny levels into one bounded transfer. Waiting another
+        // 30 frames per level leaves a tall atlas blurry after a camera cut.
+        // A larger level still gets one transfer to itself.
         let mut floor = self.starved >= STARVE_FRAMES && self.pending.is_empty();
+        let mut tail = None;
         let mut wanted = false;
         let mut admitted = false;
         loop {
@@ -622,12 +638,16 @@ impl Streamer {
                 let next = have - 1;
                 let bytes = self.textures[index].levels[usize::try_from(next).unwrap_or(0)].bytes;
                 wanted = true;
-                if bytes > admit && !floor {
+                if floor {
+                    tail = Some((index, STARVE_BATCH_BYTES));
+                    floor = false;
+                } else if bytes > admit
+                    && !tail.is_some_and(|(id, left)| id == index && bytes <= left)
+                {
                     continue;
                 }
-                floor = false;
                 admitted = true;
-                if !budget.admits(self.committed, bytes) {
+                if bytes > upload || !budget.admits(self.committed, bytes) {
                     self.refused = self.refused.saturating_add(1);
                     continue;
                 }
@@ -639,6 +659,12 @@ impl Streamer {
                     bytes,
                     submitted: self.frame,
                 });
+                upload -= bytes;
+                if let Some((id, left)) = &mut tail {
+                    if *id == index {
+                        *left = left.saturating_sub(bytes);
+                    }
+                }
                 admit = admit.saturating_sub(bytes);
                 progress = true;
             }
@@ -983,11 +1009,11 @@ pub fn ultra_near() -> f32 {
     }
 }
 
-/// Overrun halves the rate, headroom grows it, and the admit stays under
-/// Frames in a row with a finer mip wanted and none admitted before one is let
-/// through (`Streamer::load`).
+/// Frames with no admission before a single texture can make progress.
 pub const STARVE_FRAMES: u32 = 30;
+const STARVE_BATCH_BYTES: u64 = 256 * 1024;
 
+/// Overrun halves the rate, headroom grows it, and the admit stays under
 /// `bytes_per_ms * leftover_ms` computed from the meter, not from `rate`.
 #[must_use]
 pub fn slow_bus() -> f32 {
@@ -1335,6 +1361,60 @@ mod tests {
         assert_eq!(stream.bytes_per_ms(), 1 << 20);
         assert!(stream.holds_memory(0, 0), "the old one-byte rate stranded the new atlas");
         assert!(!stream.is_resident(0, 0), "the upload still needs its fence");
+    }
+
+    #[test]
+    fn uploads_share_the_free_heap_and_recover_when_pressure_lifts() {
+        for (local_staging, bytes) in [(false, 256), (true, 512)] {
+            let mut stream = Streamer::new(0, 0.0, 0);
+            stream.add_texture(8, 8, &[256, 64, 4]);
+            flood(&mut stream);
+            let view = [TextureView {
+                index: 0,
+                distance: 1.0,
+                visible: true,
+                derivatives: Some(near_derivatives(8)),
+            }];
+            let mut budget = byte_budget(2048, 512);
+            budget.heap_usage = budget.ceiling() - bytes;
+            stream.set_transfer_ready(false);
+            stream.step_with_staging(&budget, &view, 1., 16., local_staging);
+            assert_eq!(stream.pending_copies(), &[]);
+            stream.set_transfer_ready(true);
+            stream.step_with_staging(&budget, &view, 1., 16., local_staging);
+            assert_eq!(stream.committed(), 68);
+            budget.heap_usage = budget.ceiling();
+            for _ in 0..=STARVE_FRAMES {
+                stream.step_with_staging(&budget, &view, 40., 16., local_staging);
+                assert_eq!(stream.pending_copies(), &[]);
+                assert_eq!(stream.finest_resident(0), Some(1));
+            }
+            budget.heap_usage = 0;
+            for _ in 0..=STARVE_FRAMES + 1 {
+                stream.step_with_staging(&budget, &view, 1., 16., local_staging);
+            }
+            assert_eq!(stream.finest_resident(0), Some(0));
+        }
+    }
+
+    #[test]
+    fn teleport_recovers_a_tall_atlas_on_slow_frames() {
+        let mut stream = Streamer::new(0, 0., 0);
+        let sizes = (0..15)
+            .map(|i| 4 * (4096_u64 >> i).max(1) * (18600_u64 >> i).max(1))
+            .collect::<Vec<_>>();
+        stream.add_texture(4096, 18600, &sizes);
+        let budget = Budget::from_heap_size(4 << 30, 0, 0, Headroom::default());
+        let view = [view_at(0, 1., near_derivatives(18600))];
+        for _ in 0..245 {
+            stream.step(&budget, &view, 32., 16.);
+            let batch = stream.pending_copies();
+            if batch.len() > 1 {
+                assert!(stream.inflight_bytes() <= 256 * 1024);
+            }
+        }
+        assert_eq!(stream.finest_resident(0), Some(0));
+        assert_eq!(stream.committed(), sizes.iter().sum::<u64>());
     }
 
     #[test]

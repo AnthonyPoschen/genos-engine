@@ -1,0 +1,21 @@
+Frame cost of the cone-traced cascades against the old path at one view.
+
+Starts genos-lighting headless under a memory cap, pauses scene time, and
+reads `timing` over --frames frames with the old path, then with
+cone_cascades=on once its field is resident. Also prints the seconds from
+turning cone mode on to its first probes (the coarse levels' build and upload)
+and to the fine levels' (the clip volumes about the eye). Prints the GPU and CPU frame
+milliseconds of each and the cone probe counts (`cone_stats`), and writes
+them to --out/cost.json. A measurement, not a gate: it always exits 0 unless
+the program could not be driven (UNSURE, exit 2).
+
+  --view hall|sponza   the view (default hall; see cone_stability_gate)
+  --size WxH           window size (default 1280x720)
+  --pose X,Y,Z,YAW,PITCH  stand here in the view's scene in place of its pose
+  --frames N           frames to time (default 120)
+  --bin PATH           genos-lighting binary (default target/release/genos-lighting)
+  --port N             command port (default 18799)
+  --out DIR            evidence directory (default genos-debug/cone-cost/<view>-<size>)
+  --set KEY=VALUE    a lighting setting for cone mode, e.g.
+                     cone_cascades.probe_px=16 (repeatable)
+  -h, --help           this text

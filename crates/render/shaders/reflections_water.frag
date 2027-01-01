@@ -1,6 +1,8 @@
 #version 450
+#extension GL_EXT_control_flow_attributes : require
 #extension GL_GOOGLE_include_directive : require
 #include "reflections.glsl"
+#include "curvature.glsl"
 
 layout(location = 0) in vec3 v_pos;
 layout(location = 1) in vec3 v_albedo;
@@ -9,9 +11,14 @@ layout(location = 3) in float v_shade;
 layout(location = 4) in vec2 v_uv;
 layout(location = 5) flat in vec4 v_appearance; // scattering RGB, relative clarity
 layout(location = 6) in vec2 v_river;
+layout(location = 7) flat in int v_zoom;
 layout(location = 0) out vec4 out_color;
 
 #include "water_data.glsl"
+#define GENOS_SCENE_BINDING 3
+#include "scene_data.glsl"
+#define GENOS_WATER_VIEW
+#include "weather_grid.glsl"
 
 layout(set = 0, binding = 1) uniform sampler2D scene_depth;
 layout(set = 0, binding = 2) uniform sampler2D scene_color;
@@ -21,12 +28,70 @@ const float HIT_MIN_T = 0.01;
 const float MISS_T = 1.0e9;
 const float COUNT_ROUND = 0.5;
 const float NDC_SCALE = 2.0;
+
+bool in_scope(vec2 uv) {
+    if (water.scope_mask.w <= 1.0) return false;
+    vec2 delta = (uv * NDC_SCALE - 1.0 - water.scope_mask.xy) * vec2(water.up.w, 1.0);
+    return dot(delta, delta) < water.scope_mask.z * water.scope_mask.z;
+}
+
+vec2 water_ndc(vec2 uv) {
+    vec2 ndc = uv * NDC_SCALE - 1.0;
+    return in_scope(uv) ? (ndc - water.scope_offset.xy) / water.scope_mask.w : ndc;
+}
 const float DEPTH_ALONG_EPS = 1.0e-4;
 const float NORMAL_EPS = 1.0e-8;
-const float CLEAR_DEPTH = 0.9995;
+const float CLEAR_DEPTH = 0.0005;
 const float COS_T_FLOOR = 0.05;
 
 #include "water_light.glsl"
+#include "hdr_shoulder.glsl"
+#include "hdr_intensifier.glsl"
+#include "hdr_agx_eval.glsl"
+
+// The opaque pass can see either a seabed or the sky behind this water.
+// Neither supplies the colour of the air between the eye and the waves.
+vec4 water_air(vec3 ray, float range) {
+    vec4 lighting;
+    vec4 depth;
+    if (sea_cached) { depth = sea_view; lighting = sea_view_light; }
+    else depth = weather_path(water.eye.xyz, ray, range, false, water.sun.xyz, lighting);
+    vec3 sun = water.sun.xyz;
+    vec3 direct = water.sunlight.rgb / max(water.sun.y, 0.01);
+    vec3 air = sky_radiance(water.eye.y, ray, sun, direct, scene.sky.rgb, water.sunlight.w, false);
+    float sheet;
+    vec3 layer = cloud_integral(water.clouds, water.eye.xyz, ray, range, air,
+                                direct, scene.sky.rgb, sun, sheet);
+    float transmission = exp(-depth.x) * sheet;
+    vec3 scatter = regional_radiance(depth, lighting, ray, air, layer - air * sheet,
+                                      direct, scene.sky.rgb, sun);
+    return vec4(max(scatter, vec3(0.0)), transmission);
+}
+
+layout(std430, set = 0, binding = 4) readonly buffer WaterBackground {
+    uvec2 pixels[];
+} opaque;
+
+bool linear_water() {
+    return scene.weather_at != 0u && water.display.z > 0.5;
+}
+
+vec3 water_background(vec2 uv) {
+    if (!linear_water()) return textureLod(scene_color, uv, 0.0).rgb;
+    uvec2 dims = uvec2(water.params.zw);
+    uvec2 p = uvec2(clamp(uv * water.params.zw, vec2(0.0), water.params.zw - 1.0));
+    uvec2 packed = opaque.pixels[p.y * dims.x + p.x];
+    return vec3(unpackHalf2x16(packed.x),unpackHalf2x16(packed.y).x);
+}
+
+vec3 display_water(vec3 c) {
+    if (water.display.w > 0.0) {
+        c = intensify(c, water.display.w);
+    }
+    c *= water.display.x;
+    return water.display.y > 0.5 ? agx_eval(c)
+        : vec3(tone_channel(c.r), tone_channel(c.g), tone_channel(c.b));
+}
 const float FLOW_PERIOD = 3.0;
 const float RIPPLE_NEAR = 9.0;
 const float RIPPLE_FAR = 42.0;
@@ -76,24 +141,19 @@ vec3 nearest_plane(vec3 origin, vec3 dir, vec3 miss) {
 vec3 reconstruct(float depth, vec2 frag) {
     vec2 size = max(water.params.zw, vec2(1.0));
     vec2 uv = frag / size;
-    vec2 ndc = uv * NDC_SCALE - 1.0;
+    vec2 ndc = water_ndc(uv);
     float hx = ndc.x * water.up.w * water.params.y;
     float hy = -ndc.y * water.params.y;
     vec3 dir = normalize(water.forward.xyz + water.right.xyz * hx + water.up.xyz * hy);
     const float near_z = 0.05;
-    const float far_z = 200.0;
-    float row_z = far_z / (near_z - far_z);
-    float row_w = (far_z * near_z) / (near_z - far_z);
-    float z_cam = -row_w / (depth + row_z);
-    float dist_fwd = -z_cam;
+    float dist_fwd = near_z / max(depth, 1.0e-7);
     float along = max(dot(water.forward.xyz, dir), DEPTH_ALONG_EPS);
     return water.eye.xyz + dir * (dist_fwd / along);
 }
 
 float forward_distance(float depth) {
-    float offset = water.surface.z;
-    float far = water.surface.y;
-    return offset / (depth - 1.0 + offset / far);
+    float near = water.surface.z;
+    return near / max(depth, 1.0e-7);
 }
 
 const vec4 RIVER_KX = vec4(1.08, -0.58, 7.83, -3.59);
@@ -266,7 +326,7 @@ float lens_depth(vec3 view) {
     return water.surface.w * water.lens.y - water.lens.w * dot(view, water.lens.xyz);
 }
 
-vec3 sampled_surface(vec2 uv, float depth) {
+vec3 sampled_surface(vec2 uv, float depth, bool below) {
     vec3 incident = normalize(v_pos);
     float range = length(v_pos);
     vec2 slope;
@@ -300,14 +360,44 @@ vec3 sampled_surface(vec2 uv, float depth) {
         foam = min(1.0, SURFACE_FOAM * detail.z + wake.z + crest_gain * crest * fade * white);
         unresolved = smoothstep(filter_start, filter_end, range);
     }
-    vec3 normal = normalize(v_normal + vec3(slope.x, 0.0, slope.y));
-    bool below = water.lens.w > 0.0 ? lens_depth(v_pos * gl_FragCoord.w) > 0.0
-                                      : water.surface.w > 0.0;
-    vec3 horizon = normalize(mix(normal, vec3(0.0, 1.0, 0.0), unresolved));
+    // Inverse transpose of the height displacement. Filtering unresolved
+    // ripples still leaves the tilt of the sea at the geometric horizon.
+    vec2 tilt = water.sun.w * v_pos.xz / max(1.0, PLANET_RADIUS_M - curve_drop(v_pos.xz));
+    vec3 sea_up = normalize(vec3(tilt.x, 1.0, tilt.y));
+    vec3 wave_normal = v_normal;
+    wave_normal.xz += tilt * v_normal.y;
+    vec3 normal = normalize(wave_normal + vec3(slope.x, 0.0, slope.y));
+    vec3 horizon = normalize(mix(normal, sea_up, unresolved));
     vec3 facing = below ? -normal : horizon;
     float ratio = below ? 1.0 / WATER_IOR : WATER_IOR;
     float fresnel = reflection_fresnel(ratio, max(0.0, dot(facing, -incident)));
     vec3 reflected = reflection_mirror_dir(incident, facing);
+    vec3 transmitted;
+    bool refracted = reflection_refract(incident, facing, 1.0 / ratio, transmitted);
+    vec2 bent;
+    float column, path;
+    bool sky_through_surface = false;
+    if (refracted) {
+        float to_opaque = max(0.0, forward_distance(depth) * gl_FragCoord.w - 1.0) * range;
+        column = min(v_albedo.z, abs(incident.y) * to_opaque);
+        path = column / max(COS_T_FLOOR, abs(dot(transmitted, facing)));
+        vec3 hit = v_pos + transmitted * min(REFRACTION_LIMIT, path);
+        vec2 offset = vec2(dot(hit, water.right.xyz) / water.up.w, -dot(hit, water.up.xyz));
+        float ahead = dot(hit, water.forward.xyz);
+        bent = GRADE_HALF + GRADE_HALF * offset / (max(ahead, DEPTH_ALONG_EPS) * water.eye.w);
+        if (v_zoom != 0) {
+            bent = GRADE_HALF + (bent - GRADE_HALF) * water.scope_mask.w + GRADE_HALF * water.scope_offset.xy;
+        }
+        if (ahead <= 0.0 || in_scope(bent) != (v_zoom != 0) || any(lessThan(bent, vec2(0.0))) || any(greaterThan(bent, vec2(1.0)))
+            || texture(scene_depth, bent).r >= gl_FragCoord.z) {
+            bent = uv;
+        }
+        sky_through_surface = below && texture(scene_depth, bent).r <= 0.0;
+    }
+    // Only one leg can see the sky. From below, the reflected leg stays
+    // underwater and only a refracted ray can reach the atmosphere.
+    vec3 sky = vec3(0.0);
+    if (!below || sky_through_surface) sky = sky_reflection(below ? transmitted : reflected);
     // Under total internal reflection the ray turns back into the column.
     // Approximate its return light down to the bed without inventing scenery.
     vec3 environment;
@@ -320,30 +410,23 @@ vec3 sampled_surface(vec2 uv, float depth) {
         const float ripple_filter_near = 3.0;
         const float ripple_filter_far = 18.0;
         float roughness = smoothstep(ripple_filter_near, ripple_filter_far, range);
-        vec3 smooth_normal = normalize(mix(horizon, normalize(v_normal), roughness));
+        vec3 smooth_normal = normalize(mix(horizon, normalize(wave_normal), roughness));
         vec3 scene_ray = reflection_mirror_dir(incident, smooth_normal);
-        environment = reflect_scene(uv, scene_ray, sky_reflection(reflected), range);
+        environment = reflect_scene(uv, scene_ray, sky, range);
     }
+    vec4 air = vec4(0.,0.,0.,1.);
+    if (!below && scene.weather_at != 0u) air = water_air(incident, range);
     vec3 reflection = nearest_plane(water.eye.xyz + v_pos, reflected, environment);
-    vec3 transmitted;
     vec3 result = reflection;
-    if (reflection_refract(incident, facing, 1.0 / ratio, transmitted)) {
-        float to_opaque = max(0.0, forward_distance(depth) * gl_FragCoord.w - 1.0) * range;
-        float column = min(v_albedo.z, abs(incident.y) * to_opaque);
-        float path = column / max(COS_T_FLOOR, abs(dot(transmitted, facing)));
-        vec3 hit = v_pos + transmitted * min(REFRACTION_LIMIT, path);
-        vec2 offset = vec2(dot(hit, water.right.xyz) / water.up.w, -dot(hit, water.up.xyz));
-        float ahead = dot(hit, water.forward.xyz);
-        vec2 bent = GRADE_HALF + GRADE_HALF * offset / (max(ahead, DEPTH_ALONG_EPS) * water.eye.w);
-        if (ahead <= 0.0 || any(lessThan(bent, vec2(0.0))) || any(greaterThan(bent, vec2(1.0)))
-            || texture(scene_depth, bent).r <= gl_FragCoord.z) {
-            bent = uv;
+    if (refracted) {
+        vec3 background = below ? texture(scene_color, bent).rgb : water_background(bent);
+        if (!below && linear_water()) {
+            // The opaque seabed already includes the air in front of the
+            // water. Remove that shared segment before water attenuation.
+            background = max(background - air.rgb, vec3(0.0)) / max(air.a, 1e-5);
         }
-        vec3 background = texture(scene_color, bent).rgb;
-        vec3 transmission = background;
-        if (below && texture(scene_depth, bent).r >= 1.0) {
-            transmission = sky_reflection(transmitted);
-        } else if (!below) {
+        vec3 transmission = sky_through_surface ? sky : background;
+        if (!below) {
             vec3 light = water_light(transmitted);
             if (v_river.x <= GRADE_HALF) light += (1.0 - unresolved) * crest_light(incident, normal);
             background = caustic_receiver(background, bent, v_pos.y);
@@ -355,24 +438,59 @@ vec3 sampled_surface(vec2 uv, float depth) {
         }
         result = mix(transmission, reflection, fresnel);
     }
-    return below ? through_water(result, range, max(0.0, water.surface.w), incident, water_light(incident))
-                 : mix(result, vec3(1.0), foam);
+    if (below) return through_water(result, range, max(0.0, water.surface.w), incident, water_light(incident));
+    result = mix(result, vec3(1.0), foam);
+    // The water surface is composited after opaque geometry. Reflection
+    // rays already include their own sky. Integrate the remaining eye leg.
+    if (linear_water()) return display_water(result * air.a + air.rgb);
+    if (scene.weather_at != 0u) {
+        // The byte-only pipeline has no scene radiance buffer.
+        float opacity = 1.0 - air.a;
+        if (opacity < 1e-6) return result;
+        return mix(result, display_water(air.rgb / opacity), opacity);
+    }
+    if (water.sunlight.w > 0.0) {
+        // The background already contains integrated scattering in the
+        // framebuffer's display space. Reduce the surface contribution as
+        // the foreground becomes opaque, matching the adjacent coastline.
+        float cloud_trans;
+        cloud_integral(water.clouds, water.eye.xyz, incident, range, vec3(0.0),
+                       vec3(0.0), vec3(0.0), water.sun.xyz, cloud_trans);
+        float trans = air_transmission(water.eye.xyz, incident, range, water.sunlight.w);
+        result = mix(texture(scene_color, uv).rgb, result, trans * cloud_trans);
+    }
+    return result;
 }
 
 void main() {
     vec2 frag = gl_FragCoord.xy;
     vec2 uv = frag / max(water.params.zw, vec2(1.0));
+    // The underwater overlay covers both views once. Surface geometry has two projections.
+    if (v_shade != 0.0 && in_scope(uv) != (v_zoom != 0)) discard;
     float depth = texture(scene_depth, uv).r;
+    vec3 view;
+    float coverage = 1.0;
+    bool submerged = false;
     if (v_shade == 0.0) {
-        vec2 screen = (uv * NDC_SCALE - 1.0) * vec2(water.up.w, 1.0) * water.eye.w;
-        vec3 view = water.forward.xyz + screen.x * water.right.xyz - screen.y * water.up.xyz;
-        float coverage = 1.0;
+        vec2 screen = water_ndc(uv) * vec2(water.up.w, 1.0) * water.eye.w;
+        view = water.forward.xyz + screen.x * water.right.xyz - screen.y * water.up.xyz;
         if (water.lens.w > 0.0) {
             float wet = lens_depth(view);
             float edge = NDC_SCALE * water.lens.w * water.eye.w / water.params.w;
             if (wet <= -edge) discard;
             coverage = smoothstep(-edge, edge, wet);
         }
+    } else if (v_shade < 0.0) {
+        // The opaque depth copy is reversed Z. Skip the wave, reflection
+        // and weather rays behind land even when discard delays depth tests.
+        // Keep the hardware test for overlapping water and the scoped view.
+        if (depth > gl_FragCoord.z) discard;
+        submerged = water.lens.w > 0.0 ? lens_depth(v_pos * gl_FragCoord.w) > 0.0
+                                      : water.surface.w > 0.0;
+        if (!submerged) sample_sea_air();
+    }
+    if (v_shade <= 0.0) sample_water_light();
+    if (v_shade == 0.0) {
         float distance = length(view) * forward_distance(depth);
         vec3 ray = normalize(view);
         vec3 background = texture(scene_color, uv).rgb;
@@ -383,7 +501,7 @@ void main() {
         return;
     }
     if (v_shade < 0.0) {
-        out_color = vec4(sampled_surface(uv, depth), 1.0);
+        out_color = vec4(sampled_surface(uv, depth, submerged), 1.0);
         return;
     }
     vec3 eye = water.eye.xyz;
@@ -406,7 +524,7 @@ void main() {
         transmitted = nearest_plane(v_pos, transmitted_dir, v_albedo);
     }
     float beer_dist = 0.0;
-    if (depth < CLEAR_DEPTH) {
+    if (depth > CLEAR_DEPTH) {
         vec3 hit = reconstruct(depth, frag);
         float thickness = abs(dot(hit - v_pos, facing));
         float cos_t = bent ? max(abs(dot(normalize(transmitted_dir), facing)), COS_T_FLOOR) : 1.0;

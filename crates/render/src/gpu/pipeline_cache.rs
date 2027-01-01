@@ -20,7 +20,7 @@ pub(super) struct DiskCache {
 }
 
 impl DiskCache {
-    pub(super) fn from_properties(properties: &[u8]) -> Self {
+    pub(super) fn from_properties(properties: &[u8], cache: Option<&Path>) -> Self {
         // VkPhysicalDeviceProperties starts with five native u32s, then
         // deviceName[256] and pipelineCacheUUID[16]. Cache headers are LE.
         let word = |start: usize| {
@@ -39,7 +39,7 @@ impl DiskCache {
         header[12..16].copy_from_slice(&device.to_le_bytes());
         header[16..].copy_from_slice(&uuid);
         let id = u128::from_be_bytes(uuid);
-        let path = Path::new(DIR).join(format!(
+        let path = cache.unwrap_or_else(|| Path::new(DIR)).join(format!(
             "vk-pipeline-cache-{vendor:08x}-{device:08x}-{id:032x}.bin"
         ));
         Self {
@@ -228,7 +228,7 @@ mod tests {
         properties[8..12].copy_from_slice(&vendor.to_ne_bytes());
         properties[12..16].copy_from_slice(&device.to_ne_bytes());
         properties[276..292].fill(uuid);
-        DiskCache::from_properties(&properties)
+        DiskCache::from_properties(&properties, None)
     }
 
     #[test]

@@ -17,7 +17,7 @@ const DEFAULT_ROWS: usize = 200;
 
 /// Project assets shared by the workspace and the agent.
 pub(crate) struct AssetsPane {
-    root: PathBuf,
+    pub(super) root: PathBuf,
     loaded: bool,
     entries: Vec<Asset>,
     filter: Option<Kind>,
@@ -362,6 +362,7 @@ impl Editor {
     /// Set the project root scanned by Find and the asset tree.
     pub fn set_assets_root(&mut self, root: impl Into<PathBuf>) {
         self.assets.set_root(root);
+        self.reload_groups();
     }
 
     /// The `editor_asset_tree` tool: set the kind, search, open folders or

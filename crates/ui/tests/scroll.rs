@@ -1,5 +1,3 @@
-#![cfg_attr(test, expect(clippy::unwrap_used, reason = "a test aborts when a fixture fails"))]
-
 //! A page taller than the window scrolls. The tab bar stays where it was.
 //! The wheel follows the panel's wheel policy.
 

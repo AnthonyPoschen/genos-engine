@@ -1,6 +1,6 @@
 // Specular oracle scenarios (stage S0, docs/systems/lighting/specular-v3-design.md).
 // Run through scripts/lighting/oracle_run.sh with SPEC=1; scored by
-// scripts/lighting/oracle_metrics.py (spec_err_near, spec_pop, frames_to_ref, spec_ms).
+// cargo run -q -p genos-lighting-tools --bin oracle_metrics -- (spec_err_near, spec_pop, frames_to_ref, spec_ms).
 // Same PASS/PROFILE/HIST conventions as lighting_oracle.rhai.
 //
 // Engine hooks this script needs (stage S0b, not yet in the script API):

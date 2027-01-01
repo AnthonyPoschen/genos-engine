@@ -1,0 +1,34 @@
+{
+  "upper_arm": [
+    0.31,
+    "glenohumeral centre to elbow axis (acromion-radiale 0.337 less the acromion offset)"
+  ],
+  "forearm": [
+    0.262,
+    "elbow axis to wrist (radiale-stylion)"
+  ],
+  "hand_length": [
+    0.194,
+    "wrist crease to middle fingertip (hand length)"
+  ],
+  "thigh": [
+    0.43,
+    "hip centre to knee axis (trochanterion less femoral epicondyle height, less the trochanter offset)"
+  ],
+  "shin": [
+    0.41,
+    "knee axis to ankle axis (epicondyle height less lateral malleolus height)"
+  ],
+  "foot_length": [
+    0.27,
+    "heel to toe tip (foot length)"
+  ],
+  "clavicle": [
+    0.17,
+    "sternoclavicular joint to glenohumeral centre (clavicle 0.155 plus the acromion to joint offset)"
+  ],
+  "neck": [
+    0.1,
+    "C7/T1 to the atlanto-occipital joint (cervical column chord)"
+  ]
+}

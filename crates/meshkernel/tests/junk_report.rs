@@ -68,11 +68,36 @@ fn rim_junk_is_flagged_by_kind_inside_the_scope_only() {
 }
 
 #[test]
+fn slivers_by_part_counts_each_thin_quad_once_even_with_no_examples() -> Result<(), String> {
+    let mut mesh = primitives::grid(4.0, 0.01, 4, 1)?;
+    let faces: Vec<_> = mesh.model.faces.keys().copied().collect();
+    mesh.add_part("strip", None, &[], &faces[..3])?;
+    mesh.add_part("rim", Some("strip"), &[], &faces[..2])?;
+    let mut docs = Documents::new();
+    docs.open("j", mesh)?;
+    let default = docs.execute("j", "agent", &parse(r#"{"command":"junk_report","all":true}"#)?, None)?;
+    let default = default.get("reply").unwrap_or(&default);
+    assert_eq!(default.get("slivers").and_then(Value::as_u64), Some(4));
+    assert!(default.get("slivers_by_part").is_none());
+    let command = parse(r#"{"command":"junk_report","all":true,"by_part":true,"top":0}"#)?;
+    let reply = docs.execute("j", "agent", &command, None)?;
+    let found = reply.get("reply").unwrap_or(&reply);
+    assert_eq!(found.get("slivers").and_then(Value::as_u64), Some(4));
+    assert_eq!(found.get("sliver_triangles").and_then(Value::as_u64), Some(8));
+    assert!((n(found, "min_angle_deg") - 0.01_f64.atan().to_degrees()).abs() < 1e-6);
+    assert_eq!(found.get("worst"), Some(&parse("[]")?));
+    let groups = parse(r#"[{"part":"rim","slivers":2},{"part":null,"slivers":1},{"part":"strip","slivers":1}]"#)?;
+    assert_eq!(found.get("slivers_by_part"), Some(&groups));
+    Ok(())
+}
+
+#[test]
 fn bad_thresholds_and_no_scope_are_refused() {
     let mut docs = Documents::new();
     docs.open("j", sheet()).ok();
     for (text, says) in [
         (r#"{"command":"junk_report"}"#, "needs a scope"),
+        (r#"{"command":"junk_report","all":true,"by_part":"yes"}"#, "by_part must be a boolean"),
         (r#"{"command":"junk_report","all":true,"sliver_deg":90}"#, "sliver_deg is 0 to 60"),
         (r#"{"command":"junk_report","all":true,"fold_deg":200}"#, "fold_deg is 0 to 180"),
     ] {

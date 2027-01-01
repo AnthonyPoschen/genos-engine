@@ -5,12 +5,12 @@
 
 use std::sync::RwLock;
 
-use genos_ecs::{SceneHandle, World};
+use genos_ecs::SceneHandle;
 use genos_math::{Mat4, Vec3};
 
 use crate::{
-    DebugSettings, EventLoopSettings, FogSettings, FpsCounterSettings, LightingSettings,
-    MenuSettings, ReflectionSettings,
+    DebugSettings, EventLoopSettings, FogSettings, FpsCounterSettings, GeometrySettings,
+    LightingSettings, MenuSettings, ReflectionSettings,
 };
 
 /// World matrices in draw-list order, reused across a frame.
@@ -190,6 +190,15 @@ pub struct Light {
     pub direction: Vec3,
 }
 
+/// World-space emission cone of a runtime point lamp.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spotlight {
+    pub axis: Vec3,
+    pub outer_cos: f32,
+    pub soft_spill: bool,
+    pub range_m: f32,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Floor {
     pub position: Vec3,
@@ -227,11 +236,12 @@ pub struct Scene {
     /// Rows for the floor, walls, solids, and lights. The draw order is the
     /// handle lists below, not these columns: a removal swaps a column row and
     /// the list keeps the surviving handles in place.
-    pub(crate) objects: World,
+    pub(crate) objects: crate::scene_store::Objects,
     pub(crate) floor_handle: SceneHandle,
     pub(crate) wall_order: Vec<SceneHandle>,
     pub(crate) solid_order: Vec<SceneHandle>,
     pub(crate) light_order: Vec<SceneHandle>,
+    pub(crate) spotlights: std::collections::BTreeMap<SceneHandle, Spotlight>,
     /// glTF instances and mesh-workbench objects. Not a draw list.
     pub(crate) model_order: Vec<SceneHandle>,
     /// Parent writes a walk rejected because they would cycle.
@@ -253,6 +263,8 @@ pub struct Scene {
     pub ceiling: Option<Ceiling>,
     /// None: a ray that leaves the scene brings nothing back, and the background is black.
     pub sky: Option<Sky>,
+    /// Supplied by a running clock, independent of authored sky colour.
+    pub night_sky: Option<crate::NightSky>,
     /// Lighting features, quality knobs, and the active preset. A scene file sets
     /// this; the renderer applies it each frame. The default is preset `high`.
     pub lighting: LightingSettings,
@@ -293,6 +305,10 @@ pub struct Scene {
     /// GPU particle budget and the stage-1 emitter. Off until `enabled` and
     /// `count` are set, so an existing picture is unchanged.
     pub particles: crate::ParticleSettings,
+    /// Heat-haze warp of `scene_lin`. Empty source lists skip the pass.
+    pub heat: crate::HeatSettings,
+    /// Virtualized geometry LOD, Hi-Z, streaming, and rasterizer knobs.
+    pub geometry: GeometrySettings,
 }
 
 impl Scene {

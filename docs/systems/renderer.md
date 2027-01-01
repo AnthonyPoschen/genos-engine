@@ -2,6 +2,75 @@
 
 The renderer owns the Vulkan draw. It turns a world and a camera into one presented frame. Lighting runs inside that draw.
 
+## Diagnose a device loss
+
+The editor saves stderr under its output directory in `sessions/`. Match
+the PID in the first line to the kernel journal. An ae-world flight ended
+at frame 41622 with `flight wait failed: -4` and NVIDIA Xid 109. That wait
+observed the failure of earlier GPU work. The error alone did not identify
+the pass or resource.
+
+1. Check `gpu_diagnostics` for the device, driver word and checkpoint support.
+   Search for `gpu_device_lost`, `gpu_report`, `gpu_wait` and `gpu_shape_range`.
+   A wait line means a fence passed the 50 ms threshold. A range line means
+   a vertex or index span exceeded the selected shape buffer.
+2. Match `seq` across `gpu_history` and `gpu_page`. The last 32 draw attempts
+   include camera pose, flight slot, submission status, copy volume, retire
+   counts, lighting field keys and sampling settings. The last 64 page events
+   identify allocations, copy destinations, retirement and release by buffer
+   handle. A draw interrupted before submission can still show the previous
+   draw's bound state. Use `presented` to find nearby memory and streaming
+   records. If execution stops before the report, look for `gpu_progress`
+   every 120 draw attempts that reach submission.
+3. On a driver-reported device loss, read `gpu_checkpoint` for each distinct
+   graphics and compute queue when supported. Shape and texture copies share
+   the graphics queue. Stage 0x1 is the top of the pipeline and 0x2000 is
+   the bottom. Markers indicate positions reached in the command stream.
+   Cone stage names mark the end of the corresponding recording interval.
+   The interval between markers can span frames and cannot prove the cause.
+   See [Vulkan checkpoint queries](https://docs.vulkan.org/refpages/latest/refpages/source/vkGetQueueCheckpointDataNV.html).
+
+If the timeout coincides with the first `ready=true` draw, check the
+scene buffer layout. In one ae-world build the CPU wrote the first lamp at
+byte 448 while the landscape shader read byte 288. The GPU then read the
+wrong grid entries. `cargo build --release --bin genos-editor` checks the
+compiled landscape shader's `SceneData.tail` offset against `pack::SCENE_TAIL`.
+Keep the fixed fields in `scene_data.glsl` and `pack::scene_bytes` in the same
+order. The offset check cannot detect two fields exchanged within the header.
+
+From the game root, run `GENOS_GPU_TIMES=60 genos-engine editor -- --frames 240`.
+Check for `gpu_progress` with `ready=true` after the handoff and a clean exit.
+This also prints the history at draw 32. GPU checkpoint queries require
+a lost device. Run `cargo test -p genos-render --lib a_lost_queue` to
+check decoding with simulated driver replies. Default operation adds no
+GPU readback or synchronization for diagnostics.
+
+### Match a synchronization warning to a buffer
+
+`gpu_bindings` records the raster descriptor sets and buffer handles at
+setup and on a report. Match handles within the same session. For example,
+synchronization validation flagged a fragment read of binding 0 after a
+previous flight's copy. The handle matched `scene`. If there are no scene
+deltas to upload, `update_resident_scene` still orders transfer writes
+before fragment reads of that buffer.
+
+With the Khronos validation layer available, run
+`VK_LAYER_SYNCVAL_SHADER_ACCESSES_HEURISTIC=1 cargo test -p genos-render --test particles_gpu overlapping_flights`.
+The first run must have no hazard. The test then removes the particle
+barrier to verify that validation detects the missing dependency. This
+test checks queue synchronization and cannot identify the cause of a
+particular device timeout.
+
+### Read the last picture after an acquisition failure
+
+If `set_keep_pictures(true)` was active, `read_earlier_frame` consumes the
+picture retained before the latest draw attempt. A failed acquisition
+leaves the next flight unsubmitted. Its host buffer can be empty, so the
+renderer remembers which flight actually submitted the retained picture.
+An unavailable or consumed picture returns an error before Vulkan maps
+memory. Run `cargo test -p genos-render --test particles_gpu an_out_of_date_acquire -- --nocapture`
+to exercise the error report, readback and next draw.
+
 ## Camera roll
 
 A game can return a tilt in radians from `Preview::camera_roll` after each
@@ -32,12 +101,120 @@ Run `cargo test -p genos-render --test gate_presented landscape_props_block_the_
 to compare presented sunlight with and without a caster, at two ranges,
 with a clipped far plane and after restoring the default.
 
-Landscape occlusion trees share the world’s triangle data until upload.
+For repeated landscape props, point each glTF node at the same mesh.
+Genos expands each rigid primitive once per import and shares its local
+shadow tree. Each placement has independent bounds, visibility and pose.
+The mesh holds positions, normals, UVs and colours in shared `Arc<Vec<_>>`
+arrays. Edit an attribute with `Arc::make_mut` to detach only that array.
+Large primitives split into world cells still expand at each pose.
+Run `cargo test -p genos-render --lib repeated_terrain_uses_one_cpu_payload -- --nocapture`
+to measure the unique backing arrays for 10,000 placements.
+Run `cargo test -p genos-render --lib repeated_landscape_nodes -- --nocapture`
+to compare the Nanite geometry upload, live pool and colour atlas bytes
+for one and 100,000 placements of the textured quad. Instance records and
+cluster candidates grow with the placement count.
+
+The terrain stream uses `World::terrain_parts` for scenery that keeps the
+same mesh and material across placements. Repeated primitives stay resident.
+The main Nanite view groups fixed terrain in 128 m cells and separates
+sizes by powers of two. The CPU rejects cells outside the view or too small
+for even their largest member to cover a pixel at the closest depth.
+Each surviving cell contributes runs of instance indices to one batch per
+primitive. Cached transforms follow that order in memory. The speculative
+scan visits each shared root through its fixed prototype. A visible copy
+can still request its own detail. Camera clearance uses the same cell
+bounds to skip distant groups. In a `RENDER_US` trace compare `pack`,
+`prefetch` and `nanite_finish` while flying toward a dense stand, then
+compare the reverse flight to check the cost of offscreen instances.
+Run `cargo test -p genos-render --lib clustered_scenery` to check that the
+groups keep every visible placement and preserve the nearest distance.
+
+The GPU reads the cached transform and conservative bounds of each fixed
+copy. The rigid instance uses two spare skin words for three half extents
+and a pivot offset rounded upwards. Before requesting pages, the cluster
+kernel skips placements below one pixel in both dimensions. Remaining
+clusters go through frustum and depth tests. The CPU still handles nearby
+height refinement and packs zoom, reflections and wireframes separately.
+The shadow tree keeps offscreen placements. Run
+`cargo test -p genos-render --lib gpu_filters_subpixel` for the Vulkan check.
+
+During import, call `World::fix_terrain_placement` only for objects that
+will always keep the same pose, visibility and bounds. Damageable objects
+must stay live so that shadow and camera checks see movement.
+Run `cargo test -p genos-render --lib cooked_terrain_keeps_visible_transforms`
+to check scene reload, hidden objects, scale, alpha masking and zoom.
+
+Landscape objects with identical local triangle trees share one GPU copy,
+even when their transforms or tints differ. Genos compares the encoded
+words before sharing a tree. The mesh field reserves up to 12.5% for
+growth, capped at 16 MiB when the allocation grows.
+Each layer keeps a static tree and a smaller tree for objects that have
+moved or changed visibility. The first change removes the object from
+the static tree. Later poses update the moving tree without rebuilding
+the region. Both trees refer to the same resident mesh triangles.
+A geometry change resets membership. With `GENOS_SCENE_DELTA=1`, check
+for `static rebuild=false` during continuous motion. The presented sun
+test above moves a panel across the light path repeatedly before hiding it.
+
+Moving draws each keep one local mesh root. Median splits keep their tree
+size stable while the visible count stays fixed. A change in tree size
+used to shift the following detail layer and upload about 9.8 MB on a
+pump rotation. Check with `cargo test -p genos-render --lib animated_clusters`.
+
+For a regional Play benchmark, start the ordinary player session. A
+scripted vehicle preview can omit animated props elsewhere in the world.
+In Assault Element run
+`GENOS_GPU_TIMES=1 GENOS_SCENE_DELTA=1 ./editor --size 2494x1376 --drive '{"do":"command","id":"play"}'`
+from the game root. Check the field report in `lighting.cone_stats` for
+fine bricks and ground samples before measuring a minute of
+`capture.timing`. Record the sun and camera because Play randomizes the
+initial time of day. Inspect `field delta runs` for upload spikes while
+the moving mesh count stays constant.
 The renderer retains a CPU copy of the mutable field records for comparison.
 It uploads the trees in batches when geometry or the buffer layout changes.
 Use `GENOS_SCENE_DELTA=1` to inspect the bytes sent after a pose change.
 Check `vk_traffic_rate` at frame 100 for large maps. Sending each tree
 separately caused about 22,000 buffer allocations during startup on a regional map.
+
+## Turning in a landscape
+
+After five steady frames the renderer walks the current landscape once.
+Only frames without visible geometry uploads can prefetch. Each batch
+allows 32 MiB of source vertices and checks elapsed time after each mesh.
+It stops at 7 ms or when the view changes. The renderer leaves 128 MiB
+above the device reserve and checks the frame budget before each batch.
+Prefetch requires a full batch of room within the first quarter of the
+off-camera cache. For example, a 256 MiB cache with 48 MiB already
+retained has only 16 MiB left for prefetch, so the next batch waits.
+Copies share the graphics queue with drawing. A copy fence protects the
+staging buffer and command pool until the upload completes.
+
+Each heap sample includes the pages already on the GPU, including those
+waiting for the last draw to finish. Subtract other allocations from the
+heap ceiling to find room for geometry. If usage enters the reserve, trim
+the farthest cached shapes until the remaining shapes fit. Reuse that
+estimate until the next sample so a single deficit is charged once.
+
+A small mesh mirror keeps its base material. A live reflection needs a
+projected bounding rectangle of at least 256 pixels excluding scissor
+padding. At higher resolutions the minimum grows to the square of
+one sixty-fourth of the viewport height, rounded down before squaring. A live mirror replays the world and
+prevents single-view batching, even when only a few pixels are visible.
+
+To check retention, hold the camera still until the initial uploads finish.
+With `GENOS_GPU_TIMES=1`, turn through 360 degrees twice and reverse
+direction. Compare `gpu_shapes` cumulative `uploaded_bytes` across turns
+and `RENDER_US` phases with `capture.timing`. A prefetched page used to
+start at the world origin, so a distant camera dropped it on the next frame.
+Run `cargo test -p genos-render --lib a_prefetched_distant_chunk` to check
+that turning keeps it and travel releases it.
+
+Wayland uses a separate presentation queue when the graphics family has
+a spare queue. At most one present is pending. In this mode `present` times
+enqueueing, `submit` includes any wait before the next image acquisition,
+and the frame counter advances on enqueue. Captures present synchronously.
+Run `cargo test -p genos-render --test swapchain_recreate -- --nocapture`
+on a device that logs `dedicated Wayland presentation queue` to check resize.
 
 ## Transient defocus
 
@@ -56,6 +233,11 @@ with `Renderer::open_with_metrics` so the Performance panel can read
 and other windows keep their own metric configuration.
 
 ## Static plant batches
+
+For small previews, call `World::refresh_plant_shadows()` after planting or
+removing batches. Flora Studio traces the tallest 2,048 placements at least
+0.5 m high, sharing each mesh across placements. The shadows follow the
+sun and use the resting shape of the plant. Wind only moves the visible leaves.
 
 [World::add_plants](../../crates/render/src/foliage/plants.rs) stores a unit-height, vertex-coloured mesh
 and 1 to 65,535 placements with root, uniform scale and yaw. Each variant owns a surface slot.
@@ -121,10 +303,16 @@ The test compares presented masks with `Gpu`, checks that the hidden
 draw disappeared and removes the panel to catch stale occlusion.
 The `gpu_plant_hiz` knockout keeps the image but fails the submission check.
 
-## Skinned crowds
+## Skinned crowds and distant scenery
 
-After the resident mesh arena is compacted, the renderer groups visible
-skin draws by their final vertex and index ranges. One compute workgroup
+In opaque views with at least 256 draws, rigid scenery beyond 32 metres
+and four times its largest half extent can join the skinned batches.
+Near geometry stays in the depth prepass. The distance check selects
+the rendering path. Only a fully obscured bound can fail the depth test.
+Height materials expand the bound to include displaced surfaces.
+
+The renderer groups eligible draws by buffer page, vertex range and
+index range. It binds each page before issuing its indirect commands. One compute workgroup
 per range copies the surviving instance records into a separate part of
 the current frame buffer. Each instance still selects its own material,
 bone palette and correctives. The GPU writes one indirect command per
@@ -142,7 +330,53 @@ and pyramid use. Visible counts require a readback frame. Run
 `cargo test -p genos-render --test skinned_regions` to compare coverage
 with a wall hiding half of a batch.
 
+## Returning from a preview
+
+Call `Renderer::set_preview_world(true)` before drawing a separate preview and
+pass `false` when returning. With enough reported heap space the renderer keeps
+one set of scene textures and streaming state. It checks the material keys on
+return and drops the saved images under pressure. The last visible scene mesh
+pages can use up to one eighth of the usable budget, capped at 768 MiB. A preview
+without mesh fields or terrain overwrites only the header of the existing field
+buffer. The next scene draw restores the header or repacks a changed layout.
+
+## Texture upload pressure
+
+Each transfer shares the free device budget after the configured reserve.
+The streamer checks the sum of the new mip bytes against that space, even
+when a slow frame triggers the starvation rule. Devices without a separate
+host staging memory type also reserve room for the staging copy. A refusal
+keeps the current mip visible and retries when the budget permits. The
+renderer refreshes the heap reading after a transfer. The limit covers mip
+payloads. Vulkan allocation padding, minimum fallback pages and the sampled
+atlas itself still require space.
+
+A teleport can expose a large atlas at full resolution after a distant
+view needed only its smallest level. After 30 frames without an admission,
+the nearest requested texture can load its next level even on a slow
+frame. Small levels of that same texture can share the transfer up to
+256 KiB total. Larger levels still consume the whole exception. Each
+level must fit the remaining heap and staging allowance.
+
+Run `cargo test --locked -p genos-load teleport_recovers` for the
+4096 × 18600 atlas case. Previously a 245-frame run above budget ended
+at mip 7. Confirm actual presentation with the `texture_stream` line
+in the renderer probe. For a settled full-resolution colour atlas,
+`wanted=0 resident=0 shown=0` should agree. Check the rendered frame
+as well, since residency alone cannot establish what was drawn.
+
 ## GPU memory diagnostics
+
+Standalone games write a snapshot to `game.log` at startup and every ten
+seconds during play. Look for `gpu frame=`. Compare `usage_bytes` with
+`budget_bytes` to see the headroom the driver reports. Each row below the
+snapshot groups device-local allocations by source file, line and resource.
+Sites below 1 MiB share the last row. Together the rows sum to `local_bytes`.
+
+The mesh field uses `field_bytes` of `field_capacity`. The capacity and
+`mip_bytes` already appear in the allocation rows. Adding them again would
+double count the mesh field and streamed mip pages. For a comparison, use
+the same camera path and let the scenery cache warm up before sampling.
 
 The [editor session log](editor/README.md#session-logs) includes the renderer's
 stderr. Search for `gpu_memory` and `gpu_allocation_failed`. The renderer
@@ -159,6 +393,13 @@ Each sample includes the frame number and Unix time in milliseconds.
 - Compare samples from the same view over time. If usage grows while local
   and parked bytes stay flat, check driver allocations outside the tracker.
   A lower budget can also reduce headroom.
+
+Transfer buffers retain enough space for the largest upload in each
+command slot. They prefer coherent host memory so a large scene load
+leaves device memory available for shader inputs. On devices without a
+separate host heap they use any compatible coherent memory. To check
+this on a discrete GPU, compare `local_upload_bytes` after loading the
+same scene and count allocation retries while turning through it.
 
 After a driver memory error, `gpu_memory_retry` reports the result of
 the retry after Genos releases parked blocks. Zero means success.
@@ -206,9 +447,7 @@ that second interval. Frame timing changes the route slightly.
    and waiting for sustained recovery before expanding the mesh radius again.
    Keep visible geometry resident and test turns across both thresholds.
 3. If staging allocations dominate, try a mapped ring and reuse each range
-   only after its transfer fence signals. If compaction dominates first-lap
-   uploads, measure copying unchanged ranges on the GPU. Keep the CPU recovery
-   path when the old and new buffers cannot fit together.
+   only after its transfer fence signals.
 
 Repeat with a 4 GB card, a slower PCIe link and without
 `VK_EXT_memory_budget`. Track transient peaks during growth and resize.
@@ -271,29 +510,40 @@ keep a separate key and use one vertex per corner.
 
 When the new block is smaller, it holds vertices followed by local
 32-bit indices in the original triangle order. Depth, colour and reflection
-draws skip hidden triangle ranges in this same order. Compaction moves the
-whole block, so the indices stay valid.
+draws skip hidden triangle ranges in this same order. The vertex and index data stay
+on the same page for the lifetime of the block.
 
 The renderer can reuse shapes out to the terrain horizon during a turn.
 An off-camera shape leaves the cache when the camera moves more than
 1,024 m from its last view and the shape is also more than 1,024 m away.
 The renderer measures shape distance from the eye to the nearest point
-on the object bounds. It never loads unseen shapes to fill the cache.
-When space is limited, the nearest candidates get priority.
+on the object bounds. When space is limited, previously drawn shapes
+take priority over speculative uploads. Each group keeps the nearest
+candidates first.
 
-The full radius is the larger of 1,024 m and the terrain horizon. It applies while at least a quarter of the Vulkan budget remains
-above the reserve. Below that point, halving the remaining space quarters the
-radius. At the reserve the cache empties. The renderer also releases excess
-GPU buffer capacity above 64 MiB at that point. The scene's frame budget
-limits the combined size of visible shapes, cached shapes and particle images.
+The maximum radius is the larger of 1,024 m and the terrain horizon.
+The cache can use the space above the Vulkan reserve plus the space its
+active pages already occupy. It reaches full radius at a quarter of the
+heap budget. Below that point, halving this space quarters the radius.
+At the reserve the cache empties. The renderer frees empty pages after
+outstanding draws finish.
+
+The scene budget limits the combined size of visible shapes, cached
+shapes and particle images. The renderer indexes visible blocks by key.
+It budgets cached blocks against the packed vertex and index sizes once
+the visible blocks are ready. Off-camera blocks may use up to 1/32 of the
+device budget after headroom, capped at 256 MiB. Visible geometry has
+first claim on the scene budget and does not count against this cap.
+Partly occupied pages can hold more bytes than the retained blocks.
 
 Each `gpu_shapes` log entry gives the radius in metres and pool statistics
 before that frame's transfers.
 
 - `live_bytes` includes `cached_bytes` for off-camera shapes.
 - `shared_bytes` counts vertex data that repeated instances share.
-- `span_bytes` includes holes before compaction. `capacity_bytes` is the
-  current GPU buffer size.
+- `span_bytes` includes gaps in the logical address space. `capacity_bytes`
+  counts the allocated bytes across active pages.
+- `pages` counts active buffers. `added` counts new buffers this frame.
 - `indexed_corners` and `indexed_vertices` count original corners and stored
   vertices across resident indexed meshes. Each shared block counts once.
   Hardware vertex shader invocations also depend on index order and caching.
@@ -301,7 +551,7 @@ before that frame's transfers.
   Subtract two samples to measure traffic across a turn or a lap.
 
 Run `cargo test -p genos-render --lib pool::indexed` to check exact seam
-preservation and relocation. Run `cargo test -p genos-render --test skinned_regions`
+preservation across page growth. Run `cargo test -p genos-render --test skinned_regions`
 for GPU readback of a hidden region and a morphed quad.
 
 Run `cargo test -p genos-render --test material_stream -- turn --test-threads=1`
@@ -309,28 +559,39 @@ to check cache pressure, turns and travel. With a 64 km horizon and ample
 space, a mesh 2 km away survives a turn without a second upload. Travelling
 1.5 km out of view makes the renderer upload it again on return.
 
-The pool merges adjacent free spans after in-flight draws retire. Before a
-growth, it packs live blocks together and remaps each draw, including partial
-draws. The buffer grows only if those blocks still need more space. Spare
-capacity is at most 25% or 128 MiB, whichever is smaller, with a 4 KiB
-minimum when the budget permits.
+Each resident terrain patch has its own GPU buffer, sized for its vertices
+and indices. Other meshes share buffers called pages. The first shared
+page starts at 64 KiB. Later pages double up to 32 MiB. A larger block gets
+a page of its own. Each draw uses the page and the local vertex offset.
+Indirect plant batches end at page boundaries. New pages leave all resident
+blocks in place, even when the old buffers would not fit twice in VRAM.
 
-Growth copies the existing prefix on the GPU. Compaction copies resident
-blocks to their new offsets in a separate buffer. Both paths upload new
-records in batches of up to 32 MiB. If both buffers cannot fit above the
-VRAM reserve or allocation fails, the renderer saves the old data in a
-temporary transfer buffer. It releases the old buffer and retries at the
-required size. Transfer buffers for shapes and atlas data prefer coherent
-system memory on discrete GPUs.
+The renderer uploads new records in batches of up to 32 MiB. One transfer
+can write to several pages. The pool merges adjacent free ranges on the
+same page after outstanding draws retire. Empty pages keep their logical
+address for reuse. The renderer frees each buffer after its last draw.
+Partly occupied pages
+can retain unused space. On allocation failure, the renderer releases parked
+memory and retries the new page once.
 
 Run `cargo test --release -p genos-render --test gate_presented shape_growth -- --nocapture`
-to check the presented image across normal growth, an allocation failure
-and compaction. The last frame moves the blue card. Check for
-`compact=true` and the same pixel counts for all three cards.
+to check the presented image across page growth, an allocation retry and
+replacement of a card on the first page. The cards on both pages must
+retain their pixel counts.
 
 Particle image pixels stay in one resident buffer. The draw uploads those pixels when the image is first admitted or when the pixels change. A later frame can move particles, age them, or select another frame of the same image. That frame does not upload the pixels again. The per-frame write is the positions, the ages, or the frame selection.
 
+The renderer uses cached texture projections first. It distributes the remaining triangle samples across workers for large views.
+
 Shape blocks and particle images share one byte budget. Required in-view geometry outranks unused blocks and optional particle images. A new admit that would pass the budget drops unused blocks first. It then shrinks or drops the particle image. Geometry that fits on its own stays resident.
+
+For sampled colour and normal atlases, the transfer image of each mip
+with at least 1 MiB of source data can leave VRAM once the copy completes
+and the sampled atlas holds the result. Genos waits for the transfer fence.
+It keeps smaller fallback images and can restore a larger mip from the
+source chain when the requested level changes. Uploads still need temporary
+space. The streaming budget continues to account for logical mip levels.
+Compare `material_page_bytes` with the `shown` level in `stream_probe`.
 
 Texture mips use a second, shared account: `VramBudget` in `genos-load`, filled from `VK_EXT_memory_budget` on the device-local heaps every few frames (`Renderer::vram_budget`). The texture target is what remains after reported non-texture bytes and the headroom. `Renderer::set_heap_budget_override` replaces that queried `heapBudget` and `heapUsage` for the next frames; `None` returns to the device query. `Renderer::material_stats` is those counters for the frame: committed bytes, the texture target, refused uploads, evictions, thrash, holes, the admit rate, and the base frame time. MCP `get_material_stats` and the stress log read that. Lighting does not read it yet. A texture upload that returns `VK_ERROR_OUT_OF_DEVICE_MEMORY` is an error string `out of device memory`, not an abort. The retry goes through `allocate_texture`: it evicts the lowest-priority mip and frees that mip's device memory before allocating again. `Renderer::fail_next_device_allocs` makes the next device allocations return that error without calling the driver. `Renderer::device_bytes` drops only when that retry's free reaches the driver. Each loaded atlas is registered as a mip chain. `World::stream_textures` adds more chains after the colour and normal atlases; each names the object whose triangles supply distance and derivatives. The frame passes those into the streamer. All the draws that read the colour atlas (or the normal atlas) share its one resident mip, so its demand is the finest footprint of all its visible draws, and its distance is the nearest. The nearest draw used to set the demand alone: the editor viewer puts the soldier's five part maps in one colour atlas, and from the front a near part with large texels held the atlas at a coarse mip, so the torso and legs drew as square blocks (gate `atlas_stream`, guard `atlas_finest_draw`). `Renderer::stream_probe` is the probe: for each chain the wanted, the finest resident and the shown mip, and for each draw the mip that draw alone wants. MCP `get_material_stats` returns it as `stream`, and `genos-editor --frames` prints it after the last frame (`texture_stream` and `texture_stream_part` lines). Transfer submits copy staging bytes into a device-local mip image for the mips that are in flight, on the dedicated transfer queue when the device has one, otherwise the graphics queue's transfer support, then blit the finest resident mip into a device-local atlas. The frame polls the fence. The fragment shader filters each sample within its own rectangle. The RGBA path uses a linear blit to stretch the resident level to mip zero. Block images use their original mip. The atlas blit takes the resident page image and not the staging buffer. Before that blit the submit fills the staging buffer with zeros, then reads texel 0 back from the page image. A staging copy into the atlas cannot be that texel.
 
@@ -360,12 +621,15 @@ Lighting is described in [Lighting](lighting/README.md). The raster writes a G-b
 
 [Meadow geometry](../../crates/render/src/foliage/meadow.rs) uses a species code, a canopy colour index and a stable fade phase per blade. The stem and seed head fade together. As the view widens, blades take on the [mean colour of their stand](../../crates/render/shaders/grass_palette.glsl). The terrain underneath uses the same world-space pattern and palette. Plain hair and fur ribbons keep their supplied colours.
 
-Painted terrain shares a [spatial index of brush discs](../../crates/render/src/world/grass_cover.rs) in binding 8. The first visible overlapping patch uploads it. A zero skin count and a one-based offset let the fragment shader look up the most recent stroke. The [cover shader](../../crates/render/shaders/grass_cover.glsl) filters detail by the projected pixel footprint. See the [foliage checks](foliage.md#probes-and-checks).
+Painted terrain shares a [spatial index of brush discs](../../crates/render/src/world/grass_cover.rs) in binding 8. The first visible overlapping patch uploads it. A zero skin count and a one-based offset let the fragment shader look up the most recent stroke. The [cover shader](../../crates/render/shaders/grass_cover.glsl) filters detail by the projected pixel footprint. Across the outer 45% of the brush radius, up to 6 m, the tint fades with the local moisture and grain. The terrain material adds its grain and relief after this blend, including under dense blades. The stroke still wins over earlier strokes throughout its footprint. See the [foliage checks](foliage.md#probes-and-checks).
 
 ### Landscape instances
 
 `World::add_landscape_instances` returns a source instance and draw index
-for each imported primitive. The [terrain stream](terrain.md#static-scenery)
+for each draw. Large landscape primitives are split into 256 m cells using
+the first vertex of each triangle. Each draw has at most 43,690 triangles.
+The importer keeps glass, mirrors and per-corner occlusion charts intact.
+The [terrain stream](terrain.md#static-scenery)
 uses the mapping to switch every material of a broken piece together and
 move the visible bounds with the falling shell. Run
 `cargo test --release -p genos-scene-program terrain_damage` to check the
@@ -386,10 +650,14 @@ more quickly beyond 20 cm from the cell centre. A draw can add up to 600,000
 vertices. If it exceeds that budget the packer retries at coarser spacing,
 then falls back to parallax. Skinned draws retain parallax.
 
-Moving between cells can leave temporary gaps in the vertex buffer.
-When the gaps fit within the usual growth allowance and VRAM can hold
-both buffers, the renderer copies existing vertices on the GPU. Otherwise
-it compacts fragmented buffers on overflow and uploads the packed data.
+When the camera overlaps a large patch, the packer also checks each
+triangle’s bounding box. If every box is outside the refinement radius,
+the GPU keeps the original patch. The minimum gap tells the packer how
+far the camera can move before checking again. Changing the geometry
+or its transform invalidates that result.
+
+Moving between cells can leave temporary gaps in a page. New blocks
+can reuse those gaps once the previous draws have retired.
 
 Both vertex passes sample the resident colour atlas. Displacement is full
 through 0.65 m and fades into parallax by 1.25 m. The depth buffer and silhouettes
@@ -428,6 +696,11 @@ A weight change updates only the instance. The resident shape keeps its key.
 
 The terrain shader projects a shared detail map in world space.
 The four grain bands start at a 4 m repeat and increase by a factor of 5.3.
+With mip filtering, the shader keeps the first repeat within 16 m of the eye.
+It allows a gradual switch from 16 to 48 m if the pixel footprint needs
+coarser grain. Each subsequent switch uses the same range of four to twelve
+repeats of the current band. This keeps a grazing view from enlarging nearby
+ground features. Without mip filtering, the footprint alone controls the blend.
 Both the regional mesh and its insets request the mip for the widest band
 at the nearest patch bound. Using only the shortest repeat blurred the atlas
 into patches and left diagonal stripes in aerial views.
@@ -466,7 +739,8 @@ The crate is `crates/render`, package `genos-render`.
 - The picture clears to the scene's sky through the tone curve (black with no sky), so a pixel that meets nothing shows the light a ray that leaves the scene brings.
 - `Renderer::take_light_builds` returns the GPU time of each light build that finished since the last call. `LightBuildTimes::passes_ms` holds the spans copy, world direct, world bounce and tier, in that order. A still scene in a settled tier runs no build and returns none.
 - A wall draws its top face. A raised wall (`base` above 0) also draws its underside. A square solid draws turned by its `yaw`.
-- `MAX_OBJECTS` is 8192. Lamps, occluders and their grids are packed in the scene buffer tail; see [Lighting](lighting/README.md).
+- Visible shapes share the smaller of the scene byte budget and the device-local heap budget after headroom. Each unique shape costs geometry bytes once. Each instance needs one record in the Vulkan storage binding. Slot zero holds identity and the draw encoding allows 65,535 more slots. Under pressure Genos admits ground first, then scenery, nearest bounds first within each group. It preserves the original draw order. Run `cargo test -p genos-render --lib nearer_props` and `cargo test -p genos-render --test gate_presented scenery_in_front` to check selection and ground coverage.
+- Lamps, occluders and their grids are packed in the scene buffer tail. See [Lighting](lighting/README.md).
 - Each light build reads its own copy of the scene. The picture reads the scene of the frame it draws (one buffer per frame in flight): its direct light, shadows, inside tests and near-field rays use the solids and lamps where it rasterizes them, while the bounce comes from the last finished build. A box that turned since that build never tests its own faces as inside its old pose (which left them black until the next build landed).
 
 ## Game use
@@ -479,7 +753,22 @@ renderer.draw_with_overlay(&world, &camera, &rects, false)?;
 
 Each `ScreenRect` is a pixel rectangle. The draw places those rectangles after the world. The overlay does not test depth. The overlay does not write depth.
 
-The draw starts in `off`. That mode is the single-sample picture. `Renderer::set_antialias` selects the next picture. FXAA is a luminance-edge pass on the scene color. That pass runs before the overlay. SSAA was removed with GI v1 (it drew through the v1 fragment shader); panel code 2 now selects FXAA. The overlay is drawn at the presented size after the filter. A switch back to `off` draws the unfiltered image. The filter keeps no history.
+The renderer starts in `off`. The editor, Play and standalone games default to TAA. A project can override the mode through `Preview::antialias`. `Renderer::set_antialias` selects the next picture. FXAA is a luminance-edge pass on the scene color. It searches both sides of a luminance boundary together. Where one contrasting pixel lies between similar neighbours, it blends toward their average to reduce crawling on thin geometry. This can soften fine wires.
+
+For closely spaced edges, FXAA samples five pixels across the dominant
+edge direction. A stripe one or two pixels wide reverses the brightness
+gradient within that span. The filter blends across such stripes, with
+less weight at corners. A single monotone step keeps the usual edge
+filter. This reduces flicker when a rib changes apparent width. A rib
+that misses every pixel centre still leaves no colour to recover.
+
+Run `cargo test -p genos-render --test aa_picture` to compare two-pixel
+stripes, a one-pixel tip, a flat face and a silhouette with FXAA off and
+on. In ae-world, frame the workshop downpipe beside LAND at 800 × 540.
+Turn slowly along the side wall. Watch the distant ribs for alternating
+dark dashes and check that the nearer ribs remain distinct.
+
+Compare the same camera path with FXAA off to distinguish edge aliasing from changing illumination. The pass runs before the overlay. SSAA was removed with GI v1 (it drew through the v1 fragment shader); panel code 2 now selects FXAA. The overlay is drawn at the presented size after the filter. A switch back to `off` draws the unfiltered image. The filter keeps no history.
 
 Set `object.hidden = true` to hide an object and keep its light. Push a `DrawKind::Mesh` and replace `pose` to animate. Push a `DrawKind::SkinnedMesh` with one bone palette in `World::skins` for GPU dual quaternion skinning (`skin_dqs.glsl`); only the palette changes per frame. Its `hidden` triangle ranges are skipped by the draw (the regions an equipped slot option hides), and its `morph` offsets go on the bind pose before skinning (the slot shapes); see [slot hides and shapes](slot-hides-and-shapes.md). A change of `morph` uploads the bind pose once.) Push a `DrawKind::Particles` to draw cards. `color` is the base albedo. Also set `lit`, `emission`, `face_camera`, `angle`, and `image`. Push a `DrawKind::Shader` with a `Displacement` to build a grid from a height map.
 
@@ -511,11 +800,51 @@ A screen-space shader does not run a custom program yet. Custom SPIR-V is not lo
 
 The raster draws the opaque shapes' depth first, then shades with an equal-or-nearer depth test, so each pixel shades one opaque surface however many faces cover it. The depth prepass runs `depth_mask.frag` with colour writes off, so an alpha-tested hole is discarded before the G-buffer. The G-buffer uses early fragment tests, and a discard there would not punch the depth that was already written. Material atlases are storage buffers (binding 4 colour, binding 7 normal). Sampling repeats in 0..1. Clamp and mirrored repeat are not in the shader. A normal map perturbs the vertex normal with a screen-space tangent; the mesh does not store tangents. Lighting and raster are two GPU stages in one submit. The CPU does not wait between them. A normal draw does not stall on the GPU fence. There are two frames in flight. An acquire that returns out of date resets that flight's fence and does not submit. `read_earlier_frame` and `frame_fog_columns` wait a flight fence only when that slot still has a submit in flight.
 
-The picture modes are `off` and FXAA. The draw does not run MSAA, SMAA, or TAA. The filter does not change the lighting. The filter does not change the overlay.
+### Native temporal antialiasing
 
-The swapchain uses mailbox when the surface lists mailbox. The next choice is immediate mode. The last choice is FIFO. `vkAcquireNextImageKHR` returning `VK_ERROR_OUT_OF_DATE_KHR` rebuilds the swapchain and tries once more. A second out-of-date result skips that frame instead of ending the process. A minimized window does not acquire. Each in-flight frame has its own dynamic patch. The shape pool is one shared buffer.
+In Play and standalone games, `Preview::graphics_capabilities` lets a project
+check `Renderer::supports_dlaa()` before it handles input. The check requires
+the [DLAA adapter](../../tools/native-aa/README.md#nvidia-dlaa), an NVIDIA
+device with the required Vulkan extensions, a packed display format and
+a successful NGX capability query. The renderer caches the query per device.
+The first temporal draw still creates the feature and its image resources.
+The x64 Linux and Windows [packages](packaging.md#package-nvidia-dlaa)
+keep the adapter and NVIDIA runtime beside the executable. The standalone
+loading screen credits the SDK when the adapter is installed.
 
-A write into a live pool block waits until both frames are done. A new block at the end of the pool does not wait. An unused block can be reused after those frames finish.
+Use `--aa taa` in the editor or `Renderer::set_antialias(Antialias::Taa)`.
+TAA uses
+two, four or eight centred projection offsets at display resolution.
+Each frame samples one position. `taa` and `taa8x` select the original eight-position cycle.
+At rest, `taa2x`, `taa4x` and `taa8x` give accepted history weights of 50%, 75% and 90%.
+During motion the shader lowers history weight as each pixel moves farther
+across the screen. Lighting retains distance and object IDs until the next
+raster pass. When camera translation separates two depths by more than
+half a pixel, the filter rejects mismatched history. Newly exposed edges
+use a small spatial filter. Run `cargo test -p genos-render --test taa_motion`
+to compare shrub detail during a pan and a strafe with the stationary view.
+The renderer resets history when the mode changes. It reconstructs
+camera motion from the G-buffer distance and the last submitted camera,
+rejects disoccluded history by depth, and clips the cubic history sample
+to the current colour neighbourhood. History holds packed RGB and distance
+in two alternating GPU buffers (16 bytes per pixel total). The overlay
+and particles draw after the resolve. Monitor `aa(Taa)` in `--gpu-times 1`.
+
+History resets on a world or size change, a camera cut or a frame outside
+the temporal path. Scopes own their jitter. Scopes, wireframe, diagnostic
+views, orthographic cameras and defocus use the spatial path. Floating-point
+scRGB skips packed AA. Tagged moving objects use current colour because
+the G-buffer lacks previous skinned positions. Transparent surfaces have
+no independent velocity and can leave trails.
+
+Run `cargo test -p genos-render --test gate_presented temporal_aa -- --nocapture`
+to measure brightness changes and local edge contrast during a continuous
+pan over thin geometry. Compare settled and moving captures separately.
+A single screenshot cannot establish temporal stability.
+
+The swapchain uses mailbox when the surface lists mailbox. The next choice is immediate mode. The last choice is FIFO. `vkAcquireNextImageKHR` returning `VK_ERROR_OUT_OF_DATE_KHR` rebuilds the swapchain and tries once more. A second out-of-date result skips that frame instead of ending the process. A minimized window does not acquire. Each in-flight frame has its own dynamic patch. Both frames share the shape pages.
+
+New blocks use fresh space or ranges that both frames have finished reading.
 
 The profile is not part of `Renderer::draw`. There is no per-shader GPU time. The timestamp span does not include a CPU wait.
 
@@ -526,7 +855,7 @@ waits, field updates, draw preparation, geometry uploads, palette preparation,
 scene updates, submission and presentation. Submission includes any requested
 readback. CPU and GPU execution overlap. Disable these probes for FPS tests.
 
-`--gpu-times N` prints a `GPU_MS` line every N frames. `GENOS_GPU_TIMES` is the mirror and applies only when that argument was omitted (`GENOS_GPU_TIMES=N`: every N; a value that is not a number uses 120). The line names the picture size and the present mode (`mailbox`, `immediate`, or `fifo`). It splits the non-lighting passes from the lighting span: `setup` (resident scene and mesh-field updates, the swapchain barrier, and the lighting header fill), `gbuffer` (the depth prepass and the shaded raster), `aa` (the antialias resolve), `overlay`, `copy` (the swapchain copy, and the host copy when a readback asked for it), `nonlight` (those five added), `lighting` (everything `lighting_passes` records), and `frame` (`nonlight` + `lighting`). `LIGHTING_MS` splits that lighting span. An overlay drawn inside the scene pass, which happens only when lighting is off and antialias is off, stays in `gbuffer` and `overlay` reads zero. A frame copies its picture to the swapchain; only a readback draw also copies it into host memory, and `read_picture` copies the last picture when called (`set_keep_pictures` copies every frame, for `read_earlier_frame`). It also gives each light build's passes: the tier copy, the world direct and bounce passes, and the tier rays, with builds per frame and rays per build. After a `|` come wall-clock builds per second (all builds, and those that ran tier work), the most tier rays one build traced, the ray budget of the last batch (`settle` while settling), `seen_settled`, the bricks in view with no work left out of all bricks in view, and frames per second. `GENOS_NEAR_RAYS=N` sets the near-field rays per pixel (0 turns the near field off), so the raster difference is the near field's share. `GENOS_TIER_MS` is the least GPU time a build may take (1.5 ms); a build may take as long as the running time between pictures, since it runs on its own queue and its measured time holds the frames it overlapped. The first line is preceded by `GPU_MEM`: how many of the buffers the CPU writes went to device-local memory (resizable BAR or the BAR window) rather than host memory the GPU reads over PCIe. `GENOS_PASS_TIMES=1` prints every light build. The tier learns what a ray costs from its timed builds: a faster build is taken at once and a slower one moves the cost only a little, since a build that shares the GPU with the picture only ever looks slower; only a build that used most of its budget can raise the cost, since a small build cannot fill the GPU. The budget holds in every scene: a pass bigger than what is left of it runs the share of the brick's probes that fits, and the rest in the next builds, so no build passes its budget by more than one probe's rays. A new brick shows once all its probes have their first light.
+`--gpu-times N` prints a `GPU_MS` line every N frames. `GENOS_GPU_TIMES` is the mirror and applies only when that argument was omitted (`GENOS_GPU_TIMES=N`: every N; a value that is not a number uses 120). The line names the picture size and the present mode (`mailbox`, `immediate`, or `fifo`). It splits the non-lighting passes from the lighting span: `setup` (resident scene and mesh-field updates, the swapchain barrier, and the lighting header fill), `gbuffer` (the depth prepass and the shaded raster), `reflections` (including mirror views and water), `glass` (transparent surfaces), `aa` (the antialias resolve), `overlay` (UI, particles and HDR finish), `copy` (the swapchain copy, and the host copy when a readback asked for it), `nonlight` (those seven added), `lighting` (everything `lighting_passes` records), and `frame` (`nonlight` + `lighting`). `LIGHTING_MS` splits that lighting span. An overlay drawn inside the scene pass, which happens only when lighting is off and antialias is off, stays in `gbuffer` and `overlay` reads zero. A frame copies its picture to the swapchain; only a readback draw also copies it into host memory, and `read_picture` copies the last picture when called (`set_keep_pictures` copies every frame, for `read_earlier_frame`). It also gives each light build's passes: the tier copy, the world direct and bounce passes, and the tier rays, with builds per frame and rays per build. After a `|` come wall-clock builds per second (all builds, and those that ran tier work), the most tier rays one build traced, the ray budget of the last batch (`settle` while settling), `seen_settled`, the bricks in view with no work left out of all bricks in view, and frames per second. `GENOS_NEAR_RAYS=N` sets the near-field rays per pixel (0 turns the near field off), so the raster difference is the near field's share. `GENOS_TIER_MS` is the least GPU time a build may take (1.5 ms); a build may take as long as the running time between pictures, since it runs on its own queue and its measured time holds the frames it overlapped. The first line is preceded by `GPU_MEM`: how many of the buffers the CPU writes went to device-local memory (resizable BAR or the BAR window) rather than host memory the GPU reads over PCIe. `GENOS_PASS_TIMES=1` prints every light build. The tier learns what a ray costs from its timed builds: a faster build is taken at once and a slower one moves the cost only a little, since a build that shares the GPU with the picture only ever looks slower; only a build that used most of its budget can raise the cost, since a small build cannot fill the GPU. The budget holds in every scene: a pass bigger than what is left of it runs the share of the brick's probes that fits, and the rest in the next builds, so no build passes its budget by more than one probe's rays. A new brick shows once all its probes have their first light.
 
 The picture does not read the tier's probes straight from the light field. Each frame, before the raster, a pass moves a view copy of each probe's coarsest cube toward the latest built one by `1 - exp(-dt / τ)`, so a build landing shows as a smooth fade, whatever the build rate. τ is `GENOS_TIER_VIEW_MS` (33 ms; 0 shows each build as it lands). The shown light is never dropped: a probe that dies (a moved solid now covers it) keeps its light with its sample count negated, so no reader takes it while the view holds it, and when the solid leaves it blends from that light to the new. A probe that moves a little (out of a solid's way) blends too; only a probe that never had light, or a slot that now holds another brick, snaps. A settling draw and a readback show the built field. A change pass traces the same rays for a probe every time, so the passes of one change only add samples, and they never jitter the picture; refine passes turn the rays every build. The built field is the working copy. The view keeps each probe's last whole update and blends to it; a brick's light becomes a whole update when its last change pass lands or its refining reaches its full samples, and only then does the view take it, in one blend; no value part way through reaches the screen. Where the camera stands never decides whether the view takes a whole update. A change that reaches a brick in the middle of its passes starts them over; once six change passes have landed since the picture last took the brick, that is a whole update too, so a brick whose light changes all the time still updates, every six passes. A probe that never showed light takes its first light at once. The tier ranks its work by what the camera sees. Each frame 32 x 18 rays across the view (turned by a sixteenth of a cell each frame) meet the nearest surface box, and each hit counts toward the bricks of the probes the picture reads there; the counts fade by a quarter a frame. Faces hidden behind others and everything off screen count nothing. A brick's priority is its share of the screen, times its nearness, times its staleness. The share is the rays that met it (about the pixels whose light it gives) plus `feed` (0.5) of what its most-seen neighbour got, since its light reaches them in one bounce; the rays reach `margin` (a quarter) past the screen's edges, where a hit counts `edge` (a quarter), so a brick the camera is about to turn to weighs something. Nearness is `near / (near + distance)` (`near` 4 m): a spinning box beside the camera matters more than one far off. Staleness is `1 + age / stale`, the age since the brick last finished an update (`stale` a quarter second), so under load the bricks the picture uses are refreshed in turn; a brick the picture does not use weighs nothing and gains nothing from waiting. A brick with a change under way also takes the share of the view's light the light that changed it brings: one view ray in sixteen (in turn) measures, for each light, its unshadowed light at the hit times the facing, when no shadow-casting box stands between, plus 0.3 of it for the bounce, faded like the seen counts; a change keeps `0.1 + 0.9 x` its light's share against the light that brings the most, so the light the view shows most lands first and a dim or hidden light lags until staleness brings its bricks round (a moved box or a new brick counts 1). An outside brick whose sun and sky light on an upward face (each directional light's height times its brightest channel, the sky as a sun straight up) has moved more than a fifth from what it last settled under takes its change passes: the shafts only mark where shadows moved, so a sun that set or a sky that faded left the open yard at day. Its priority gains eight times that relative change, so once in view the bricks holding day at night go before those that only follow a moving lamp; inside the building that term is zero. `TierStats` keeps the running settle times (change reaching a brick to its whole update) for the lights that bring at least half the top light's share, for dimmer ones, and for the outside drift, and the top light's share; the stress app's lighting text shows them. The weights are `TierWeights`, live through `Renderer::set_tier_weights`; `GENOS_TIER_WEIGHTS=near=4,feed=0.5,margin=0.25,edge=0.25,stale=0.25` sets them at start, and `GENOS_GPU_TIMES` and the bench print them. The tier spends its budget in that order: bricks the picture uses that wait for their first light take that cheap pass first (until then the picture reads the world probes there), then each brick takes its next pass, those with a change under way (their light is wrong) before those refining (right but noisy), each highest priority first, and inside a step of two in priority the brick furthest along first, so bricks finish rather than all creeping forward together. A pass that does not fit runs the share of its probes that does and the batch ends there, so the critical set is what the budget holds and the rest waits. One pass of many bricks keeps the GPU full; a round of a few bricks leaves most of it idle, its rays look dear and the budget shrinks. What is left deepens the bricks picked, in the same order: each takes every change pass it has left, as rounds of one pass each in the same build, before the next takes more. What the camera sees converges, bounces and refining included, while lights keep moving elsewhere. Bricks the picture does not use keep a quarter of the budget while any of them wait, so their light, which feeds what the picture shows, converges wherever the camera is. A brick whose update is done but whose light still moved by more than the notice band (and by more than its probes' noise) refines again, and its neighbours, whose bounce it feeds, take half that move toward their own refresh. With room for everything (a settling draw) every brick runs all its passes together. When solids move, only the boxes that changed are placed again: the bricks within the tier's reach of their old and new places get their probes again, the rest of the window keeps its probes. A brick whose probes came alive, died or moved keeps its light and takes the change passes, like a light change; a probe that came alive has no light, and readers skip it until its first pass. Only the bricks the move can reach take change passes: those within a metre plus two of the solid's sizes of its old or new place (its bounce, or the light it hid), and those a light reaches through its old or new place (its shadow). They join the same weighted order as a light change. A change of surface colours relights every brick. Each `BENCH` drop and rise line gives `view_ms`, when no brick on screen still had a change pass to take (they land one build later), `critical`, the most bricks on screen one batch took, and `batch_us`, the slowest CPU pick of a batch.
 
@@ -560,6 +889,10 @@ Each bilinear sample maps its four texels separately so materials can span
 a strip boundary. If the strips still exceed the limit, Genos tries the next
 smaller mip. Cooked block textures use the finest existing mip that fits.
 A cooked chain with no usable mip returns an error before upload.
+
+[Terrain texture residency](terrain.md#texture-residency) can move the CPU
+source into file-backed storage. The upload chain shares that source when
+the material keys and dimensions match. The device image stays in place.
 
 Compare `source`, `size` and `max_image_2d` in the `texture_stream` lines from
 `render.get_material_stats`. For example, a 4096 × 34284 colour atlas fits
@@ -598,7 +931,7 @@ Previously each new material copied and hashed all prior rows. On a release CPU 
 
 The atlas upload runs on the graphics queue. Before an upload replaces a mip, it waits for fragment sampling and transfer reads of the previous atlas. The staging barrier covers the logical buffer with `VK_WHOLE_SIZE`. Driver allocation padding can extend past that buffer.
 
-For a validation check, open a scene with a 4096 × 512 RGBA atlas and a full mip chain. Run 140 frames with `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation`. Pass the log to `scripts/vk-validation-gate.py`. An earlier run reported an invalid read stage (02819) and a staging range four bytes past the buffer (01189).
+For a validation check, open a scene with a 4096 × 512 RGBA atlas and a full mip chain. Run 140 frames with `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation`. Pass the log to `cargo run -q -p genos-lighting-tools --bin vk-validation-gate --`. An earlier run reported an invalid read stage (02819) and a staging range four bytes past the buffer (01189).
 
 ## Texture detail per frame
 
@@ -618,6 +951,30 @@ combines visible bounds, projects the group once and adjusts each draw for
 model scale, UV density, atlas rectangle and scope magnification. Terrain
 keeps its world-space calculation. Tiny static triangles and quads, alternate
 occlusion UVs and meshes without reliable density use direct sampling.
+
+A view can include many more textured objects than the frame admits
+for drawing. For these static meshes the renderer caches UV density
+by the pair of shared vertex and texture coordinate arrays. Each placement
+still projects its own bounds and model scale. Weak references prevent
+address reuse after an edit and let the arrays release their buffers.
+The cache prunes dead entries every 120 scans and drops live entries
+after more than 240 scans without use. A world change clears it.
+
+With `GENOS_SCENE_DELTA=1`, `mip_work` reports cached projections,
+remaining direct jobs and their triangle sample budget. In validation
+mode the second line is the reference calculation. At Talar from 974 m
+above ground the final validation frame sampled up to 5,426 triangles
+directly against 7,431,201 in the reference pass. No visible part
+requested less detail across the 25 frames. Finer requests can increase
+residency. Inspect both atlases with the stream probe.
+
+When the world contains more than 8,192 objects and every shared atlas is
+fully resident, the renderer rechecks the previous finest draw and then
+nearby candidates. A visible draw can settle the whole atlas at mip zero
+if even the longer texel axis requires it. Otherwise the full scan runs.
+An independent streamed texture also requires the full scan. Interactive
+probes list the examined parts. Use a readback frame or validation mode
+for the complete per-part list.
 
 New and approaching groups request finer detail immediately. The pending
 list contains only visible groups that can drop detail. Each frame the
@@ -704,13 +1061,18 @@ Call `Renderer::draw_water_frame` on the window thread with the latest complete 
 
 Run `cargo test -p genos-render --test gate_presented prepared_water_matches_a_serial_draw_with_a_changing_overlay` on a compositor. The presented river below the deck and the ocean from both sides of the surface must match the serial picture outside the UI strip, with and without an overlay. Run with `--features knockout` and `GENOS_KNOCKOUT=prepared_water` to omit the prepared vertices and make the comparison fail.
 
-`water_mesh.rs` builds two grid axes. Spacing starts at 0.5 m and doubles with distance. For a lone ocean with at most eight wave components, the renderer uploads six vertices and 1,504 bytes of grid and wave data. Each cell draws one instance. In `water_surface.vert`, the vertex shader reconstructs the same two triangles per cell and evaluates the waves at each corner. It uses the existing reflection pass and needs no tessellation shader or extra render target. The host reduces the phase at the eye in double precision. The shader solves for the horizontal displacement in camera-relative meters and applies the same shallow-water limit as physics.
+`water_mesh.rs` builds two grid axes. Spacing starts at 0.5 m and doubles with distance. For a lone ocean with at most eight wave components, the renderer uploads six vertices and 2,304 bytes of grid and wave data. Each cell draws one instance. In `water_surface.vert`, the vertex shader reconstructs the same two triangles per cell and evaluates the waves at each corner. It uses the existing reflection pass and needs no tessellation shader or extra render target. The host reduces the phase at the eye in double precision. The shader solves for the horizontal displacement in camera-relative meters and applies the same shallow-water limit as physics.
 
-With more waves or any local regions, the CPU samples the grid and sends camera-relative triangles. At a region boundary, the renderer searches along each crossing edge. Separate triangles keep a high lake from sloping down to the ocean. A narrow channel or island can disappear between samples. The grid spans about 3 km from the camera at its largest setting.
+With more waves or any local regions, the CPU samples the grid and sends camera-relative triangles. At a region boundary, the renderer searches along each crossing edge. Separate triangles keep a high lake from sloping down to the ocean. A narrow channel or island can disappear between samples. The grid grows to cover the camera view distance, up to 17 levels. Water vertices and frustum checks follow the same curvature as the terrain. Wave sampling, wakes and buoyancy use the original map coordinates. The surface normal follows the local slope of the curved sea even after distant ripples fade.
 
 Run `cargo test -p genos-render --test reflections_parity -- --nocapture` on lavapipe to compare height, normal and horizontal velocity to the CPU solver. The absolute error limit is 1e-5. On a compositor, run `cargo test -p genos-render --test gate_presented the_gpu_ocean_matches_the_sampled_waterline -- --nocapture` to compare the presented image against CPU geometry. This caught ripple drift at 24 km when the GPU interpolated absolute positions. The fragment shader now adds the eye after interpolation. Use `--features knockout` with `GENOS_KNOCKOUT=ocean_waves` to flatten the GPU waves and make the picture check fail.
 
-The mesh tests depth against the opaque scene, so a deck hides the water below. The shader uses the sampled normals and carries ripple detail along the sampled horizontal velocity. It reuses the mirror target for a copy of the lit frame. A short offset along the refracted ray samples this copy. The [reflection design](reflections-design.md#water) supplies the dielectric Fresnel and Snell equations. The [water colour](#water-colour) comes from absorption, in-scattering and reflection of the sky, the sun and explicit shade planes. The surface does not yet write the G-buffer or feed the light cache. The optical ripples add no forces.
+The mesh tests depth against the opaque scene, so a deck hides the water below.
+For a sampled surface, `reflections_water.frag` also checks the copied opaque depth before computing ripples, reflections or the weather path. Reversed Z makes a larger depth closer. A strict comparison keeps equal-depth fragments for the hardware depth test, which also resolves overlapping water. This early exit applies only to the surface mesh. The underwater overlay and scope mask retain their own coverage rules.
+
+To measure hidden work, compare the `reflections` interval in `GPU_MS` on a dry street above an ocean with the same camera and weather tick. Check visible water separately with `cargo test -p genos-render --test gate_presented -- water river --test-threads=1`. Those tests include the dry deck, deep-water haze, the magnified horizon and crossing the waterline.
+
+The shader uses the sampled normals and carries ripple detail along the sampled horizontal velocity. It reuses the mirror target for a copy of the lit frame. A short offset along the refracted ray samples this copy. The [reflection design](reflections-design.md#water) supplies the dielectric Fresnel and Snell equations. The [water colour](#water-colour) comes from absorption, in-scattering and reflection of the sky, the sun and explicit shade planes. The surface does not yet write the G-buffer or feed the light cache. The optical ripples add no forces.
 
 The **Water SSR** switch (`water_reflections`, on by default) adds nearby visible objects. A screen-space ray follows the reflected direction through the opaque depth copy. Each step projects relative to the water pixel with the camera's field of view. The first crossing gets five bisections. Reject gaps over 25 cm, the sky and rays leaving the image. Fade the result near image edges, over long paths and on distant water. The reflection presets allow 0, 16, 32 or 48 depth reads per shaded pixel, including refinement. The shader reuses the original lit image, without another scene draw or a history buffer. Off-screen objects and hidden faces can disappear. The sky and explicit shade planes still work on a miss.
 
@@ -740,11 +1102,11 @@ Run `cargo test -p genos-render --test gate_presented surfacing_splits_the_view_
 
 Run `cargo test -p genos-render --test gate_presented water_flows_below_a_dry_deck -- --nocapture` on a compositor. The check compares the presented deck, bank, river, submerged view and ocean. With `--features knockout` and `GENOS_KNOCKOUT=water_clock`, both motion counts fall to zero and the check fails.
 
-Run that check and `cargo test -p genos-render --test reflections_frame` with `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation`. Check the logs with `scripts/vk-validation-gate.py`. The old composite pass used incompatible dependencies on the scene framebuffer (00904). It also omitted a shader stage in each push (01796). The composite now uses the scene pass that keeps depth and pushes both stages.
+Run that check and `cargo test -p genos-render --test reflections_frame` with `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation`. Check the logs with `cargo run -q -p genos-lighting-tools --bin vk-validation-gate --`. The old composite pass used incompatible dependencies on the scene framebuffer (00904). It also omitted a shader stage in each push (01796). The composite now uses the scene pass that keeps depth and pushes both stages.
 
-On Fallback, the mirror and portal composite binds the shared reflection images even when the view budget is zero. Transition both images before the first composite after creation or resize. Waiting for the water pass caused Vulkan error 09600 on the colour and depth images at each size. `scripts/vk-validation-gate.py` runs `swapchain_recreate` under the validation layer to catch this. The six successful presents alone did not catch the layout errors.
+On Fallback, the mirror and portal composite binds the shared reflection images even when the view budget is zero. Transition both images before the first composite after creation or resize. Waiting for the water pass caused Vulkan error 09600 on the colour and depth images at each size. `cargo run -q -p genos-lighting-tools --bin vk-validation-gate --` runs `swapchain_recreate` under the validation layer to catch this. The six successful presents alone did not catch the layout errors.
 
-Also capture the editor with an overlay above water. Run `genos-editor --headless --scene water --frames 6` with the same validation layer. Check the log with `scripts/vk-validation-gate.py <log>`. The overlay used to inherit the water descriptor set (08600). It now binds the raster set before drawing the controls.
+Also capture the editor with an overlay above water. Run `genos-editor --headless --scene water --frames 6` with the same validation layer. Check the log with `cargo run -q -p genos-lighting-tools --bin vk-validation-gate -- <log>`. The overlay used to inherit the water descriptor set (08600). It now binds the raster set before drawing the controls.
 
 ### Water colour
 
@@ -787,3 +1149,137 @@ Run `cargo test -p genos-render --test gate_presented caustics_light_submerged_s
 - [ADR 0007](../adr/0007-native-calls-go-to-the-system-and-vulkan.md) forbids a renderer framework.
 - [ADR 0015](../adr/0015-hdr-output.md) stores scene-referred radiance through the display transform.
 - [Lighting](lighting/README.md) owns the light pass that this draw calls.
+
+## Standalone performance profiles
+
+Start the installed executable with `--performance-profile --frames 100`.
+Check `performance-profile.log` in the game output directory. Expect one
+hardware header, CPU intervals and render checkpoints. With Vulkan timestamps
+available, look for completed `GPU_MS` samples after the first frames in
+flight. The game drains samples without waiting for extra fences. Verify
+that the selected GPU matches the device used to draw the scene. A normal
+launch must leave the previous profile alone.
+
+## Diagnose stalls when turning or closing a preview
+
+Use `--performance-profile` for a packaged game. Compare two turns along the
+same path. The `GEOMETRY` row separates visible uploads from speculative ones.
+High `build_us` and repeated `visible_bytes` on the second turn suggest evictions.
+Check `FIELD_US` for the time spent checking caster keys and updating light fields.
+
+The renderer retains previously drawn mesh pages within the device budget.
+The extra allowance is capped at a quarter of usable memory or 2 GiB, whichever
+is smaller. It shrinks as the heap fills. Background preparation gets 1 MiB per
+frame on machines reporting up to eight logical CPUs or up to 8 GiB of heap
+budget, and 4 MiB otherwise. Visible misses can still build synchronously.
+
+A preview saves the world's texture demand with its sampled images. When
+a caster starts moving, its fixed tree entry becomes inactive and the moving
+tree takes over. A geometry change or insufficient space triggers a rebuild.
+
+The warmup scans a rotating window of up to 2,048 objects while the camera
+moves. Distance and extrapolated camera direction order the candidates.
+The worker packs rigid meshes off the draw thread. A newly visible mesh
+that is still missing draws at full detail after a synchronous build.
+Large visible batches share up to six CPUs. The 96 MiB limit applies to
+input corners per parallel batch. The first draw that waits for a batch
+includes that batch in its `build_us` and `slowest_us` timing.
+
+Preview draws keep a separate object-key table. Pages visible in the
+previous scene take priority over nearby pages if the heap gets tight.
+The renderer can still release resources under pressure. A changed atlas
+can also need a new upload. Stage recurring equipment tiles before the
+first draw and use `AnimatedMesh::prepare_gpu` on a loader thread for
+replacement meshes. Check `atlas` again on the frame that installs them.
+
+`FIELD_US` reports total shadow casters in `casters`, pose checks in `checked`
+and changed placements in `changed`. The renderer checks only mutable poses
+after the first pass over a terrain stream. Replacing the stream checks
+every placement again, even when mesh IDs and caster counts match.
+Run `cargo test -p genos-render --lib shadow_checks_skip_fixed_poses`
+to check a moving object among 999 fixed copies across two streams.
+
+## Test a smaller internal picture
+
+Packaged games accept `--render-scale N` with an integer from 50 to 100.
+The default is 100. The SDR presenter uses a filtered Vulkan blit to fit
+the rendered picture to the window. This includes overlays. Screenshots
+use the internal size. HDR-capable surfaces and devices without linear
+blit support stay native. Compare `size` and `surface` in `CPU_US` to see
+the actual picture and window dimensions.
+
+## Capture a failure at a material or scope transition
+
+The game writes `GPU_BEGIN` before submitting a changed material set or
+switching the scope on or off. It includes the requested colour and normal
+atlas keys and sizes, preview state and current heap use. A successful
+draw flushes the frame timings and another memory sample to the performance
+profile. A successful submit does not establish GPU completion.
+
+Look for `GPU_DIAGNOSTIC` in the game log or performance profile for a
+draw error or the most recent failed allocation, including a recovered
+retry. The record includes the requested bytes, memory type and allocation
+site when available. A process or driver crash may leave only the preceding
+transition. Run the Vulkan allocation and pressure checks with
+`cargo test --locked -p genos-render --test material_stream -- --test-threads=1`.
+
+## Keep the field ready under a menu
+
+Use `Renderer::push_world_layer` before drawing a child and
+`pop_world_layer` before drawing its parent. A project implementing
+`Preview` reports the stack depth through `world_layer_depth`. The field
+is depth zero, a wardrobe is one and its workbench is two. The project
+owns the worlds and draws only the top one.
+
+The renderer saves exposure and shape keys for each parent. It reuses
+content-keyed geometry across layers and resets view-dependent feedback.
+Saved texture images can be evicted under pressure. Drawing a different
+root clears the geometry caches. Use the nested preview test in
+`material_stream` to check image reuse, pressure and root replacement.
+
+## Trace Nanite in a packaged game
+
+Run with `--performance-profile`. The profile starts with `NANITE_CAPS`
+for the Vulkan device. `NANITE_PATH` identifies each frame that uses
+Nanite, or explains the legacy path. A Nanite frame can still contain
+legacy draws. `runtime_builds` counts rigid shapes built during visible
+preparation and drawing. Compare it with `RENDER_US prepare` and
+`draws` to locate CPU stalls. The separate `GEOMETRY misses` count
+covers the legacy mesh cache.
+
+On devices with timestamps, `NANITE_MS` records GPU pass times, legacy
+raster time, candidate and visible counts, geometry pool usage and
+capacity in MiB, evictions, page requests and streamed bytes in MiB.
+Match its frame number to the submitting frame. The record arrives
+after the flight fence, so the last frames can lack GPU results.
+
+Run the profile check on a supported Vulkan device with
+`cargo test --locked --release -p genos-render --test nanite_presented standard_world_room_renders_exclusively_through_nanite -- -- --performance-profile`.
+
+## Warm geometry before a turn
+
+In a terrain world, Nanite scans nearby objects in all directions at rest.
+During motion it estimates the next 150 ms of camera rotation and 600 ms
+of travel from consecutive views. Every fourth frame ranks objects by
+distance around the predicted eye. The other frames favour the expected
+view direction. Large position jumps reset prediction.
+
+The scan prioritises small cooked roots and leaves higher detail to GPU
+feedback. It checks a 1 ms deadline between admissions. A single admission
+can overrun the deadline. A root with more than 1,024 cluster records waits
+for visibility. Speculative root uploads over the lifetime of the field
+cannot exceed 64 MiB or one sixteenth of the current pool target. Existing
+roots remain resident if that target shrinks.
+
+Texture streaming and Nanite share the device heap sample and its reserved
+headroom. Geometry growth uses at most half the remaining estimate after
+accounting for non-texture work and outstanding texture transfers. This
+limits optional resident pages and warmup. Visible geometry, root pages,
+allocator padding and render targets can still require additional space.
+When there is no room for a child page the parent stays visible, and
+feedback can resume when pressure drops.
+
+Run `cargo test --locked -p genos-render --lib nanite` for the prediction,
+memory pressure and parent fallback cases. The two legacy cache tests in
+`material_stream` use wireframe so the legacy shape upload counter tracks
+the geometry being tested.

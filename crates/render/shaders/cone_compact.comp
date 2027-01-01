@@ -69,7 +69,7 @@ void main() {
     if (pc.dims.w == 2u) {
         if (gl_GlobalInvocationID.x == 0u) {
             uint pixels = pc.dims.x * pc.dims.y;
-            cone_write_indirect(CONE_IND_FILL, min(cwork.w[CONE_FILL_COUNT], pixels));
+            cone_write_indirect(CONE_IND_FILL, min(cwork.w[CONE_FILL_COUNT] + cwork.w[CONE_REUSE_COUNT], pixels));
             cone_write_indirect(CONE_IND_SUN, min(cwork.w[CONE_SUN_COUNT], pixels));
             cone_write_indirect(CONE_IND_SPECULAR, min(cwork.w[CONE_SPECULAR_COUNT_WORD], pixels));
         }

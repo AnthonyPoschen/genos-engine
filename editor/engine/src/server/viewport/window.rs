@@ -2,7 +2,7 @@
 use super::{
     drag::{revision, Drag},
     settings::{Effect, Input, Menu},
-    toolbar::{hit, Action, Paint, Toolbar},
+    toolbar::{hit, Action, Cells, Paint, Toolbar},
     Workspace, Worlds,
 };
 use crate::{project::Project, wire};
@@ -24,7 +24,10 @@ use std::time::Instant;
     clippy::disallowed_methods,
     reason = "the native launcher, not the headless worker, knows the user's display"
 )]
-pub(in crate::server) fn display_request(size: Option<&str>) -> Result<Value, String> {
+pub(in crate::server) fn display_request(
+    runtime: &std::path::Path,
+    size: Option<&str>,
+) -> Result<Value, String> {
     let (w, h) = size
         .unwrap_or("1280x720")
         .split_once('x')
@@ -36,7 +39,9 @@ pub(in crate::server) fn display_request(size: Option<&str>) -> Result<Value, St
             .ok_or("size must be between 128 and 8192")
     };
     let var = |key| std::env::var(key).ok().filter(|s| !s.is_empty());
-    let wayland = var("WAYLAND_DISPLAY");
+    // The worker may have started headless without XDG_RUNTIME_DIR.
+    // Resolve the socket in the launching session before crossing IPC.
+    let wayland = var("WAYLAND_DISPLAY").map(|name| runtime.join(name).display().to_string());
     let x11 = var("DISPLAY");
     if wayland.is_none() && x11.is_none() {
         return Err("no Wayland or X11 display in the editor session".into());
@@ -159,8 +164,23 @@ impl Viewport {
         dock.editor.set_viewport(size);
         let mut camera = picture.camera.clone();
         let prefs = Some(&self.menu.prefs);
+        let ready = self.worlds.prepare(picture);
+        dock.editor.set_terrain_cells(self.worlds.cell_m());
+        dock.editor.set_terrain_bounds(self.worlds.grid_bounds());
+        renderer.set_frame_dt(elapsed);
+        renderer.set_antialias(self.menu.prefs.antialias());
+        renderer.set_debug_view(genos_render::DebugView {
+            mode: self.menu.prefs.view(),
+            lamp: 0,
+        });
+        self.overlay.clear();
+        if self.menu.visible() {
+            renderer.set_overlay_lines(&[]);
+        } else {
+            dock.paint(renderer, &mut self.overlay, &|eye| self.worlds.height(eye));
+        }
         let preview = (!picture.preview && dock.editor.interacting()).then(|| dock.editor.scene());
-        let result = self.worlds.prepare(picture).and_then(|ready| {
+        let result = ready.and_then(|ready| {
             if ready {
                 self.worlds.get(picture, &mut camera, prefs, preview)
             } else {
@@ -175,21 +195,10 @@ impl Viewport {
                 (&fallback, Some(error.as_str()))
             }
         };
-        renderer.set_frame_dt(elapsed);
-        renderer.set_debug_view(genos_render::DebugView {
-            mode: self.menu.prefs.view(),
-            lamp: 0,
-        });
         self.menu
             .performance(renderer, world, self.owner.window.stall().longest_ms());
         let fps = self.menu.prefs.fps();
         self.fps.note(fps.enabled, fps.rate_hz, elapsed, size);
-        self.overlay.clear();
-        if self.menu.visible() {
-            renderer.set_overlay_lines(&[]);
-        } else {
-            dock.paint(renderer, &mut self.overlay);
-        }
         let mut ui = Paint {
             font: &self.font,
             rects: &mut self.overlay,
@@ -208,6 +217,13 @@ impl Viewport {
             label: &label,
             notice,
             ask_open: dock.editor.ask_open(),
+            cells: if dock.editor.cells_open() {
+                Cells::Open
+            } else if dock.editor.has_marked_cells() {
+                Cells::Marked
+            } else {
+                Cells::Idle
+            },
             theme: dock.editor.workspace_theme(),
             queued: dock.editor.ask_count(),
             settings: self.menu.visible(),
@@ -335,6 +351,8 @@ impl Viewport {
             pixels(self.owner.device.height()),
         ];
         dock.editor.set_viewport(size);
+        dock.editor.set_terrain_cells(self.worlds.cell_m());
+        dock.editor.set_terrain_bounds(self.worlds.grid_bounds());
         if let Some(drag) = &mut self.moving {
             if !self.down {
                 project.verify()?;
@@ -345,7 +363,7 @@ impl Viewport {
             }
             self.moving = None;
             let release = dock.input(at, &self.keys, false, 0.);
-            dock.editor.input(&release)?;
+            dock.editor.input_on_terrain(&release, &|eye| self.worlds.height(eye))?;
             return Ok(());
         }
         let input = dock.input(at, &self.keys, self.down || pressed, wheel);
@@ -361,6 +379,7 @@ impl Viewport {
                         self.play_hit = true;
                     }
                     Action::Ask => dock.editor.toggle_ask()?,
+                    Action::Cells => dock.editor.show_cells()?,
                     Action::Settings if dock.editor.recording_active() => {
                         return Err("Stop the recording before opening settings".into());
                     }
@@ -380,7 +399,7 @@ impl Viewport {
             )?;
             return Ok(());
         }
-        dock.editor.window_input(&input)?;
+        dock.editor.window_input_on_terrain(&input, &|eye| self.worlds.height(eye))?;
         let picked = dock.editor.take_picture_press().is_some();
         dock.flush(project, session, view, false)?;
         self.actions(dock)?;
@@ -432,7 +451,7 @@ impl Viewport {
                 let clear = dock.input(self.pointer, &self.keys, false, 0.);
                 if let Err(error) = dock
                     .editor
-                    .input(&clear)
+                    .input_on_terrain(&clear, &|eye| self.worlds.height(eye))
                     .and_then(|()| dock.flush(project, session, picture, false))
                 {
                     self.message(&error);

@@ -157,7 +157,7 @@ pub fn editor(
     } else {
         (
             "editor",
-            viewport::display_request(size)?,
+            viewport::display_request(runtime, size)?,
             endpoint.connect(project)?,
         )
     };

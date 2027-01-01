@@ -4,6 +4,7 @@
 //! Positions and directions use `genos-math`.
 
 mod animation;
+pub use genos_math::curvature;
 pub mod ik;
 pub mod suspended;
 pub mod limits;
@@ -17,7 +18,9 @@ mod debug_settings;
 mod event_loop;
 mod fog;
 mod fps_counter;
+mod geometry;
 mod hdr;
+mod heat;
 mod hierarchy;
 mod lighting;
 mod live_script;
@@ -35,8 +38,11 @@ mod script;
 mod settings;
 mod mesh_snapshot;
 mod sun;
+mod night;
+pub use night::NightSky;
 mod transform;
 mod types;
+pub mod weather;
 
 pub use animation::{
     pose_time, tick, AnimCharacter, AnimCue, AnimFrame, AnimGraph, AnimQuality, AnimState,
@@ -56,6 +62,7 @@ pub use fog::{
     FogVolume,
 };
 pub use fps_counter::{parse_enabled, parse_rate, FpsCli, FpsCounterSettings};
+pub use geometry::{GeometryPreset, GeometrySettings, RasterPath};
 pub use scope::{ScopeQuality, ScopeSettings};
 pub use genos_ecs::SceneHandle;
 pub use genos_math::{Mat3, Mat4, Quat, Vec2, Vec3, Vec4};
@@ -64,6 +71,7 @@ pub use hdr::{
     hdr_flag_needs_value, DisplayTransform, ExposureMode, HdrCli, HdrEnv, HdrSettings, OutputMode,
     HDR_ENV_MIRRORS, HDR_LOOK_KEYS,
 };
+pub use heat::HeatSettings;
 pub use hierarchy::{set_parent, world_point, world_yaw, HierarchyError, Parent};
 pub use lighting::{
     check_lighting_arg, lighting_arg_time_of_day,
@@ -85,7 +93,7 @@ pub use model::{Model, DOCUMENT_SOURCE, ModelClip, ModelJoint, ModelMaterial, Mo
 pub use transform::{world_matrices, yaw_about_y, LocalTransform};
 pub use particles::{
     apply_particle_arg, particle_flag_needs_value, ParticleCli, ParticleEnv, ParticleLight,
-    ParticlePreset, ParticleSettings, DEFAULT_SEED, HIGH_MAX_PARTICLES, LOW_MAX_PARTICLES,
+    ParticlePreset, ParticleQuality, ParticleSettings, DEFAULT_SEED, HIGH_MAX_PARTICLES, LOW_MAX_PARTICLES,
     MAX_PARTICLE_SLOTS, MEDIUM_MAX_PARTICLES, SPAWN_COUNT,
 };
 pub use pose::{
@@ -108,6 +116,6 @@ pub use script::{load_path, load_str};
 pub use settings::EngineSettings;
 pub use types::{
     bounce_radiance, color_mix_of, diffuse_brdf, reflectance_of, Ceiling, Floor, Light, Scene,
-    Shape, Sky, Solid, Wall, DEFAULT_BRDF, DEFAULT_REFLECTANCE, MAX_LAMPS, MAX_OCCLUDERS,
+    Shape, Sky, Solid, Spotlight, Wall, DEFAULT_BRDF, DEFAULT_REFLECTANCE, MAX_LAMPS, MAX_OCCLUDERS,
     PAINT_ALBEDO,
 };

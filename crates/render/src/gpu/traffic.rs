@@ -145,7 +145,7 @@ pub(super) fn live_memory(types: &[u32; 32]) -> String {
     let mut largest = None;
     for block in book.live.iter().filter(|b| local(b.index)) {
         match block.kind {
-            Memory::Device => device += block.size,
+            Memory::Device | Memory::GeometryPool => device += block.size,
             Memory::Upload | Memory::Staging => upload += block.size,
             Memory::Readback => readback += block.size,
         }
@@ -1266,4 +1266,35 @@ unsafe extern "system" fn counted_map(
 /// The mapping stays until `vkFreeMemory`; see [`Parked::mapped`].
 unsafe extern "system" fn counted_unmap(_device: Handle, _memory: Handle) {
     bump(UNMAP_MEM);
+}
+
+pub(super) fn local_sites(types: &[u32; 32]) -> String {
+    let mut sites = std::collections::BTreeMap::new();
+    let mut total = 0;
+    let book = MEMORY.lock().unwrap_or_else(PoisonError::into_inner);
+    for block in &book.live {
+        if types[block.index as usize] & 1 == 0 {
+            continue;
+        }
+        let file = block.site.file().rsplit(['/', '\\']).next().unwrap_or("unknown");
+        let key = (file, block.site.line(), block.resource);
+        let (bytes, count) = sites.entry(key).or_insert((0u64, 0usize));
+        *bytes += block.size;
+        *count += 1;
+        total += block.size;
+    }
+    drop(book);
+    let mut rows: Vec<_> = sites.into_iter().collect();
+    rows.sort_unstable_by_key(|(_, (bytes, _))| std::cmp::Reverse(*bytes));
+    let mut report = format!("local_bytes={total}");
+    let mut small = 0;
+    for ((file, line, resource), (bytes, count)) in rows {
+        if bytes < 1024 * 1024 {
+            small += bytes;
+        } else {
+            let _ = write!(report, "\n  {file}:{line} {resource} count={count} bytes={bytes}");
+        }
+    }
+    let _ = write!(report, "\n  smaller_sites_bytes={small}");
+    report
 }

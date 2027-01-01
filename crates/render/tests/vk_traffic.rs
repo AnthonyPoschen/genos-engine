@@ -2,7 +2,6 @@
 //! recordings and `vkCmdUpdateBuffer` copies inside `vkDestroyDevice`, so a
 //! count that grows with the frame count is the quit stall.
 
-#![expect(clippy::expect_used, reason = "a failed fixture aborts the test")]
 
 use genos_render::{grade_camera, grade_world, Renderer};
 use genos_math::optics::ReflectionPreset;

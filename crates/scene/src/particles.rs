@@ -31,6 +31,40 @@ pub const DEFAULT_SEED: u32 = 0xA341_316C;
 /// and neither `--fx-count` nor `GENOS_FX_COUNT` set one.
 pub const SPAWN_COUNT: u32 = 64;
 
+/// Volumetric lighting for world-space effects, independent of the particle budget.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(u32)]
+pub enum ParticleQuality {
+    #[default]
+    Low = 0,
+    Medium = 1,
+    High = 2,
+    Ultra = 3,
+}
+
+impl ParticleQuality {
+    pub const ALL: [Self; 4] = [Self::Low, Self::Medium, Self::High, Self::Ultra];
+
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Ultra => "ultra",
+        }
+    }
+
+    /// # Errors
+    /// Returns an error for an unknown lighting grade.
+    pub fn parse(value: &str) -> Result<Self, String> {
+        Self::ALL
+            .into_iter()
+            .find(|quality| quality.name().eq_ignore_ascii_case(value.trim()))
+            .ok_or_else(|| format!("unknown particle quality {value}, expected low, medium, high or ultra"))
+    }
+}
+
 /// Named budget. `Custom` means a knob was set after the preset.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParticlePreset {

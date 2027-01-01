@@ -4,4 +4,4 @@
 # GENOS_VERDICT_OUT are mirrors of --reference and --out.
 set -eu
 root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
-exec python3 "$root/scripts/verdict/rtx4070.py" "$@"
+exec cargo run --quiet --locked --manifest-path "$root/scripts/verdict/Cargo.toml" -- rtx4070 "$@"

@@ -134,11 +134,11 @@ impl ViewerWorld {
                 affects_light: false,
                 bounds: Bounds { center: [centre.x, centre.y, centre.z], half: [half * 2.0; 3] },
                 kind: DrawKind::Mesh {
-                    vertices,
-                    normals: Vec::new(),
-                    texcoords: Vec::new(),
+                    vertices: vertices.into(),
+                    normals: Default::default(),
+                    texcoords: Default::default(),
                     color: CHART_MARK,
-                    colors,
+                    colors: colors.into(),
                     pose: genos_render::identity_pose(),
                     emission: [0.0; 3],
                     surface: None,
@@ -412,7 +412,6 @@ fn apply_studio_lights(scene: &mut Scene, orbit: OrbitCamera) {
 
 #[cfg(test)]
 mod tests {
-    #![expect(clippy::expect_used, clippy::panic, reason = "a test aborts when a fixture fails")]
 
     use super::*;
 

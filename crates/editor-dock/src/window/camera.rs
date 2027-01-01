@@ -375,9 +375,7 @@ impl Editor {
         }
         let centre = self
             .scene
-            .models()
-            .find(|(item, _)| *item == handle)
-            .map(|(_, model)| (model.center, model.half))
+            .model_world_bounds(handle)
             .or_else(|| {
                 let solid = self.scene.solid_at(self.scene.solid_index(handle)?)?;
                 let mid = solid.position + Vec3::Y * (solid.height * 0.5);
@@ -422,6 +420,24 @@ impl Editor {
     #[must_use]
     pub fn wants_pointer_lock(&self) -> bool {
         self.pointer_drag()
+    }
+
+    /// Shorten a walk step against moving obstacles after resolving static scenery.
+    /// The callback receives eye positions and returns the permitted fraction.
+    pub fn constrain_walk(&mut self, before: Vec3, allowed: impl FnOnce(Vec3, Vec3) -> f32) {
+        if !self.live.cam.walking() {
+            return;
+        }
+        let eye = self.live.camera.eye();
+        if eye.x == before.x && eye.z == before.z {
+            return;
+        }
+        let fraction = allowed(before, eye);
+        if fraction < 1. {
+            self.live.camera.target += (before - eye) * (1. - fraction.max(0.));
+            self.live.cam.remainder = Vec3::ZERO;
+            self.live.cam.blocked = true;
+        }
     }
 
     /// Set the camera directly. Yaw and pitch are the look direction in radians.

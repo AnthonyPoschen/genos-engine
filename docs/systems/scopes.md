@@ -42,8 +42,8 @@ in one projection even if it is hidden in the other.
 The screen lens takes over if the camera centre leaves the glass, the mask
 extends off screen or the aperture lacks room for refraction and filtering.
 Wireframe and orthographic views also use the screen lens. Read `native_scope_active()`
-after drawing. This experiment covers opaque scene geometry and foliage. The
-later water and reflection passes still assume the main
+after drawing. Water uses the same mask, magnification and offset as opaque geometry. The
+underwater overlay reconstructs each ray once. Mirrors still assume the main
 camera. The benchmark uses fixed fallback lighting.
 Run `cargo test -p genos-render --test gate_presented native_glass -- --nocapture`
 to compare the edge width before and during a turn. The old screen lens
@@ -51,6 +51,37 @@ widened the moving edge to 1.99 pixels. The native projection measured
 0.82 pixels in both poses at 640×480. The same test checks the position
 of a lamp on a wall. With the `scope_lighting` guard disabled, the bright spot
 stays at 1× while the wall moves to 4×.
+
+## Displays with a separate camera
+
+For a chart or other flat image, return up to two `AtlasPanel` values from `Preview::atlas_panels`
+and the image from `Preview::overlay_atlas`. Supply the display model transform
+and the screen center and half axes in model coordinates. The renderer maps
+each UV rectangle to its screen with the current scene projection. Hide covered
+panels. The overlay pass does not test depth.
+
+Run `cargo test -p genos-render --test scope_picture atlas_stays` to compare
+the visible panel with a mesh from several eye angles.
+
+Use `Preview::monitor` or `Renderer::set_monitor` for a live feed on one or
+two unobstructed panels. Pass the camera and each panel's world centre,
+half-width vector to the right and half-height vector up. Both panels use
+the first panel's aspect ratio. Omit folded or covered panels. Facing away
+from all panels skips the feed. A weapon optic takes priority.
+
+While a panel is visible, rigid geometry uses the raster path for both views.
+The main-view Nanite pass alone leaves the camera panel black.
+Check the picture with rigid terrain visible through the sensor.
+
+The native lens path draws the sensor frustum inside each panel's projected
+edges. It shares geometry and lighting with the main picture. Plants and
+objects behind the viewer can still appear on the panels. The project must
+keep the sensor's scenery loaded. Water, reflections and particles still use
+the main view. The panels act as openings and need a clear line of sight.
+
+Run `cargo test -p genos-render --test scope_picture two_displays` for a
+backwards-facing camera at 1× and 60×. Check `panels.ppm` and `zoom.ppm`
+under `target/tmp/scope_picture` for matching images and a clear centre.
 
 ## Screen lens intent
 
@@ -123,7 +154,15 @@ the pupil and both apertures no longer overlap. Keep sending the lens pose.
 The renderer then draws only the coated glass. It closes the portal and
 disables jitter, the reticle and bloom from the scene behind the glass.
 Reflections sample outside the eyepiece so the target cannot reappear
-in a dark part of the lens.
+in a dark part of the lens. At steep viewing angles, the telescope blends
+the sharp reflection into a curved gradient sampled from four points on
+either side of the view. This approximates ambient light on the coating
+and reduces visible reflections of the weapon itself. The samples come
+from the current frame and cannot show objects behind the camera.
+
+In the [Orcair scope footage](https://www.youtube.com/shorts/h8dtM6AvkIs),
+a soft shadow crosses one edge while the centre stays clear. Use this
+as a reference for partial alignment only.
 
 The editor viewer: `viewer_view {"ads": {"sight": "primary" | "offset", "eye": [x_mm, y_mm, z_mm], "chart": metres}}`; `{"ads": null}` leaves ADS.
 

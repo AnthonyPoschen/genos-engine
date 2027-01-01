@@ -118,6 +118,22 @@ A single pole per channel filters the summed samples before quantization. Zero b
 Check `controls.json` for the target values and states, and `controls.png` for silence during mute and after stop.
 This probe uses the live threads with a stepped fake device. Pass `--out DIR` to change the output root.
 
+`Stream::set_peak_limit` sets a sample ceiling as a fraction of full scale in (0, 1].
+`AudioStats::peak_limit` reports the setting. Zero (the default) and invalid values bypass the limiter.
+The callback reads the ceiling once per quantum after muffling. It reduces both channels together
+on the first loud frame and restores unity gain linearly over at most 80 ms. It adds no lookahead delay.
+Run `cargo test -p genos-audio --test stream stereo_peak_limit` to check the output.
+
+`Stream::push_batch` publishes commands together to the 256-slot ring. If the remaining slots
+cannot fit the entire batch, the call returns false and `audio_command_drop` counts every command
+in the rejected batch. Use a batch for simultaneous layers that must start in the same period.
+
+Run `cargo run --release -p genos-audio-debug -- --scene peaks` to record the same two layers with the
+limiter off and then at half scale. The first 10 ms should be silent. The ring had only one slot
+left and rejected both commands. In `genos-debug/audio/peaks.json`, check for two command drops,
+zero rejected peak, and a limited peak of 16,384 with the left channel at half the right.
+The quieter tone should recover to 8,000 by 100 ms. Compare the two bursts in `peaks.png` and `peaks.wav`.
+
 ### Low-level mixing
 
 Load PCM with `genos-load`. Build a `Listener` and one `Source` per clip. Call `mix` with the barriers, the device rate, and the frame count. A realtime caller keeps the stereo buffer and calls `mix_into`.
@@ -325,7 +341,7 @@ The transmission pass reads the resident occluder bounds and absorption. The cam
 
 WASAPI and CoreAudio are not run from this Linux machine.
 
-A console crate implements `DevicePath` outside this repository. `debug/audio` runs headless. A live panel and MCP controls remain future work. The bus-gain probes are `AudioStats::world_gain`, `music_gain`, and `ui_gain`.
+A console crate implements `DevicePath` outside this repository. `debug/audio` runs headless. Projects can register a local replay panel and live controls as described under [Studio](#studio). The bus-gain probes are `AudioStats::world_gain`, `music_gain`, and `ui_gain`.
 
 `cargo test -p genos-audio` hashes the mix of `tests/golden/tape.pcm` at 48 kHz. The expected digest is `tests/golden/positional.sha256`. Unity bus gains match that digest. `tests/golden/music_silent.sha256` is the same tape with a music source whose bus gain is 0, so the digest matches the positional hash. A third digest, `tests/golden/paths.sha256`, covers loop wrap, a Doppler cursor that wraps, a non-trivial exp reduction, an `i16` clip, and two voices. Those tests do not open a device.
 
@@ -418,3 +434,87 @@ The boat starts on the river. It powers up from 1.25 to 3.4 s and cuts throttle 
 Use `--solo` with a bucket from the table to mute all others. Compare `drive-engine.wav` with `drive.wav` at the same timestamp and volume. Each file preserves the original mix gain and has a 20 ms end fade. Find the original loop and one-shot WAVs in the project bank. Run `--compare` on a short recording to isolate the effect of the acoustic paths.
 
 Check `full_scale` for saturated samples and compare `sha256` on repeat runs. Check `snapshots` every 250 ms for speed, RPM, starts, front airspeed, gain targets and creak count. The CLI reports submission and path tracing time in microseconds. It fails on rejected updates, dropped voices, dropped commands or missing pitch history. These offline timings exclude device latency.
+
+
+## Studio
+
+Use the 48 kHz resident stream for interactive mixing. The project maps names to
+group IDs 0–15. Master is 16. Call `Stream::set_mix` with a `dsp::Mix` from
+the single command producer. It validates the complete graph and sends all strips
+in topological order as one batch. Invalid curves, unknown sends, cycles and a
+full ring leave the running graph intact. Use `Group::default()` to bypass a strip.
+A neutral EQ must preserve accumulation order even with a nonzero centre frequency.
+The regression test is `cargo test -p genos-audio --test dsp flat_eq`.
+
+1. Use `allocation::allocate` to plan free slots and whole events to replace.
+   The caller supplies reservations and scores. Commit the plan only after
+   `push_batch` succeeds. Release is in milliseconds, 0–100. Each slot has
+   room for one fading predecessor.
+2. In one batch, follow each Play with Route (event, layer, group, pitch and
+   source effects), optional Spatial and optional Reverb commands. Spatial
+   schedules an absolute frame, with zero meaning immediate playback.
+   Use `frame()` for the next writable block. Late events begin at the first
+   available frame. Inspect `last_start(voice)` and `late_commands()`.
+   A unit direction keeps distance loss with the caller. The analytic ear
+   model adds directional delay and spectral cues. Use ordinary panning on
+   speakers. The optional transmission filter uses authored material and
+   thickness coefficients. The caller tests visibility for each proposed
+   bend and supplies updated geometry on later events.
+3. Each strip supports filters, peaking EQ, transient shaping, compression
+   with an optional sidechain, saturation, width and one pre/post send.
+   Set the linear true-peak ceiling above zero to enable four-phase
+   interpolation and 16 frames of lookahead. It protects only this stream.
+   Monitor solo and mute preserve allocation, sidechains and the full mix's
+   limiter gain. Use `meter` for peak, RMS, gain reduction, clips and active
+   voices, `stats` for ring and device failures and `max_callback_us` for
+   the maximum render time before device write.
+4. Pass up to eight stereo late responses to `start_with_impulses`, each at
+   most 96,000 frames. Prepare and trim them offline. The shared mono send
+   uses 256-frame partitions and adds 256 frames of latency. Keep traced
+   early paths out of the response. Monitor history is separate. The
+   existing algorithmic reverb is cheaper for long tails.
+
+Run `cargo run --release -p genos-audio-debug -- --scene studio` to capture
+a routed burst, compare a one-second convolution with algorithmic reverb
+and inspect latency, sidechain, limiter and CPU readings. Use `--scene spatial`
+for six speaker cues and six headphone cues. Record directions before opening
+the answer key. WAV, PNG and JSON go under `genos-debug/audio` or `--out DIR`
+followed by `audio`. Use `--scene peaks` for the intentional ring rejection
+and legacy stereo limiter check. These probes use held device periods and
+exclude output hardware latency.
+
+The project editor registers a frame-thread handler with
+`genos_editor::preview::audio_controls::register`. Read `audio.get_settings`
+and submit an object under `settings` to `audio.set_settings`. The project
+owns the schema, validation, names and persistence. With no preview handler,
+commands report that no controls are registered. For repeatable audition,
+`genos_editor::audio_workstation::serve` serves a project panel and bounded
+JSON commands on loopback. Registration and audition are local to the editor.
+No replay or DSP settings are sent to servers, replicated, predicted or rolled
+back. Server simulation and AI use their own acoustic rules.
+
+## Shared desktop output
+
+Call `genos_audio::output::share_environment()` before opening a project
+preview. Pass `output::SharedOutput::default()` to each other
+`start_with` or `start_with_impulses` stream that should share its device.
+The first connection opens the desktop device and the last closes it.
+Direct device paths and offline renders remain independent.
+
+Up to eight 48 kHz stereo producers each queue at most two 480-frame periods
+(20 ms). The output thread sums available periods in floating point. An empty
+queue contributes silence. One linked stereo limiter checks four phases and
+delays the sum by 16 frames (0.33 ms) before quantization. Device buffering
+and any source effects add latency. This stage cannot repair clipping inside a
+producer or control audio from other applications.
+
+Read `output::stats()` outside the audio thread. It reports hardware periods,
+empty periods per started producer, device write errors and periods with gain
+reduction, including recovery. Run the silent three-stream device check with
+`cargo test -p genos-audio --lib shared_desktop_silence -- --ignored --nocapture`.
+For repeatable overload tests put three stereo 48 kHz signed little-endian
+16-bit captures of at least ten seconds in `genos-debug/audio/overlap/` as
+`1.raw`, `2.raw` and `3.raw`. Run
+`cargo test -p genos-audio --lib replay_shared_output -- --ignored --nocapture`
+and measure `protected.raw` in that directory. This path replaces the hardware
+clock with a held device so each stream starts at frame zero.

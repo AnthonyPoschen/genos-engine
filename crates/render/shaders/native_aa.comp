@@ -1,0 +1,56 @@
+#version 450
+// Marshal packed display pixels and camera motion for native-resolution SDKs.
+// The two 8-byte temporal histories are scratch space in this mode.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(std430, binding = 0) readonly buffer Src { uint pixels[]; } src;
+layout(std430, binding = 1) writeonly buffer Dst { uint pixels[]; } dst;
+layout(std430, binding = 2) readonly buffer Surface { uvec4 header; uint words[]; } surface;
+layout(std430, binding = 3) buffer Color { uvec2 pixels[]; } color;
+layout(std430, binding = 4) writeonly buffer Geometry { uint words[]; } geo;
+layout(push_constant) uniform Frame {
+    uvec2 size;
+    uint bits;
+    uint red;
+    vec4 right, up, forward;
+    vec4 old_right, old_up, old_forward;
+    vec4 delta;
+} frame;
+const float HALF = 0.5;
+const float MIN_Z = 0.0001;
+const uint STRIDE = 6u;
+void main() {
+    uvec2 p = gl_GlobalInvocationID.xy;
+    if (any(greaterThanEqual(p, frame.size))) return;
+    uint i = p.y * frame.size.x + p.x;
+    uint mask = (1u << frame.bits) - 1u;
+    uvec3 shifts = uvec3(frame.red, frame.bits, 2u * frame.bits - frame.red);
+    float near = frame.old_up.w;
+    float far = frame.old_forward.w;
+    if (near < 0.0) {
+        uvec2 half4 = color.pixels[i];
+        vec3 rgb = vec3(unpackHalf2x16(half4.x), unpackHalf2x16(half4.y).x);
+        uvec3 codes = uvec3(round(clamp(rgb, 0.0, 1.0) * float(mask))) << shifts;
+        uint alpha = src.pixels[i] & (~0u << (3u * frame.bits));
+        dst.pixels[i] = alpha | codes.x | codes.y | codes.z;
+        return;
+    }
+    vec3 rgb = vec3((uvec3(src.pixels[i]) >> shifts) & mask) / float(mask);
+    color.pixels[i] = uvec2(packHalf2x16(rgb.rg), packHalf2x16(vec2(rgb.b, 1.0)));
+    vec2 size = vec2(frame.size);
+    vec2 offset = vec2(p) + HALF - HALF * size - vec2(frame.up.w, frame.forward.w);
+    vec2 uv = offset * (2.0 * frame.right.w / size.y);
+    vec3 dir = normalize(frame.forward.xyz + frame.right.xyz * uv.x - frame.up.xyz * uv.y);
+    float d = uintBitsToFloat(surface.words[i * STRIDE]);
+    bool hit = d > 0.0 && !isinf(d);
+    float z = hit ? max(near, d * dot(frame.forward.xyz, dir)) : far;
+    float depth = (1.0 - near / z) / (1.0 - near / far);
+    vec3 point = hit ? dir * d + frame.delta.xyz : dir;
+    float old_z = dot(point, frame.old_forward.xyz);
+    vec2 motion = vec2(0);
+    if (frame.delta.w != 0.0 && old_z > MIN_Z && surface.words[i * STRIDE + 5u] == 0u) {
+        motion = vec2(dot(point, frame.old_right.xyz), -dot(point, frame.old_up.xyz))
+            * (HALF * size.y / (frame.old_right.w * old_z)) - offset;
+    }
+    geo.words[i] = floatBitsToUint(clamp(depth, 0.0, 1.0));
+    geo.words[frame.size.x * frame.size.y + i] = packHalf2x16(motion);
+}

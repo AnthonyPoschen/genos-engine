@@ -462,7 +462,7 @@ pub(crate) struct Lighting {
     /// S78S debug dump (GENOS_LIGHTING_DUMP=N, GENOS_LIGHTING_DUMP_DIR): the raw
     /// cache, cache keys, work, G-buffer and output buffers copied at frames N and
     /// N + 1 (one readback set each), written to disk a few frames later. Never
-    /// on in the normal loop; perf/dump.py splits them into per-component files.
+    /// on in the normal loop. The `dump` tool splits files by component.
     dump: Vec<(u64, Vec<(&'static str, Buffer)>)>,
     world_light: u64,
     world_young: bool,
@@ -500,6 +500,10 @@ pub(crate) struct Lighting {
     sun_gpu_slice: u32,
     /// Sun compose. Built the first time a small sun step needs it.
     sun_pipe: Handle,
+    weather_shadow_pipe: Handle,
+    weather_sky_pipe: Handle,
+    weather_air_pipe: Handle,
+    weather_shelter_pipe: Handle,
     /// Display pass (AgX or the shoulder). Built the first HDR frame.
     agx_pipe: Handle,
     /// Same-frame bloom pyramid. Built the first frame that asks for bloom.
@@ -896,6 +900,10 @@ impl Default for Lighting {
             sun_gpu_mark: 0,
             sun_gpu_slice: 0,
             sun_pipe: std::ptr::null_mut(),
+            weather_shadow_pipe: std::ptr::null_mut(),
+            weather_sky_pipe: std::ptr::null_mut(),
+            weather_air_pipe: std::ptr::null_mut(),
+            weather_shelter_pipe: std::ptr::null_mut(),
             agx_pipe: std::ptr::null_mut(),
             bloom_pipe: std::ptr::null_mut(),
             meter_pipe: std::ptr::null_mut(),
@@ -1589,6 +1597,8 @@ impl Gpu {
         let chain = crate::hdr_output::post_chain(w, h, &self.lighting.hdr, encode_full);
         self.lighting.scene_lin =
             self.make_buffer(chain.scene_bytes, 0x20 | 0x1 | 0x2, Memory::Device)?;
+        // Changing post settings can replace the buffer without a resize.
+        self.bind_water_radiance();
         // Transfer-dst so the pyramid can write the bloom intensity word.
         // Eight floats: scale, mode, bloom, output, white, peak, format, bloom divisor.
         self.lighting.hdr_params = self.make_buffer(chain.params_bytes, 0x20 | 0x2, Memory::Upload)?;
@@ -2433,8 +2443,8 @@ impl Gpu {
                 (self.fns.cmd_fill_buffer)(self.cmd, self.lighting.work.buffer, 0, u64::MAX, 0);
             }
             self.lighting.gbuf_clear = false;
-            // Empty records (distance all ones). Compose no longer visits every
-            // pixel, so the next raster cannot rely on it to clear what it skipped.
+            // Keep depth and object IDs through temporal AA. Clear all records
+            // here before raster, including pixels skipped by compose.
             // The header is written just below.
             (self.fns.cmd_fill_buffer)(
                 self.cmd,
@@ -2888,7 +2898,7 @@ impl Gpu {
             || !self.lighting.settings.compose_reuse
             || !self.lighting.settings.gi.enabled
             || blocks > LIGHTING_COMPOSE_CAP
-            || (self.particle_stamped && !self.lighting.hdr.legacy_bytes)
+            || ((self.particle_stamped || self.heat.compose_needed()) && !self.lighting.hdr.legacy_bytes)
             || self.lighting.reach_arm != 0;
         if !lattice {
             return;
@@ -3012,6 +3022,7 @@ impl Gpu {
         unsafe {
             check((self.fns.reset_cmd)(cmd, 0), "reset lighting world cmd")?;
             self.begin_reused(cmd)?;
+            self.diagnostics.pass(cmd, "world_begin");
             let qp = self.lighting.world_qp;
             if !qp.is_null() {
                 (self.fns.cmd_reset_query)(cmd, qp, 0, 6);
@@ -3058,6 +3069,7 @@ impl Gpu {
             if !qp.is_null() {
                 (self.fns.cmd_write_timestamp)(cmd, 0x2000, qp, 1);
             }
+            self.diagnostics.pass(cmd, "world_end");
             check((self.fns.end_cmd)(cmd), "end lighting world")?;
             let cmds = [cmd];
             let submit = Submit {
@@ -3072,7 +3084,7 @@ impl Gpu {
                 signals: std::ptr::null(),
             };
             check((self.fns.reset_fences)(self.device, 1, fences.as_ptr()), "reset lighting world fence")?;
-            check(
+            self.check_gpu(
                 (self.fns.queue_submit)(
                     self.compute_queue,
                     1,
@@ -4195,8 +4207,10 @@ impl Gpu {
     }
 
     fn lighting_passes(&mut self, slot: usize) -> Result<(), String> {
+        self.cone.volume_push = None;
         self.lighting.hdr_query[slot] = u32::MAX;
         self.write_hdr_exposure();
+        self.project_surface_air(slot);
         let [w, h, cols, rows] = self.lighting.dims;
         let probes = cols * rows;
         let probe_rays = probes * self.lighting.settings.probe_rays();
@@ -4592,7 +4606,7 @@ impl Gpu {
             || !self.lighting.settings.compose_reuse
             || !self.lighting.settings.gi.enabled
             || blocks > LIGHTING_COMPOSE_CAP
-            || (self.particle_stamped && !self.lighting.hdr.legacy_bytes);
+            || ((self.particle_stamped || self.heat.compose_needed()) && !self.lighting.hdr.legacy_bytes);
         // legacy_bytes keeps the plain compose shader. The HDR compile is the
         // one that stores scene radiance, and the AgX pass overwrites every
         // pixel of `out` from `scene_lin`, so the raster-to-out seed copy is
@@ -5056,8 +5070,7 @@ impl Gpu {
                 // World mode 3 gathered in pass 9. Other modes still write here.
                 if pass == 7 && !sun_compose && !maint_pipe.is_null() && self.lighting.settings.world_mode() != 3 {
                     // #142: the cache writes compose used to make, over the same
-                    // pixels, before compose reads the cache (and clears the
-                    // G-buffer record this pass reads).
+                    // pixels, before compose reads the cache.
                     (self.fns.cmd_bind_pipe)(self.cmd, 1, maint_pipe);
                     if compose_full {
                         (self.fns.cmd_dispatch)(self.cmd, gx.max(1), gy.max(1), 1);
@@ -5105,6 +5118,11 @@ impl Gpu {
                         );
                     }
                     self.memory_barrier(0x800, 0x800, 0x40, 0x20 | 0x40);
+                }
+                if pass == 7 && self.particle_stamped {
+                    self.light_particle_volumes(slot, pc)?;
+                    (self.fns.cmd_bind_set)(self.cmd, 1, self.lighting.layout, 0, 1, &set, 0, std::ptr::null());
+                    (self.fns.cmd_push)(self.cmd, self.lighting.layout, 0x20, 0, LIGHTING_PC_BYTES, cur_pc.as_ptr().cast());
                 }
                 if pass == 3 && self.lighting.area_clear && !self.lighting.area_mean.buffer.is_null() {
                     // Allocated after lighting_begin. Zero the mean before the
@@ -5202,6 +5220,7 @@ impl Gpu {
             // blend after this pass misses exposure and the halo.
             let scene = self.lighting.scene_lin.buffer;
             self.composite_particles_into_scene(w, h, scene)?;
+            self.warp_heat_in_scene(w, h, scene)?;
             // The card composite binds its own set. Bloom and AgX use this one.
             unsafe {
                 (self.fns.cmd_bind_set)(
@@ -5352,6 +5371,7 @@ impl Gpu {
         let hist = u64::from(self.lighting.settings.direct.refresh_frames > 1);
         let pixels = u64::from(w) * u64::from(h);
         let at = (2 + hist) * pixels * 4;
+        self.memory_barrier(0x800, 0x1000, 0x20 | 0x40, 0x1000);
         unsafe {
             (self.fns.cmd_fill_buffer)(self.cmd, self.lighting.out.buffer, at, pixels * 4, 0);
         }
@@ -5571,34 +5591,36 @@ impl Gpu {
         self.destroy_buffer(&mut cache);
         self.destroy_buffer(&mut compose_host);
         unsafe {
-            for pipe in self
-                .lighting
-                .pipes
-                .iter_mut()
-                .chain(std::iter::once(&mut self.lighting.atrous_plain))
-                .chain(std::iter::once(&mut self.lighting.restir_pipe))
-                .chain(std::iter::once(&mut self.lighting.restir_spatial_pipe))
-                .chain(std::iter::once(&mut self.lighting.restir_spatial_wide))
-                .chain(std::iter::once(&mut self.lighting.restir_direct))
-                .chain(std::iter::once(&mut self.lighting.screen_pipe))
-                .chain(std::iter::once(&mut self.lighting.reach_pipe))
-                .chain(std::iter::once(&mut self.lighting.gbuffer_pipe))
-                .chain(std::iter::once(&mut self.lighting.sun_pipe))
-                .chain(std::iter::once(&mut self.lighting.agx_pipe))
-                .chain(std::iter::once(&mut self.lighting.bloom_pipe))
-                .chain(std::iter::once(&mut self.lighting.meter_pipe))
-                .chain(std::iter::once(&mut self.lighting.compose_hdr_pipe))
-                .chain(std::iter::once(&mut self.lighting.compose_maint_pipe))
-                .chain(std::iter::once(&mut self.lighting.sh_drain_pipe))
-                .chain(std::iter::once(&mut self.lighting.cascade_pub_pipe))
-                .chain(std::iter::once(&mut self.lighting.cascade_l0_trace_pipe))
-                .chain(std::iter::once(&mut self.lighting.cascade_l0_shade_pipe))
-                .chain(std::iter::once(&mut self.lighting.cascade_upper_claim_pipe))
-                .chain(std::iter::once(&mut self.lighting.cascade_upper_pick_pipe))
-                .chain(std::iter::once(&mut self.lighting.cascade_upper_trace_pipe))
-                .chain(std::iter::once(&mut self.lighting.cascade_upper_shade_pipe))
-                .chain(std::iter::once(&mut self.lighting.sun_hdr_pipe))
-            {
+            let pipes = &mut self.lighting;
+            for pipe in pipes.pipes.iter_mut().chain([
+                &mut pipes.atrous_plain,
+                &mut pipes.restir_pipe,
+                &mut pipes.restir_spatial_pipe,
+                &mut pipes.restir_spatial_wide,
+                &mut pipes.restir_direct,
+                &mut pipes.screen_pipe,
+                &mut pipes.reach_pipe,
+                &mut pipes.gbuffer_pipe,
+                &mut pipes.sun_pipe,
+                &mut pipes.weather_shadow_pipe,
+                &mut pipes.weather_air_pipe,
+                &mut pipes.weather_sky_pipe,
+                &mut pipes.weather_shelter_pipe,
+                &mut pipes.agx_pipe,
+                &mut pipes.bloom_pipe,
+                &mut pipes.meter_pipe,
+                &mut pipes.compose_hdr_pipe,
+                &mut pipes.compose_maint_pipe,
+                &mut pipes.sh_drain_pipe,
+                &mut pipes.cascade_pub_pipe,
+                &mut pipes.cascade_l0_trace_pipe,
+                &mut pipes.cascade_l0_shade_pipe,
+                &mut pipes.cascade_upper_claim_pipe,
+                &mut pipes.cascade_upper_pick_pipe,
+                &mut pipes.cascade_upper_trace_pipe,
+                &mut pipes.cascade_upper_shade_pipe,
+                &mut pipes.sun_hdr_pipe,
+            ]) {
                 if !pipe.is_null() {
                     (self.fns.destroy_pipeline)(self.device, *pipe, std::ptr::null());
                     *pipe = std::ptr::null_mut();
@@ -6208,6 +6230,11 @@ pub(crate) fn lighting_scene_key(pack: &crate::pack::Pack, bytes: &[u8]) -> u64 
     floats.extend(pack.floor_color);
     floats.extend(pack.ceiling);
     floats.extend(pack.sky);
+    floats.push(pack.atmosphere_per_km);
+    floats.extend(pack.clouds);
+    if let Some(field) = &pack.weather {
+        field.hash(&mut hasher);
+    }
     for f in floats {
         f.to_bits().hash(&mut hasher);
     }
@@ -6498,9 +6525,21 @@ fn hash_f32(hasher: &mut std::collections::hash_map::DefaultHasher, v: f32) {
     v.to_bits().hash(hasher);
 }
 
+fn hash_spotlights(pack: &crate::pack::Pack, hasher: &mut std::collections::hash_map::DefaultHasher) {
+    use std::hash::Hash;
+    for (index, spot) in &pack.spotlights {
+        index.hash(hasher);
+        spot.soft_spill.hash(hasher);
+        [spot.axis.x, spot.axis.y, spot.axis.z, spot.outer_cos, spot.range_m]
+            .map(f32::to_bits)
+            .hash(hasher);
+    }
+}
+
 fn lighting_point_lamp_key(pack: &crate::pack::Pack) -> u64 {
     use std::hash::Hasher;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    hash_spotlights(pack, &mut hasher);
     for lamp in &pack.lamps {
         if lamp.directional {
             continue;
@@ -6519,6 +6558,7 @@ fn lighting_point_lamp_key(pack: &crate::pack::Pack) -> u64 {
 fn lighting_view_content_key(pack: &crate::pack::Pack) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    hash_spotlights(pack, &mut hasher);
     for lamp in &pack.lamps {
         if lamp.directional {
             continue;
@@ -6680,10 +6720,6 @@ mod sun_step {
     /// and the specialization-constant default are the same number. Changing
     /// one arm and not the others desyncs compose from the buffer.
     #[test]
-    #[expect(
-        clippy::expect_used,
-        reason = "a test aborts when the slot count does not fit in a SPIR-V word"
-    )]
     fn compose_slot_literal_matches_the_host() {
         let src = include_str!("../shaders/lighting_cache_slots.glsl");
         let literals = slot_literals(src);
@@ -7233,6 +7269,12 @@ impl Gpu {
     }
 
     fn oracle_submit(&self, cmd: Handle) -> Result<(), String> {
+        self.submit_copy(cmd, std::ptr::null_mut())?;
+        self.presenter.wait();
+        unsafe { check((self.fns.device_wait)(self.device), "oracle wait") }
+    }
+
+    fn submit_copy(&self, cmd: Handle, fence: Handle) -> Result<(), String> {
         #[repr(C)]
         struct Submit {
             s_type: i32,
@@ -7258,22 +7300,21 @@ impl Gpu {
             signals: std::ptr::null(),
         };
         unsafe {
-            check(
+            self.check_gpu(
                 (self.fns.queue_submit)(
                     self.queue,
                     1,
                     &submit as *const Submit as *const u8,
-                    std::ptr::null_mut(),
+                    fence,
                 ),
-                "oracle submit",
+                "copy submit",
             )?;
-            check((self.fns.device_wait)(self.device), "oracle wait")?;
         }
         Ok(())
     }
 
     fn record_region_copy(&self, src: Handle, dst: Handle, regions: &[(u64, u64)]) -> Result<(), String> {
-        let pool = self.cache_copy_pool()?;
+        let pool = self.copy_pool(1)?;
         let cmd = match self.cache_copy_cmd(pool) {
             Ok(cmd) => cmd,
             Err(err) => {
@@ -7282,6 +7323,7 @@ impl Gpu {
             }
         };
         self.oracle_barrier(cmd, 0x1_0000, 0x1000, 0x1_8000, 0x800);
+        self.diagnostics.pass(cmd, "cache_copy");
         let mut copies = Vec::with_capacity(regions.len());
         let mut dst_at = 0u64;
         for (src_at, size) in regions {
@@ -7308,7 +7350,7 @@ impl Gpu {
         submitted
     }
 
-    fn cache_copy_pool(&self) -> Result<Handle, String> {
+    fn copy_pool(&self, flags: u32) -> Result<Handle, String> {
         #[repr(C)]
         struct PoolInfo {
             s_type: i32,
@@ -7319,7 +7361,7 @@ impl Gpu {
         let pool_info = PoolInfo {
             s_type: 39,
             next: std::ptr::null(),
-            flags: 1,
+            flags,
             family: self.queue_family,
         };
         let mut pool = std::ptr::null_mut();

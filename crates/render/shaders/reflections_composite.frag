@@ -18,7 +18,7 @@ layout(push_constant) uniform Pc {
 layout(early_fragment_tests) in;
 
 const float SAMPLE_ON = 0.5;
-const float CLEAR_DEPTH = 0.9995;
+const float CLEAR_DEPTH = 0.0005;
 
 void main() {
     if (pc.params.z < SAMPLE_ON) {
@@ -28,7 +28,7 @@ void main() {
     }
     vec2 uv = gl_FragCoord.xy / max(pc.params.xy, vec2(1.0));
     float depth = texture(refl_depth, uv).r;
-    if (depth > CLEAR_DEPTH) {
+    if (depth < CLEAR_DEPTH) {
         out_color = vec4(v_albedo, 1.0);
         gl_FragDepth = gl_FragCoord.z;
         return;

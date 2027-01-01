@@ -1,0 +1,35 @@
+Exposure gate: standing in shadow must not blow out the lit view.
+
+Starts genos-lighting headless on Sponza under a memory cap, stands at the
+shadow pose (under the arcade, looking out into the sunlit courtyard) and at
+the lit pose (in the courtyard, the same direction), lets auto exposure
+settle at each, and measures:
+
+  clipped  share of picture pixels with a channel at 250 or more, at the
+           shadow pose
+  gap      |ev100(lit) - ev100(shadow)|, how far exposure swings between
+           the two poses
+  opens    ev100(lit) - ev100(dark): a dark place (the dark-corner
+           checkpoint) must still open exposure up
+
+PASS when clipped <= --max-clipped, gap <= --max-gap and opens >= --min-opens.
+Before the highlight key (25 Nov 2026): clipped 0.038, gap 3.63 stops. The pictures, the
+HDR replies and a summary go to --out.
+
+  --bin PATH          genos-lighting binary (default target/release/genos-lighting)
+  --port N            command port (default 18796)
+  --out DIR           evidence directory (default genos-debug/exposure-gate)
+  --max-clipped F     limit for clipped (default 0.01)
+  --max-gap F         limit for gap in stops (default 2.0)
+  --min-opens F       least opens in stops (default 2.0)
+  --shadow X,Y,Z,YAW,PITCH  shadow pose (default -13.39,2.13,-4.41,-4.621,-0.102:
+                            under the arcade, sunlit courtyard to the right)
+  --lit X,Y,Z,YAW,PITCH     lit pose (default -13,2.1,0,-4.621,-0.102: in the
+                            courtyard, the same way)
+  --dark X,Y,Z,YAW,PITCH    dark pose (default 8,1.5,3.5,2.356194,-0.1: the
+                            dark-corner checkpoint)
+  --set KEY=VALUE     an HDR key to set before measuring (repeatable)
+  --measure-only      print the numbers, exit 0
+  -h, --help          this text
+
+Needs the Sponza asset (git lfs pull --include="assets/built/sponza/**").

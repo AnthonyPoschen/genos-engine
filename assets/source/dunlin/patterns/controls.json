@@ -1,0 +1,9 @@
+{
+  "nose_tip":{"parts":["face"],"center":[0,1646,138],"radius":[14,16,31],"scale":[1,1,1],"offset":[0,0,0]},
+  "cheeks":{"parts":["face","ear_r","ear_l"],"center":[0,1654,66],"radius":[0,26,33],"scale":[1,1,1],"offset":[0,0,0]},
+  "jaw":{"parts":["face","ear_r","ear_l"],"center":[0,1579,57],"radius":[0,42,45],"scale":[1,1,1],"offset":[0,0,0]},
+  "shoulders":{"parts":["tee","coat","short_sleeves","sleeve_l","sleeve_r"],"center":[0,1410,0],"radius":[0,92,0],"scale":[1,1,1],"offset":[0,0,0]},
+  "waist":{"parts":["tee","coat","trousers","shorts","belt"],"center":[0,1000,0],"radius":[0,100,0],"scale":[1,1,1],"offset":[0,0,0]},
+  "left_palm":{"parts":["hand_l","glove_l"],"center":[310,852,85],"radius":[0,60,0],"scale":[1,1,1],"offset":[0,0,0]},
+  "right_palm":{"parts":["hand_r","glove_r"],"center":[-310,852,85],"radius":[0,60,0],"scale":[1,1,1],"offset":[0,0,0]}
+}

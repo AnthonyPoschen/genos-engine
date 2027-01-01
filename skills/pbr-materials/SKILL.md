@@ -35,7 +35,7 @@ Run one `set_part_material` command per part. Each line below is a separate exam
 - A **reference** `{path, key}` points at one `.recipe` file. `genos-assets refs` then shows it in uses and used-by.
 - A child part with no material takes its parent's. Set the material on the parent part (`body`, `rifle`) and override only the children that differ (`sling`, `scope_lens`).
 - The reply gives `faces`: how many faces take that material now. Zero means the part has no whole faces; check the part first.
-- Put the materials on the **master** (high) mesh. The bake ray carries the high face's material to the low texel. A face of the high mesh with no material takes its low face's.
+- Put the materials on the **master** (high) mesh. In `--mode virtual` (the default), `genos-mesh-build` bakes surface material maps directly on that source mesh without requiring a high-to-low normal-map cage. In `--mode cage`, the bake ray carries the high face's material to the low texel, and a high face with no material takes its low face's.
 - `part` and `parts` list each part's `material`.
 
 ## 2. Pick or make a recipe
@@ -101,7 +101,7 @@ Two recipe fields add detail without a parameter:
 - `detail: {pattern, scale, strength, relief}` is a second pattern at its own scale: a ripstop grid (5 mm) over a 1 mm weave, a pebble under a nap.
 - `features: [{pattern, scale, strength, relief}, ...]` adds up to four more layers the same way. `molle` (rows 38 mm apart, level along +Y, on upright faces only) and `lug_tread` (on faces that look down) are laid out by the world's up axis, so they need the mesh in its rest pose with +Y up.
 - `camo: {layers: [{color, scale, coverage, warp, stretch, edge, shape}, ...]}` paints up to eight layers of organic shapes over `base_color`, first layer first. `coverage` is the share each layer covers before later layers paint over it, so the final share of an early layer is less. `edge` (default 0.04) softens the outline; 0.15 gives a gradient between two fields. `shape: "band"` paints hooked strokes instead of blobs (OCP's dark brown). `stretch` above 1 on x and z makes shapes wider than tall.
-- To match a real print, measure it: `camo_swatch <recipe>` draws the print flat, and `camo_check.py check` compares it with the reference numbers (shares within 5 points, shape widths within 40 %, orientation within 0.08). See `tools/character/soldier_tex/camo_check.py --help`. The OCP reference (blouse and trousers, 7.8 px/cm): shapes 1.3 to 2.1 cm wide, a little wider than tall (orientation -0.12), not vertical twigs.
+- To match a real print, measure it: `camo_swatch <recipe>` draws the print flat, and `soldier-tex-camo-check check` compares it with the reference numbers (shares within 5 points, shape widths within 40 %, orientation within 0.08). See `cargo run -q -p genos-character-outfit --bin soldier-tex-camo-check -- --help`. The OCP reference (blouse and trousers, 7.8 px/cm): shapes 1.3 to 2.1 cm wide, a little wider than tall (orientation -0.12), not vertical twigs.
 
 For one build, override without editing the file:
 
@@ -147,6 +147,16 @@ done
 3. If the rings look straight, read the material index in `swatches_materials.json`. Check where `material_bake.rs` applies `seeded`. A 17.31 m offset per slot moved the first recipe's ring centre about 19.5 m from the sample. A local centre restored the arcs in an isolated calculation, but the side still showed regular bands.
 4. Compare `roughness`, `normal` and `lit` at the same angles and at a grazing angle. If stripes appear in albedo, changing gloss alone leaves them in place. Verify the final result on the asset at its actual texel density.
 
+### Compare a high-to-low transfer
+
+For an explicit normal bake study, pair source and target by part name so nearby surfaces cannot contaminate the projection. Freeze the target triangles, shading splits and UVs first. Keep the tangent map as non-colour data. Recheck the splits after packing and inspect the same glancing highlights with the map off and on. Compare against the high source. If the silhouette needs work, edit the cage and bake again.
+
+For native verification in an engine checkout, run `python tools/mesh/bake_native_pairs.py --help`. Use a current build. Confirm the miss map and report agree. Separate pairs prevent transfer between touching parts and omit inter-part AO. Apply location-dependent wear after restoring the part positions. Use the native UV layout for native maps. If you also deliver a GLB, cook and render that file separately.
+
+Keep a fixed side render of the old geometry. Apply the new finish to it before changing the geometry. Measure the same small interior regions on the photo and both renders. Report per-region colour error alongside the pictures. Highlights depend on lighting. A lower colour error alone cannot prove that roughness or metallic values are correct.
+
+In an engine checkout with Blender 5, run `blender -b --python-exit-code 1 -P tools/mesh/bake_pairs.py -- --help` for the named-part studio test. Use the packed low mesh for this comparison. Confirm tangent conventions and lighting separately in the destination renderer. See [weapon and material checks](../mesh-critique/GATES.md#weapons-and-materials).
+
 ## 4. Read the maps
 
 When a smooth surface shows triangle edges, hold the pose and camera
@@ -189,7 +199,7 @@ Inspect projected islands for subpixel crossings and check their padding
 at the target mip. Full coverage and low stretch both passed when the
 two legs of a character shared a side projection.
 
-`genos-mesh-build` writes these beside the mesh:
+`genos-mesh-build` writes these beside the mesh (in default `--mode virtual`, it bakes surface material maps — `albedo`, `orm`, `material_id`, `tint_mask` — without requiring a high-to-low normal-map cage; `--mode cage` also bakes tangent-space `<name>_normal.png` from the master):
 
 | File | Read it for |
 |---|---|
@@ -264,3 +274,14 @@ When a finish slider seems stuck, test three distinct values in sequence at one 
 - Do not paint colours into a texture by hand for a material that a recipe can make.
 - Do not put two materials on one part. Split the part (`select_separate`) and give each part its own material.
 - Do not raise a recipe default outside its range. Change the range in `params` first, on purpose.
+- Do not use alpha-masked foliage cards or heavy World Position Offset (WPO) shaders on virtualized (Nanite) foliage. Author opaque leaf/needle assemblies and drive wind through skeletal skinning instead.
+
+### Bright lines on curved skin
+
+Check the base colour alone and repeat with a flat colour on the same
+mesh. A streak that survives flat colour and changes with roughness
+suggests a specular highlight. Compare identical lit captures with and
+without the roughness sibling. Verify the loaded material in the viewer.
+For Pinkett, Genos found `colour_roughness.png` beside `colour.png`.
+Blender's standalone `roughness.png` left bright lid and lip edges in
+Genos. Inspect nearby skin and eye reflections as well as the line.

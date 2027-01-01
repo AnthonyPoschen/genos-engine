@@ -28,34 +28,35 @@ while [ $# -gt 0 ]; do
 	esac
 	shift
 done
-R=$(pwd)
+mkdir -p "$OUT"
+OUT=$(realpath "$OUT")
 M=target/release/examples/mesh_do
 T=tools/character/soldier_face2
 OFF="0 1.535 0.0599"
-PY="nice -n 19 python3 -I"
+cargo build -q --release -p genos-character --bin character-fit --bin jaw-gate --bin ear-gate --bin fold-probe
 mkdir -p "$OUT/in"
 cp "$BODY" "$OUT/in/body_cage.gmesh"
 cp "$DRESSED" "$OUT/in/dressed_cage.gmesh"
 for n in body_cage dressed_cage; do
-	$M "$OUT/in/$n.gmesh" "{\"command\":\"save\",\"path\":\"$R/$OUT/in/$n.json\"}" --no-save >/dev/null
+	$M "$OUT/in/$n.gmesh" "{\"command\":\"save\",\"path\":\"$OUT/in/$n.json\"}" --no-save >/dev/null
 done
-$PY $T/reshape.py $T/field.json "$OUT/in/body_cage.json" "$OUT/body_cage.json" "$OUT/in/dressed_cage.json" "$OUT/dressed_cage.json"
+nice -n 19 target/release/character-fit reshape $T/field.json "$OUT/in/body_cage.json" "$OUT/body_cage.json" "$OUT/in/dressed_cage.json" "$OUT/dressed_cage.json"
 for n in body_cage dressed_cage; do
-	$M "$OUT/$n.json" "{\"command\":\"save\",\"path\":\"$R/$OUT/$n.gmesh\"}" --no-save >/dev/null
+	$M "$OUT/$n.json" "{\"command\":\"save\",\"path\":\"$OUT/$n.gmesh\"}" --no-save >/dev/null
 done
 echo "== layers over the skin (before | after)"
-$PY $T/layer_gaps.py "$OUT/in/dressed_cage.json" "$OUT/dressed_cage.json"
+nice -n 19 target/release/character-fit layer-gaps "$OUT/in/dressed_cage.json" "$OUT/dressed_cage.json"
 echo "== jaw gate: before"
-$PY $T/jaw_gate.py "$OUT/in/body_cage.json" | grep -E "FAIL|checks fail" || true
+nice -n 19 target/release/jaw-gate "$OUT/in/body_cage.json" | grep -E "FAIL|checks fail" || true
 echo "== jaw gate: after"
-$PY $T/jaw_gate.py "$OUT/body_cage.json" --out "$OUT" | grep -E "pass|FAIL|checks fail" || true
+nice -n 19 target/release/jaw-gate "$OUT/body_cage.json" --out "$OUT" | grep -E "pass|FAIL|checks fail" || true
 echo "== face_measure (after)"
 nice -n 19 target/release/examples/face_measure "$OUT/body_cage.json" --offset $OFF --photos assets/source/head/profile_side.csv assets/source/head/outline_front.csv >"$OUT/measure.txt" || true
 grep -E "FAIL|norms fail" "$OUT/measure.txt" || true
 echo "== ear gate and ear folds (after, body and dressed)"
 for n in body_cage dressed_cage; do
-	$PY tools/character/head_template/ear_gate.py "$OUT/$n.json" --offset $OFF --png "$OUT/ear_gate_$n.png" | grep -E "FAIL|ear gate" || true
-	$PY tools/character/head_template/fold_probe.py "$OUT/$n.json" 160 --offset $OFF | tail -1
+	nice -n 19 target/release/ear-gate "$OUT/$n.json" --offset $OFF --png "$OUT/ear_gate_$n.png" | grep -E "FAIL|ear gate" || true
+	nice -n 19 target/release/fold-probe "$OUT/$n.json" 160 --offset $OFF | tail -1
 done
 # The JSON copies hold the documents' keys; genos-assets check reports duplicated keys.
 rm -f "$OUT"/*.json "$OUT"/*.history.json "$OUT"/in/*.json "$OUT"/in/*.history.json

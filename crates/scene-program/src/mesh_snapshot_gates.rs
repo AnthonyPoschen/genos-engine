@@ -38,7 +38,6 @@
 //! The carry's left wrist is gated on the held M4 (`held_weapon_gates`): the
 //! production clips put the hand on its fitted vertical grip, not on the test
 //! rifle's foregrip.
-#![expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -50,7 +49,7 @@ use super::{anim_params, lock, view_pose, ANIMATOR_CLIP, SHARED};
 
 /// The right eye's centre on `head` at rest, and the left wrist's place on
 /// `chest` when the hand holds a magazine in the carrier's front pouch
-/// (`tools/character/soldier_a3/body.py`, `EYE_R` and `MAG_POUCH_L`: 3 cm over
+/// (`tools/character/animation/src/upper/measure.rs`, `EYE` and `body::POUCH`: 3 cm over
 /// the carrier's `mag_pouch_l` socket, soldier-v2-s3b ef17b633).
 const EYE_R: Vec3 = Vec3::new(-0.032, 1.669, 0.1314);
 const MAG_POUCH_L: Vec3 = Vec3::new(0.0898, 1.2908, 0.22);
@@ -166,7 +165,7 @@ fn rifle_frame(b: &Bound, frames: &[(Quat, Vec3)]) -> (Vec3, [Vec3; 3]) {
 }
 
 /// The butt pad's back face in the rifle's frame: z with the stock 3.3 cm in
-/// (`body.py` `STOCK_IN`, the position a soldier in plates sets; the weapons
+/// (`tools/character/animation/src/upper/measure.rs` `BUTT`, the position a soldier in plates sets; the weapons
 /// stream owns it), from the pad's bottom to its top.
 const BUTT_Z: f32 = -0.272;
 const BUTT_Y: (f32, f32) = (-0.066, 0.065);
@@ -354,7 +353,7 @@ fn sight(b: &Bound, frames: &[(Quat, Vec3)], aim: Vec3) -> (f32, f32) {
     (off.length(), bore.dot(aim).clamp(-1.0, 1.0).acos().to_degrees())
 }
 
-/// The aim's posture (degrees), as `tools/character/soldier_a3/body.py`
+/// The aim's posture (degrees), as `tools/character/animation/src/upper/measure.rs`
 /// `posture`: the neck's forward bend from the chest, the right clavicle's
 /// forward and upward turn in the chest's frame, and the chest's forward bend
 /// from the pelvis.
@@ -523,14 +522,14 @@ fn a_production_animator_meets_the_a2_gates() {
         let p = posture(&b, &frames);
         let label = format!("yaw {yaw:.0} pitch {pitch:.0}");
         println!("GATE posture {label}: neck {:.1} deg forward, right clavicle {:+.1} forward {:+.1} up, chest {:.1} forward of the pelvis", p[0], p[1], p[2], p[3]);
-        // A8: aimed down the back rounds over a tucked pelvis (upper.py FOLD_STEEP 65) so the torso leans at most 25.
+        // A8: aimed down the back rounds over a tucked pelvis (upper FOLD_STEEP 65) so the torso leans at most 25.
         let fold_max = if pitch < 0.0 { 66.0 } else { 36.0 };
         if p[3] > fold_max {
             fails.push(format!("posture {label}: chest {:.1} deg forward of the pelvis (at most {fold_max})", p[3]));
         }
-        // Round 5: the neck 31 (upper.py NECK_MAX 30): the S3b skeleton's neck joint is at C7, 9 cm under the head.
+        // Round 5: the neck 31 (upper NECK_MAX 30): the S3b skeleton's neck joint is at C7, 9 cm under the head.
         if yaw == 0.0 && pitch == 0.0 && (p[0] > 31.0 || p[1].abs() > 15.0 || p[2] > 11.0) {
-            fails.push(format!("posture {label}: neck {:.1} (at most 31), clavicle {:+.1} (at most 15 either way, A8 body.py ROM) {:+.1} up (at most 11)", p[0], p[1], p[2]));
+            fails.push(format!("posture {label}: neck {:.1} (at most 31), clavicle {:+.1} (at most 15 either way, A8 joint limits) {:+.1} up (at most 11)", p[0], p[1], p[2]));
         }
     }
     // The crouched carry: the chest follows the crouch's lean (the carry's anchor gives way to the crouch stance).
@@ -739,8 +738,8 @@ fn bake(b: &Bound, plans: &[Plan], settle: &[(&'static str, f32)], settled: &str
 
 /// The plate carrier and its pouches as boxes on `chest` at rest (min, max,
 /// whether the sleeve or the arm is measured, and the least clearance), from
-/// the dressed cage on soldier-v2-s3b ef17b633 (`tools/character/soldier_a3/body.py`,
-/// `KIT`). A3 round 4 (lead review): the side pouches, the plates and the
+/// the dressed cage on soldier-v2-s3b ef17b633 (see
+/// `tools/character/animation/src/upper/kit.json`). A3 round 4 (lead review): the side pouches, the plates and the
 /// back stay 1 cm clear; a soldier's sleeve rubs the front pouches and the
 /// cummerbund in a low ready, so there the sleeve may press 5 mm in.
 pub(super) const KIT: [KitBox; 11] = [
@@ -763,7 +762,7 @@ pub(super) const CLEAR: f32 = 0.01;
 /// A "contact" box's least clearance (m): the sleeve at most 5 mm in.
 pub(super) const CONTACT: f32 = -0.005;
 /// The arm's radius along each bone, (share of the bone, m): the coat's
-/// sleeve, then the glove past the cuff; and the arm itself (`body.py`, `RADIUS`).
+/// sleeve, then the glove past the cuff; and the arm itself (`tools/character/animation/src/upper/measure.rs`, `radius`).
 pub(super) const SLEEVE_UPPER: [(f32, f32); 3] = [(0.0, 0.067), (0.3, 0.085), (1.0, 0.068)];
 pub(super) const SLEEVE_FORE: [(f32, f32); 5] = [(0.0, 0.07), (0.5, 0.065), (0.88, 0.059), (0.9, 0.03), (1.0, 0.03)];
 pub(super) const SKIN_UPPER: [(f32, f32); 2] = [(0.0, 0.053), (1.0, 0.053)];
@@ -973,7 +972,7 @@ fn a_production_animator_keeps_the_waist_and_the_sleeves_clear() {
             at = (yaw_of(f, "pelvis") - stance.0 - pivot, pivot, moved);
         });
         let (turn, pivot, moved) = at;
-        // The balls' move is reported, not gated: the low row's knee bend moves them 1 to 1.5 cm in the engine (upper.py: 0), open.
+        // The balls' move is reported, not gated: the low row's knee bend moves them 1 to 1.5 cm in the engine (upper: 0), open.
         println!("GATE grid hips yaw {yaw:.0} pitch {pitch:.0}: {turn:+.1} deg over the feet (at most 34), the feet pivot {pivot:+.1} (at most 8); the balls move {:.2} cm", moved * 100.0);
         if turn.abs() > 34.5 || pivot.abs() > 8.5 {
             fails.push(format!("grid hips yaw {yaw} pitch {pitch}: {turn:+.1}, pivot {pivot:+.1}"));

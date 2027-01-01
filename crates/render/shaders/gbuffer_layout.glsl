@@ -4,6 +4,7 @@
 //   2 albedo rgb and a flags byte (bit 0 two-sided, bits 1..7 ambient occlusion)
 //   3 emission, then the direct pass overwrites it with direct light
 //   4 roughness and metallic (unorm8), material flags in bits 24-25,
+//     For foliage x=0 and y>0 encode transmission instead of the
 //     mesh normal for mapped surfaces in bits 16-23 and 26-31. Flag bit 0:
 //     rgb is base colour, and readers scale it by (1 - metallic). Without
 //     bit 0 the metallic byte holds the recess below the shadow caster. Bit 1:
@@ -45,14 +46,6 @@ uint gbuf_object_id(uint pixel) {
     return gbuf.words[pixel * GBUF_STRIDE + 5u];
 }
 
-void gbuf_clear_pixel(uint pixel) {
-    gbuf.words[pixel * GBUF_STRIDE] = ~0u;
-    gbuf.words[pixel * GBUF_STRIDE + 1u] = ~0u;
-    gbuf.words[pixel * GBUF_STRIDE + 2u] = ~0u;
-    gbuf.words[pixel * GBUF_STRIDE + 3u] = ~0u;
-    gbuf.words[pixel * GBUF_STRIDE + 4u] = ~0u;
-    gbuf.words[pixel * GBUF_STRIDE + 5u] = 0u;
-}
 
 // base, roughness, metallic. Flag bit 0 off forces metallic to 0: the rgb
 // slot is already the diffuse albedo (analytic shapes).

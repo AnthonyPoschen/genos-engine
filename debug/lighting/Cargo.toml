@@ -13,3 +13,6 @@ path = "src/main.rs"
 
 [dependencies]
 genos-scene-program = { path = "../../crates/scene-program" }
+
+[dev-dependencies]
+genos-json = { path = "../../crates/json" }

@@ -159,6 +159,34 @@ fn check_workspace(editor: &mut Editor) -> Result<(), String> {
     if queued.and_then(|r| r.get("selection")) != context.get("selection") {
         return Err("Ask lost the selected object".into());
     }
+    editor.set_terrain_cells(Some(5120.));
+    editor.set_terrain_bounds([([-1, -1], [4, 5])]);
+    editor.drive(r#"{"do":"cells","show_grid":true}"#)?;
+    let _ = editor.paint_on_terrain(&|_| Some(0.));
+    let live = editor.agent_context(&genos_json::object([]))?;
+    let grid = live.get("marked_cells").ok_or("missing terrain view")?;
+    if grid.get("show_grid").and_then(Value::as_bool) != Some(true)
+        || grid.get("view").and_then(|v| v.get("in_view")).is_none() {
+        return Err("editor.context lost the regional overlay".into());
+    }
+    editor.drive(r#"{"do":"cells","show_grid":false}"#)?;
+    editor.drive(r#"{"do":"cells","grid":"detail","mark":[20,40]}"#)?;
+    editor.drive(r#"{"do":"cells","mark":[19,40]}"#)?;
+    editor.drive(r#"{"do":"cells","grid":"regional"}"#)?;
+    editor.drive(r#"{"do":"cells","mark":[1,2]}"#)?;
+    let marked = editor.agent_context(&genos_json::object([]))?;
+    let cells = marked
+        .get("marked_cells")
+        .and_then(|marked| marked.get("cells"))
+        .and_then(Value::as_array);
+    if cells.map(<[Value]>::len) != Some(1) {
+        return Err("marked cells missing from editor.context".into());
+    }
+    if marked.get("marked_cells").and_then(|v| v.get("detail_cells"))
+        != Some(&genos_json::parse("[[19,40]]")?)
+    {
+        return Err("regional mark did not replace only its own detail cells".into());
+    }
     check_listener(editor)?;
     check_ui(editor)?;
     editor.drive(r#"{"do":"tool","name":"Height","targets":[{"name":"Solid 1"}],
@@ -418,7 +446,6 @@ pub fn execute(options: &Options) -> Result<String, String> {
 }
 
 #[cfg(test)]
-#[expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
 mod tests {
     use super::{execute, Options};
     use genos_json::Value;

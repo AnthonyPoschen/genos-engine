@@ -31,17 +31,17 @@ OFF="0 1.535 0.0599"
 mkdir -p "$OUT"
 rm -f "$OUT/body.json" "$OUT/body.json.history.json"
 $M "$OUT/body.json" "{\"command\":\"load\",\"path\":\"$PWD/assets/source/soldier/body_cage.gmesh\"}" > /dev/null
-python3 -I $S/head_v2_swap.py "$OUT/body.json" $S/85_head_ear_root_swap.json
+cargo run -q --release -p genos-character-outfit --bin soldier-s1-head-v2-swap -- "$OUT/body.json" $S/85_head_ear_root_swap.json
 $M "$OUT/body.json" $S/85_head_ear_root_swap.json | head -c 400; echo
 echo "== ear folds (body; 0 past 160 to pass)"
-python3 -I tools/character/head_template/fold_probe.py "$OUT/body.json" 160 --offset $OFF
+cargo run -q --release -p genos-character --bin fold-probe -- "$OUT/body.json" 160 --offset $OFF
 echo "== ear gate (body)"
-python3 -I tools/character/head_template/ear_gate.py "$OUT/body.json" --offset $OFF --png "$OUT/gate_body.png" | grep -E "FAIL|seam|groove|ear gate"
+cargo run -q --release -p genos-character --bin ear-gate -- "$OUT/body.json" --offset $OFF --png "$OUT/gate_body.png" | grep -E "FAIL|seam|groove|ear gate"
 echo "== face_measure (body)"
 $FM "$OUT/body.json" --offset $OFF --photos assets/source/head/profile_side.csv assets/source/head/outline_front.csv > "$OUT/measure_body.txt" || true
 grep -E "FAIL|of .* fail" "$OUT/measure_body.txt" | tail -5
 echo "== torso_profile"
-python3 -I tools/character/torso_profile.py "$OUT/body.json" 2>&1 | tail -3
+cargo run -q --release -p genos-character --bin torso-profile -- "$OUT/body.json" 2>&1 | tail -3
 if [ $WRITE = 1 ]; then
   # mesh_do saves a document only under its own name: save body.gmesh, then copy it over the asset.
   $M "$OUT/body.json" "{\"command\":\"save\",\"path\":\"$PWD/$OUT/body.gmesh\"}" > /dev/null

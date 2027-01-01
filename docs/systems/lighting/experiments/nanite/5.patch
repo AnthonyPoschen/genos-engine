@@ -1,0 +1,41 @@
+diff --git i/crates/render/src/landscape.rs w/crates/render/src/landscape.rs
+index 4c8f2846..8c4d61ad 100644
+--- i/crates/render/src/landscape.rs
++++ w/crates/render/src/landscape.rs
+@@ -53,7 +53,24 @@ fn encode(
+             }
+         }
+         offsets.push(words.len());
+-        ends.push(end);
++        // Each static instance has its own world box. Reject a miss before
++        // transforming a ray into that mesh, even for a shared SAH leaf.
++        if roots.is_none() && items.len() > 1 {
++            ends.push(None);
++            for &item in items {
++                let Ok(at) = usize::try_from(item) else {
++                    unreachable!("32-bit item index")
++                };
++                let bounds = bounds[at];
++                words.extend(bounds.min.map(f32::to_bits));
++                words.push(word(NODE_WORDS + INSTANCE_WORDS));
++                words.extend(bounds.max.map(f32::to_bits));
++                words.push(1);
++                emit(&mut words, at);
++            }
++            continue;
++        }
++        ends.push(Some(end));
+         words.extend(box3.min.map(f32::to_bits));
+         words.push(0);
+         words.extend(box3.max.map(f32::to_bits));
+@@ -67,7 +84,9 @@ fn encode(
+     }
+     offsets.push(words.len());
+     for (i, end) in ends.into_iter().enumerate() {
+-        words[offsets[i] + 3] = word(offsets[end] - offsets[i]);
++        if let Some(end) = end {
++            words[offsets[i] + 3] = word(offsets[end] - offsets[i]);
++        }
+     }
+     words
+ }

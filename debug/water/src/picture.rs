@@ -217,14 +217,14 @@ fn model(half: Vec3, hull: bool, second: bool) -> Object {
             half: [half.length() + 0.2; 3],
         },
         kind: DrawKind::Mesh {
-            vertices,
-            colors,
+            vertices: vertices.into(),
+            colors: colors.into(),
             pose: Mat4::IDENTITY.cols,
             color: dark,
             emission: [0.0; 3],
             surface: None,
-            normals: vec![],
-            texcoords: vec![],
+            normals: Default::default(),
+            texcoords: Default::default(),
         },
     }
 }

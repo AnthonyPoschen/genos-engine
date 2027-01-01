@@ -52,6 +52,7 @@ impl Segment {
 
 #[derive(Clone, Debug)]
 struct Bone {
+    anchor: Vec3,
     rest: Vec3,
     rotation: Mat3,
     angle: Vec3,
@@ -160,6 +161,7 @@ impl Tree {
             cut_from: None,
         });
         self.bones.push(Bone {
+            anchor: start - self.root,
             rest,
             rotation: Mat3::IDENTITY,
             angle: Vec3::ZERO,
@@ -172,6 +174,31 @@ impl Tree {
     #[must_use]
     pub fn segments(&self) -> &[Segment] {
         &self.segments
+    }
+
+    /// Return the cut skeleton in upright, root-relative coordinates. A
+    /// renderer can attach a species mesh even after the crown has fallen.
+    #[must_use]
+    pub fn rest_segments(&self) -> Vec<Segment> {
+        self.segments
+            .iter()
+            .zip(&self.bones)
+            .map(|(segment, bone)| Segment {
+                start: bone.anchor,
+                end: bone.anchor + bone.rest,
+                ..*segment
+            })
+            .collect()
+    }
+
+    /// Detached pieces rotate around all three axes. Segment endpoints
+    /// alone cannot express a rolling trunk.
+    #[must_use]
+    pub fn fallen_rotation(&self, index: usize) -> genos_math::Quat {
+        self.fallen
+            .iter()
+            .find(|body| body.contains(index))
+            .map_or(genos_math::Quat::IDENTITY, |body| body.body.orientation)
     }
 
     /// Bind geometry changes at a cut. Equal-length arrays can contain different cuts.
@@ -261,6 +288,9 @@ impl Tree {
             // it, and the new stump follows the original parent if that moves.
             let mut lower = self.bones[index].clone();
             lower.rest = lower.rest * fraction;
+            let upper = &mut self.bones[index];
+            upper.anchor += lower.rest;
+            upper.rest -= lower.rest;
             self.bones.push(lower);
             self.segments.push(Segment {
                 end: cut,

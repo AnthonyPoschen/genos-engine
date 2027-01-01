@@ -1,5 +1,7 @@
 use super::{ridge::ground, shrubs::bush, Layout};
+use genos_foliage::catalogue::{GRASSES, RECIPES, SHRUBS, TREES};
 use genos_foliage::grass::{Grass, Stroke};
+use genos_foliage::procedural::PlantKind;
 use genos_json::{array, object};
 use genos_math::Vec3;
 use genos_render::foliage::{Plant, PlantLods, PlantMesh};
@@ -105,10 +107,10 @@ impl Stand {
             affects_light: false,
             bounds: Bounds { center, half },
             kind: DrawKind::Mesh {
-                vertices: self.vertices,
-                normals: self.normals,
-                colors: self.colors,
-                texcoords: Vec::new(),
+                vertices: self.vertices.into(),
+                normals: self.normals.into(),
+                colors: self.colors.into(),
+                texcoords: Default::default(),
                 pose: identity_pose(),
                 color: [1.; 3],
                 emission: [0.; 3],
@@ -158,9 +160,6 @@ pub struct Inventory {
     pub grass: Option<(Grass, GrassDraw)>,
 }
 
-const PINES: usize = 20;
-const SHRUBS: usize = 30;
-
 struct Site {
     root: Vec3,
     height: f32,
@@ -183,9 +182,9 @@ impl Site {
         let yaw = rng.next() * TAU;
         let id = usize::from(rng.0.to_le_bytes()[0]);
         let batch = if self.tree {
-            id % PINES
+            TREES.start + id % TREES.len()
         } else {
-            PINES + id % SHRUBS
+            SHRUBS.start + id % SHRUBS.len()
         };
         batches[batch].push(Plant {
             root: self.root,
@@ -206,18 +205,18 @@ pub(super) fn add_batches(
         if plants.is_empty() {
             continue;
         }
-        let tree = i < PINES;
-        let recipe = super::flora::recipe(i);
+        let tree = TREES.contains(&i);
+        let recipe = RECIPES[i];
         let mut extra = [0; 4];
         let (index, triangles, lod) = if screen {
             let plant = recipe.generate();
-            let pixels = match i {
-                0..20 => [900., 132., 52.],
-                20..50 => [360., 95., 32.],
-                _ => [160., 52., 17.],
+            let pixels = match recipe.kind {
+                PlantKind::Fir | PlantKind::Broadleaf => [900., 132., 52.],
+                PlantKind::Shrub => [360., 95., 32.],
+                PlantKind::Grass => [160., 52., 17.],
             };
             let errors = [0., 1. / pixels[0], 1. / pixels[1], 1. / pixels[2]];
-            let (lod, triangles) = if flora.paired && i < PINES + SHRUBS {
+            let (lod, triangles) = if flora.paired && i < GRASSES.start {
                 use genos_foliage::procedural::Detail;
                 let first = if flora.economy {
                     Detail::Economy
@@ -292,12 +291,12 @@ pub(super) fn add_batches(
             lod,
             index,
             trees: if tree { plants.len() } else { 0 },
-            bushes: if (PINES..PINES + SHRUBS).contains(&i) {
+            bushes: if SHRUBS.contains(&i) { plants.len() } else { 0 },
+            clumps: if GRASSES.contains(&i) {
                 plants.len()
             } else {
                 0
             },
-            clumps: if i >= PINES + SHRUBS { plants.len() } else { 0 },
             triangles: triangles * plants.len(),
         });
     }
@@ -373,7 +372,7 @@ pub fn plant(
             ..Surface::default()
         });
     }
-    let mut batches = vec![Vec::new(); PINES + SHRUBS];
+    let mut batches = vec![Vec::new(); GRASSES.start];
     if layout.detailed() {
         super::flora::specimens(&mut batches, density, layout == Layout::Nursery);
         if layout == Layout::Nursery || density == 0 {

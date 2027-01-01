@@ -44,6 +44,12 @@ use std::io::Write;
 
 const REFRESH_SECONDS: u32 = 5;
 const MAX_PENDING: usize = 1024;
+const MAX_TRANSIENT: usize = 16;
+const BLOCK_TRANSIENT: u8 = 3;
+// Six header bytes plus a length and an owner action header per record.
+const _: () = assert!(
+    6 + 21 * MAX_TRANSIENT + MAX_ACTION_BYTES + crate::channel::HEADER_BYTES < crate::MTU_BYTES
+);
 type Packets = Vec<(ConnectionId, Vec<Vec<u8>>)>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,6 +82,7 @@ struct Peer {
     input: Option<InputFrame>,
     last_input: Option<u32>,
     requests: Vec<Request>,
+    transient: Vec<Action>,
     configurations: BTreeMap<(NetId, u16), u32>,
 }
 
@@ -189,6 +196,54 @@ impl<W: Write> Server<W> {
     pub fn owner(&self, id: ConnectionId) -> Option<NetId> {
         self.peer_index(id).ok().map(|i| self.peers[i].owner)
     }
+    /// Connected player bodies in connection order.
+    pub fn owners(&self) -> impl Iterator<Item = NetId> + '_ {
+        self.peers.iter().map(|p| p.owner)
+    }
+
+    /// Whether the next simulation step will emit a snapshot.
+    #[must_use]
+    pub fn snapshot_due(&self) -> bool {
+        self.tick
+            .wrapping_add(1)
+            .is_multiple_of(self.settings.snapshot_every)
+    }
+
+    /// Offer a cosmetic action to one owner for the next snapshot. Never
+    /// replay or retransmit it. The first 16 actions sharing a total of
+    /// 512 application bytes fit. Excess actions expire without delivery.
+    ///
+    /// # Errors
+    /// The owner has no connected peer or one action exceeds 512 bytes.
+    pub fn publish_transient(
+        &mut self,
+        owner: NetId,
+        kind: u16,
+        data: Vec<u8>,
+    ) -> Result<(), String> {
+        if data.len() > MAX_ACTION_BYTES {
+            return Err("transient action exceeds payload limit".into());
+        }
+        let peer = self
+            .peers
+            .iter_mut()
+            .find(|p| p.owner == owner)
+            .ok_or("unknown transient owner")?;
+        let used: usize = peer.transient.iter().map(|a| a.data.len()).sum();
+        if peer.transient.len() < MAX_TRANSIENT && used + data.len() <= MAX_ACTION_BYTES {
+            self.sequence = self.sequence.wrapping_add(1);
+            peer.transient.push(Action {
+                actor: owner,
+                scope: Scope::Owner,
+                tick: self.tick.wrapping_add(1),
+                sequence: self.sequence,
+                kind,
+                data,
+            });
+        }
+        Ok(())
+    }
+
     #[must_use]
     pub fn bodies(&self) -> &BTreeMap<NetId, NetBody> {
         &self.world
@@ -280,6 +335,7 @@ impl<W: Write> Server<W> {
             input: None,
             last_input: None,
             requests: Vec::new(),
+            transient: Vec::new(),
             configurations: BTreeMap::new(),
         });
         Ok(id)

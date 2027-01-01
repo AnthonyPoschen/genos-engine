@@ -14,15 +14,43 @@
     reason = "the floor row is the first spawn in an empty store"
 )]
 
+use std::sync::Arc;
+
 use genos_ecs::{SceneHandle, World};
 
 use crate::model::Model;
 use crate::transform::{attach_transform, LocalTransform};
 use crate::types::{Floor, Light, Scene, Solid, Wall};
 use crate::{
-    DebugSettings, EventLoopSettings, FogSettings, FpsCounterSettings, HdrSettings,
-    LightingSettings, MenuSettings, ParticleSettings, ReflectionSettings,
+    DebugSettings, EventLoopSettings, FogSettings, FpsCounterSettings, GeometrySettings,
+    HdrSettings, LightingSettings, MenuSettings, ParticleSettings, ReflectionSettings,
 };
+
+/// Clones share a revision until either copy takes mutable access. Two
+/// independently edited copies can have the same ECS clock but different rows.
+#[derive(Clone)]
+pub(crate) struct Objects {
+    world: World,
+    revision: Arc<()>,
+    // A moving sun changes a Light value without touching the hierarchy.
+    non_light_revision: Arc<()>,
+}
+
+impl std::ops::Deref for Objects {
+    type Target = World;
+
+    fn deref(&self) -> &World {
+        &self.world
+    }
+}
+
+impl std::ops::DerefMut for Objects {
+    fn deref_mut(&mut self) -> &mut World {
+        Arc::make_mut(&mut self.revision);
+        Arc::make_mut(&mut self.non_light_revision);
+        &mut self.world
+    }
+}
 
 impl Scene {
     /// An empty room: one floor row, no walls, solids, or lights.
@@ -37,11 +65,16 @@ impl Scene {
         attach_transform(&mut objects, floor_handle, floor.position);
         Self {
             floor,
-            objects,
+            objects: Objects {
+                world: objects,
+                revision: Arc::new(()),
+                non_light_revision: Arc::new(()),
+            },
             floor_handle,
             wall_order: Vec::new(),
             solid_order: Vec::new(),
             light_order: Vec::new(),
+            spotlights: std::collections::BTreeMap::new(),
             model_order: Vec::new(),
             cycle_rejects: 0,
             full_compares: 0,
@@ -51,6 +84,7 @@ impl Scene {
             poses: crate::types::PoseCache::new(),
             ceiling: None,
             sky: None,
+            night_sky: None,
             lighting: LightingSettings::default(),
             sun_clock: crate::SunClock::default(),
             debug: DebugSettings::default(),
@@ -65,6 +99,8 @@ impl Scene {
             hdr: HdrSettings::default(),
             fog: FogSettings::default(),
             particles: ParticleSettings::default(),
+            heat: crate::HeatSettings::default(),
+            geometry: GeometrySettings::default(),
         }
     }
 
@@ -89,6 +125,13 @@ impl Scene {
     #[must_use]
     pub fn replace_parts(&self, walls: Vec<Wall>, solids: Vec<Solid>, lights: Vec<Light>) -> Self {
         let mut scene = Self::from_lists(self.floor.clone(), walls, solids, lights);
+        for (&handle, &spot) in &self.spotlights {
+            if let Some(i) = self.light_order.iter().position(|h| *h == handle) {
+                if let Some(next) = scene.light_handle(i).filter(|_| self.light(i) == scene.light(i)) {
+                    scene.spotlights.insert(next, spot);
+                }
+            }
+        }
         scene.ceiling.clone_from(&self.ceiling);
         scene.sky.clone_from(&self.sky);
         scene.lighting.clone_from(&self.lighting);
@@ -103,6 +146,7 @@ impl Scene {
         scene.hdr.clone_from(&self.hdr);
         scene.fog.clone_from(&self.fog);
         scene.particles.clone_from(&self.particles);
+        scene.geometry = self.geometry;
         scene.jobs = self.jobs;
         scene.net.clone_from(&self.net);
         scene
@@ -125,7 +169,7 @@ impl Scene {
     /// The store the draw lists name.
     #[must_use]
     pub const fn object_world(&self) -> &World {
-        &self.objects
+        &self.objects.world
     }
 
     /// Handle of the floor row. It is index 0, generation 1, on a scene built
@@ -285,7 +329,8 @@ impl Scene {
     #[must_use]
     pub fn light_at_mut(&mut self, index: usize) -> Option<&mut Light> {
         let handle = *self.light_order.get(index)?;
-        self.objects.borrow_mut(handle).ok()
+        Arc::make_mut(&mut self.objects.revision);
+        self.objects.world.borrow_mut(handle).ok()
     }
 
     #[must_use]
@@ -333,10 +378,10 @@ impl Scene {
         })
     }
 
-    /// Models that belong in a saved scene file. A row that stands for an
-    /// open mesh document (`Model::document`) is live only, and is not written.
+    /// Standalone saved models. Open documents are temporary. Terrain children
+    /// come from their owning model and save only their placement overrides.
     pub fn saved_models(&self) -> impl Iterator<Item = (SceneHandle, &Model)> {
-        self.models().filter(|(_, model)| model.document().is_none())
+        self.models().filter(|(_, model)| model.document().is_none() && model.terrain_child_id().is_none())
     }
 
     /// Insert a model row. The handle stays until [`Self::despawn_model`].
@@ -374,6 +419,70 @@ impl Scene {
         self.objects.despawn(handle)?;
         self.model_order.retain(|item| *item != handle);
         Ok(model)
+    }
+
+    /// Aim a point lamp in world space. Invalid inputs leave the previous aim intact.
+    pub fn aim_spotlight(
+        &mut self,
+        index: usize,
+        direction: crate::Vec3,
+        half_angle_degrees: f32,
+        range_m: f32,
+    ) -> bool {
+        let Some(handle) = self.light_handle(index) else {
+            return false;
+        };
+        let length = direction.length();
+        if self.light(index).direction != crate::Vec3::ZERO
+            || !length.is_finite()
+            || length <= 1.0e-6
+            || !(0.1..=90.0).contains(&half_angle_degrees)
+            || !range_m.is_finite()
+            || range_m <= 0.0
+        {
+            return false;
+        }
+        let spot = crate::Spotlight {
+            axis: direction.normalize(),
+            soft_spill: false,
+            outer_cos: half_angle_degrees.to_radians().cos(),
+            range_m,
+        };
+        self.spotlights.insert(handle, spot);
+        true
+    }
+
+    /// Aim a spotlight with a continuous falloff into the forward hemisphere.
+    /// The half angle describes the primary beam. The faint spill shares its shadow.
+    pub fn aim_headlight(
+        &mut self,
+        index: usize,
+        direction: crate::Vec3,
+        half_angle_degrees: f32,
+        range_m: f32,
+    ) -> bool {
+        if !self.aim_spotlight(index, direction, half_angle_degrees, range_m) {
+            return false;
+        }
+        if let Some(spot) = self.spotlights.get_mut(&self.light_order[index]) {
+            spot.soft_spill = true;
+        }
+        true
+    }
+
+    #[must_use]
+    pub fn spotlight(&self, index: usize) -> Option<crate::Spotlight> {
+        if self.spotlights.is_empty() || self.light_at(index)?.direction != crate::Vec3::ZERO {
+            return None;
+        }
+        self.spotlights.get(&self.light_handle(index)?).copied()
+    }
+
+    /// Restore omnidirectional emission.
+    pub fn clear_spotlight(&mut self, index: usize) {
+        if let Some(handle) = self.light_handle(index) {
+            self.spotlights.remove(&handle);
+        }
     }
 
     pub fn push_light(&mut self, light: Light) {
@@ -435,6 +544,7 @@ impl Scene {
     }
 
     pub fn clear_lights(&mut self) {
+        self.spotlights.clear();
         while let Some(handle) = self.light_order.pop() {
             crate::hierarchy::detach_orphans(self, handle);
             let _ = self.objects.despawn(handle);
@@ -464,6 +574,7 @@ impl Scene {
     /// `index` is past the last light, or the row is missing.
     pub fn remove_light(&mut self, index: usize) -> Light {
         let handle = self.light_order[index];
+        self.spotlights.remove(&handle);
         crate::hierarchy::detach_orphans(self, handle);
         remove_at::<Light>(&mut self.objects, &mut self.light_order, index)
     }
@@ -512,9 +623,30 @@ impl PartialEq for Scene {
             && self.hdr == other.hdr
             && self.fog == other.fog
             && self.particles == other.particles
+            && self.geometry == other.geometry
             && self.jobs == other.jobs
             && self.net == other.net
-            && self.walls().eq(other.walls())
+            && (Arc::ptr_eq(&self.objects.revision, &other.objects.revision)
+                || self.same_rows(other))
+    }
+}
+
+impl Scene {
+    /// Whether two snapshots still share the same object rows, allowing
+    /// light directions to change. Independent snapshots conservatively
+    /// return false. The editor can retain its hierarchy and active drag.
+    #[must_use]
+    pub fn shares_rows_except_light_directions(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.objects.non_light_revision, &other.objects.non_light_revision)
+            && self.floor == other.floor
+            && self.light_order == other.light_order
+            && self.lights().zip(other.lights()).all(|(a, b)| {
+                a.position == b.position && a.color == b.color
+            })
+    }
+
+    fn same_rows(&self, other: &Self) -> bool {
+        self.walls().eq(other.walls())
             && self.solids().eq(other.solids())
             && self.lights().eq(other.lights())
             && same_transforms(self, other)
@@ -527,6 +659,7 @@ fn same_transforms(left: &Scene, right: &Scene) -> bool {
     handles.extend(left.wall_order.iter().copied());
     handles.extend(left.solid_order.iter().copied());
     handles.extend(left.light_order.iter().copied());
+    handles.extend(left.model_order.iter().copied());
     handles.iter().all(|handle| {
         left.local_transform(*handle) == right.local_transform(*handle)
             && left.objects.get::<LocalTransform>(*handle).is_some()
@@ -557,6 +690,7 @@ impl std::fmt::Debug for Scene {
             .field("hdr", &self.hdr)
             .field("fog", &self.fog)
             .field("particles", &self.particles)
+            .field("geometry", &self.geometry)
             .field("jobs", &self.jobs)
             .field("net", &self.net)
             .finish()

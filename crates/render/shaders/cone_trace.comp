@@ -16,7 +16,6 @@ layout(constant_id = 0) const bool CONE_TRACE_OCCLUDERS = true;
 
 void main() {
     int c = int(pc.params.x);
-    int count = int(pc.params.z);
     uint dirs = cone_dirs(c);
     uint index = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * gl_WorkGroupSize.x;
     uint probe = index / dirs;
@@ -121,7 +120,7 @@ void main() {
     // interval it marches to the reach and takes the sky past it, as the last
     // cascade does.
     int probe_lod = int(cwork.w[r + 1u]);
-    bool last = c + 1 == count || (world && c + 1 == CONE_WORLD_CASCADES) || probe_lod + c >= CONE_COARSEST;
+    bool last = cone_last_interval(c, probe_lod, world);
     float end = last ? CONE_REACH : t0 * pow(CONE_GROWTH, float(c));
     float theta0 = float(pc.params.y);
     float width = sqrt(CONE_SPHERE / (CONE_HALVES * theta0 * theta0)) / float(1 << c);
@@ -145,6 +144,10 @@ void main() {
     cone_most_level = clamp(probe_lod + c + CONE_MOST_OVER, CONE_FINEST, CONE_COARSEST);
     cone_refine_depth = world ? 0 : (c == 0 ? CONE_REFINE_DEPTH : (c == 1 ? 1 : 0));
     int least_level = cone_clip_stable_on() ? min(probe_lod, CONE_WHOLE_FINEST) : CONE_FINEST;
+    float visibility = 1.0;
+    if (last && cone_sky_on()) {
+        visibility = uintBitsToFloat(cwork.w[r + CONE_PROBE_LUNAR]);
+    }
     for (uint j = 0u; j < samples; j++) {
         vec3 ray = dir;
         if (split) {
@@ -157,7 +160,7 @@ void main() {
         vec3 radiance = vec3(0.0);
         cone_march_least(start, ray, width, cone_size(least_level), from, end, covered, radiance);
         if (last && cone_sky_on()) {
-            radiance += cone_environment(ray.y, 0.0) * (1.0 - covered);
+            radiance += cone_environment(ray.y, 0.0) * visibility * (1.0 - covered);
         }
         light += radiance;
         moment += ray * dot(radiance, CONE_LUMA);

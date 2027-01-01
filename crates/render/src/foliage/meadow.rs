@@ -4,14 +4,9 @@ use super::{xyz, Geometry};
 use crate::pack::unorm16;
 use genos_foliage::{
     grass::meadow::{stand, Species},
-    strand::{Batch, Root},
+    strand::Batch,
 };
 use genos_math::Vec3;
-
-pub(super) fn vertex_estimate(batch: &Batch) -> usize {
-    let vertices = if batch.spacing() <= 1 { 10 } else { 3 };
-    batch.roots().len() * vertices
-}
 
 pub(super) fn grow(mesh: &mut Geometry, batch: &Batch, base: u16, tint: Option<[f32; 3]>) {
     let match_terrain = tint.is_none() && crate::gate::guard(crate::gate::GRASS_CANOPY);
@@ -59,113 +54,30 @@ pub(super) fn grow(mesh: &mut Geometry, batch: &Batch, base: u16, tint: Option<[
         let heading = Vec3::new(cos, 0., sin);
         let axis = (root.direction + heading * splay * (0.75 + 0.25 * sin)).normalize();
         let warm = (0.46 + cos * 0.32 + sin * 0.2) * (1. - 0.45 * seed);
-        let blade = Blade {
-            root,
-            base_color: tint
-                .unwrap_or_else(|| std::array::from_fn(|j| green[j] + (ripe[j] - green[j]) * warm)),
-            joints: [base, spacing, packed, unorm16(seed)],
-            axis,
-            half_width: Vec3::new(sin, 0., -cos) * (root.width * 0.5 * breadth),
-        };
+        let color =
+            tint.unwrap_or_else(|| std::array::from_fn(|j| green[j] + (ripe[j] - green[j]) * warm));
+        let half_width = Vec3::new(sin, 0., -cos) * (root.width * 0.5 * breadth);
         let flower = tint.is_none()
             && match species {
                 Species::WildOat => seed < 0.09,
                 Species::Ryegrass => seed < 0.014,
                 Species::Fescue => false,
             };
-        if flower {
-            blade.seed_head(mesh);
-        } else {
-            blade.leaf(
-                mesh,
-                if species == Species::Fescue {
-                    0.48
-                } else {
-                    0.79
-                },
-            );
-        }
-    }
-}
-
-struct Blade<'a> {
-    root: &'a Root,
-    base_color: [f32; 3],
-    joints: [u16; 4],
-    axis: Vec3,
-    half_width: Vec3,
-}
-
-impl Blade<'_> {
-    fn vertex(&self, mesh: &mut Geometry, t: f32, edge: f32, color: [f32; 3]) {
-        let offset = self.half_width * edge;
-        let [u, v] = self.root.uv;
-        mesh.vertices.push(xyz(self.root.position));
-        mesh.normals.push(xyz(self.axis));
-        mesh.texcoords.push([t, self.root.length]);
-        mesh.colors.push(color);
-        mesh.joints.push(self.joints);
-        mesh.weights
-            .push([u, v, 0.5 + offset.x * 0.25, 0.5 + offset.z * 0.25]);
-    }
-
-    fn leaf(&self, mesh: &mut Geometry, taper: f32) {
-        for (t, edge) in [
-            (0., -1.),
-            (0., 1.),
-            (0.5, -taper),
-            (0.5, -taper),
-            (0., 1.),
-            (0.5, taper),
-            (0.5, -taper),
-            (0.5, taper),
-            (1., 0.),
-        ] {
-            self.vertex(
-                mesh,
-                t,
-                edge,
-                self.base_color
-                    .map(|c| c * (0.25 + 0.94 * t + edge * 0.065)),
-            );
-        }
-    }
-
-    fn seed_head(&self, mesh: &mut Geometry) {
-        let oat = self.joints[2] & 3 == 3;
-        let neck = if oat { 0.81 } else { 0.87 };
-        let ear = if oat {
-            [0.72, 0.60, 0.30]
-        } else {
-            [0.53, 0.58, 0.22]
+        // grass_blade in strands.glsl uses corner IDs 0..3 for leaves,
+        // 3..6 for seed heads and 6..9 for the hanging oat spikelets.
+        let corners = match (flower, species) {
+            (false, _) => 0_u8..3,
+            (true, Species::WildOat) => 3..9,
+            (true, _) => 3..6,
         };
-        let width = if oat { 0.55 } else { 0.43 };
-        for (t, edge) in [(0., -0.27), (0., 0.27), (neck, 0.)] {
-            self.vertex(
-                mesh,
-                t,
-                edge,
-                self.base_color.map(|c| c * (0.35 + 0.66 * t)),
-            );
-        }
-        if oat {
-            // Stagger the hanging spikelets to either side of the panicle.
-            for (at, end, lateral) in [(0.86, 0.79, 1.9), (0.91, 0.84, -1.7), (0.95, 0.9, 1.48)] {
-                self.vertex(mesh, at, 0., ear);
-                self.vertex(mesh, end, lateral, ear.map(|c| c * 0.68));
-                self.vertex(mesh, at - 0.012, lateral * 0.82, ear.map(|c| c * 0.92));
-            }
-        }
-        let mid = neck + (1. - neck) * 0.38;
-        for (t, edge) in [
-            (neck, 0.),
-            (mid, width),
-            (mid, -width),
-            (mid, -width),
-            (mid, width),
-            (1., 0.),
-        ] {
-            self.vertex(mesh, t, edge, ear.map(|c| c * (0.84 + 0.11 * edge)));
+        for corner in corners {
+            mesh.vertices.push(xyz(root.position));
+            mesh.normals.push(xyz(axis));
+            mesh.texcoords.push([f32::from(corner), root.length]);
+            mesh.colors.push(color);
+            mesh.joints.push([base, spacing, packed, unorm16(seed)]);
+            mesh.weights
+                .push([u, v, 0.5 + half_width.x * 0.25, 0.5 + half_width.z * 0.25]);
         }
     }
 }

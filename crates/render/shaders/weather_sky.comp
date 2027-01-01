@@ -1,0 +1,95 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_GOOGLE_include_directive : require
+#define GENOS_SHADOW_BUILD
+#define GENOS_SKY_BUILD
+#include "scene_data.glsl"
+#include "weather_grid.glsl"
+#include "curvature.glsl"
+
+layout(local_size_x=8, local_size_y=8) in;
+
+void main() {
+    const float NIGHT_LIGHT_SUN_Y = -0.06;
+    const float SEA_TRACE_LIMIT_M = 131072.0;
+    const float SEA_FRUSTUM_MARGIN = 0.20;
+    uvec4 config = scene.tail[scene.weather_at-4u];
+    uvec2 p = gl_GlobalInvocationID.xy;
+    vec3 sun = uintBitsToFloat(config.yzw);
+    vec3 eye = scene.eye.xyz;
+    vec3 ray;
+    float limit = 1e30;
+    uint dest = config.x & SKY_INDEX_MASK;
+    uvec2 dims = (config.x & SKY_LOW) != 0u ? LOW_SKY_DIMS : SKY_DIMS;
+    bool ocean = p.y >= dims.y;
+    uint leg = 0u;
+    if (!ocean) {
+        vec2 uv = (vec2(p)/vec2(dims-1u)*2.0-1.0)*sky_scale();
+        ray = normalize(sky_forward()+uv.x*scene.view_right.xyz+uv.y*scene.view_up.xyz);
+        dest += p.y*SKY_DIMS.x+p.x;
+    } else if (sea_in_view_space() && p.y < dims.y+SEA_DIMS.y) {
+        // On descent, sample the eye leg in view space so distant cloud
+        // silhouettes line up with land. Keep the reflected leg polar.
+        p.y -= dims.y;
+        if (p.x >= SEA_DIMS.x) return;
+        dest += SKY_DIMS.x*SKY_DIMS.y + p.y*SEA_DIMS.x+p.x;
+        vec2 uv = (vec2(p)/vec2(SEA_DIMS-1u)*2.0-1.0)*sky_scale();
+        ray = normalize(sky_forward()+uv.x*scene.view_right.xyz+uv.y*scene.view_up.xyz);
+        // Intersect mean sea level. For taps above the horizon, keep
+        // tracing to the far limit so a neighbouring wave can filter them.
+        float h = eye.y;
+        limit = h/max(-ray.y,1e-6);
+        if (scene.eye.w > 0.0) {
+            float b = -ray.y*(PLANET_RADIUS_M+h);
+            float c = h*(2.0*PLANET_RADIUS_M+h);
+            if (b*b >= c && b > 0.0) limit = c/(b+sqrt(b*b-c));
+            else limit = SEA_TRACE_LIMIT_M;
+        }
+        limit = min(limit,SEA_TRACE_LIMIT_M);
+    } else {
+        // A logarithmic grid keeps the shoreline dense. Trace the incoming
+        // and reflected segments from the same mean sea surface.
+        p.y -= dims.y;
+        if (p.x >= SEA_DIMS.x) return;
+        leg = p.y/SEA_DIMS.y;
+        dest += SKY_DIMS.x*SKY_DIMS.y + p.y*SEA_DIMS.x+p.x;
+        p.y %= SEA_DIMS.y;
+        float angle = float(p.x)*(6.28318530718/float(SEA_DIMS.x));
+        float radius = exp2(7.0+float(p.y)*(10.0/float(SEA_DIMS.y-1u)));
+        vec2 offset = radius*vec2(cos(angle),sin(angle));
+        float drop = scene.eye.w > 0.0 ? curve_drop(offset) : 0.0;
+        vec3 delta = vec3(offset.x,-drop-eye.y,offset.y);
+        ray = normalize(delta);
+        // Keep all four taps of any visible sea point. One angular
+        // interval spans 0.066 rad, the log-radius step can change pitch
+        // by 0.064 rad, and four metres of wave height adds at most 0.032.
+        // A shifted scope can include directions outside this frustum.
+        if (scene.scope_mask.w <= 1.0) {
+            vec2 side = abs(vec2(dot(ray,scene.view_right.xyz),dot(ray,scene.view_up.xyz)));
+            vec2 scale = sky_scale();
+            vec2 margin = SEA_FRUSTUM_MARGIN*sqrt(1.0+scale*scale);
+            if (any(greaterThan(side,scale*dot(ray,sky_forward())+margin))) return;
+        }
+        if (leg == 0u) {
+            limit = length(delta);
+        } else {
+            eye += delta;
+            vec2 tilt = scene.eye.w > 0.0 ? offset/(PLANET_RADIUS_M-drop) : vec2(0.0);
+            ray = reflect(ray,normalize(vec3(tilt.x,1.0,tilt.y)));
+        }
+    }
+    vec4 lighting;
+    vec4 depth = weather_path(eye,ray,limit,false,sun,lighting);
+    // The fourth channel holds local cloud opacity on sky rays and direct
+    // transmission on the ocean grid.
+    float direct = ocean ? 1.0 : depth.w;
+    if (ocean && leg == 1u) {
+        vec3 light = sun;
+        if (sun.y < NIGHT_LIGHT_SUN_Y && scene.night_at != 0u)
+            light = uintBitsToFloat(scene.tail[scene.night_at].xyz);
+        if (light.y > 0.0) direct = exp(-weather_path(eye,light,1e30,true).x);
+    }
+    scene.tail[dest] = uvec4(packHalf2x16(vec2(exp(-depth.x),depth.y)),
+        packHalf2x16(vec2(min(depth.z,MAX_PACKED_AIR_DEPTH),direct)),
+        packHalf2x16(lighting.xy),packHalf2x16(lighting.zw));
+}

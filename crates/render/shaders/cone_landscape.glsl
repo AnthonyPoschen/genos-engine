@@ -46,8 +46,9 @@ void land_store(uint at, uint value) {
 vec3 land_vec(uint i) {
     return uintBitsToFloat(uvec3(land_word(i), land_word(i+1u), land_word(i+2u)));
 }
+uint land_columns() { return land_base() + 7u; }
 uint land_point(uint id) {
-    return land_base() + 6u + 7u * land_side() * land_side() + (id - 1u) * 10u;
+    return land_columns() + 7u * land_side() * land_side() + (id - 1u) * 10u;
 }
 uint land_count() {
     return land_word(land_base()+3u);
@@ -55,8 +56,15 @@ uint land_count() {
 uint land_values(uint id) {
     return land_point(land_count()+1u) + (id-1u) * 8u;
 }
+// Keep the point sum outside the two alternating exchange slots and
+// the last published irradiance. The gather still reads eight-word records.
+uint land_lamps(uint id) {
+    return land_values(land_count()+1u) + (id-1u);
+}
 uint land_links(uint id) {
-    return land_values(land_count()+1u) + (id-1u) * LAND_LINK_PAIRS;
+    // Store a row per pair. Neighbouring receivers read adjacent words
+    // during each of the seven irradiance exchanges.
+    return land_lamps(id) + land_count();
 }
 int land_axis(vec3 n) {
     return abs(n.y) >= LAND_MIN_UP ? 1 : (abs(n.x) >= abs(n.z) ? 0 : 2);
@@ -84,7 +92,7 @@ bool land_connected(uint id, vec3 delta) {
 uint land_column(ivec2 uv, uint side) {
     if (any(lessThan(uv,ivec2(0))) || any(greaterThanEqual(uv,ivec2(land_side())))) return 0u;
     uint column = (side * land_side() + uint(uv.y))*land_side() + uint(uv.x);
-    return land_word(land_base()+6u+column);
+    return land_word(land_columns()+column);
 }
 // Test distance from the actual plane. A parallel surface just behind a
 // thin sheet cannot lend it light, even if both share a voxel.

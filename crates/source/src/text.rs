@@ -288,10 +288,6 @@ mod tests {
     use super::{format_f32, parse_f32};
 
     #[test]
-    #[expect(
-        clippy::expect_used,
-        reason = "a float that does not reparse is a test failure"
-    )]
     fn floats_keep_their_bits() {
         let samples = [
             0u32,

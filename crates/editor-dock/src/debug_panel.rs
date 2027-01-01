@@ -37,11 +37,17 @@ impl DebugWidget {
 }
 
 #[derive(Debug)]
+pub(crate) enum SettingList {
+    Panel(u32),
+    Antialias,
+}
+
+#[derive(Debug)]
 pub(crate) enum Setting {
     Back,
     Page(u32),
     Changes,
-    List(u32),
+    List(SettingList),
     Event(DebugEvent),
     Slider(PanelSlider, Rect),
 }
@@ -53,7 +59,7 @@ pub(crate) struct DebugPanel {
     pub(crate) folds: BTreeMap<u32, bool>,
     pub(crate) page: Option<u32>,
     pub(crate) changes: bool,
-    pub(crate) list: Option<u32>,
+    pub(crate) list: Option<SettingList>,
     slide: Option<(PanelSlider, Rect)>,
     events: Vec<DebugEvent>,
 }

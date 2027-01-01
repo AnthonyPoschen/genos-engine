@@ -1,0 +1,397 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_EXT_shader_atomic_int64 : require
+
+// Phase 5 (Tier 3): Compute software triangle rasterizer for micro-triangle clusters.
+// Phase 1 caches transformed vertices in workgroup shared memory so each cluster vertex
+// transforms once per workgroup instead of 3x per triangle. Phase 2 reads cached vertices,
+// performs backface + sub-pixel + scissor + scope-circle culling, and writes reversed-Z
+// depth and visibility ID into the shared 64-bit Visibility Buffer via 64-bit atomicMax.
+
+#include "nanite_common.glsl"
+#include "nanite_atlas.glsl"
+
+layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+
+const uint MAT_TERRAIN = 1u << 24u;
+
+layout(std140, binding = 0) uniform SwRasterUniforms {
+    mat4 view_proj;
+    uvec4 viewport_and_count; // x = width, y = height, z = sw_cluster_count, w = cull_backface
+    uvec4 scissor_rect;       // x = min_x, y = min_y, z = max_x_excl, w = max_y_excl (0,0 = full viewport)
+    vec4 circle_mask;         // xy = center px, z = radius^2, w = side (0 off, >0 reject inside, <0 reject outside)
+} u;
+
+layout(std430, binding = 1) readonly buffer Clusters {
+    GpuClusterRecord clusters[];
+};
+
+layout(std430, binding = 2) readonly buffer SwQueue {
+    uint sw_cluster_ids[];
+};
+
+layout(std430, binding = 3) readonly buffer Vertices {
+    ClusterVertex vertices[];
+};
+
+layout(std430, binding = 4) readonly buffer ClusterIndices {
+    uint indices[];
+};
+
+layout(std430, binding = 5) buffer VisibilityBuffer {
+    uint64_t vis_buffer[];
+};
+
+layout(std430, binding = 6) readonly buffer InstanceTransforms {
+    GpuInstanceTransform instances[];
+};
+
+layout(std430, binding = 7) readonly buffer VisibleClusters {
+    uvec2 visible_clusters[];
+};
+
+layout(std430, binding = 8) readonly buffer BoneMatrices {
+    mat4 bone_matrices[];
+};
+
+layout(std430, binding = 9) readonly buffer SkinBones {
+    NaniteBoneDq items[];
+} nanite_skin_bones;
+
+layout(std430, binding = 10) readonly buffer SkinTransforms {
+    NaniteSkinTransform items[];
+} nanite_skin_transforms;
+
+layout(std140, binding = 11) uniform ShadeUniforms {
+    mat4 view_proj;
+    vec4 cam_pos_and_pad;
+    uvec4 viewport_and_bin;
+    uvec4 mesh_and_atlas;
+    ivec4 atlas_grids;
+    vec4 view_forward_and_ortho;
+    uvec4 atlas_bases;
+    vec4 world_origin_and_pad;
+    vec4 scope_portal_a;
+    vec4 scope_portal_b;
+    vec4 scope_portal_c;
+} shade_u;
+
+layout(std430, binding = 12) readonly buffer Materials {
+    NaniteMaterialDesc materials[];
+};
+
+layout(binding = 13) uniform sampler2D material_color;
+
+#include "nanite_skin_dqs.glsl"
+
+shared GpuInstanceTransform s_inst;
+shared bool s_mirrored;
+shared uint s_is_viewmodel;
+shared bool s_is_terrain;
+shared float s_terrain_blend;
+shared bool s_is_masked;
+shared float s_mat_cutoff;
+shared vec4 s_mat_color_rect;
+shared uint s_far_exceeded;
+shared vec4 s_clip_pos[128];
+shared vec3 s_world_pos[128];
+shared vec2 s_screen_pos[128];
+shared vec2 s_uv[128];
+shared float s_depth[128];
+
+float edge_fn(vec2 a, vec2 b, vec2 p) {
+    return (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+}
+
+bool is_top_left_i(ivec2 a, ivec2 b) {
+    ivec2 e = b - a;
+    return (e.y < 0) || (e.y == 0 && e.x > 0);
+}
+
+void main() {
+    uint queue_idx = gl_WorkGroupID.x;
+    if (queue_idx >= u.viewport_and_count.z) {
+        return;
+    }
+
+    uint vis_slot = sw_cluster_ids[queue_idx];
+    uvec2 vc = visible_clusters[vis_slot];
+    uint inst_idx = vc.x;
+    uint cluster_idx = vc.y;
+    GpuClusterRecord rec = clusters[cluster_idx];
+    uint tri_count = cluster_tri_count(rec);
+    uint width = u.viewport_and_count.x;
+    uint height = u.viewport_and_count.y;
+    float wf = float(width);
+    float hf = float(height);
+
+    uint sc_min_x = u.scissor_rect.x;
+    uint sc_min_y = u.scissor_rect.y;
+    uint sc_max_x = (u.scissor_rect.z == 0u && u.scissor_rect.w == 0u) ? width : min(u.scissor_rect.z, width);
+    uint sc_max_y = (u.scissor_rect.z == 0u && u.scissor_rect.w == 0u) ? height : min(u.scissor_rect.w, height);
+    int sc_x0 = int(sc_min_x);
+    int sc_x1 = int(sc_max_x) - 1;
+    int sc_y0 = int(sc_min_y);
+    int sc_y1 = int(sc_max_y) - 1;
+
+    uint lane = gl_LocalInvocationIndex;
+    if (lane == 0u) {
+        s_inst = instances[inst_idx];
+        s_mirrored = (dot(s_inst.col0.xyz, cross(s_inst.col1.xyz, s_inst.col2.xyz)) < 0.0);
+        s_is_viewmodel = ((nanite_inst_flags(s_inst) & NANITE_INST_FLAG_VIEWMODEL) != 0u) ? 1u : 0u;
+        s_far_exceeded = 0u;
+        s_is_terrain = false;
+        s_terrain_blend = 0.0;
+        s_is_masked = false;
+        s_mat_cutoff = 0.0;
+        s_mat_color_rect = vec4(0.0);
+        uint mat_len = uint(materials.length());
+        if (mat_len > 0u) {
+            uint mat_id = nanite_resolve_material_id(s_inst, rec);
+            NaniteMaterialDesc mat = materials[min(mat_id, mat_len - 1u)];
+            s_is_terrain = (mat.extra_flags.x & MAT_TERRAIN) != 0u;
+            s_terrain_blend = s_is_terrain ? max(-mat.normal_atlas_rect.w, 0.0) : 0.0;
+            s_mat_cutoff = mat.base_color_factor.a;
+            s_mat_color_rect = mat.color_atlas_rect;
+            s_is_masked = (s_mat_cutoff > 0.0) && (s_mat_color_rect.z > 0.5);
+        }
+    }
+    barrier();
+
+    bool cull_backface = (u.viewport_and_count.w != 0u) && ((nanite_inst_flags(s_inst) & 1u) == 0u);
+
+    uint pos_len = uint(vertices.length());
+    uint max_avail = (rec.vertex_offset < pos_len) ? (pos_len - rec.vertex_offset) : 0u;
+    uint vertex_count = min(min(cluster_vert_count(rec), 128u), max_avail);
+
+    // Phase 1: Transform each cluster vertex once into shared memory.
+    if (lane < vertex_count) {
+        ClusterVertex vert = vertices[rec.vertex_offset + lane];
+        vec3 local_pos = vert.pos_u.xyz;
+        uint inst_flags = nanite_inst_flags(s_inst);
+        uint skin_count = nanite_inst_skin_count(s_inst);
+        if ((inst_flags & NANITE_INST_FLAG_SKIN_DQS) != 0u) {
+            vec3 dummy_nrm = vec3(0.0, 1.0, 0.0);
+            nanite_apply_dqs_skin(s_inst, vert.color_skin, local_pos, dummy_nrm);
+        } else if ((inst_flags & NANITE_INST_FLAG_WIND_MAT4) != 0u && skin_count > 0u) {
+            uint skin_base = nanite_inst_skin_base(s_inst);
+            uint bone_len = max(uint(bone_matrices.length()), 1u);
+            uint j0 = vert.color_skin.y & 0xFFFFu;
+            uint j1 = vert.color_skin.y >> 16u;
+            uint idx0 = min(skin_base + min(j0, skin_count - 1u), bone_len - 1u);
+            uint idx1 = min(skin_base + min(j1, skin_count - 1u), bone_len - 1u);
+            vec3 dummy_nrm = vec3(0.0, 1.0, 0.0);
+            nanite_apply_wind_mat4_blend(s_inst, local_pos, dummy_nrm, vert.color_skin, bone_matrices[idx0], bone_matrices[idx1]);
+        } else if (s_terrain_blend > 0.0) {
+            float coarse_y = vert.normal_v.w;
+            local_pos.y = (s_terrain_blend == 1.0)
+                ? coarse_y
+                : fma(coarse_y - local_pos.y, s_terrain_blend, local_pos.y);
+        }
+        vec3 world_pos = nanite_transform_point(s_inst, local_pos);
+        world_pos = nanite_projected_point(world_pos, shade_u.cam_pos_and_pad.xyz,
+            shade_u.world_origin_and_pad.w, shade_u.view_forward_and_ortho.w);
+        s_world_pos[lane] = world_pos;
+        if (s_is_masked) {
+            s_uv[lane] = vec2(vert.pos_u.w, vert.normal_v.w);
+        }
+        if (shade_u.cam_pos_and_pad.w > 0.0) {
+            vec3 from_eye = world_pos - shade_u.cam_pos_and_pad.xyz;
+            float dist_m = (shade_u.view_forward_and_ortho.w > 0.0)
+                ? dot(from_eye, shade_u.view_forward_and_ortho.xyz)
+                : length(from_eye);
+            if (dist_m > shade_u.cam_pos_and_pad.w) {
+                atomicOr(s_far_exceeded, 1u);
+            }
+        }
+        vec4 clip = u.view_proj * vec4(world_pos, 1.0);
+        s_clip_pos[lane] = clip;
+        if (clip.w > 1e-6) {
+            float inv_w = 1.0 / clip.w;
+            s_screen_pos[lane] = (clip.xy * inv_w * 0.5 + 0.5) * vec2(wf, hf);
+            s_depth[lane] = clip.z * inv_w;
+        } else {
+            s_screen_pos[lane] = vec2(0.0);
+            s_depth[lane] = 0.0;
+        }
+    }
+    barrier();
+
+    // Phase 2: Read cached vertices, cull backfacing/sub-pixel triangles, and rasterize.
+    for (uint tri = lane; tri < tri_count; tri += 128u) {
+        uint ib = rec.index_offset + tri * 3u;
+        uint li0 = indices[ib];
+        uint li1 = indices[ib + 1u];
+        uint li2 = indices[ib + 2u];
+        if (li0 >= vertex_count || li1 >= vertex_count || li2 >= vertex_count) {
+            continue;
+        }
+
+        vec4 c0 = s_clip_pos[li0];
+        vec4 c1 = s_clip_pos[li1];
+        vec4 c2 = s_clip_pos[li2];
+        if (c0.w <= 1e-6 || c1.w <= 1e-6 || c2.w <= 1e-6) {
+            continue;
+        }
+
+        vec2 s0 = s_screen_pos[li0];
+        vec2 s1 = s_screen_pos[li1];
+        vec2 s2 = s_screen_pos[li2];
+
+        float area = edge_fn(s0, s1, s2);
+        if (abs(area) <= 1e-8) {
+            continue;
+        }
+        if (s_is_terrain && area > 0.0) {
+            continue;
+        }
+        if (cull_backface && (s_mirrored ? (area < 0.0) : (area > 0.0))) {
+            continue;
+        }
+
+        // Flip winding if double-sided negative area so edge tests stay >= 0.
+        vec2 v0 = s0;
+        vec2 v1 = (area > 0.0) ? s1 : s2;
+        vec2 v2 = (area > 0.0) ? s2 : s1;
+        float z0 = s_depth[li0];
+        float z1 = (area > 0.0) ? s_depth[li1] : s_depth[li2];
+        float z2 = (area > 0.0) ? s_depth[li2] : s_depth[li1];
+        vec3 wp0 = s_world_pos[li0];
+        vec3 wp1 = (area > 0.0) ? s_world_pos[li1] : s_world_pos[li2];
+        vec3 wp2 = (area > 0.0) ? s_world_pos[li2] : s_world_pos[li1];
+        vec2 uv0 = s_is_masked ? s_uv[li0] : vec2(0.0);
+        vec2 uv1 = s_is_masked ? ((area > 0.0) ? s_uv[li1] : s_uv[li2]) : vec2(0.0);
+        vec2 uv2 = s_is_masked ? ((area > 0.0) ? s_uv[li2] : s_uv[li1]) : vec2(0.0);
+        float iw0 = 1.0 / c0.w;
+        float iw1 = 1.0 / ((area > 0.0) ? c1.w : c2.w);
+        float iw2 = 1.0 / ((area > 0.0) ? c2.w : c1.w);
+        bool need_portal = (s_is_viewmodel != 0u) && (u.circle_mask.w == 0.0) && (shade_u.scope_portal_a.w > 0.0);
+        bool need_far_clip = (s_far_exceeded != 0u);
+        bool need_persp = need_portal || need_far_clip || s_is_masked;
+        // Snap screen coordinates to 28.4 fixed-point (1/16 px subpixel) for
+        // watertight hardware-matching top-left rasterization with zero diagonal cracks.
+        ivec2 iv0 = ivec2(floor(v0 * 16.0 + 0.5));
+        ivec2 iv1 = ivec2(floor(v1 * 16.0 + 0.5));
+        ivec2 iv2 = ivec2(floor(v2 * 16.0 + 0.5));
+        int64_t i_area = int64_t(iv1.x - iv0.x) * int64_t(iv2.y - iv0.y)
+            - int64_t(iv1.y - iv0.y) * int64_t(iv2.x - iv0.x);
+        if (i_area <= 0l) {
+            continue;
+        }
+        float inv_area = 1.0 / float(i_area);
+
+        // Sub-pixel, off-screen, and scissor bounding-box culling.
+        ivec2 bb_min = min(iv0, min(iv1, iv2));
+        ivec2 bb_max = max(iv0, max(iv1, iv2));
+        int x_lo = max(int(ceil((float(bb_min.x) - 8.0) * (1.0 / 16.0))), sc_x0);
+        int x_hi = min(int(floor((float(bb_max.x) - 8.0) * (1.0 / 16.0))), sc_x1);
+        int y_lo = max(int(ceil((float(bb_min.y) - 8.0) * (1.0 / 16.0))), sc_y0);
+        int y_hi = min(int(floor((float(bb_max.y) - 8.0) * (1.0 / 16.0))), sc_y1);
+        if (x_lo > x_hi || y_lo > y_hi) {
+            continue;
+        }
+
+        int64_t bias0 = is_top_left_i(iv1, iv2) ? 0l : -1l;
+        int64_t bias1 = is_top_left_i(iv2, iv0) ? 0l : -1l;
+        int64_t bias2 = is_top_left_i(iv0, iv1) ? 0l : -1l;
+
+        int64_t dx0 = int64_t(iv2.x - iv1.x);
+        int64_t dy0 = int64_t(iv2.y - iv1.y);
+        int64_t dx1 = int64_t(iv0.x - iv2.x);
+        int64_t dy1 = int64_t(iv0.y - iv2.y);
+        int64_t dx2 = int64_t(iv1.x - iv0.x);
+        int64_t dy2 = int64_t(iv1.y - iv0.y);
+
+        int64_t step_x0 = -dy0 * 16l;
+        int64_t step_x1 = -dy1 * 16l;
+        int64_t step_x2 = -dy2 * 16l;
+        int64_t step_y0 = dx0 * 16l;
+        int64_t step_y1 = dx1 * 16l;
+        int64_t step_y2 = dx2 * 16l;
+
+        int64_t start_px = int64_t(x_lo) * 16l + 8l;
+        int64_t start_py = int64_t(y_lo) * 16l + 8l;
+        int64_t e0_row = dx0 * (start_py - int64_t(iv1.y)) - dy0 * (start_px - int64_t(iv1.x)) + bias0;
+        int64_t e1_row = dx1 * (start_py - int64_t(iv2.y)) - dy1 * (start_px - int64_t(iv2.x)) + bias1;
+        int64_t e2_row = dx2 * (start_py - int64_t(iv0.y)) - dy2 * (start_px - int64_t(iv0.x)) + bias2;
+
+        uint vis_id = (vis_slot << 8u) | (tri & 0x7Fu);
+
+        for (int py = y_lo; py <= y_hi; ++py) {
+            int64_t e0 = e0_row;
+            int64_t e1 = e1_row;
+            int64_t e2 = e2_row;
+            for (int px = x_lo; px <= x_hi; ++px) {
+                if ((e0 | e1 | e2) >= 0l) {
+                    vec2 p = vec2(float(px) + 0.5, float(py) + 0.5);
+                    if (!nanite_scope_reject(p, u.circle_mask)) {
+                        float w0 = float(e0 - bias0) * inv_area;
+                        float w1 = float(e1 - bias1) * inv_area;
+                        float w2 = 1.0 - w0 - w1;
+                        float z = w0 * z0 + w1 * z1 + w2 * z2;
+                        if (z > 0.0 && z <= 1.0) {
+                            uint64_t packed = (uint64_t(floatBitsToUint(z)) << 32ul) | uint64_t(vis_id);
+                            uint pixel_idx = uint(py) * width + uint(px);
+                            if (packed > vis_buffer[pixel_idx]) {
+                                bool keep = true;
+                                if (need_persp) {
+                                    float pw0 = w0 * iw0;
+                                    float pw1 = w1 * iw1;
+                                    float pw2 = w2 * iw2;
+                                    float inv_pw = 1.0 / max(pw0 + pw1 + pw2, 1e-12);
+                                    if (need_portal || need_far_clip) {
+                                        vec3 wp = (wp0 * pw0 + wp1 * pw1 + wp2 * pw2) * inv_pw;
+                                        if (need_portal && nanite_scope_portal_cuts(
+                                            wp + shade_u.world_origin_and_pad.xyz,
+                                            s_is_viewmodel,
+                                            u.circle_mask,
+                                            shade_u.scope_portal_a,
+                                            shade_u.scope_portal_b,
+                                            shade_u.scope_portal_c
+                                        )) {
+                                            keep = false;
+                                        }
+                                        if (keep && need_far_clip) {
+                                            vec3 from_eye = wp - shade_u.cam_pos_and_pad.xyz;
+                                            float dist_m = (shade_u.view_forward_and_ortho.w > 0.0)
+                                                ? dot(from_eye, shade_u.view_forward_and_ortho.xyz)
+                                                : length(from_eye);
+                                            if (dist_m > shade_u.cam_pos_and_pad.w) {
+                                                keep = false;
+                                            }
+                                        }
+                                    }
+                                    if (keep && s_is_masked) {
+                                        vec2 uv = (uv0 * pw0 + uv1 * pw1 + uv2 * pw2) * inv_pw;
+                                        if (nanite_alpha_clipped(
+                                            material_color,
+                                            shade_u.atlas_grids.xy,
+                                            shade_u.mesh_and_atlas.z,
+                                            shade_u.atlas_bases.x,
+                                            shade_u.atlas_bases.z,
+                                            s_mat_color_rect,
+                                            s_mat_cutoff,
+                                            uv
+                                        )) {
+                                            keep = false;
+                                        }
+                                    }
+                                }
+                                if (keep) {
+                                    atomicMax(vis_buffer[pixel_idx], packed);
+                                }
+                            }
+                        }
+                    }
+                }
+                e0 += step_x0;
+                e1 += step_x1;
+                e2 += step_x2;
+            }
+            e0_row += step_y0;
+            e1_row += step_y1;
+            e2_row += step_y2;
+        }
+    }
+}

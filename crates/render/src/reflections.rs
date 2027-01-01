@@ -14,7 +14,7 @@
 
 use genos_math::optics::{self, PortalLink, ReflectionPreset, MIRROR_FRESNEL_CUTOFF, WATER_IOR};
 use genos_math::{Mat3, Mat4, Vec3, Vec4};
-use genos_scene::{CAMERA_FAR, CAMERA_NEAR};
+use genos_scene::CAMERA_NEAR;
 
 use crate::pack::GpuVertex;
 
@@ -591,7 +591,6 @@ fn oblique_camera_proj(
     let h = 1.0 / (fovy * 0.5).tan();
     let w = h / aspect.max(0.01);
     let near = CAMERA_NEAR;
-    let far = CAMERA_FAR;
     let proj = Mat4::from_cols([
         w,
         0.0,
@@ -603,11 +602,11 @@ fn oblique_camera_proj(
         0.0,
         0.0,
         0.0,
-        far / (near - far),
+        0.0,
         -1.0,
         0.0,
         0.0,
-        (far * near) / (near - far),
+        near,
         0.0,
     ]);
     (optics::oblique_projection(proj, plane) * view).cols
@@ -857,8 +856,8 @@ mod tests {
         );
         let front = clip_z(&matrix, Vec3::new(0.0, 1.0, 1.0));
         let back = clip_z(&matrix, Vec3::new(0.0, 1.0, -1.0));
-        assert!(front >= -1.0e-4, "{front}");
-        assert!(back < 0.0, "{back}");
+        assert!((0.0..=1.0 + 1.0e-4).contains(&front), "{front}");
+        assert!(back > 1.0, "{back}");
         let quad = water_quad(Vec3::Y, Vec3::Y);
         assert_eq!(quad.len(), 6);
         assert!((quad[0].normal[1] - 1.0).abs() < 1.0e-5);

@@ -1,5 +1,5 @@
 {
- "note": "Measured by camo_check.py reference from the patches in camo_refs.json. Colours are linear albedo after the white balance to the backdrop (white_albedo).",
+ "note": "Measured by soldier-tex-camo-check reference from the patches in camo_refs.json. Colours are linear albedo after the white balance to the backdrop (white_albedo).",
  "colors": [
   {
    "name": "dark_brown",

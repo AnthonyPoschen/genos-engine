@@ -16,6 +16,7 @@
 //! or a screen-space pass.
 
 mod grass_cover;
+mod weather;
 
 use genos_math::Mat4;
 use genos_scene::{Scene, SceneHandle, Shape, Solid, Vec3};
@@ -80,7 +81,7 @@ pub struct MaterialAtlas {
     pub height: u32,
     /// Row-major RGBA8, length `width * height * 4`. Top to bottom.
     /// Empty when [`Self::block_format`] is a block format.
-    pub rgba: std::sync::Arc<Vec<u8>>,
+    pub rgba: crate::AtlasPixels,
     pub key: u64,
     /// `VkFormat`. 0 is RGBA8 in `rgba`. 146 is BC7 sRGB, 141 is BC5.
     pub block_format: u32,
@@ -108,6 +109,10 @@ impl MaterialAtlas {
     }
 
     pub(crate) fn rehash(&mut self) {
+        self.rehash_pages(&mut Vec::new());
+    }
+
+    fn rehash_pages(&mut self, pages: &mut Vec<Option<u64>>) {
         use std::collections::hash_map::DefaultHasher;
         use std::hash::{Hash, Hasher};
         if self.width == 0
@@ -121,7 +126,17 @@ impl MaterialAtlas {
         self.width.hash(&mut hasher);
         self.height.hash(&mut hasher);
         self.block_format.hash(&mut hasher);
-        self.rgba.hash(&mut hasher);
+        // Hash page contents independently so refilling a shelf in the middle
+        // of a large world never invalidates the digest of every later row.
+        pages.resize(self.rgba.len().div_ceil(HASH_PAGE_BYTES), None);
+        for (bytes, key) in self.rgba.chunks(HASH_PAGE_BYTES).zip(pages) {
+            let hash = key.get_or_insert_with(|| {
+                let mut page = DefaultHasher::new();
+                bytes.hash(&mut page);
+                page.finish()
+            });
+            hash.hash(&mut hasher);
+        }
         for mip in &self.block_mips {
             mip.width.hash(&mut hasher);
             mip.height.hash(&mut hasher);
@@ -147,6 +162,8 @@ pub const MAT_PBR: u32 = 16;
 pub const MAT_VIEWMODEL: u32 = 32;
 /// Upward-wound heightfield with an optional repeating detail map over its vertex albedo.
 pub const MAT_TERRAIN: u32 = 1 << 24;
+/// Use the column's pavement reservoir outside the metre-scale runoff survey.
+pub const MAT_PAVEMENT: u32 = 1 << 31;
 /// Opaque material with linear height in the colour texture's alpha.
 pub const MAT_DETAIL_HEIGHT: u32 = 1 << 27;
 
@@ -201,6 +218,8 @@ pub struct Surface {
     pub normal: [u32; 4],
     /// Discard below this alpha. 0 keeps the whole surface.
     pub cutoff: f32,
+    /// Percentage of available drainage for opaque pavement.
+    pub drain_percent: u8,
     pub two_sided: bool,
     /// Roughness factor used when the normal atlas does not carry roughness.
     pub roughness: f32,
@@ -246,15 +265,16 @@ pub enum DrawKind {
         blend: f32,
     },
     Mesh {
-        vertices: Vec<[f32; 3]>,
+        /// Placements share the four corner arrays. Use `Arc::make_mut` for local edits.
+        vertices: std::sync::Arc<Vec<[f32; 3]>>,
         /// Object-space normals, one per vertex. Empty means a flat face normal.
-        normals: Vec<[f32; 3]>,
+        normals: std::sync::Arc<Vec<[f32; 3]>>,
         /// Texture coordinates, one per vertex. Empty means the vertex albedo.
-        texcoords: Vec<[f32; 2]>,
+        texcoords: std::sync::Arc<Vec<[f32; 2]>>,
         color: [f32; 3],
         /// Albedo of each vertex, one per vertex. Empty means `color` on
         /// every vertex. A textured surface ignores it.
-        colors: Vec<[f32; 3]>,
+        colors: std::sync::Arc<Vec<[f32; 3]>>,
         pose: [f32; 16],
         /// Emitted light (linear). Only GI draws it.
         emission: [f32; 3],
@@ -574,20 +594,73 @@ pub struct MovingOccluder {
     pub cylinder: bool,
 }
 
+/// A GPU-driven Nanite cluster batch rendered directly into the live Lighting v3 G-buffer.
+#[derive(Clone, Debug)]
+pub struct NaniteBatch {
+    pub clusters: Vec<crate::nanite_vis::GpuClusterRecord>,
+    pub vertices: Vec<crate::NaniteClusterVertex>,
+    pub indices: Vec<u32>,
+    pub materials: Vec<crate::nanite_vis::NaniteMaterialDesc>,
+    pub instances: Vec<crate::gpu_scene::GpuInstanceRecord>,
+    /// Optional full-affine per-instance transforms. When non-empty, overrides `instances`.
+    pub transforms: Vec<crate::nanite_vis::GpuInstanceTransform>,
+    /// Optional 4x4x4 Nanite voxel bricks rasterized into the shared visibility buffer.
+    pub voxel_bricks: Vec<crate::nanite_scene::GpuVoxelBrick>,
+    /// Optional per-bone 4x4 matrices indexed by `voxel_bricks[i].meta[2]`.
+    pub bone_matrices: Vec<[f32; 16]>,
+    pub color_atlas_rgba: Option<(Vec<u8>, u32, u32)>,
+    pub lod_error_px: f32,
+    pub sw_raster_tri_px: f32,
+}
+
+impl Default for NaniteBatch {
+    fn default() -> Self {
+        Self {
+            clusters: Vec::new(),
+            vertices: Vec::new(),
+            indices: Vec::new(),
+            materials: Vec::new(),
+            instances: Vec::new(),
+            transforms: Vec::new(),
+            voxel_bricks: Vec::new(),
+            bone_matrices: Vec::new(),
+            color_atlas_rgba: None,
+            lod_error_px: 1.0,
+            sw_raster_tri_px: 1.0e9,
+        }
+    }
+}
+
 // An object slot can never have this index. Distinguish a leader (its own
 // index) from a standalone draw so removing one draw stays constant-time.
 const NO_TEXTURE_GROUP: usize = usize::MAX;
 
 #[derive(Clone, Debug)]
 pub struct World {
+    // A reused object slot must not inherit an effect's history policy.
+    transient_meshes: std::collections::HashMap<usize, std::sync::Weak<Vec<[f32; 3]>>>,
+    pub(crate) weather_light_key: u64,
+    pub(crate) weather: Option<std::sync::Arc<[u8]>>,
+    cloud_motion: weather::CloudMotion,
+    cloud_drift: Option<([f32; 2], f32)>,
     /// Upper bound on resident shape blocks and particle images. This is
     /// an admission limit, not an up-front allocation.
     pub frame_budget_bytes: u64,
     /// Terrain fades into the sky at this distance. Zero leaves other scenes unchanged.
     pub terrain_horizon_m: f32,
+    /// Vertical focal length in pixels for vegetation LOD. Defaults to 720p, 60 degrees.
+    pub vegetation_focal_px: f32,
     pub(crate) grass_cover: grass_cover::GrassCover,
     pub(crate) plants: std::collections::HashMap<usize, crate::foliage::spatial::Batch>,
     pub(crate) plant_branches: std::collections::HashMap<usize, crate::foliage::plants::BranchRange>,
+    pub effects: Vec<crate::effects::Particle>,
+    /// Depth-tested translucent motion streaks for this frame.
+    pub streaks: Vec<crate::effects::Streak>,
+    /// World-space heat cones. Empty skips the distortion pass.
+    pub heat: Vec<crate::heat::HeatSource>,
+    /// Image intensifier gain in stops for the HDR display pass. Zero bypasses it.
+    pub image_intensifier: u8,
+    pub(crate) effect_stream: Option<crate::effects::Stream>,
     pub plant_culling: crate::foliage::PlantCulling,
     pub plant_occluder: Option<crate::foliage::TerrainOccluder>,
     pub(crate) plant_wind: crate::foliage::plants::PlantWind,
@@ -612,6 +685,11 @@ pub struct World {
     pub reflection_sky: [f32; 3],
     /// Meshes the GPU software tracer sees through their SDFs (GI).
     pub fields: Vec<crate::mesh_field::FieldInstance>,
+    pub(crate) terrain_prototypes: Vec<usize>,
+    pub(crate) dormant: Option<std::sync::Arc<crate::pack::scenery::Dormant>>,
+    pub(crate) scenery: std::sync::OnceLock<std::sync::Arc<crate::pack::scenery::Index>>,
+    pub(crate) fixed_scenery: Vec<Option<Bounds>>,
+    pub(crate) scenery_revision: std::sync::Arc<()>,
     pub(crate) landscape: Vec<crate::landscape::Caster>,
     /// glTF triangles the CPU reference tracer sees ([`World::keep_gltf_surface`]).
     /// None traces the analytic scene alone.
@@ -635,6 +713,12 @@ pub struct World {
     /// carries one record per shape (parent rotation in real, weight in dual.x).
     /// Omit all driver records for ordinary blended skinning at distance.
     pub correctives: std::collections::HashMap<usize, std::sync::Arc<crate::CorrectiveTable>>,
+    /// GPU-driven Nanite cluster batches shaded directly into the live Lighting v3 G-buffer.
+    pub(crate) nanite_batches: Vec<NaniteBatch>,
+    /// Monotonic revision bumped whenever `nanite_batches` changes.
+    pub(crate) nanite_revision: u64,
+    /// Pre-cooked `.gcook` v3 Nanite cluster DAGs keyed by `World::objects` index.
+    pub(crate) cooked_dags: std::collections::HashMap<usize, std::sync::Arc<genos_load::ClusterDag>>,
     /// Which scene this is, from its fixed layout (see `scene_identity`). The
     /// same scene built twice gets the same value. The renderer drops the surface cache when the
     /// value changes. The light key cannot do that: it changes every frame with
@@ -653,6 +737,28 @@ pub struct StreamedTexture {
 pub(crate) struct AtlasRows {
     pub key: u64,
     pub open: Vec<AtlasRow>,
+    pages: std::sync::Arc<Vec<Option<u64>>>,
+}
+
+const HASH_PAGE_BYTES: usize = 256 * 1024;
+
+impl AtlasRows {
+    pub(crate) fn finish(&mut self, atlas: &mut MaterialAtlas) {
+        atlas.rehash_pages(std::sync::Arc::make_mut(&mut self.pages));
+        self.key = atlas.key;
+    }
+
+    pub(crate) fn invalidate(&mut self, atlas: &MaterialAtlas, width: u32, y: u32, h: u32) {
+        if self.key != atlas.key || width != atlas.width {
+            self.pages = std::sync::Arc::default();
+        } else {
+            let pitch = usize::try_from(width).unwrap_or(0) * 4;
+            let start = usize::try_from(y).unwrap_or(0) * pitch / HASH_PAGE_BYTES;
+            let end = (usize::try_from(y + h).unwrap_or(0) * pitch).div_ceil(HASH_PAGE_BYTES);
+            let n = self.pages.len();
+            std::sync::Arc::make_mut(&mut self.pages)[start.min(n)..end.min(n)].fill(None);
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -689,7 +795,7 @@ impl AtlasMark {
         let old = usize::try_from(self.width).unwrap_or(0) * 4;
         let stride = usize::try_from(a.width).unwrap_or(0) * 4;
         let rows = usize::try_from(self.height).unwrap_or(0);
-        let rgba = std::sync::Arc::make_mut(&mut a.rgba);
+        let rgba = a.rgba.make_mut();
         if old != stride {
             for y in 1..rows {
                 rgba.copy_within(y * stride..y * stride + old, y * old);
@@ -720,6 +826,24 @@ pub struct SurfaceMark {
 }
 
 impl World {
+    /// Exclude the current mesh geometry from temporal colour history and
+    /// retire newly built runtime geometry after its in-flight draws finish.
+    /// Call after replacing an effect's vertices. Ordinary meshes that later
+    /// occupy this slot resume normal filtering.
+    pub fn mark_transient_mesh(&mut self, index: usize) {
+        self.transient_meshes.retain(|_, mesh| mesh.strong_count() != 0);
+        if let Some(DrawKind::Mesh { vertices, .. }) = self.objects.get(index).map(|o| &o.kind) {
+            self.transient_meshes.insert(index, std::sync::Arc::downgrade(vertices));
+        }
+    }
+
+    pub(crate) fn transient_mesh(&self, index: usize) -> bool {
+        self.transient_meshes.get(&index).is_some_and(|mesh| {
+            matches!(self.objects.get(index).map(|o| &o.kind), Some(DrawKind::Mesh { vertices, .. })
+                if std::ptr::eq(mesh.as_ptr(), std::sync::Arc::as_ptr(vertices)))
+        })
+    }
+
     pub fn mark_surfaces(&self) -> SurfaceMark {
         SurfaceMark {
             count: self.surfaces.len(),
@@ -751,17 +875,19 @@ impl World {
         }
         let eye = [camera.position.x, camera.position.y, camera.position.z];
         let mut clearance = camera.far;
-        for object in self.objects.iter().filter(|o| !o.hidden) {
-            let Bounds { center, half } = object.bounds;
-            let gap = (0..3)
-                .map(|i| (center[i] - eye[i]).abs() - half[i])
-                .fold(0.0, f32::max);
-            clearance = clearance.min(gap);
+        for index in self.loose_objects(true) {
+            let object = &self.objects[index];
+            if object.hidden { continue; }
+            clearance = clearance.min(crate::pack::scenery::gap(object.bounds, eye));
+            if clearance <= 2. * genos_scene::CAMERA_NEAR { break; }
+        }
+        if clearance > 2. * genos_scene::CAMERA_NEAR && !self.fixed_scenery.is_empty() {
+            clearance = self.scenery_index().clearance(self, eye, clearance);
         }
         // The corner ray reaches the empty box before the centre ray can.
         let corner = (1.0 + camera.view_tan.powi(2) * (1.0 + aspect.powi(2))).sqrt();
         let near = (0.5 * clearance / corner).max(genos_scene::CAMERA_NEAR);
-        let relative_z = (camera.far * near) / (near - camera.far);
+        let relative_z = near;
         (genos_scene::view_proj_with_near(camera, aspect, near), relative_z)
     }
 
@@ -787,13 +913,24 @@ impl World {
             })
             .collect();
         Self {
+            transient_meshes: Default::default(),
+            weather_light_key: 0,
+            weather: None,
+            cloud_motion: Default::default(),
+            cloud_drift: None,
             frame_budget_bytes: crate::budget::DEFAULT_BUDGET,
             terrain_horizon_m: 0.0,
+            vegetation_focal_px: 624.,
             grass_cover: grass_cover::GrassCover::default(),
             plants: std::collections::HashMap::new(),
             plant_branches: std::collections::HashMap::new(),
             plant_culling: crate::foliage::PlantCulling::default(),
             plant_occluder: None,
+            effects: Vec::new(),
+            streaks: Vec::new(),
+            heat: Vec::new(),
+            image_intensifier: 0,
+            effect_stream: None,
             plant_wind: crate::foliage::plants::PlantWind::default(),
             scene,
             objects,
@@ -808,6 +945,11 @@ impl World {
             fields: Vec::new(),
             gltf_surface: None,
             landscape: Vec::new(),
+            terrain_prototypes: Vec::new(),
+            dormant: None,
+            scenery: std::sync::OnceLock::new(),
+            fixed_scenery: Vec::new(),
+            scenery_revision: std::sync::Arc::default(),
             surfaces: Vec::new(),
             occlusion: std::collections::HashMap::new(),
             color_atlas: MaterialAtlas::empty(),
@@ -817,8 +959,100 @@ impl World {
             stream_textures: Vec::new(),
             skins: Vec::new(),
             correctives: std::collections::HashMap::new(),
+            nanite_batches: Vec::new(),
+            nanite_revision: 0,
+            cooked_dags: std::collections::HashMap::new(),
             identity,
         }
+    }
+
+    /// Return the pre-cooked `.gcook` v3 [`genos_load::ClusterDag`] for `object_index`, if any.
+    pub fn cooked_dag(&self, object_index: usize) -> Option<&std::sync::Arc<genos_load::ClusterDag>> {
+        if self.cooked_dags.is_empty() {
+            return None;
+        }
+        self.cooked_dags.get(&object_index)
+    }
+
+    /// Attach a cooked `.gcook` v3 [`genos_load::ClusterDag`] to `object_index` for
+    /// root-first GPU-driven cluster page streaming.
+    pub fn attach_cooked_dag(
+        &mut self,
+        object_index: usize,
+        dag: std::sync::Arc<genos_load::ClusterDag>,
+    ) {
+        self.cooked_dags.insert(object_index, dag);
+    }
+
+    /// Register a pre-built [`NaniteBatch`] to be rendered directly into the live
+    /// Lighting v3 G-buffer. Returns the batch index.
+    pub fn add_nanite_batch(&mut self, batch: NaniteBatch) -> usize {
+        let index = self.nanite_batches.len();
+        self.nanite_batches.push(batch);
+        self.nanite_revision = self.nanite_revision.wrapping_add(1).max(1);
+        index
+    }
+
+    /// Remove all registered Nanite cluster batches from the world.
+    pub fn clear_nanite_batches(&mut self) {
+        if !self.nanite_batches.is_empty() {
+            self.nanite_batches.clear();
+            self.nanite_revision = self.nanite_revision.wrapping_add(1).max(1);
+        }
+    }
+
+    /// Convert a cooked `.gcook` v3 [`genos_load::ClusterDag`] into a [`NaniteBatch`]
+    /// and register it on the world. Returns the batch index.
+    pub fn add_nanite_dag(
+        &mut self,
+        dag: &genos_load::ClusterDag,
+        instances: Vec<crate::gpu_scene::GpuInstanceRecord>,
+        materials: Vec<crate::nanite_vis::NaniteMaterialDesc>,
+        color_atlas_rgba: Option<(Vec<u8>, u32, u32)>,
+    ) -> usize {
+        let mut clusters = Vec::with_capacity(dag.clusters.len());
+        let mut vertices = Vec::new();
+        let mut indices = Vec::new();
+
+        let mut pages = std::collections::HashMap::new();
+        for header in &dag.clusters {
+            let slot = pages.entry(header.page_id).or_insert_with(|| {
+                dag.page(header.page_id)?.decoded().ok()
+            });
+            let Some(page) = slot.as_deref() else {
+                continue;
+            };
+            let gpu_vert_off = u32::try_from(vertices.len()).unwrap_or(0);
+            let gpu_idx_off = u32::try_from(indices.len()).unwrap_or(0);
+
+            crate::nanite_stream::append_cluster(page, header, &mut vertices, &mut indices);
+
+            let child_group_id = if header.is_leaf {
+                crate::nanite_vis::INVALID_GPU_ID
+            } else {
+                header.group_id
+            };
+            let mut rec = crate::nanite_vis::GpuClusterRecord::from_header(
+                header,
+                0,
+                child_group_id,
+            );
+            rec.vertex_offset = gpu_vert_off;
+            rec.index_offset = gpu_idx_off;
+            clusters.push(rec);
+        }
+
+        self.add_nanite_batch(NaniteBatch {
+            clusters,
+            vertices,
+            indices,
+            materials,
+            instances,
+            color_atlas_rgba,
+            lod_error_px: 1.0,
+            sw_raster_tri_px: 1.0e9,
+            ..NaniteBatch::default()
+        })
     }
 
     /// Object index used to collect a single texture footprint for related draws.
@@ -988,7 +1222,7 @@ pub(crate) fn frustum_planes(view_proj: &[f32; 16]) -> [[f32; 4]; 6] {
     ]
 }
 
-fn fully_outside(plane: [f32; 4], bounds: Bounds) -> bool {
+pub(crate) fn fully_outside(plane: [f32; 4], bounds: Bounds) -> bool {
     let extent = bounds.half[0] * plane[0].abs()
         + bounds.half[1] * plane[1].abs()
         + bounds.half[2] * plane[2].abs();
@@ -1066,11 +1300,11 @@ mod tests {
                 half: [0.4, 0.4, 0.4],
             },
             kind: DrawKind::Mesh {
-                vertices: vec![[-0.2, 0.0, -0.2], [0.2, 0.0, -0.2], [0.0, 0.5, 0.2]],
-                normals: Vec::new(),
-                texcoords: Vec::new(),
+                vertices: vec![[-0.2, 0.0, -0.2], [0.2, 0.0, -0.2], [0.0, 0.5, 0.2]].into(),
+                normals: Default::default(),
+                texcoords: Default::default(),
                 color: [0.0, 1.0, 1.0],
-                colors: Vec::new(),
+                colors: Default::default(),
                 pose,
                 emission: [0.0; 3],
                 surface: None,

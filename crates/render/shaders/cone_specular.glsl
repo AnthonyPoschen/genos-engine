@@ -1,7 +1,7 @@
-// Cone-traced cascades: a metal's specular light (key cone_cascades.specular).
+// Cone-traced cascades: specular light for metal and water (key cone_cascades.specular).
 // The G-buffer's diffuse albedo is base colour times (1 - metallic), so a
 // full metal takes no diffuse light; what it shows is what it reflects.
-// Three parts, each times the pixel's metallic:
+// Three parts, weighted by metallic and surface water coverage:
 //   - the sun's and the lamps' highlights: glTF 2.0 Appendix B's metal lobe
 //     F(base) D V (pbr_brdf.glsl) on the light the pixel already takes (its
 //     shadow share is the diffuse light's);
@@ -13,8 +13,8 @@
 //     reflections design "Fit": that band is the diffuse gather).
 // The surroundings' light is weighted by the split-sum environment term
 // (Karis, "Real Shading in Unreal Engine 4", SIGGRAPH 2013) in Karis's
-// analytic fit ("Physically Based Shading on Mobile", 2014). The dielectric
-// lobe (F0 0.04) is not drawn: a dielectric keeps its Lambert picture.
+// analytic fit ("Physically Based Shading on Mobile", 2014). Dry nonmetals
+// keep their Lambert response. Water contributes a neutral lobe.
 // Include after lighting_common.glsl and cone_common.glsl.
 #ifndef CONE_SPECULAR_GLSL
 #define CONE_SPECULAR_GLSL
@@ -68,17 +68,23 @@ struct ConeMetal {
     vec3 base;
     float rough;
     float metal;
+    float film;
     vec3 view;
     vec3 n;
 };
 
-// False when the pixel has no metal or the specular light is off.
+// Air/water normal-incidence reflectance for a refractive index of 1.333.
+const float WATER_F0 = 0.02037;
+// Dry nonmetals keep the existing diffuse path.
 bool cone_metal(uvec2 p, vec3 n, bool two_sided, out ConeMetal m) {
     m.view = -lighting_eye_dir(p);
     m.n = two_sided && dot(n, m.view) < 0.0 ? -n : n;
     gbuf_material(p.y * pc.dims.x + p.x, m.base, m.rough, m.metal);
     m.rough = max(m.rough, CONE_SPECULAR_ROUGH_MIN);
-    return cone_specular_on() && m.metal > CONE_SPECULAR_METAL_MIN;
+    uint bits = gbuf_word(p.y * pc.dims.x + p.x, 1u);
+    uint coverage = (bits & 3u) | ((bits >> 14u) & 12u);
+    m.film = scene.weather_at == 0u ? 0.0 : float(coverage) * (1.0 - m.metal) / 15.0;
+    return cone_specular_on() && (m.metal + m.film) > CONE_SPECULAR_METAL_MIN;
 }
 
 // The share of the surroundings' specular light the cone brings; the
@@ -99,7 +105,14 @@ vec3 cone_metal_direct(ConeMetal m, vec3 toward, vec3 e) {
     float hlen = length(halfv);
     halfv = hlen > CONE_DIR_EPS ? halfv / hlen : m.n;
     vec3 cx = cross(m.n, halfv);
-    return m.metal * pbr_eval(m.base, 1.0, m.rough, ndl, ndv, dot(m.n, halfv), dot(cx, cx), dot(m.view, halfv)) * e;
+    float alpha = pbr_alpha(m.rough);
+    float dv = pbr_d_ggx(dot(m.n, halfv), dot(cx, cx), alpha)
+             * pbr_v_smith_ggx_correlated(ndl, ndv, alpha);
+    float vh = dot(m.view, halfv);
+    vec3 f = vec3(pbr_fresnel_schlick(m.base.r, vh),
+                  pbr_fresnel_schlick(m.base.g, vh),
+                  pbr_fresnel_schlick(m.base.b, vh));
+    return (m.metal * f + m.film * pbr_fresnel_schlick(WATER_F0, vh)) * dv * e;
 }
 
 // The first sun's direction (toward it) at `from`; false with no sun.
@@ -116,14 +129,13 @@ bool cone_sun_toward(vec3 from, out vec3 toward) {
     return false;
 }
 
-// The metal's weight on the radiance of its surroundings: metallic times
-// the environment term with F0 the base colour.
+// The same environment fit uses base colour for metal and neutral F0 for water.
 vec3 cone_metal_env(ConeMetal m) {
     float ndv = max(dot(m.n, m.view), CONE_SPECULAR_VIEW_MIN);
     vec4 r = m.rough * CONE_ENV_C0 + CONE_ENV_C1;
     float a004 = min(r.x * r.x, exp2(CONE_ENV_EXP * ndv)) * r.x + r.y;
     vec2 ab = CONE_ENV_SCALE * a004 + r.zw;
-    return m.metal * (m.base * ab.x + ab.y);
+    return m.metal * (m.base * ab.x + ab.y) + m.film * max(0.0, WATER_F0 * ab.x + ab.y);
 }
 
 // The rough band's specular light: the gathered irradiance as the mean

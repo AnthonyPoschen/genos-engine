@@ -8,6 +8,44 @@ use crate::{
     ID_REFL_VIEWS, ID_REFL_WATER, ID_REFL_WATER_REFLECTIONS,
 };
 
+/// Scope and heat rows for one scene.
+pub(crate) fn scene(s: &genos_scene::Scene) -> Vec<Knob> {
+    let mut knobs = knobs(&s.scope);
+    knobs.extend(heat_knobs(&s.heat));
+    knobs
+}
+
+fn heat_knobs(s: &genos_scene::HeatSettings) -> Vec<Knob> {
+    vec![
+        Knob::switch("heat_enabled", "Heat haze", s.enabled),
+        Knob::number("heat_strength", "Heat strength", f64::from(s.strength), (0.0, 4.0), 0.1, "x"),
+        Knob::switch("heat_debug", "Heat coverage", s.debug),
+    ]
+}
+
+/// A heat knob as the text `HeatSettings::set_key` reads.
+pub(crate) fn heat_text(key: &str, value: f64) -> String {
+    match key {
+        "enabled" | "debug" => (if value >= 0.5 { "on" } else { "off" }).to_owned(),
+        _ => format!("{value}"),
+    }
+}
+
+/// Scope and heat debug-menu writes. None when `name` is another knob.
+pub(crate) fn set_scene_knob(
+    scene: &mut genos_scene::Scene,
+    name: &str,
+    value: f64,
+) -> Option<Result<(), String>> {
+    if let Some(key) = name.strip_prefix("scope_") {
+        return Some(scene.scope.set_key(key, &value_text(key, value)));
+    }
+    if let Some(key) = name.strip_prefix("heat_") {
+        return Some(scene.heat.set_key(key, &heat_text(key, value)));
+    }
+    None
+}
+
 /// The weapon optic settings as debug-menu rows (`docs/systems/scopes.md`):
 /// each calls `ScopeSettings::set_key` through `set_knob`.
 pub(crate) fn knobs(s: &genos_scene::ScopeSettings) -> Vec<Knob> {

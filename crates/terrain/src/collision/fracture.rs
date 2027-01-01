@@ -1,3 +1,6 @@
+mod snapshot;
+mod wear;
+
 use super::{Hull, Mat4, Obstacles, Piece, Triangle, Vec3};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -131,7 +134,9 @@ impl Cell {
                 hi = hi.max(c);
             }
             hull.center += *axis * f32::midpoint(lo, hi);
-            *axis = *axis * (0.5 * (hi - lo)).max(0.025);
+            // Oversized hulls on thin strips overlap their fixed neighbours
+            // and eject the body sideways during contact correction.
+            *axis = *axis * (0.5 * (hi - lo)).max(0.005);
         }
         Some(Self {
             triangles,
@@ -177,6 +182,15 @@ impl Obstacles {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .pose(id)
+    }
+
+    /// Fragment id, first collision face and centre before detachment.
+    #[must_use]
+    pub fn detached_fragments(&self) -> Vec<(usize, usize, Vec3)> {
+        self.read_damage().detached.iter().map(|&id| {
+            let cell = &self.fracture.cells[id];
+            (id, cell.triangles.start, cell.hull.center)
+        }).collect()
     }
 
     #[must_use]
@@ -322,6 +336,11 @@ impl Panels {
             broken.insert(id);
             stack.extend(cell.edges.iter().map(|&(next, _)| next));
         }
+        self.release_islands(group, detached, broken)
+    }
+
+    fn release_islands(&self, group: &[usize], detached: &BTreeSet<usize>, mut broken: BTreeSet<usize>) -> BTreeSet<usize> {
+        let mut stack = Vec::new();
         // A connected remainder can hang from the lintel or bear on its
         // footing. A loose island inside the opening has neither load path.
         let extent = |id: usize, sign: f32| {
@@ -364,6 +383,31 @@ impl Obstacles {
     /// without fracture geometry retains its single break threshold.
     #[must_use]
     pub fn fracture(&self, triangle: usize, strike: Strike) -> Option<Fracture> {
+        self.resolve_fracture(triangle, strike, false, 0.)
+    }
+
+    /// Suppress rigid debris for released cells within the contact core.
+    /// The caller owns the radius and any transient particle effects.
+    #[must_use]
+    pub fn fracture_with_dust(&self, triangle: usize, strike: Strike, radius: f32) -> Option<Fracture> {
+        self.resolve_fracture(triangle, strike, false, radius)
+    }
+
+    #[must_use]
+    pub fn pulverized(&self, id: usize) -> bool {
+        self.read_damage().pulverized.contains(&id)
+    }
+
+    /// First collision face and original centre for each pulverized cell.
+    #[must_use]
+    pub fn dust_cells(&self) -> Vec<(usize, Vec3)> {
+        self.read_damage().pulverized.iter().map(|&id| {
+            let cell = &self.fracture.cells[id];
+            (cell.triangles.start, cell.hull.center)
+        }).collect()
+    }
+
+    fn resolve_fracture(&self, triangle: usize, strike: Strike, local: bool, radius: f32) -> Option<Fracture> {
         let part = self.piece(triangle)?;
         let key = (part.structure.clone(), part.piece.clone());
         let cost = strike.resistance_kj;
@@ -389,11 +433,13 @@ impl Obstacles {
         }
         let total = group.iter().map(|&i| cells[i].weight()).sum::<f32>();
         let first = cells[id].weight() / total;
-        if !fatigued && strike.energy_kj < cost * first * cells[id].strength(&state.detached) {
+        if !local && !fatigued && strike.energy_kj < cost * first * cells[id].strength(&state.detached) {
             return None;
         }
         let joinery = matches!(part.role.as_str(), "timber" | "door");
-        let mut broken = if joinery {
+        let mut broken = if local {
+            self.fracture.release_islands(group, &state.detached, BTreeSet::from([id]))
+        } else if joinery {
             group
                 .iter()
                 .copied()
@@ -440,9 +486,14 @@ impl Obstacles {
             state.disabled[cell.triangles.clone()].fill(true);
             state.detached.insert(i);
             let dir = cell.hull.center - strike.point;
+            if radius > 0. && dir.length_squared() <= radius * radius && group.contains(&i) {
+                state.pulverized.insert(i);
+                continue;
+            }
             // Loss of support releases the remaining mass to gravity.
             let velocity = if group.contains(&i) {
-                let spread = if joinery { 0.25 } else { 1.5 };
+                // A single worn cell must clear its neighbours before it can tumble.
+                let spread = if local { 0.12 } else if joinery { 0.25 } else { 1.5 };
                 (-strike.normal + dir.normalize() * spread).normalize() * launch
             } else {
                 Vec3::ZERO
@@ -525,5 +576,32 @@ impl Obstacles {
             );
         }
         rubble.set_walls(&walls);
+    }
+}
+
+impl Obstacles {
+    /// Keep current fragments of the struck panel as static supports after sleep.
+    pub fn retain_fragments(&self, face: usize) {
+        let Some(piece) = self.piece(face) else { return };
+        if let Some(ids) = self.fracture.groups.get(&(piece.structure.clone(), piece.piece.clone())) {
+            self.rubble.write().unwrap_or_else(PoisonError::into_inner).keep_support(ids);
+        }
+    }
+
+    /// Highest settled support within a character's step above its floor.
+    #[must_use]
+    pub fn settled_height(&self, feet: Vec3, step: f32) -> f32 {
+        self.rubble.read().unwrap_or_else(PoisonError::into_inner).fixed_height(feet, step)
+    }
+
+    /// Release static supports inside the radius and return the number moved.
+    pub fn launch_settled(&self, center: Vec3, radius: f32, speed: f32) -> usize {
+        let released = self.rubble.write().unwrap_or_else(PoisonError::into_inner)
+            .launch_fixed(center, radius, speed);
+        // Restart pose updates even if the blast broke no new surfaces.
+        if released > 0 {
+            self.damage.write().unwrap_or_else(PoisonError::into_inner).revision += 1;
+        }
+        released
     }
 }

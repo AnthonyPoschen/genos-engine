@@ -164,7 +164,7 @@ Per ADR 0019.
 
 Built before the feature, each step lands with its gate red first.
 
-**Test assets** (Khronos glTF-Sample-Assets, fetched by a script like `scripts/fetch-sponza.py`, pinned by commit and SHA-256, never committed as binaries): Box, BoxTextured, BoxTexturedNonPowerOfTwo, DamagedHelmet, MetalRoughSpheres, NormalTangentTest, NormalTangentMirrorTest, TextureCoordinateTest, TextureSettingsTest, EmissiveStrengthTest, AlphaBlendModeTest, OrientationTest, CesiumMilkTruck (hierarchy), Sponza (scale), plus malformed fixtures (truncated `.glb`, bad accessor bounds, LFS pointer, unknown required extension).
+**Test assets** (Khronos glTF-Sample-Assets, fetched by a script like `cargo run -q -p genos-tools --bin fetch-sponza -- --out assets/built/sponza`, pinned by commit and SHA-256, never committed as binaries): Box, BoxTextured, BoxTexturedNonPowerOfTwo, DamagedHelmet, MetalRoughSpheres, NormalTangentTest, NormalTangentMirrorTest, TextureCoordinateTest, TextureSettingsTest, EmissiveStrengthTest, AlphaBlendModeTest, OrientationTest, CesiumMilkTruck (hierarchy), Sponza (scale), plus malformed fixtures (truncated `.glb`, bad accessor bounds, LFS pointer, unknown required extension).
 
 **Gates.**
 

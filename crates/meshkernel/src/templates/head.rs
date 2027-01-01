@@ -20,7 +20,7 @@ const NECK_CENTER_Z: f64 = -0.015;
 const NECK_RADIUS: f64 = 0.052;
 
 /// The cage's control points (metres, the `+X` half), written by the head
-/// design script (`tools/character/head_template/design.py`) from the
+/// design command (`target/release/character-fit design`) from the
 /// reference photographs and the measurements in `assets/source/head/`.
 const CAGE_JSON: &str = include_str!("head_cage.json");
 
@@ -45,7 +45,7 @@ struct CageData {
     ear: EarData,
 }
 
-/// The ear's cage, laid out by the design script from a traced side view of a
+/// The ear's cage, laid out by the design command from a traced side view of a
 /// real ear: the 12-vertex attachment, the 24-vertex loops from the back of
 /// the ear over the rim to the concha, the 12-vertex concha floor and its
 /// centre, how free the ear stands at each of the 24 spokes, the loop that

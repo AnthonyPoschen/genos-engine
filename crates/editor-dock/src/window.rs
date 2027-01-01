@@ -42,6 +42,7 @@ struct Shot {
 mod assets_pane;
 mod assets_tree;
 mod camera;
+mod cells;
 mod custom;
 mod finder;
 mod target;
@@ -82,6 +83,9 @@ pub struct Editor {
     selection: Option<SceneHandle>,
     debug_tab: u32,
     palette: bool,
+    light_gizmos: bool,
+    antialias: &'static str,
+    forced_antialias: Option<&'static str>,
     frame: [f32; 3],
     viewport: [f32; 2],
     stale_rejects: u32,
@@ -162,6 +166,9 @@ impl Editor {
             selection: None,
             debug_tab: 0,
             palette: false,
+            light_gizmos: true,
+            antialias: "taa8x",
+            forced_antialias: None,
             frame: [0.0, 0.0, 0.0],
             viewport: VIEW,
             stale_rejects: 0,
@@ -296,6 +303,8 @@ impl Editor {
             ),
             ("debug_rows", genos_json::array(debug_rows)),
             ("palette", genos_json::bool(self.palette)),
+            ("light_gizmos", genos_json::bool(self.light_gizmos)),
+            ("antialias", genos_json::string(self.forced_antialias.unwrap_or(self.antialias))),
             ("commands", command_json(self.play_command())),
             ("stale_rejects", genos_json::int(i64::from(self.stale_rejects))),
             ("changes", self.changes_json()),
@@ -406,6 +415,7 @@ impl Editor {
             "find" | "ask" | "tool" | "preview" | "workspace" => {
                 self.drive_workspace(action, value)?;
             }
+            "cells" => self.drive_cells(value)?,
             "scene_view" => {
                 let name = value.get("name").and_then(Value::as_str).ok_or("scene_view needs name")?;
                 self.view_scene(name)?;
@@ -430,6 +440,10 @@ impl Editor {
                     pairs.retain(|(key, _)| key != "do");
                 }
                 self.asset_tree_call(&args)?;
+            }
+            "light_gizmos" => {
+                let enabled = value.get("enabled").and_then(Value::as_bool).ok_or("light_gizmos needs enabled")?;
+                self.set_light_gizmos(enabled);
             }
             "gizmo" => {
                 let mode = value
@@ -632,7 +646,7 @@ impl Editor {
             }
         }
         match id {
-            "find" | "ask" | "inspect" | "settings" | "viewport" => self.show_surface(id)?,
+            "find" | "ask" | "cells" | "inspect" | "settings" | "viewport" => self.show_surface(id)?,
             "open_demo" => self.open_demo(),
             "frame_selection" => self.frame_selection()?,
             "focus_selection" => self.focus_selection()?,
@@ -691,14 +705,9 @@ impl Editor {
     /// Nothing is selected, or the handle is not in the scene.
     pub fn frame_selection(&mut self) -> Result<(), String> {
         let handle = self.selection.ok_or("nothing selected")?;
-        let model = self
-            .scene
-            .models()
-            .find(|(item, _)| *item == handle)
-            .map(|(_, model)| model.center);
-        self.frame = self
-            .world_of(handle)
-            .or(model)
+        self.frame = self.scene.model_world_bounds(handle)
+            .map(|(center, _)| center)
+            .or_else(|| self.world_of(handle))
             .ok_or("scene handle is stale")?;
         Ok(())
     }
@@ -736,6 +745,10 @@ impl Editor {
     pub fn set_scene_name(&mut self, name: &str) {
         if self.docs.is_empty() && self.scene_name != name {
             name.clone_into(&mut self.scene_name);
+            self.workspace.visible_groups.clear();
+            self.workspace.world_grid = workspace::WorldGrid::default();
+            self.clear_marks();
+            self.reload_groups();
         }
     }
 
@@ -1393,8 +1406,12 @@ impl Editor {
         Ok(())
     }
 
+    fn viewport_pick(&self, origin: Vec3, direction: Vec3) -> Pick {
+        pick::pick_ray_with_lights(&self.scene, origin, direction, self.light_gizmos)
+    }
+
     fn apply_pick(&mut self, origin: Vec3, direction: Vec3, toggle: bool) -> Result<(), String> {
-        let hit = pick::pick_ray(&self.scene, origin, direction);
+        let hit = self.viewport_pick(origin, direction);
         self.last_pick = hit;
         if let Some(handle) = hit.handle {
             if toggle {
@@ -1422,6 +1439,10 @@ impl Editor {
     /// From the position (the base) to the middle of the box the renderer
     /// draws: half the height above the base.
     fn pivot_offset(&self, handle: SceneHandle) -> Vec3 {
+        if let Some(model) = self.scene.object_world().get::<genos_scene::Model>(handle) {
+            let [x, y, z] = model.center;
+            return Vec3::new(x, y, z);
+        }
         let number = |field: &str| {
             self.scene
                 .get_field(handle, field)

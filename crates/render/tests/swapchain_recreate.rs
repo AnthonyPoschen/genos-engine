@@ -6,7 +6,6 @@
 //! next create. Lavapipe does not bind fifo-v1, so the renderer refuses the
 //! second create itself and this test fails on lavapipe too.
 
-#![expect(clippy::expect_used, reason = "a failed fixture aborts the test")]
 
 use genos_math::optics::ReflectionPreset;
 use genos_render::{grade_camera, grade_world, Renderer};

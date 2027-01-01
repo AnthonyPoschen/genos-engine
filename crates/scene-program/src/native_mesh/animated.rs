@@ -14,6 +14,9 @@ use crate::{
     rig_bridge::{shared_clips_worn, Rig},
 };
 
+mod prepared;
+pub use prepared::PreparedAnimatedMesh;
+
 pub(crate) fn rest_pose(rig: &Rig) -> Rest {
     let rest_pose = rig.rest();
     (
@@ -147,6 +150,7 @@ pub struct AnimatedInstance {
     pending: Vec<BoneDualQuat>,
     lods: Arc<[super::lod::Chain]>,
     surfaces: SurfaceMark,
+    surface_start: usize,
     surface_end: usize,
 }
 
@@ -252,6 +256,7 @@ impl AnimatedMesh {
         }
         let start = world.objects.len();
         let palette = world.skins.len();
+        let surface_start = world.surfaces.len();
         let surfaces = world.mark_surfaces();
         let _ = append(world, &draw, &set_keys(&self.shown));
         let mut actor = AnimatedInstance {
@@ -262,6 +267,7 @@ impl AnimatedMesh {
             pending: Vec::new(),
             lods: world.objects[start..].iter().map(|o| super::lod::Chain::new(&o.kind)).collect(),
             surfaces,
+            surface_start,
             surface_end: world.surfaces.len(),
         };
         if let Err(error) = actor.update(world, 0.0, Transform::IDENTITY, false) {
@@ -386,6 +392,7 @@ impl AnimatedInstance {
             pending: Vec::new(),
             lods: self.lods.clone(),
             surfaces: world.mark_surfaces(),
+            surface_start: world.surfaces.len(),
             surface_end: world.surfaces.len(),
         })
     }

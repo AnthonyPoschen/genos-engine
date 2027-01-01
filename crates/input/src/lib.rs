@@ -19,10 +19,6 @@
         reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
     )
 )]
-#![cfg_attr(
-    test,
-    expect(clippy::unwrap_used, reason = "a test aborts when a fixture fails")
-)]
 
 //! Pull-based input component.
 //!
@@ -123,6 +119,24 @@ pub(crate) use alloc_count::alloc_guard;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn linux_page_keys_have_independent_press_and_release_edges() {
+        let mut input = InputSystem::new();
+        for (code, key) in [(104, InputCode::key_page_up), (109, InputCode::key_page_down)] {
+            let mut keys = [0; 256];
+            keys[code] = 1;
+            input.begin_frame();
+            input.apply_evdev_keys(&keys);
+            assert!(input.keyboard.pressed(key));
+            input.begin_frame();
+            input.apply_evdev_keys(&keys);
+            assert!(!input.keyboard.pressed(key));
+            input.begin_frame();
+            input.apply_evdev_keys(&[0; 256]);
+            assert!(input.keyboard.released(key));
+        }
+    }
 
     #[test]
     fn codes_match_input_zig_names_and_values() {

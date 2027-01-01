@@ -162,6 +162,35 @@ impl Mesh {
         Ok(change)
     }
 
+    pub(crate) fn offset_inset(&mut self, distance: f64, rim: &[u64]) -> Result<(), String> {
+        let normals = self.normals_restricted(&self.selection.faces);
+        if normals.len() != self.selection.vertices.len() {
+            return Err("inset relief needs a surface normal at every inner vertex".into());
+        }
+        for (id, normal) in normals {
+            let point = add(self.position(id)?, scale(normal, distance));
+            if !point.iter().all(|v| v.is_finite()) {
+                return Err("inset relief exceeds the coordinate range".into());
+            }
+            self.model.vertices.insert(id, point);
+        }
+        self.check_inset_rim(rim)
+    }
+
+    pub(crate) fn check_inset_rim(&self, rim: &[u64]) -> Result<(), String> {
+        for &id in rim {
+            let [a, b, c, d] = self.face(id)?.as_slice() else {
+                return Err(format!("expected a quad at inset rim face {id}"));
+            };
+            let outer = sub(self.position(*b)?, self.position(*a)?);
+            let inner = sub(self.position(*c)?, self.position(*d)?);
+            if dot(outer, inner) <= 0.0 {
+                return Err(format!("inset relief collapses or reverses rim face {id}, reduce thickness or relief"));
+            }
+        }
+        Ok(())
+    }
+
     /// Normals at the corners of `faces`, from those faces only.
     fn normals_restricted(&self, faces: &BTreeSet<u64>) -> BTreeMap<u64, V3> {
         let mut sum: BTreeMap<u64, V3> = BTreeMap::new();

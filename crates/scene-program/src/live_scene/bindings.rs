@@ -219,6 +219,25 @@ mod tests {
     }
 
     #[test]
+    fn particle_slider_changes_world_space_lighting() -> Result<(), String> {
+        let mut live = open("particles")?;
+        let mut tools = Tools::new();
+        let mut camera = Camera::opening();
+        let keys = ["lighting_particle_quality".to_string()];
+        for (value, grade) in [(3., "ultra"), (1., "medium"), (2., "high"), (0., "low")] {
+            let rows = live.ui_bindings(&tools, Some(&keys));
+            let slider = rows[0].1.slider.as_ref().ok_or("particle lighting")?;
+            let action = Action::Slide { id: slider.id, value };
+            live.apply(&[action], &mut camera, &mut tools, None)?;
+            assert_eq!(live.scene().lighting.particle_quality.name(), grade);
+            let rows = live.ui_bindings(&tools, Some(&keys));
+            let shown = rows[0].1.slider.as_ref().ok_or("particle lighting")?;
+            assert!((shown.value - value).abs() < f64::EPSILON);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn selected_bindings_dispatch_to_their_own_settings_and_read_back() -> Result<(), String> {
         let mut live = open("dispatch")?;
         let mut tools = Tools::new();

@@ -2,7 +2,9 @@
 #extension GL_GOOGLE_include_directive : require
 layout(local_size_x = 8, local_size_y = 8) in;
 #include "lighting_common.glsl"
+#include "leaf_light.glsl"
 #include "cone_common.glsl"
+#include "cone_environment.glsl"
 #include "cone_specular.glsl"
 #include "landscape_sun.glsl"
 
@@ -72,12 +74,26 @@ void main() {
             landscape_blocked(p, lighting_surface_normal(gbuf_word(pixel, 4u), n), -normalize(lamp.pos.xyz))) {
             continue;
         }
+        if (!skip_shadow && lamp.pos.w <= CONE_SUN_MARK) {
+            light *= landscape_lamp_visibility(from, target, false);
+            if (!any(greaterThan(light, vec3(0.0)))) continue;
+        }
         if (skip_shadow || !trace_occluded(from, target)) {
+            if (two_sided && lamp.pos.w > CONE_SUN_MARK) {
+                light = leaf_light(gbuf_word(pixel,4u),albedo,n,metal.view,-normalize(lamp.pos.xyz),light);
+            }
             direct += light;
             if (shiny) {
                 specular += cone_metal_direct(metal, normalize(target - from), light);
             }
         }
+    }
+    // Outdoor previews can spend several frames waiting for the probe field.
+    // Integrate the open sky hemisphere until the first bounce is ready.
+    if (scene.eye.w > 0.0 && cone_view() == CONE_VIEW_LIGHT && cone_bounce_on() && cone_sky_on()) {
+        float skyShare = 0.5 + 0.5 * n.y;
+        if (two_sided) skyShare = 0.5 + 0.25 * abs(n.y);
+        direct += scene.sky.rgb * lunar_visibility(pos) * (CONE_PI * skyShare * gbuf_ambient_visibility(pixel));
     }
     vec3 result = glow + albedo * lighting_lambert(p) * direct + specular;
     gbuf.words[pixel * GBUF_STRIDE + 3u] = lighting_pack_rgb9e5(result);

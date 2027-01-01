@@ -8,7 +8,7 @@
 //! `genos-debug/soldier/a7/editor_aim.clips` (one clip per pose, one key)
 //! for the review sheet.
 //!
-//! The measures are `stance` in `tools/character/soldier_a3/body.py` (one
+//! The measures are `stance` in `tools/character/animation/src/upper/measure.rs` (one
 //! definition):
 //! - the spine's side bend on the pelvis plus the chest's on the spine at
 //!   most 3 degrees, at every grid pose and through the shot and the reload
@@ -39,7 +39,6 @@
 //! turn at most 15 degrees forward and 10 up. The steep rows use the body:
 //! aimed 45 down the torso leans at most 25 degrees forward (the knees
 //! bend), aimed 45 up at most 10 back.
-#![expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
 
 use std::collections::BTreeMap;
 
@@ -87,7 +86,7 @@ const EYE_MISS: f32 = 0.01;
 /// The bore's angle off the aim (degrees). A solved `aim_c` off the stance
 /// (the engine stores each pose minus it) put the pitched rows 1.2 off.
 const BORE_MAX: f32 = 1.0;
-/// The right eye's centre on `head` at rest (`body.py` `EYE_R`), the
+/// The right eye's centre on `head` at rest (`tools/character/animation/src/upper/measure.rs` `EYE`), the
 /// sight line's height over the rifle's frame, and the butt pad's back face
 /// in that frame (z, and y from its bottom to its top), as the A3 gates.
 const EYE_R: Vec3 = Vec3::new(-0.032, 1.669, 0.1314);
@@ -108,7 +107,7 @@ fn qmul(a: Quat, b: Quat) -> Quat {
     )
 }
 
-/// The stance's numbers (`body.py` `stance`).
+/// The stance's numbers (`tools/character/animation/src/upper/measure.rs` `stance`).
 struct Stance {
     lateral: f32,
     head_roll: f32,
@@ -150,7 +149,7 @@ fn stance(b: &Bound, frames: &[(Quat, Vec3)], rest: &[(Quat, Vec3)], yaw: f32) -
     let ear = turn("head").rotate(Vec3::new(1.0, 0.0, 0.0));
     let (torso, torso_rest) = (at("neck_1") - at("pelvis"), at_rest("neck_1") - at_rest("pelvis"));
     let lean = (torso.dot(forward).atan2(torso.y) - torso_rest.z.atan2(torso_rest.y)).to_degrees();
-    // The waist: the chest's twist on the pelvis about the chest bone (`body.py` `twists`).
+    // The waist: the chest's twist on the pelvis about the chest bone (`tools/character/animation/src/upper/measure.rs` `twists`).
     let rel = qmul(conj(turn("pelvis")), turn("chest"));
     let axis = chest_axis.normalize();
     let waist = 2.0 * (rel.x * axis.x + rel.y * axis.y + rel.z * axis.z).atan2(rel.w).to_degrees();
@@ -288,6 +287,7 @@ fn the_rifle_aim_is_bladed_upright_and_planted() {
         clips.push(object([("name", string(format!("m4_rifle_{name}"))), ("duration", float(0.0)), ("tracks", array(tracks))]));
     }
     // The shot and the reload from the centre aim: the worst of each measure.
+    let mut samples = Vec::new();
     for (label, param, ticks) in [("fire", "firing", 15_u32), ("reload", "reloading", 132)] {
         let mut animator = b.animator.clone();
         for (k, v) in [("aiming", 1.0), ("hold", 1.0)] {
@@ -311,6 +311,10 @@ fn the_rifle_aim_is_bladed_upright_and_planted() {
                 if (tick - SETTLE).is_multiple_of(6) {
                     let posed = probe.posed(&pose);
                     let now = probe.neck_stretch(&posed);
+                    let tracks = names.iter().zip(keys_of(&b, &pose, 0.0)).map(|(n, k)| object([("bone", string(n.as_str())), ("keys", array(vec![k]))])).collect();
+                    let sample = format!("m4_rifle_{label}@{}", tick - SETTLE);
+                    println!("SAMPLE {sample}: skin {:.4} collar {:.4}", now.0, now.1);
+                    samples.push(object([("name", string(sample)), ("duration", float(0.0)), ("tracks", array(tracks))]));
                     stretch = (stretch.0.max(now.0), stretch.1.max(now.1));
                 }
             }
@@ -328,5 +332,7 @@ fn the_rifle_aim_is_bladed_upright_and_planted() {
     let dir = genos_scene_lib::repo_root().join("genos-debug/soldier/a7");
     std::fs::create_dir_all(&dir).expect("the a7 folder");
     std::fs::write(dir.join("editor_aim.clips"), genos_mcp::json::encode(&doc)).expect("write the posed clips");
+    let actions = object([("format", string("genos-clip-set")), ("version", genos_mcp::json::int(1)), ("clips", array(samples))]);
+    std::fs::write(dir.join("editor_actions.clips"), genos_mcp::json::encode(&actions)).expect("write the action samples");
     assert!(fails.is_empty(), "the rifle aim stance fails: {fails:?}");
 }

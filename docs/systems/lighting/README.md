@@ -1,5 +1,7 @@
 # Lighting
 
+See [Nanite and lighting work](nanite-work.md) for the ordered experiments, measurements and visual checks.
+
 Main lighting document. Architecture and component notes are below; every experiment (tried, pushed, reverted, rejected, shelved or planned) has its own file in [experiments/](experiments/), indexed in the table. Before trying an idea, check the index: if it was tried, read how and what we found, and whether it is marked for a retest.
 
 Sources for the experiment files: the bisect log `~/.cache/gi2diag/steps.md` and patches in `~/.cache/gi2diag/g78/` (zanven-pc), git history of `gi-v2`, `gi-v2-prefill` (22bcd47f) and tag `gi-v2-checkpoint-2026-10-12` (6b4fe308), the postmortem log, and the GI conversation with Anthony. Figures not in a source are written "not recorded".
@@ -9,6 +11,215 @@ Sources for the experiment files: the bisect log `~/.cache/gi2diag/steps.md` and
 For a [native scope](../scopes.md#native-detail-during-aim), `lighting_eye_dir`
 undoes the clip offset and magnification inside the eyepiece. The rest of the
 frame uses the main projection. The scope chart checks the lamp position.
+
+## Landscape lighting during Play
+
+The cone renderer keeps two sets of cascades and lamp data for temporal
+reuse. Both use the same screen buffers for the sun, gather, fill and
+specular passes. Each frame rebuilds those lists after the previous reads
+complete. Run `cargo test -p genos-render --test cone_stability` to check
+probe coverage and the image after returning to an earlier view.
+
+At night in a crowded landscape a lamp could stay powered while the
+player beneath it went dark. Probes ran out of target slots and a gather
+sample could spend all four slots on lamps behind a wall. Which lamps
+reached the pixel changed when the probe field moved.
+
+When a landscape has more than 16 scene lights, the finest cascade ranks
+point lamps for bounced light at each probe. Direct light uses the same
+ranking independently at each visible surface sample. Both read the
+existing spatial grid and keep four candidates by luminance, incidence
+angle and inverse squared distance. The direct sample checks the paths
+against landscape meshes, analytic blockers and moving objects each frame.
+A blocked candidate still occupies a slot, so four brighter lights behind
+a wall can hide a weaker one. Vehicle beams have their own pass.
+
+For diffuse surfaces the resolve pass shares incoming light across a
+gather cell. It sums the incoming direction weighted by visible intensity
+in each colour channel. Each pixel projects those three vectors onto its
+own normal. Distance and the lit side of each lamp are approximated at
+the sample. Metals, two-sided materials, mapped lamps and lamps within
+one metre keep individual evaluations. No light history is added.
+
+A point lamp just beyond a ribbed wall can catch a sliver of each rib.
+As the camera moves, individual samples turn those slivers into flashes.
+On steep faces lit from the front, the shadow ray can sample up to half
+a pixel inside the visible edge at close range, capped at 15 mm.
+Genos skips the sideways offset if it would move the sample away
+from the lamp. At a rib joint that move can put the sample inside
+the wall or rib. The adjoining face then blocks the lamp for part of
+a column as the camera turns. The offset can narrow
+a highlight smaller than a pixel. The lamp still uses the original
+surface position for falloff and moving shadows.
+
+Thin ribs can also cast shadows narrower than the space between lamp
+samples. A single shadowed sample then darkens a column that moves as
+the camera crosses the grid. On those same front-lit faces, the landscape visibility
+ray starts 2 cm out from the wall. With a coarse grid this rises smoothly
+to 6 cm as the estimated sample spacing grows from 2 to 8 cm. At a
+frontal view the inset along the face grows toward half the sample
+spacing, capped at 45 mm. At an oblique view it grows toward the full
+spacing, capped at 65 mm.
+This can omit contact shadows from shallow trim at distance. Full-resolution
+gathers retain the 2 cm offset.
+
+When the landscape ranks lamps, the coarse grid compares steep faces
+using the geometric plane and limits the depth tolerance to 10 cm.
+Otherwise the tolerance grows with distance until a post can share
+shadows with the wall behind it. Samples with the same four ranked lamp
+IDs in the same order can accumulate their visibility together. Where
+the lists differ the resolve still matches lamps individually.
+
+To check this in ae-world Play, strafe past the workshop with the lamps
+on. Track a horizontal strip directly below the bay signs and a second
+strip across the right exterior wall. Align each strip to the wall as it
+moves. Look for alternating dark and light columns on individual ribs.
+Track the red posts between the windows separately. A narrow flashing
+band beside a post can disappear in the average for the whole wall.
+Check the vent at arm’s length for retained shadows.
+
+For a close daylight check, keep the point lamps on in ae-world. Set
+the sun direction to [0, -1, -0.57735] for noon light. Use
+a 1659 × 1149 view with the camera at [-12235.29, 208.85, -16444.88].
+Turn from yaw 0.25 to 0.30 radians at pitch 0.07. Inspect the joins
+on both sides of the downpipe by the LAND sign. Before the fix, dark
+vertical dashes moved along the joins. Removing the point lamps cleared
+the dashes at the same sun angle. With the lamps on, check that the
+joins stay clear and the pipe bracket still casts a shadow.
+
+On upward-facing diffuse surfaces the resolve pass filters incoming light
+over a 3 × 3 neighbourhood of the gather grid before interpolation.
+It rejects incompatible normals, offsets over 3 cm from the plane and
+samples that require individual lamp evaluation. Each workgroup reads an
+extra cell around its tile so adjacent groups compute the same result.
+The grid matches the mesh normals. The normal map still controls how
+each pixel responds to light. This keeps bumps in a gravel texture from
+splitting a flat patch into separate surfaces at shallow viewing angles.
+
+Within 12 m of the eye, a change in the strongest visible lamp between
+matching ground samples sends the affected pixels to the fill pass.
+It traces lamp visibility at each pixel. Beyond that distance the grid
+softens narrow shadows. A change in a weaker lamp alone keeps the grid
+result. A thin caster missed by every sample cannot trigger refinement.
+
+To check the shadow of the AIR shelter post at Long Rise, use the night
+lamps and a four-pixel gather grid. Place the camera at
+`[-12221.0127, 209.26532, -16395.24414]` with yaw 2.55 radians. Tilt
+from pitch -0.322 to -0.33 and then -0.55. Follow the shadow from the
+concrete foot across the gravel. The edges should stay straight and the
+stones should remain visible inside the shadow. Before refinement, the
+shadow broke into darker patches as the camera tilted.
+
+When the landscape supplies all the bounce and the surface ranks its
+own lamps, the gather skips the probe calculation. Partial coverage still
+uses probes for the remaining share. Probe views and picks keep the full
+calculation.
+
+To check for flashes in ae-world, use the night sky and moonlight from
+Play with the workshop lamps on. Move the camera from
+`[-12276,211,-16468.49]` to `[-12274.15,211,-16470.29]` at yaw 1.36 and
+pitch -0.135. Compare the dark ribs above the lower pools of light and
+the pole shadow on the gravel. Exclude editor light icons from the
+comparison. In nighttime Play, face the wall at yaw 1.495 and pitch
+-0.257 from near `[-12280,209,-16473]`. Check the upper cladding for
+broad vertical bands and isolated bright spots as the player sidesteps.
+The ribs should remain visible across a continuous change in brightness.
+Repeat the movement without captures for frame timing.
+Turning off the nearest pole lamp isolates its contribution.
+
+A 96-second nighttime Play route through the AIR shelter, workshop apron
+and back in ae-world averaged 60 FPS on an RTX 4070 at 2494 × 1376 on
+High. The workshop segment averaged 50.3 FPS. Across the route 20 of
+96 one-second intervals fell below 50 FPS. Measure without image readback
+and compare the lamp rays, shade, resolve and fill timings in
+`lighting.cone_stats`. Check the presented player and ground on a separate
+lap since powered lamp counts alone did not reveal the dropout.
+
+Run `cargo test -p genos-render --test gate_presented a_near_lamp`.
+The presented image must stay lit across a panel after 70 weaker lamps,
+darken behind a blocker and stay smooth after the camera moves. The
+`landscape_sun` knockout removes the landscape shadow trees.
+
+For an unmapped point lamp, the renderer can reuse the previous frame’s
+voxel visibility when the light list, voxel field, probe cell, sample
+position and surface normal still match. A change in point light position
+or colour invalidates that reuse. Mesh shadows and moving occluders still
+use the current frame. Test with
+`cargo test -p genos-render --test cone_stability an_unmapped_lamp`.
+
+Ground snapshots cover the local clip and selected distant regions.
+Animation outside all those bounds leaves the ground snapshot valid.
+Moving meshes retain their [current shadow trees](../renderer.md#project-view-limits).
+Their motion alone does not invalidate cones traced through the voxel field.
+
+In Play, a short step near a region boundary could remove the workshop's
+bounce for the entire background build. Replacing the directory used to
+evict every region that needed a refresh, even before the first upload.
+The allocator now reserves the nearest resident region covering the
+predicted camera position while it places the new data. The active
+directory keeps regions whose bytes remain intact until the swap.
+A budget change or a cache too small to hold both copies of the leading
+region can still require immediate eviction.
+
+Run `cargo test -p genos-render --lib nearby_light_stays_readable`.
+In ae-world Play, step backwards about 2.5 m from the workshop and stop
+for six seconds. Repeat in the other direction. Compare the same patch
+of the wall while stationary, including the interval between
+`next_buffers=4` in the session log and the next field swap. A count of
+bright speckles alone misses the change in brightness across the wall.
+
+A light change runs all landscape bounce stages in the first frame.
+The next three frames refresh probe history. A new field that arrives
+during those frames still gets current lighting. To check a hard change,
+run `cargo test -p genos-render --test gate_presented hard_day_night`.
+
+On High, landscape views with more than 524,288 two-by-two gather cells
+use four-by-four cells and at least 16 pixels between probes. This limits
+lighting samples as resolution grows. Fine shadow detail and output
+resolution stay unchanged. Unmatched surfaces get a separate gather.
+Custom settings keep the specified sampling grid.
+
+When a terrain horizon is active, the renderer gradually widens indirect
+light probe spacing from 100 to 200 metres away, reaching twice the
+nominal spacing. This keeps distant hills from consuming the probes
+needed by nearer surfaces during flight. It leaves the gather grid and
+direct shadows unchanged.
+
+To check for black patches that follow the camera, compare Bounce with
+Coverage and inspect each cascade in `lighting.cone_stats`. Red holes
+that coincide with nonzero `dropped_compact` indicate probe overflow.
+The Assault Element regression `terrain_light_coverage_in_flight` looks
+across the packed regional terrain at 1024 × 600 from about 103 metres
+above the pad. The first cascade used to drop 23,568 of 65,554 requested
+probes there. Check that no cascade drops probes.
+
+## Moving spotlights
+
+Use `Scene::aim_spotlight(index, direction, half_angle_degrees, range_m)`
+on a point lamp. Set its position with `Scene::light_mut`. The axis uses
+world coordinates. The half angle can be 0.1 to 90 degrees. The light
+fades near the edge and over the last fifth of its range in metres.
+An invalid aim returns `false` and leaves the previous cone intact.
+Read the current cone with `Scene::spotlight`. Call `Scene::clear_spotlight`
+to restore the point lamp.
+
+For a vehicle lamp, use `Scene::aim_headlight` with the same arguments.
+The half angle sets the main beam width. Its intensity falls gradually
+into the foreground and to either side, reaching zero at 90 degrees.
+One source casts one shadow. A separate dim cone can leave a dark gap
+where its pool ends before the bright beam reaches the ground.
+Run `cargo test -p genos-render --lib foreground_rises` to check that
+the road brightens continuously from the bumper into the beam.
+
+The game supplies the aim at runtime. The scene file stores the original
+point lamp. The cone renderer evaluates each spotlight directly on
+visible surfaces every frame. Moving beams cast shadows and leave the
+cached bounce field and probe slots to static lamps. Use a small number
+of beams since resolve checks each beam per pixel.
+The independent fog and particle lighting paths still use point lamps.
+
+Run `cargo test -p genos-render --lib spotlight` to check the reference
+light and the GPU input after a lamp moves and turns.
 
 ## Moving projectors
 
@@ -398,14 +609,103 @@ The [cone shader](../../../crates/render/shaders/cone_common.glsl) can address p
 
 The [terrain stream](../terrain.md#camera-residency) sets the horizon in `scene.eye.w`. A zero value disables the fade. Both full composition paths blend lit surfaces toward the sky at the horizon. The [direct and bounce checks](../terrain.md#check-the-horizon) show the unfaded contributions. The larger probe range leaves shadow tracing distances and terrain casting unchanged.
 
+## Direct shadow detail in flight
+
+The cone renderer evaluates the lamp's intensity, falloff and angle per
+pixel. When the 6.25 cm soft shadow edge projects to less than one pixel,
+the renderer blends from pixel visibility to the visibility gathered at
+nearby probes. At a quarter pixel it skips the extra map and contact
+queries. Projection uses view depth for perspective cameras and the
+height of the view for parallel cameras. A magnified scope keeps full
+detail. The lamp stays in the lighting calculation across both boundaries.
+
+An empty airborne field has no voxel sun shares. Skip that search and
+still check moving objects and landscape triangles for sun occlusion.
+Run `cargo test -p genos-render --test cone_stability a_lamp_stays_lit -- --nocapture`
+to measure the largest brightness step on a wall through a round trip.
+
 ## Terrain bounce
+
+The renderer measures roof areas once for a given set of landscape
+casters. Moving the camera changes their distance scores and anchor
+positions. Rechecking every triangle on each move used to stall the editor.
+Each caster keeps its roof measurement across changes to nearby tiles.
+A different pose, footprint or material sidedness requires a fresh
+measurement. During a flight between towns, checking every roof again
+could add 45 ms to a frame.
+
+Terrain snapshots share immutable vertex and index records with the stream.
+Within one snapshot, repeated models share local positions, colours and
+texture coordinates. Each instance supplies its own transform, tint and
+material. The worker derives face normals from the triangle positions.
+The renderer retains the most recent distant snapshot's immutable mesh
+streams by caster key, so the next snapshot can borrow them. Local
+updates leave that cache intact. Replacing the distant set drops unused
+streams. Check `RENDER_US scene` on a flight for CPU stalls.
+Run `cargo test -p genos-render --lib cone_field::ground` to exercise
+instance sharing and material changes.
+Run `cargo test -p genos-render --lib a_lighting_job_can_finish` to check
+shared storage and lighting after the stream evicts a tile.
 
 The renderer chooses the regions to refresh and takes one snapshot of
 the meshes that overlap them. The cone field worker rasterizes the local
 ground and each missing distant region from that snapshot. The stream can
 evict tiles immediately. Only one build can run per renderer. A completed
-build for a different world is discarded. Within a world the previous
-lighting remains visible until the replacement finishes uploading.
+build for a different world is discarded. The local field stays visible
+while the replacement uploads and shades.
+The shared distant cache can retire a displaced region before upload if
+the new field needs its space.
+
+The camera predicts separate centres for the near clip and the distant
+roof scores. Flight steps up to 8 m per axis contribute to velocity.
+Larger jumps clear it. The near clip leads by at most 2 m. Roof scoring
+looks one measured build ahead, capped at 32 m per axis. A flight through
+empty space keeps the existing GPU field when all region offsets match.
+
+For each replacement, the renderer traces four edge rays per surface,
+then visibility links and finally the direct contribution. After the
+frame fence signals, it reads the GPU duration and the first cone pass.
+It uses that pass to estimate preparation cost per group of 64 surfaces
+for each step. Work above the moving estimate reduces the next batch
+quickly. Spare time increases it more slowly. The target is 18.5 ms
+to leave 1.5 ms for changes in the view. The minimum batch keeps updates
+moving under load. Devices without timestamps use fixed initial estimates.
+This is a soft budget. The initial field and immediate light changes
+can still exceed it.
+
+With `GENOS_GPU_TIMES=1`, compare `LANDSCAPE_MS` groups and elapsed time
+with `GPU_MS`. Check `LANDSCAPE_READY` for total build time and validity.
+A smaller batch can delay the handoff. Run
+`cargo test -p genos-render --test gate_presented hard_day_night`
+to check a sudden switch from the first frame through handoff.
+
+The direct term feeds the bounce calculation. Visible direct shadows still use the
+current frame. Seven exchanges and two filters run over subsequent
+frames, up to 65,536 surface updates per frame. A light change invalidates
+a partial solve. The previous frame keeps its own descriptors and buffers
+until its fence signals. No device-wide wait is needed for a normal swap.
+
+With 32 or more scene lights, eight GPU threads share the lamp list for
+each surface. They sum the contributions in a fixed order. Smaller scenes
+use one thread per surface. Both paths test all lamps that reach it.
+Run `cargo test -p genos-render --test gate_presented splitting_a_lamp`
+to compare the reflected light from one lamp and 35 lamps of equal
+combined intensity. For flight performance, compare the slowest frames
+and count frames over budget with `GENOS_GPU_TIMES=1`. Stationary
+`lighting.cone_stats` samples can miss the entire region update.
+
+Run `cargo test -p genos-render --lib landscape_preparation_tests` for
+prediction, completion and invalidation. Use
+`cargo test -p genos-render --test gate_presented landscape_bounce_stays`
+to compare the first replacement frame with the settled wall.
+
+When the local field moves, the renderer keeps the filtered light of
+reused distant regions with complete visibility links. It still shades
+new regions and refreshes the others when lighting or geometry changes.
+Run `cargo test -p genos-render --test gate_presented landscape_hangars_relight_on_return`
+to check that a changed sun and sky reach previously visited hangars.
+Repeatedly solving all regions on field swaps caused long lighting
+frames during flight. Check `GPU_MS` lighting across the swaps.
 
 For a flight over a populated landscape, set `--gpu-times 1` and inspect
 the `scene` column in `RENDER_US`. It includes snapshot preparation and
@@ -478,18 +778,51 @@ contribution. The first field still needs time to load and trace.
 
 In a field with sides or undersides, the [landscape pass](../../../crates/render/shaders/cone_landscape.comp)
 also computes diffuse light at the individual surfaces. Nearby faces can
-share a voxel even when one faces outside and one faces inside. Each sample
-traces 128 cosine-weighted directions, eight per frame for the first 16
-frames of a field. During a walk the renderer traces the replacement in
-the spare field buffers. The current field stays visible for all 16 batches.
-On the first frame after the swap, the renderer uses all 128 paths with
-the current lights. The initial field has no predecessor and still fills
-progressively. The camera prediction includes the time to trace the paths.
+share a voxel even when one faces outside and one faces inside. Each near
+sample traces 128 cosine-weighted directions. The coarser distant grid
+uses 64 directions per sample. Both sets cover the hemisphere. Each
+surface uses the same rotation on every visit. Each visibility step
+traces half as many pairs on the distant grid. This change affects
+diffuse visibility only. A narrow opening may get fewer samples.
+
+The initial field fills progressively over 16 frames, with eight rays
+per near sample and four per distant sample each frame. During flight
+the renderer traces the replacement in spare field buffers. The current
+field stays visible until the replacement finishes. Camera prediction
+includes the time to trace the paths.
 
 A ray stops at the nearest opaque triangle, a nearer
 streamed tile or a solid blocker. The triangle normal selects the face toward
 the origin. A hit with no matching reflector absorbs the ray. A flat apron
 that continues beyond the grid can use a coplanar sample on the border.
+
+A distant sample can hit one bright reflector and leave a round spot on
+an otherwise dark yard. When at least three connected samples contribute
+to a filter pass, the distant grid limits the brightest sample to the
+luminance of the second brightest. The near grid keeps its original peaks.
+Compare the same camera with `cone_cascades.bounce=0` and then with only
+`cone_cascades.direct_lamps=0` to isolate these spots.
+
+Direct point lamps also check the segment from the receiver to the bulb
+against the landscape triangle tree. The gather pass removes blocked
+lamps before nearby pixels share the list. Unmatched edge pixels and
+startup frames check their own paths. This works on first approach with
+sun and bounce disabled. Run
+`cargo test -p genos-render --test gate_presented distant_point_lamp`
+to compare a blocked lamp with the same lamp after hiding the blocker.
+
+For example, a landscape mesh named `wall` can have an opaque sibling
+named `wall.solid` at the same transform. Point lamps without shadow maps
+fade the shadow of the trim on `wall` between 50 and 100 metres from the
+camera. Beyond that they trace only the structural tree. Leave doorways
+and window openings in the solid mesh. A collision panel that covers a
+window will also stop light. Meshes without a matching sibling keep their
+full geometry. Mapped lamps, sun and diffuse paths traverse both trees,
+which share the original triangle storage.
+
+The landscape tree stores binary visibility. Glass with effective opacity
+below 50% lets light through, even when the pane has solid collision.
+This approximation omits tint and partial absorption.
 
 Only directions that escape reach the [environment](#terrain-sky-light).
 Sun and point lamps have their own shadow checks at the reflector. Seven
@@ -501,15 +834,37 @@ and the path lookup reject samples 1.5 cm or more from the plane. A
 sample on the slab below a narrow joint can otherwise darken both panel
 tops across a 25 cm cell. Four short rays
 along the plane locate barriers to interpolation, such as a wall cutting
-across a continuous slab. To reduce blotches from the finite ray count,
+across a continuous slab. These rays start 2.5 cm above floors and
+ceilings and 6 cm out from walls. A smaller offset on a corrugated wall
+can isolate every strip between ribs. The wider offset lets indirect
+light blend across shallow relief. It can also smooth the bounce behind
+a thin projecting lip. The plane test still uses 1.5 cm.
+The side of flush trim can round behind the adjoining wall. For nearly
+perpendicular faces, the detail lookup accepts the same 1.5 cm tolerance
+and still checks the barriers. Otherwise a single column of trim can
+fall back to a bright probe inside the building.
+To reduce blotches from the finite ray count,
 two five-tap passes smooth indirect light along the surface axes. They
 reject neighbors off the plane and stop at barriers. Ambient occlusion still acts on the received
 light at the pixel.
 
 The directories cost about 448 KiB nearby and 1.75 MiB at distance.
-Each field adds 328 bytes per sample. If a distant field exceeds 65,532
+Each field adds 328 bytes per sample. The 16-bit links allow 65,532
+samples per field. If the near field exceeds that limit, the worker
+removes outer layers in 25 cm steps until the inner cube fits. It keeps
+all orientations within the cube. The 6 m fade starts at the new boundary.
+The voxel field still uses all samples.
+
+Check `lighting.cone_stats` under `field` when a lamp lights the outside
+of a closed wall. In Veyra, set the eye to (−80745.727, 61.26443, 74390.773),
+yaw to 37.575706 and pitch to −0.066 radians. At the join between the red
+and white houses, 93,533 surface samples previously left zero near visibility
+samples. This view now retains 63,794. Check the shaded plaster and the
+vertical trim beside the brown shutters. Light still passes through the slats.
+
+If a distant field exceeds 65,532
 samples, it keeps upward surfaces in 8 m tiles beneath roofs and one ring
-of adjacent tiles. It retains walls and undersides. A field still over
+of adjacent tiles. It retains walls and undersides. A distant field still over
 budget contributes no samples. The voxel estimate fills uncovered areas.
 Expect less reliable enclosure there. Thin trim and very small
 openings can fall between samples. The paths describe the static field.
@@ -529,7 +884,7 @@ The close wall checks average 6,240 pixels. The floor check samples strips
 along the joint and on both panels.
 
 ```sh
-cargo test -p genos-render --test gate_presented -- terrain_bounces terrain_under_a_roof landscape_side landscape_walls landscape_floor_joint landscape_bounce_stays landscape_hangar --nocapture --test-threads=1
+cargo test -p genos-render --test gate_presented -- dense_landscape terrain_bounces terrain_under_a_roof landscape_side landscape_walls landscape_floor_joint landscape_bounce_stays landscape_hangar --nocapture --test-threads=1
 ```
 
 - `terrain_bounces` switches the UVs between red and blue gravel and blends a
@@ -555,8 +910,9 @@ cargo test -p genos-render --test gate_presented -- terrain_bounces terrain_unde
   It also drops the budget to 6 MiB to force eviction and then to zero
   to check near lighting alone.
 - `landscape_walls` rotates a hangar 45 degrees. Its walls are 7.5 cm thick.
-  With the door sealed, the old field gave RGB (28, 8, 8) from the sun
-  and (12, 7, 9) from the sky. The same wall now reads (0, 0, 0) in each
+  The `hangar::dense_landscape` test adds 4 floors to exceed the near field
+  limit and disables the distant cache. The sealed wall previously read
+  RGB (11, 7, 9) from the sky. The wall now reads (0, 0, 0) in each
   control and admits both sources when open. Run with `--features knockout`
   and `GENOS_KNOCKOUT=landscape_visibility` to reproduce the leak.
 - `landscape_floor_joint_keeps_the_panel_tops_bright` exposes a lower slab

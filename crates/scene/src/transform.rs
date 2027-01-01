@@ -205,6 +205,15 @@ impl Scene {
         let stored = self.objects.get::<LocalTransform>(handle).copied();
         if stored.is_none_or(|pose| !same_pose(pose, next)) {
             self.objects.insert(handle, next).map_err(store_error)?;
+            if self.terrain_child_id(handle).is_some() {
+                let mut model = self.objects.get_mut::<crate::Model>(handle).map_err(store_error)?;
+                let t = next.translation;
+                let r = next.rotation;
+                let s = next.scale;
+                model.translation = [t.x, t.y, t.z];
+                model.rotation = [r.x, r.y, r.z, r.w];
+                model.scale = [s.x, s.y, s.z];
+            }
         }
         write_geometry_translation(self, handle, next.translation);
         Ok(())

@@ -9,13 +9,18 @@
 //! time, and the cached compact is what made that span swing. The CPU copies
 //! the compact only when the frame asked for a picture, after the sim stamps.
 
+mod api;
+mod hdr_pass;
+use hdr_pass::make_hdr_pass;
+mod volume;
+mod world_fx;
 use std::ffi::c_void;
 
-use genos_scene::{Camera, ParticleSettings};
+use genos_scene::{Camera, CAMERA_NEAR};
 
 use super::{check, Buffer, Gpu, Handle, Image, Memory};
 use crate::particle_sim::{
-    buffer_bytes, sim_generation, ParticleFault, ParticleStats, COMPACT_STRIDE, PARAMS_BYTES,
+    buffer_bytes, sim_generation, ParticleStats, COMPACT_STRIDE, PARAMS_BYTES,
     scan_buffer_bytes, SLOT_STRIDE, STATE_BYTES,
 };
 
@@ -84,6 +89,8 @@ fn sim_groups(budget: u32) -> u32 {
 /// One frame's emitter, camera axes, and the matrix the depth test uses.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Job {
+    streaks: u32,
+    projection: [f32; 4],
     origin: [f32; 3],
     rate: f32,
     life: f32,
@@ -121,9 +128,17 @@ struct Flight {
     stats: Buffer,
     draw_pool: Handle,
     draw_set: Handle,
+    effects: Buffer,
+    volume: Buffer,
+    effect_draw: Buffer,
+    effect_capacity: u32,
+    effect_count: u32,
+    simulated:bool,
 }
 
 pub(super) struct Pass {
+    volume: volume::Volume,
+    simulation: Option<world_fx::Simulation>,
     budget: u32,
     /// Persistent sim. One copy. The next compute waits the previous one with a barrier.
     state: Buffer,
@@ -144,6 +159,7 @@ pub(super) struct Pass {
     flights: [Flight; 2],
     /// 1x1 depth image kept in shader-read layout when this frame does not sample.
     dummy: Image,
+    noise: Buffer,
     dummy_ready: bool,
     sampler: Handle,
     compute_desc_layout: Handle,
@@ -204,19 +220,34 @@ impl HdrCards {
 impl Gpu {
     pub(super) fn note_particles(
         &mut self,
-        settings: &ParticleSettings,
+        world: &crate::World,
         camera: &Camera,
         aspect: f32,
     ) {
         // The cards face a perspective eye. A parallel view draws no particles.
-        if !settings.dispatches() || camera.parallel_half > 0.0 {
+        let settings = &world.scene.particles;
+        let quality = self.lighting.override_settings.as_ref().unwrap_or(&world.scene.lighting).particle_quality;
+        crate::effect_draw::pack(world, camera, aspect, quality != genos_scene::ParticleQuality::Low, &mut self.effect_bytes);
+        let streaks = if crate::gate::guard(crate::gate::STREAKS) {
+            crate::effects::pack_streaks(&world.streaks, camera, aspect, &mut self.effect_bytes)
+        } else {
+            0
+        };
+        self.effect_frame = world.effect_stream.as_ref()
+            .filter(|_| camera.parallel_half <= 0.)
+            .and_then(|s| s.frame(camera, aspect));
+        let effects = !self.effect_bytes.is_empty() || self.effect_frame.is_some();
+        if (!settings.dispatches() && !effects) || camera.parallel_half > 0.0 {
             self.particle_job = None;
             return;
         }
         let (right, up, _) = camera.basis();
         let right = [right.x, right.y, right.z];
         let up = [up.x, up.y, up.z];
+        let budget = if settings.dispatches() { settings.clamped_budget() } else { 64 };
         self.particle_job = Some(Job {
+            streaks,
+            projection: [camera.view_tan * aspect, camera.view_tan, CAMERA_NEAR, camera.far],
             origin: settings.origin,
             rate: settings.rate,
             life: settings.life,
@@ -225,12 +256,12 @@ impl Gpu {
             size: settings.size,
             albedo: settings.albedo,
             seed: settings.rng_seed(),
-            budget: settings.clamped_budget(),
-            count: settings.live_cap(),
+            budget,
+            count: if settings.dispatches() { settings.live_cap() } else { 0 },
             freeze: settings.freeze,
-            depth_collision: settings.depth_collision,
+            depth_collision: settings.depth_collision || effects,
             soft_band: settings.soft_band,
-            generation: sim_generation(settings.rng_seed(), settings.clamped_budget()),
+            generation: sim_generation(settings.rng_seed(), budget),
             view_proj: genos_scene::view_proj(camera, aspect),
             right: [right[0], right[1], right[2], settings.size],
             up: [up[0], up[1], up[2], 0.0],
@@ -250,6 +281,13 @@ impl Gpu {
         let slot = self.flight.min(1);
         let other = 1 - slot;
         self.ensure_particle_pass(job.budget, depth_bytes)?;
+        if let Some(pass) = &self.particle_pass {
+            let pool = pass.flights[slot].queries;
+            if !pool.is_null() {
+                unsafe { (self.fns.cmd_reset_query)(self.cmd, pool, 10, 6); }
+            }
+        }
+        self.prepare_world_effects(slot)?;
         if self.copy_picture {
             let bytes = u64::from(job.budget).saturating_mul(COMPACT_STRIDE);
             self.ensure_compact_host(slot, bytes)?;
@@ -325,7 +363,7 @@ impl Gpu {
                 );
             }
             if !queries.is_null() {
-                (self.fns.cmd_reset_query)(self.cmd, queries, 0, 8);
+                (self.fns.cmd_reset_query)(self.cmd, queries, 0, 10);
             }
             memory_barrier(self, 0x4000, COMPUTE_STAGE, 0x4000, 0x20);
             (self.fns.cmd_bind_pipe)(self.cmd, 1, pipe);
@@ -802,6 +840,14 @@ impl Gpu {
         );
     }
 
+    // Keep the existing HDR target. A reduced viewport avoids reallocating
+    // images when sharp fragments appear or expire.
+    fn reduce_smoke(&self, job: &Job, width: u32, height: u32) -> bool {
+        width >= 640 && height >= 360 && width.is_multiple_of(2) && height.is_multiple_of(2)
+            && job.count == 0 && job.streaks == 0 && self.effect_bytes.is_empty()
+            && self.effect_frame.as_ref().is_some_and(|f| f.dense_smoke)
+    }
+
     /// Draw the compact into `pass`. `clear` clears the colour attachment.
     ///
     /// The HDR target is cleared. The keep pass loads the picture.
@@ -871,7 +917,9 @@ impl Gpu {
             (self.fns.cmd_begin_rp)(self.cmd, &rp as *const RpBegin as *const u8, 0);
             (self.fns.cmd_bind_pipe)(self.cmd, 0, pipe);
             (self.fns.cmd_bind_set)(self.cmd, 0, layout, 0, 1, &set, 0, std::ptr::null());
-            let viewport = [0.0f32, 0.0, width as f32, height as f32, 0.0, 1.0];
+            let reduce = clear && self.reduce_smoke(job, width, height);
+            let scale = if reduce { 0.5 } else { 1. };
+            let viewport = [0.0f32, 0.0, width as f32 * scale, height as f32 * scale, 0.0, 1.0];
             (self.fns.cmd_viewport)(self.cmd, 0, 1, viewport.as_ptr());
             let scissor = [0i32, 0, extent_i32(width), extent_i32(height)];
             (self.fns.cmd_scissor)(self.cmd, 0, 1, scissor.as_ptr());
@@ -887,6 +935,28 @@ impl Gpu {
             // is outside this span, so draw_ms is the draw itself.
             write_particle_stamp(self, 2, 0x8);
             (self.fns.cmd_draw_indirect)(self.cmd, indirect, 0, 1, 16);
+            if !self.effect_bytes.is_empty() || self.effect_frame.is_some() {
+                write_f32(&mut push, 0, &job.projection);
+                write_f32(&mut push, 16, &[if reduce { 2. } else { 1. }]);
+                write_f32(&mut push, 76, &[if self.lighting_active() { 1.0 } else { 0.0 }]);
+                write_f32(&mut push, 92, &[if clear { width as f32 } else { -1.0 }]);
+                (self.fns.cmd_push)(self.cmd, layout, 1, 0, 96, push.as_ptr() as *const c_void);
+                if let Some(pass) = self.particle_pass.as_ref() {
+                    let flight = &pass.flights[self.flight.min(1)];
+                    if self.effect_frame.is_some() {
+                        (self.fns.cmd_draw_indirect)(self.cmd, flight.effect_draw.buffer, 0, 1, 16);
+                    } else {
+                        (self.fns.cmd_draw)(self.cmd, 6, flight.effect_count, 0, 0);
+                    }
+                    if job.streaks > 0 && clear {
+                        // The HDR pass has scene depth. Draw the appended
+                        // records separately from the simulation's live set.
+                        write_f32(&mut push, 76, &[-1.]);
+                        (self.fns.cmd_push)(self.cmd, layout, 1, 0, 96, push.as_ptr().cast());
+                        (self.fns.cmd_draw)(self.cmd, 6, job.streaks, 0, flight.effect_count);
+                    }
+                }
+            }
             write_particle_stamp(self, 3, 0x400);
             (self.fns.cmd_end_rp)(self.cmd);
         }
@@ -937,6 +1007,10 @@ impl Gpu {
             .map(|pass| pass.hdr.pass)
             .ok_or("particle pass missing")?;
         write_storage_bindings_from(self, comp_set, 1, &[scene_lin])?;
+        if !self.effect_bytes.is_empty() || self.effect_frame.is_some() {
+            write_storage_bindings_from(self, draw_set, 2, &[scene_lin])?;
+            memory_barrier(self, 0x800, 0x80, 0x40, 0x20);
+        }
         let job = self.particle_job.ok_or("particle job missing")?;
         self.record_card_draw(
             hdr_pass,
@@ -952,9 +1026,9 @@ impl Gpu {
         );
         // The pass ends in shader-read. The composite samples that image.
         self.image_barrier(image, 5, 5, 0x400, 0x800, 0x100, 0x20);
-        let mut push = [0u8; 8];
-        push[..4].copy_from_slice(&width.to_ne_bytes());
-        push[4..].copy_from_slice(&height.to_ne_bytes());
+        memory_barrier(self, 0x80, 0x800, 0x20, 0x40);
+        write_particle_stamp(self, 14, COMPUTE_STAGE);
+        let push = [width, height, u32::from(self.reduce_smoke(&job, width, height))];
         unsafe {
             (self.fns.cmd_bind_pipe)(self.cmd, 1, comp_pipe);
             (self.fns.cmd_bind_set)(
@@ -972,7 +1046,7 @@ impl Gpu {
                 comp_layout,
                 0x20,
                 0,
-                8,
+                12,
                 push.as_ptr() as *const c_void,
             );
             (self.fns.cmd_dispatch)(
@@ -982,6 +1056,7 @@ impl Gpu {
                 1,
             );
         }
+        write_particle_stamp(self, 15, COMPUTE_STAGE);
         self.particle_drawn = true;
         Ok(())
     }
@@ -1032,7 +1107,7 @@ impl Gpu {
         let comp_desc_layout = create_desc_layout(self, &bindings)?;
         let (pool0, set0) = alloc_hdr_set(self, comp_desc_layout)?;
         let (pool1, set1) = alloc_hdr_set(self, comp_desc_layout)?;
-        let comp_layout = create_pipe_layout(self, comp_desc_layout, 8, 0x20)?;
+        let comp_layout = create_pipe_layout(self, comp_desc_layout, 12, 0x20)?;
         let module = self.shader(super::PARTICLES_HDR_SPV)?;
         let comp_pipe = create_compute_pipe(self, module, comp_layout)?;
         unsafe {
@@ -1154,7 +1229,13 @@ impl Gpu {
         // words were copied at the end of this flight's compute.
         let alive = read_u32_at(self, &stats, 0).unwrap_or(0);
         let spawned = read_u32_at(self, &stats, 4).unwrap_or(0);
-        let draw_instances = read_u32_at(self, &indirect, 4).unwrap_or(0);
+        let flight = &pass.flights[slot];
+        let effect_count = if flight.simulated && flight.effect_count != 0 {
+            read_u32_at(self, &flight.effect_draw, 4).unwrap_or(0)
+        } else {
+            flight.effect_count
+        };
+        let draw_instances = read_u32_at(self, &indirect, 4).unwrap_or(0) + effect_count;
         self.particle_stats = ParticleStats {
             sim_ms,
             sim_init_ms,
@@ -1260,7 +1341,7 @@ impl Gpu {
     }
 
     pub(super) fn destroy_particle_pass(&mut self) {
-        let Some(pass) = self.particle_pass.take() else {
+        let Some(mut pass) = self.particle_pass.take() else {
             return;
         };
         unsafe {
@@ -1310,6 +1391,8 @@ impl Gpu {
             pass.read_pool,
             pass.read_desc_layout,
         );
+        self.destroy_volume(&mut pass.volume);
+        if let Some(sim) = pass.simulation.take() { self.destroy_effect_sim(sim); }
         let [flight0, flight1] = pass.flights;
         if !pass.sampler.is_null() {
             unsafe {
@@ -1324,6 +1407,13 @@ impl Gpu {
             pass.touch,
             pass.sink,
             pass.scan,
+            pass.noise,
+            flight0.volume,
+            flight1.volume,
+            flight0.effect_draw,
+            flight1.effect_draw,
+            flight0.effects,
+            flight1.effects,
             flight0.stats,
             flight1.stats,
             flight0.params,
@@ -1471,7 +1561,7 @@ impl Gpu {
             self.write_buffer(&indirect, &zero_bytes(INDIRECT_BYTES)?)?;
             self.write_buffer(&stats, &zero_bytes(8)?)?;
             let queries = if self.timestamp_period > 0.0 {
-                self.make_query_pool_n(8).unwrap_or(std::ptr::null_mut())
+                self.make_query_pool_n(16).unwrap_or(std::ptr::null_mut())
             } else {
                 std::ptr::null_mut()
             };
@@ -1513,9 +1603,17 @@ impl Gpu {
         let emit_pipe = self.particle_emit_pipeline(compute.3)?;
         let read_pipe = self.particle_touch_read_pipeline(touch.buffer, sink.buffer)?;
         let draw = self.particle_draw_pipeline(compact0.buffer)?;
-        let (draw_pool1, draw_set1) = alloc_set(self, draw.0, 1)?;
-        write_storage_bindings(self, draw_set1, &[compact1.buffer])?;
+        let (draw_pool1, draw_set1) = alloc_set(self, draw.0, 5)?;
+        write_storage_bindings(self, draw_set1, &[compact1.buffer; 4])?;
+        let tile = noise_tile();
+        let size = u64::try_from(tile.len()).map_err(|_| "noise tile size overflow")?;
+        let noise = self.make_buffer(size, 0x20, Memory::Upload)?;
+        self.write_buffer(&noise, &tile)?;
+        for set in [draw.2, draw_set1] {
+            write_storage_bindings_from(self, set, 4, &[noise.buffer])?;
+        }
         let bytes = buffer_bytes(budget)
+            .saturating_add(noise.size)
             .saturating_add(PARAMS_BYTES)
             .saturating_add(u64::from(budget) * COMPACT_STRIDE)
             .saturating_add(INDIRECT_BYTES)
@@ -1527,6 +1625,8 @@ impl Gpu {
             .saturating_add(stats0.size)
             .saturating_add(stats1.size);
         Ok(Pass {
+            volume: volume::Volume::default(),
+            simulation: None,
             budget,
             state,
             slots: slot_buf,
@@ -1544,6 +1644,12 @@ impl Gpu {
                     compute_set: compute.2,
                     compact: compact0,
                     compact_host: Buffer::empty(),
+                    effects: Buffer::empty(),
+                    volume: Buffer::empty(),
+                    effect_draw: Buffer::empty(),
+                    effect_capacity: 0,
+                    effect_count: 0,
+                    simulated:false,
                     indirect: indirect0,
                     stats: stats0,
                     draw_pool: draw.1,
@@ -1557,6 +1663,12 @@ impl Gpu {
                     compute_set: set1,
                     compact: compact1,
                     compact_host: Buffer::empty(),
+                    effects: Buffer::empty(),
+                    volume: Buffer::empty(),
+                    effect_draw: Buffer::empty(),
+                    effect_capacity: 0,
+                    effect_count: 0,
+                    simulated:false,
                     indirect: indirect1,
                     stats: stats1,
                     draw_pool: draw_pool1,
@@ -1565,6 +1677,7 @@ impl Gpu {
             ],
             dummy,
             dummy_ready: false,
+            noise,
             sampler,
             compute_desc_layout: compute.0,
             compute_layout: compute.3,
@@ -1786,6 +1899,7 @@ impl Gpu {
         push_handle(&mut out, pass.state.buffer);
         push_handle(&mut out, pass.slots.buffer);
         push_handle(&mut out, pass.dead.buffer);
+        push_handle(&mut out, pass.noise.buffer);
         push_handle(&mut out, pass.canary.buffer);
         push_handle(&mut out, pass.touch.buffer);
         push_handle(&mut out, pass.sink.buffer);
@@ -1986,10 +2100,10 @@ impl Gpu {
         &mut self,
         compact: Handle,
     ) -> Result<(Handle, Handle, Handle, Handle, Handle, Handle), String> {
-        let bindings = [storage_binding(0, 0x1)];
+        let bindings = [storage_binding(0, 0x1), storage_binding(1, 0x1), storage_binding(2, 0x10), storage_binding(3, 0x10), storage_binding(4, 0x10)];
         let desc_layout = create_desc_layout(self, &bindings)?;
-        let (pool, set) = alloc_set(self, desc_layout, 1)?;
-        write_storage_bindings(self, set, &[compact])?;
+        let (pool, set) = alloc_set(self, desc_layout, 5)?;
+        write_storage_bindings(self, set, &[compact; 4])?;
         let pipe_layout = create_pipe_layout(self, desc_layout, 96, 1)?;
         let vert = self.shader(super::PARTICLES_VERT_SPV)?;
         let frag = self.shader(super::PARTICLES_FRAG_SPV)?;
@@ -2000,155 +2114,6 @@ impl Gpu {
             (self.fns.destroy_shader)(self.device, frag, std::ptr::null());
         }
         Ok((desc_layout, pool, set, pipe_layout, pipe, pipe_depth))
-    }
-}
-
-impl super::Renderer {
-    /// Seconds the next particle step integrates. Zero keeps the particles still.
-    pub fn set_particle_dt(&mut self, dt: f32) {
-        self.gpu.particle_dt = dt;
-    }
-
-    /// A stage-1 mutation. [`ParticleFault::None`] is the specified step.
-    pub fn set_particle_fault(&mut self, fault: ParticleFault) {
-        self.gpu.particle_fault = fault;
-    }
-
-    /// Depth samples the next step tests. `width` or `height` of zero disables it.
-    ///
-    /// This is the test override. A frame with `depth_collision` and no upload
-    /// samples the previous frame's scene depth image instead.
-    pub fn set_particle_depth(&mut self, width: u32, height: u32, samples: &[f32]) {
-        self.gpu.particle_depth_size = (width, height);
-        self.gpu.particle_depth.clear();
-        self.gpu.particle_depth.extend_from_slice(samples);
-    }
-
-    /// Skip the lighting passes.
-    ///
-    /// The lighting header barrier orders compute by itself. The flight-barrier
-    /// test turns lighting off so that barrier is not the one under test.
-    pub fn suspend_lighting(&mut self) {
-        self.gpu.lighting.ready = false;
-    }
-
-    /// Wait the other flight on the CPU before recording particles.
-    ///
-    /// The shipping path leaves this off. The lavapipe frame-time note turns it
-    /// on to time the old fence.
-    pub fn set_particle_cpu_fence(&mut self, on: bool) {
-        self.gpu.particle_cpu_fence = on;
-    }
-
-    /// The next frame resets its fence and returns out of date before submit.
-    pub fn fail_next_acquire(&mut self) {
-        self.gpu.fail_next_acquire();
-    }
-
-    /// The teardown drain ran before a buffer or image was freed.
-    #[must_use]
-    pub fn teardown_drained(&self) -> bool {
-        self.gpu.teardown_drained()
-    }
-
-    /// A teardown free happened before the drain.
-    #[must_use]
-    pub fn freed_before_drain(&self) -> bool {
-        self.gpu.freed_before_drain()
-    }
-
-    /// Non-null buffers and images freed after the drain.
-    #[must_use]
-    pub fn teardown_frees(&self) -> u32 {
-        self.gpu.teardown_frees()
-    }
-
-    /// Exclusive prefix from the particle block scan, and the scan total.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the scan cannot be submitted or read back.
-    pub fn particle_exclusive_scan(&mut self, values: &[u32]) -> Result<(Vec<u32>, u32), String> {
-        self.gpu.particle_exclusive_scan(values)
-    }
-
-    /// Last completed particle step. Times are 0 before a frame, or when the
-    /// device has no timestamp queries. They are lavapipe timestamps, not a
-    /// score against a desktop GPU.
-    #[must_use]
-    pub fn particle_stats(&self) -> ParticleStats {
-        self.gpu.particle_stats
-    }
-
-    /// Wait both frames in flight so a later position read is not racing a submit.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when a fence wait fails.
-    pub fn finish_particles(&mut self) -> Result<(), String> {
-        self.gpu.finish_particles()
-    }
-
-    /// Pipelines, layouts, sets, and buffers the particle pass owns.
-    ///
-    /// The reflect sync child prints these so a validation line can be tied to
-    /// a particle object. Handles are the values Vulkan returns.
-    #[must_use]
-    pub fn particle_validation_handles(&self) -> Vec<u64> {
-        self.gpu.particle_validation_handles()
-    }
-
-    /// Workgroup size and group count of the sim dispatch the shader ran.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the state buffer cannot be mapped.
-    pub fn particle_sim_launch(&self) -> Result<(u32, u32), String> {
-        self.gpu.particle_sim_launch()
-    }
-
-    /// Block-sum scan launch: workgroup size and group count.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the state buffer cannot be mapped.
-    pub fn particle_scan_launch(&self) -> Result<(u32, u32), String> {
-        self.gpu.particle_scan_launch()
-    }
-
-    /// Init, death, emit, and compact spans inside `sim_ms`, in milliseconds.
-    #[must_use]
-    pub fn particle_sim_parts(&self) -> [f64; 4] {
-        self.gpu.particle_sim_parts()
-    }
-
-    /// Compacted positions from the last waited frame, metres.
-    ///
-    /// The frame must have copied the picture. The copy is the host mirror of
-    /// the device compact, taken after the sim timestamps.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when that copy is missing or cannot be mapped.
-    pub fn particle_positions(&self) -> Result<Vec<[f32; 3]>, String> {
-        self.gpu.particle_positions()
-    }
-
-    /// `VkMemoryPropertyFlags` for the slot buffer, the dead ring, and a compact.
-    ///
-    /// Bit 1 is `VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT`. The value is the type
-    /// the allocation bound, not the request.
-    #[must_use]
-    pub fn particle_store_memory_flags(&self) -> [u32; 3] {
-        self.gpu.particle_store_memory_flags()
-    }
-
-    /// Record the 4-byte touch-read witness in the next compute recording.
-    ///
-    /// Shipping frames leave it off. The sync test turns it on so the layer
-    /// can see a same-recording hazard when the ring barrier is missing.
-    pub fn set_particle_sync_witness(&mut self, on: bool) {
-        self.gpu.particle_sync_witness = on;
     }
 }
 
@@ -2197,8 +2162,27 @@ fn pod_f32(values: &[f32]) -> Vec<u8> {
     bytes
 }
 
+// Pack four adjacent lattice values into one read per octave. The wrap
+// includes the corners across the seam, so rotating puffs stay continuous.
+fn noise_tile() -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(64 * 64 * 4);
+    for y in 0..64 {
+        for x in 0..64 {
+            for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                let a = (((x + dx + 16) % 64 - 16) as f32 * 0.1031).rem_euclid(1.);
+                let b = (((y + dy + 16) % 64 - 16) as f32 * 0.1031).rem_euclid(1.);
+                let d = a * (b + 33.33) + b * (a + 33.33) + a * (a + 33.33);
+                let h = ((a + d + (b + d)) * (a + d)).fract();
+                bytes.push(crate::pack::rounded_byte(255. * h));
+            }
+        }
+    }
+    bytes
+}
+
 fn flight_buffer_bytes(pass: &Pass) -> u64 {
     buffer_bytes(pass.budget)
+        .saturating_add(pass.noise.size)
         .saturating_add(PARAMS_BYTES)
         .saturating_add(u64::from(pass.budget) * COMPACT_STRIDE)
         .saturating_add(INDIRECT_BYTES)
@@ -2206,6 +2190,14 @@ fn flight_buffer_bytes(pass: &Pass) -> u64 {
         .saturating_add(pass.flights[1].depth.size)
         .saturating_add(pass.flights[0].stats.size)
         .saturating_add(pass.flights[1].stats.size)
+        .saturating_add(pass.simulation.as_ref().map_or(0,world_fx::Simulation::bytes))
+        .saturating_add(pass.volume.bytes())
+        .saturating_add(pass.flights[0].volume.size)
+        .saturating_add(pass.flights[1].volume.size)
+        .saturating_add(pass.flights[0].effect_draw.size)
+        .saturating_add(pass.flights[1].effect_draw.size)
+        .saturating_add(pass.flights[0].effects.size)
+        .saturating_add(pass.flights[1].effects.size)
         .saturating_add(pass.flights[0].compact_host.size)
         .saturating_add(pass.flights[1].compact_host.size)
         .saturating_add(pass.touch.size)
@@ -2603,6 +2595,15 @@ pub(super) fn create_pipe_layout(
     push_size: u32,
     push_stage: u32,
 ) -> Result<Handle, String> {
+    create_pipe_layouts(gpu, &[set_layout], push_size, push_stage)
+}
+
+fn create_pipe_layouts(
+    gpu: &Gpu,
+    set_layouts: &[Handle],
+    push_size: u32,
+    push_stage: u32,
+) -> Result<Handle, String> {
     #[repr(C)]
     struct Range {
         stage: u32,
@@ -2628,8 +2629,8 @@ pub(super) fn create_pipe_layout(
         s_type: 30,
         next: std::ptr::null(),
         flags: 0,
-        set_count: 1,
-        sets: &set_layout,
+        set_count: u32::try_from(set_layouts.len()).map_err(|_| "too many layouts")?,
+        sets: set_layouts.as_ptr(),
         push_count: u32::from(push_size > 0),
         push: if push_size > 0 {
             &range
@@ -2652,7 +2653,7 @@ pub(super) fn create_pipe_layout(
     Ok(layout)
 }
 
-fn create_compute_pipe(gpu: &Gpu, module: Handle, layout: Handle) -> Result<Handle, String> {
+pub(super) fn create_compute_pipe(gpu: &Gpu, module: Handle, layout: Handle) -> Result<Handle, String> {
     #[repr(C)]
     struct Stage {
         s_type: i32,
@@ -2806,133 +2807,6 @@ pub(super) fn write_card_image(gpu: &Gpu, set: Handle, view: Handle, sampler: Ha
     unsafe {
         (gpu.fns.update_desc)(gpu.device, 1, &write as *const Write as *const u8, 0, std::ptr::null());
     }
-}
-
-fn make_hdr_pass(gpu: &Gpu) -> Result<Handle, String> {
-    #[repr(C)]
-    struct Att {
-        flags: u32,
-        format: i32,
-        samples: u32,
-        load: u32,
-        store: u32,
-        stencil_load: u32,
-        stencil_store: u32,
-        initial: u32,
-        final_layout: u32,
-    }
-    #[repr(C)]
-    struct Ref {
-        attachment: u32,
-        layout: u32,
-    }
-    #[repr(C)]
-    struct Subpass {
-        flags: u32,
-        pipeline: u32,
-        input_count: u32,
-        input: *const Ref,
-        color_count: u32,
-        color: *const Ref,
-        resolve: *const Ref,
-        depth: *const Ref,
-        preserve_count: u32,
-        preserve: *const u32,
-    }
-    #[repr(C)]
-    struct Dep {
-        src: u32,
-        dst: u32,
-        src_stage: u32,
-        dst_stage: u32,
-        src_access: u32,
-        dst_access: u32,
-        flags: u32,
-    }
-    #[repr(C)]
-    struct Info {
-        s_type: i32,
-        next: *const c_void,
-        flags: u32,
-        att_count: u32,
-        atts: *const Att,
-        sub_count: u32,
-        subs: *const Subpass,
-        dep_count: u32,
-        deps: *const Dep,
-    }
-    // RGBA16F. Cleared, then left in shader-read for the composite.
-    let att = Att {
-        flags: 0,
-        format: 97,
-        samples: 1,
-        load: 1,
-        store: 0,
-        stencil_load: 1,
-        stencil_store: 1,
-        initial: 0,
-        final_layout: 5,
-    };
-    let color = Ref {
-        attachment: 0,
-        layout: 2,
-    };
-    let sub = Subpass {
-        flags: 0,
-        pipeline: 0,
-        input_count: 0,
-        input: std::ptr::null(),
-        color_count: 1,
-        color: &color,
-        resolve: std::ptr::null(),
-        depth: std::ptr::null(),
-        preserve_count: 0,
-        preserve: std::ptr::null(),
-    };
-    let deps = [
-        Dep {
-            src: u32::MAX,
-            dst: 0,
-            src_stage: 0x800 | 0x400,
-            dst_stage: 0x400,
-            src_access: 0x20,
-            dst_access: 0x100,
-            flags: 0,
-        },
-        Dep {
-            src: 0,
-            dst: u32::MAX,
-            src_stage: 0x400,
-            dst_stage: 0x800,
-            src_access: 0x100,
-            dst_access: 0x20,
-            flags: 0,
-        },
-    ];
-    let info = Info {
-        s_type: 38,
-        next: std::ptr::null(),
-        flags: 0,
-        att_count: 1,
-        atts: &att,
-        sub_count: 1,
-        subs: &sub,
-        dep_count: 2,
-        deps: deps.as_ptr(),
-    };
-    let mut pass = std::ptr::null_mut();
-    unsafe {
-        check(
-            (gpu.fns.create_render_pass)(
-                gpu.device,
-                &info as *const Info as *const u8,
-                std::ptr::null(),
-                &mut pass,
-            ),
-            "particle hdr pass",
-        )?;
-    }
-    Ok(pass)
 }
 
 fn create_draw_pipe(
@@ -3117,7 +2991,7 @@ fn create_draw_pipe(
         flags: 0,
         test: u32::from(depth_test),
         write: 0,
-        compare: 3,
+        compare: 6,
         bounds: 0,
         stencil: 0,
         front_fail: 0,

@@ -4,6 +4,41 @@ Loading turns file bytes into assets. A caller can load an asset with no window 
 
 The [native mesh path](asset-loading.md#native-mesh-loading-in-the-scene-runner) uses the same in-memory PNG decoder as other callers. The scene program decodes sibling maps concurrently with at most two extra workers per set. It caches requested resolutions by file path and modification time, evicting the least recently used entries above 96 images or 512 MiB. Eviction releases cache references. Active snapshots and world atlases own their own references or pixels.
 
+After a large import, a game can call `native_mesh::release_texture_cache()`
+to release the source and packed maps. Active snapshots keep their pixels.
+A later request for an evicted map can read the file again.
+
+On 64-bit Linux, the texture and collision workers share the
+`genos_load::page_file::Mapping` implementation. It accepts a byte slice
+or a writer that fills an anonymous temporary file. The resulting mapping
+is read-only. See [terrain residency](terrain.md#collision-residency) for
+the distance policy and fallback.
+
+The renderer shares RGBA atlas pixels with the world. When the image exceeds
+the device limit, it rearranges the rows into strips. It keeps filtered mips
+of 4 MiB or less and regenerates larger ones in batches when a page is due.
+Each step uses the same box filter and rounding as the full chain. Repeated
+uploads trade CPU time for less retained RAM. Cooked block textures keep
+their supplied mip data. The Vulkan texture buffer holds the complete transfer.
+
+When an atlas changes size, the renderer waits for the device, preserves
+any saved preview and releases the superseded image before allocating its
+replacement. This avoids holding two large images during the switch to Play.
+The `material_stream` tests check world changes and preview restoration.
+
+Each reusable command buffer keeps up to 16 MiB of mapped staging space for
+routine updates. Larger scene uploads use temporary buffers released on reuse
+after the fence signals. A single large import no longer sizes the standing
+allocation for subsequent frames.
+
+When a geometry pool grows, the GPU needs both buffers until the copy
+finishes. If Vulkan still reports insufficient device memory after cache
+eviction, the renderer tries a compatible host-visible, coherent memory
+type outside the local heap. The log records `gpu_pool_fallback` with the
+allocation size and both memory types. That pool can stay in system RAM
+until replacement or teardown. Access across PCIe can slow frames. Check
+available system RAM as well as the GPU budget when running games together.
+
 For output, `genos_load::encode_rgb` writes tightly packed RGB8 rows
 to a PNG in memory. The debug tools and project server use this encoder
 for the same top-left image orientation.
@@ -111,3 +146,74 @@ Gameplay networking still waits. These lines are the contract for the shade.
 [ADR 0007](../adr/0007-native-calls-go-to-the-system-and-vulkan.md) keeps third-party crates off the audio device and the network. This crate does not link those devices. Inflate lives in this crate.
 
 [ADR 0014](../adr/0014-pbr-materials.md) is the shade. `shade_uv` is the one metallic-roughness sample. Diffuse albedo is base colour times (1 − metallic).
+
+## Keep frequently equipped meshes ready
+
+Call `StaticMesh::prepare` on a loader thread to triangulate a rigid mesh
+and resolve its texture tiles. Call `PreparedStaticMesh::reserve` once on
+the destination world before adding transient actors. Keep the returned
+`ResidentStaticMesh` with that world. Its draw instances share the reserved
+materials and bind palette. Removing an instance leaves those resources in
+place. Discard the handle when replacing the world or rolling back a surface
+mark from before the reservation.
+
+Assault Element reserves the two first-person receivers. A change to a
+sight only changes the attached geometry and procedural surfaces. Each
+reservation costs CPU memory for a draw template and space for unique tiles
+in the shared GPU atlases. Reserve a bounded set of interchangeable items.
+
+## Check cooked geometry before packaging
+
+The [editor](editor/README.md#background-model-cooking) and the
+[packager](packaging.md) use the same sidecar cook. Each file records the
+source hash, the external buffer and image hashes, and the cook settings.
+A changed input, invalid record or changed settings triggers a rebuild.
+A matching record stays untouched. Each rebuild writes a temporary file
+before replacing the old one. When a source is present, the loader checks
+its inputs before using the cluster data.
+
+### Load models without glTF source files
+
+`genos-cook --sidecar` writes a GCR4 file beside the source. It can reuse
+the cluster data in a matching v3 file on the first upgrade. The older
+manifest cook still writes its own geometry records.
+
+The GCR4 header gives the length of the compressed v3 geometry section.
+A binary scene follows. Both sections use independent 2 MiB zlib blocks.
+The trailer covers the whole record. The scene stores the original vertex
+attributes, materials, image pixels, node instances, skins and animation
+channels. The loader reconstructs the mip levels with the same filter and
+colour spaces as the glTF importer.
+
+The optional BVH1 suffix stores the triangle permutation and preorder leaf
+counts for landscape lighting. The renderer refits the bounds on load.
+Older GCR4 files without this suffix fall back to a local build. Ship the
+updated runtime with newly cooked files. See [lighting measurements](lighting/nanite-work.md).
+
+Call `load_gltf_file` or `load_gltf_file_phased` with the logical model
+path. If the glTF source is absent, Genos reads the sibling `.gcook`,
+checks the record and binds its cluster data in primitive order. You can
+also pass a GCR4 file directly. No external buffer or image is needed.
+Use `model_path` before canonicalising a model path for a cache key.
+
+The sidecar loader validates each cluster page and retains its compact bytes in RAM.
+The renderer expands the root at admission and detail pages on demand.
+After each upload it releases the temporary arrays. The upload budget counts expanded
+vertices and indices. Eviction and reload require no file reads. A caller that needs
+the vertex arrays of a stored page uses `ClusterPage::decoded`. The standalone
+`decode_geometry` API still returns fully expanded pages for tools.
+
+For a terrain import, use `load_gltf_file_scoped`. Pass the returned scene
+to the renderer inside `SidecarLease::with_dags` on the importing thread.
+When the closure returns, only the selected draws keep their cooked pages.
+Independent imports can use the same geometry at the same time.
+The regular `load_gltf_file` API keeps its process-wide registry.
+
+For one model, run `genos-cook --sidecar FILE`. Test background updates with
+`cargo test --locked -p genos-editor --lib autocook`. Test release selection,
+cache reuse and repair with `cargo test --locked -p genos-package`.
+
+## Regenerate glTF test fixtures
+
+Run `cargo run -p genos-load --example make_gltf` to write the cube, quad and triangle fixtures under `./genos-debug/fixtures`.
+Use `--out crates/load/fixtures` to replace the checked-in copies. The quad embeds the existing gradient JPEG.

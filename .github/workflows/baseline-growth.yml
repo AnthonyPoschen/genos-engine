@@ -43,7 +43,6 @@ jobs:
         env:
           GIT_LFS_SKIP_SMUDGE: "1"
           GIT_TERMINAL_PROMPT: "0"
-          PYTHONDONTWRITEBYTECODE: "1"
           TRUSTED_SHA: ${{ github.sha }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
@@ -55,7 +54,6 @@ jobs:
         env:
           GIT_LFS_SKIP_SMUDGE: "1"
           GIT_TERMINAL_PROMPT: "0"
-          PYTHONDONTWRITEBYTECODE: "1"
           TRUSTED_SHA: ${{ github.sha }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -65,8 +63,8 @@ jobs:
         run: |
           set -euo pipefail
           bash scripts/lint-baseline-growth-ci.sh guard
-          python3 scripts/lint-baseline-growth.py --self-test
-          python3 scripts/lint-baseline-growth.py \
+          scripts/ci-tools.sh baseline-growth --self-test
+          scripts/ci-tools.sh baseline-growth \
             --base-sha "$BASE_SHA" \
             --head-sha "$HEAD_SHA" \
             --repo "$GITHUB_REPOSITORY" \

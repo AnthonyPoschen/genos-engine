@@ -429,7 +429,6 @@ pub fn shared_clips_worn(mesh: &Mesh, root: &std::path::Path, worn: &BTreeMap<St
 }
 
 #[cfg(test)]
-#[expect(clippy::expect_used, reason = "tests fail by panicking")]
 mod tests {
     use super::*;
 

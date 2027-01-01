@@ -18,7 +18,10 @@ mod tint;
 
 pub use check::{check, Finding, Known, Report};
 pub use tint::{apply_tint, MAX_TINTS};
-pub use model::{Attach, Bone, Clip, Form, Layer, Lod, Map, MeshAsset, Part, Shape, Slot};
+pub use model::{
+    AssemblyPart, Attach, Bone, Clip, DensityTag, Form, GeometryMode, Layer, Lod, Map, MeshAsset,
+    Part, Shape, Slot,
+};
 
 /// The mesh asset documents held open, by name.
 pub type Documents = genos_docstore::Store<MeshAsset>;

@@ -1,7 +1,7 @@
 // Lighting harness and oracle (compute-rethink stage A).
 // docs/systems/lighting/oracle-harness.md explains the metrics.
 // Run it through scripts/lighting/oracle_run.sh, which fills in PASS and PROFILE
-// and scores the pictures with scripts/lighting/oracle_metrics.py.
+// and scores the pictures with cargo run -q -p genos-lighting-tools --bin oracle_metrics --.
 //
 // PASS "temporal": every scenario runs uninterrupted and saves every frame
 // (grid score, unchanged-work counter). No reference traces, so the live
@@ -186,7 +186,7 @@ fn turn(pass, hist, every) {
 // ("slant-day"). Measured 30, 120 and 300 frames after the turn.
 // slant_mid_err is the middle half of that picture. At this pose the half is
 // mostly the axis-aligned floor around the box; the turned faces are the
-// smaller part (scripts/lighting/slant_mid_split.py).
+// smaller part (cargo run -q -p genos-lighting-tools --bin slant_mid_split --).
 fn slant(pass, dir, hour) {
     knob("time_of_day", hour);
     knob("sun_speed", 0.0);

@@ -94,6 +94,109 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
 
 ### Body and head
 
+- Inspect lit eyelid, nasal bridge and lip edges at close range in engine.
+  Clean UVs missed bright streaks on Pinkett. Hold the mesh and colour
+  fixed and toggle the roughness map. Use the [Pinkett check](../../docs/systems/mesh-kernel.md#two-view-portrait-fitting) only with its calibrated camera.
+
+- In the [front-only retry](../../docs/plans/pinkett.md), the mesh passed intersection checks with a visible horizontal ridge across the nose. Inspect the bridge under side lighting and compare profile depth separately for the nose and mouth. Check short-strip UVs from stored world coordinates. Millimetre-scale strands amplify rounding.
+
+- A transferred groom can pass every contour check while it sweeps across the photographed part. Inspect both sides and the sideburn tips. After removing a beard, check the [lower chin and cheek stripe](../../assets/source/fresh-portrait/repair.jpg) in bare colour and from below. Use the [paired portrait checks](../../docs/systems/mesh-kernel.md#review-a-second-attempt-on-the-same-portrait).
+
+- A clean shave exposed black corners on the [B20 mouth](../../assets/source/dunlin-b20/studio.jpg). Compare colour alone, clay and the lit mouth with hair hidden. A passing profile score cannot detect paint spilling out of the oral cavity. Check the lip seam again in the target viewer.
+- Separate closed skin from open hair strips. In [B19](../../docs/plans/dunlin-b19.md#repeat-the-checks), check each strip against its boundary pattern and prove that the skin and eyes remain closed. Compare UV area and stretch after export. One colour sample per strip collapsed all its UV faces.
+- Reopen the saved head with every expression at rest. In B18 both keys opened at full weight and the second included the first. Check each corner relative to the seam centre across different faces. Run [the saved-key test](../../docs/plans/dunlin-b18.md#repeat-the-test) on the cage and check intersections again after subdivision.
+
+- Mark diagonal shadows on the flat cage and check both possible quad splits. For a stripe that crosses several faces, compare the steepest adjacent turns in the same sampled patch on both sides. In [B17](../../docs/plans/dunlin-b17.md), two cheeks with zero slivers and identical whole-head fold totals turned 79.5° and 20.9°. Recheck lid visibility after smoothing.
+- Check position and direction separately. B15 passed its pose checks with four six-edge facial junctions. The [B16 audit](../../docs/plans/dunlin-b16.md) exposes those junctions, abrupt edge bends and spacing changes. Check the raised and lowered brow against the neutral cage. Inspect new poles on the moving cheek.
+- Check ears separately on every head rebuild. The facial mask excluded both B14 placeholders. Run the [ear test](../../docs/plans/dunlin-b15.md#repeat-the-study) and record misses, attachment continuity and lobe intersections. Compare against the previous accepted ear as well as the latest head.
+- Walk the lip loop and test the corners in motion. A [B14 trial](../../docs/plans/dunlin-b14.md) passed the blink and stretched a mouth edge 3.05× on jaw opening. Compare gap, maximum stretch and intersections on the cage and after subdivision. Inspect the low view for missed rays even when mean depth improves.
+
+- **Pinched eye corners.** A collision-free blink with no slivers can
+  fold the two sides of a corner back on each other. B12 reached
+  169.6° at the outer corner. Use the [same rest boxes](../../docs/plans/dunlin-b13.md#repeat-the-test)
+  in pose. Compare open and closed turns, pole locations and edge
+  stretch. Check the frontal seal at both resolutions. One B13 trial
+  closed on the cage but leaked after smoothing.
+
+- **Forehead dent after fitting.** A good mean profile hid a local
+  reversal at the top of the measured interval. Compare centre depth
+  with both sides over consecutive heights. Check the transition into
+  the temples under grazing light. The [B12 test](../../tools/mesh/test-build-face.sh)
+  detects the 0.85 mm recess on B11 and checks the corrected curve.
+- **Mouth opens through a stretched cheek.** Inspect the edge ratios
+  at the boundary of the jaw weights in a combined smile and opening.
+  B12 reached 1.62 times rest there without a collision. A tapered
+  boundary reduced the peak to 1.52. Check dental motion, detached
+  parts and thin triangles at the corners after subdivision.
+
+- B11 improved scan depth while crossing the eyeballs, then passed
+  rest checks while a blink overstretched the lid. Check both subdivision
+  levels in motion. Compare the original portrait outline separately from
+  donor depth. See [facial transfer](../humanoid/HEAD.md#transfer-facial-volume-while-retaining-the-sitter).
+
+- **Gaze transition clearance.** Dunlin B7's closest lid gap was 0.089 mm
+  between keys during a change of gaze. Inspect [lid follow and strain](../humanoid/ANIMATION.md#check-gaze-and-blink)
+  at intermediate times. Repeat the closure rays from the camera as the
+  head turns. Separate sampled clearances from continuous guarantees.
+
+- **False blink closure.** The first Dunlin B6 blink showed no intersections
+  yet exposed the globe to 43 frontal rays per eye after subdivision.
+  Repeat the [gaze and blink checks](../humanoid/ANIMATION.md#check-gaze-and-blink)
+  on the moving surface. Report both closure and corner compression.
+
+- A wider eye can still look startled. Compare lid coverage at the pupil
+  and both flanks with an open-eyed reference, then check socket depth
+  in profile. The first Dunlin B5 trial exposed 24.75 mm of globe but
+  overshot the eye depth by 4.42 mm. Repeat the [lid checks](../humanoid/HEAD.md#verify-the-eye-and-nostril-openings)
+  after correcting the fold. A resting gap alone cannot validate gaze.
+
+- Compare the [mouth and cheek sections](../humanoid/HEAD.md#check-the-turn-from-the-mouth-into-the-cheek)
+  under side light. B3 passed every aperture sample with paired dents
+  beside the nose and a flat patch above the lip. Require an oblique
+  view and three nearby rows of skin hits. Discard a section that
+  catches the inside of the mouth. Check where the steepest turn moved.
+  B4 reduced the drop beside the lip but made the centre too pointed.
+  Inspect the full section and both side lights. Recheck the first
+  visible surface at the mouth corner and nose wing in profile.
+
+- Check [eye and nostril openings](../humanoid/HEAD.md#verify-the-eye-and-nostril-openings)
+  with the part visible at each sample and the floor depth relative to
+  the rim. Dunlin B2 gave a plausible eye depth on solid skin. An early
+  B3 passed the angle check with two overlapping pairs inside the nose.
+  Inspect native sections and test overlaps again after smoothing.
+
+- Check both axes of [paired portrait landmarks](../humanoid/HEAD.md#compare-the-surface-inside-the-silhouette).
+  A front ray can improve while the side ray hits a different region
+  of the same part. Check the horizontal section before moving the
+  feature again. Compare the eyelid wire and flat view with smooth clay.
+  Zero slivers did not catch the stepped eyelid in Dunlin B2.
+
+- Check the hit part of each portrait ray before interpreting depth.
+  Isolate the bare head in the measured document. Hiding a helmet in
+  the render can leave it in the probe. Dunlin's forehead read 11.27 mm
+  forward on the cover and 2.63 mm behind on skin. Reject the wrong
+  hit and repeat with the same camera. Check the
+  [blockout](../humanoid/HEAD.md#review-the-blockout-before-adding-features)
+  from below and behind the jaw even when both outlines pass.
+
+- B10 matched the inner shelf while crossing the nearby return. Run
+  intersection checks on the cage and after subdivision. Compare reserved
+  oblique views with misses counted. Check the lobe separately even when
+  every view improves. See [B10](../../docs/plans/dunlin-b10.md).
+- A side depth fit misses the back of the ear. In B9 the second fit
+  reduced mean error by 63% but still left a wide rear gap. Compare the
+  underside and rear with a scan and measure the lower lobe span in
+  [the ear workflow](../humanoid/EARS.md).
+- B7 preserved facial sections while the ear read as a smooth oval. At
+  B8 target positions only 2 of 14 relief comparisons passed. Repeat the
+  [portrait check](../../docs/systems/mesh-kernel.md#check-a-portrait-against-a-registered-baseline)
+  with both ears, then check the [rear return](../humanoid/EARS.md) and
+  the lobe from below. B8 passed all 14 with a visibly pinched lower edge.
+- Probe the ear notch and both flaps from the side. H1 put the notch ahead of the tragus even with clean geometry. Check the [ear landmarks](../humanoid/EARS.md) on both sides.
+- Check the evaluated lid surface for visible globe from front and oblique views. Test intermediate frames for contact and strain. Recheck inside the mouth with jaw, lip and tongue tracks combined.
+
+- Check non-adjacent face intersections across the head and eyes together, before and after subdivision. A clean sliver and fold report missed 209 overlapping face pairs at the lids in H1. See [socket checks](../humanoid/HEAD.md#test-the-returns-behind-the-lids-and-lips).
+
 - **A painted eye can pass the depth test.** Require a cornea hit on
   the eye part with lids open. Compare [moving margins](../humanoid/HEAD.md#moving-eyes-and-lips)
   in untextured close-ups through a blink and speech. Watch for exposed
@@ -119,7 +222,7 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
   the depth change at the inner lid with the highlight under fixed light.
   Inspect the ear rim from behind for a separate tube end.
 
-  Run `python3 -m unittest discover -s assets/source/dunlin -p 'test_*.py'`
+  Run `cargo test --release -p genos-tools --bin dunlin -- --include-ignored`
   in the engine checkout with `mesh_do` built. The [Dunlin checks](../../docs/plans/dunlin-review.md#shape-and-fit)
   caught both the flat shoulder line and the chin crease. They measure
   this character in its standing pose. Repeat the lit review after baking.
@@ -135,7 +238,7 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
   bright patches on both lobes. Compare each lobe with nearby bare skin
   in [unlit colour](../pbr-materials/SKILL.md#4-read-the-maps), then check
   the folds from the side and behind in the lit view. In the engine
-  checkout, `python3 assets/source/dunlin/test_neck.py -k ear_colour`
+  checkout, `cargo test --release -p genos-tools --bin dunlin ear_colour -- --include-ignored`
   checks colour continuity, surface variation and bowl contrast.
   It cannot detect a seam caused by geometry or baked occlusion.
 
@@ -144,7 +247,7 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
   intersected the skull. Even after joining them, the cheek rose 5.65 mm
   before reaching the flap. Check the shared edges, the profile across
   the whole strip and the depth of the fold behind the tragus. Run
-  `python3 -m unittest discover -s assets/source/dunlin -p 'test_*.py'`
+  `cargo test --release -p genos-tools --bin dunlin -- --include-ignored`
   for [the Dunlin measurements](../../docs/plans/dunlin-review.md#ear-attachment).
 
 - **Generic success with broken skin.** Read `evaluate` with `body` set to the actual part. Generic evaluation passed on a body with 60 folds. A successful tool call can return `ok: false`. For fixed outfits check one continuous surface at a time. Inspect each finger root in clay and wireframe. An island count of one still allowed folded webs.
@@ -154,10 +257,10 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
 
 - **Face band:** a straight streak from the outer eye corner to the ear. It follows the head template's row layout, and smoothing makes it sharper. Fix the template's control rows (the temple column), not the surface.
 - **Ears:** a flat disc is a fault. An ear needs a helix rim, antihelix, concha bowl, tragus, antitragus and lobe. It is about 6 cm tall, from the brow line to the nose base, tilted back about 15°, and stands 20–30° off the head.
-- **Ears, satellite dish or rings round a funnel:** concentric rings closed round the concha are a fault, even when every ridge measures right (helix, antihelix, crura, concha depth). On a real ear the helix and the antihelix are C shapes open at the front: the concha opens forward between the tragus and the helix crus (the incisura anterior), the helix crus splits the concha into cymba and cavum, and the helix rim fades into a soft lobe. From behind, the concha's back wall leaves the skull near square and the scapha then turns back; a flat plate hinged at the front is a fault. Trace the outline and the ridge lines from a real side photograph, and gate the outline, the open incisura and the back sections against it (`tools/character/head_template/ear_gate.py` on `head-template-v2`). Ridge checks alone pass on rings.
+- **Ears, satellite dish or rings round a funnel:** concentric rings closed round the concha are a fault, even when every ridge measures right (helix, antihelix, crura, concha depth). On a real ear the helix and the antihelix are C shapes open at the front: the concha opens forward between the tragus and the helix crus (the incisura anterior), the helix crus splits the concha into cymba and cavum, and the helix rim fades into a soft lobe. From behind, the concha's back wall leaves the skull near square and the scapha then turns back; a flat plate hinged at the front is a fault. Trace the outline and the ridge lines from a real side photograph, and gate the outline, the open incisura and the back sections against it (`target/release/ear-gate` on `head-template-v2`). Ridge checks alone pass on rings.
 - **A ring at the front ear root:** at the front the ear has no root edge. The tragus and the helix crus run straight into the cheek and temple skin; a groove or a step round the front of the ear reads as a ring. A groove belongs only behind the ear (the postauricular sulcus) and where the helix root meets the scalp. Gate it on the side-view profile across the front edge, tragus to helix crus: no groove deeper than 0.15 mm (the first v2 ear had 0.74 mm).
-- **Folds at the top of the ear root:** where the free ear meets the attached front, the cage loops can cross between two spokes and leave faces folded flat (174 degrees) under the helix root. Clay and curvature hide it under the helix. Gate: the templates test's ear-zone fold check (160 degrees), `tools/character/head_template/fold_probe.py` on the template or on the body.
-- **Heavy chin, soft jaw (reads as dopey):** the face can pass every face proportion and outline score and still read soft and dull. The soldier's head of 2026-12-11 had no convex turn at the mandibular angle (4.5 degrees in 10 mm), a lower jaw border that faded into the neck (11.6 degrees), and a throat 19.6 mm under the chin with a pad of fat between them. The user saw "a really fat chin". A fit adult man has a clean lower border of the mandible from the angle (visible under the ear) to the chin, the throat nearly level with the chin's lower point, a straight submental line, a hollow behind the ramus under the ear lobe, a slight hollow under the cheekbone, and sternocleidomastoid lines down the neck. Gate it with `tools/character/soldier_face2/jaw_gate.py` (bands in `assets/source/head/MEASUREMENTS.md`); look at a side view and a low side view, where the jaw line shows first. At cage density a border is about one row of vertices out and the next row in; smoothing the field over more than one ring removed it.
+- **Folds at the top of the ear root:** where the free ear meets the attached front, the cage loops can cross between two spokes and leave faces folded flat (174 degrees) under the helix root. Clay and curvature hide it under the helix. Gate: the templates test's ear-zone fold check (160 degrees), `target/release/fold-probe` on the template or on the body.
+- **Heavy chin, soft jaw (reads as dopey):** the face can pass every face proportion and outline score and still read soft and dull. The soldier's head of 2026-12-11 had no convex turn at the mandibular angle (4.5 degrees in 10 mm), a lower jaw border that faded into the neck (11.6 degrees), and a throat 19.6 mm under the chin with a pad of fat between them. The user saw "a really fat chin". A fit adult man has a clean lower border of the mandible from the angle (visible under the ear) to the chin, the throat nearly level with the chin's lower point, a straight submental line, a hollow behind the ramus under the ear lobe, a slight hollow under the cheekbone, and sternocleidomastoid lines down the neck. Gate it with `target/release/jaw-gate` (bands in `assets/source/head/MEASUREMENTS.md`); look at a side view and a low side view, where the jaw line shows first. At cage density a border is about one row of vertices out and the next row in; smoothing the field over more than one ring removed it.
 - **Thumb:** the free thumb starts about one third of the way down the palm from the wrist crease. Its metacarpal is inside the palm mass. At rest the tip reaches the middle of the index finger's first segment.
 - **Back of the hand:** a gentle arch across it, a rounded thumb-side edge, and four smooth knuckle bumps. A flat box is a fault.
 - **Shoulders:** a short trapezius slope off the neck, then a near-flat shelf at the acromion on the plate's shoulder line, a clavicle ridge, a deltoid cap, and a pectoral mass with a lower border and an armpit fold. A long slope from a thick tube neck is a fault.
@@ -196,11 +299,24 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
 - **Inflated top:** a top 20 to 30 mm off the skin all round reads as a jumper full of air. Measure the ease (gap to the layer under it) by region: torso 8 to 15 mm, sleeve 5 to 8 mm for a loose blouse, 2 to 4 mm for a T-shirt or a combat shirt.
 - **Gear floats with the top off:** with the top slot `none`, every vest, belt and pouch must come down onto the body (fit shapes per top, `humanoid/SLOTS.md`). Run the contact column of the combination gate with each top, not only the default.
 - **Slot off:** turn each clothing slot off in the viewer. The skin under it must come back. On the soldier the torso skin was on both the coat and the trousers, and the whole leg on the boots, so the body was gone with the coat and trousers off.
-- **Openings:** look up each sleeve from the hand, up each trouser leg and down the collar. An open tube with hidden skin inside reads as a missing limb. Close the cuff on the wrist with an inner hem band, and keep skin drawn inside (`humanoid/SLOTS.md`, `openings.py check`).
+- **Openings:** look up each sleeve from the hand, up each trouser leg and down the collar. An open tube with hidden skin inside reads as a missing limb. Close the cuff on the wrist with an inner hem band, and keep skin drawn inside (`humanoid/SLOTS.md`, `soldier-s3b openings check`).
 - **Eyewear:** the lens wraps along the brow curve, and the glasses rest on the nose bridge, with the arms over the ears. A flat rectangle is a fault.
 
 ### Weapons and materials
 
+- **Curved panel widths.** Check the same vertex pairs before and after subdivision. V5 had no slivers and a 3 mm cage rim, yet a smoothed corner spanned 4.50 mm. For axis-aligned cylindrical panels in an engine checkout, run `python tools/mesh/rim_width.py --help`. Use separate tolerances for the cage and the smooth result. Preserve the original rim IDs. For rounded corners, also use `--max-turn` on complete rim loops. In V6 adding two rows still left 90° corners until we rounded the boundary in arc and height coordinates. One pass reduced the peak turn to 54.77° on the cage.
+
+- **Native normal consumption.** A bake with zero misses can still display a flat normal. Capture the same view twice with only the normal map changed. Use the material checks in [PBR materials](../pbr-materials/SKILL.md#compare-a-high-to-low-transfer). In an engine checkout run `python tools/mesh/check_normal_views.py --help`. Identical frames must fail. A positive difference shows sensitivity, so inspect the direction of highlights and check for seam errors too.
+- **Sharp UV edges.** Check that each hard edge has a UV split on the final triangles. In the V5 bake, three sharp edges shared UVs despite zero overlapping texel centres. Check the packed file after reopening. Compare the high source, raw low and baked low in the same light. Check the silhouette separately because the common-pixel score excludes it.
+- **Selective smoothing.** Run the actual part and crease commands on one copy, then the same levels without creases on a second copy. Keep the whole-mesh stress test separate. Check untouched parts by vertex coordinates and face IDs. Compare each version with the same cage at the same camera, then check intended contacts. In V4 the controlled creases raised side overlap from 96.19% to 97.35% at the same triangle count.
+- **Reversed inset rim.** Check the base before trusting the smooth preview. A deep inset across skewed rows in V4 produced four folds over 160° that disappeared at level two. Nonzero `select_inset.relief` now rejects collapsed or reversed rim edges. Run `cargo test -p genos-meshkernel --test papercuts relief` in the engine checkout. This check does not detect every possible self-intersection.
+
+- **Backfacing pixels at a silhouette.** Isolate the suspect part. Run `render_view` at the same pose with the original size and one pixel either side. Check winding, boundaries and folds separately. The V2 rod once reported 199 pixels at yaw −90° and size 900, zero at 899 and 901. An exact depth tie on an edge caused that error. The [raster regression](../../docs/systems/mesh-kernel.md#shared-edge-pixels) checks the fix and a reversed face. Keep the original resolution in the comparison.
+- **Subdivision can expose new slivers.** Save the assembled cage. Run the whole-asset sliver check below, then run `{"command":"subdivide","levels":2}` on a copy and repeat the check. Use the same pose and thresholds. Compare the base and smooth silhouette, a wire close-up, and the reflection along each bevel. Record `slivers` for affected faces, `sliver_triangles` for thin fan triangles and `min_angle_deg` for the worst angle. V2 passed at base level and had 261 affected faces with 402 thin triangles after smoothing.
+- **A closed part can float.** Check intended contacts on the base mesh and the smoothed assembly. Try `{"command":"contact_check","parts":["rod"],"under":["rail"],"reach":0.01}` with the actual names and a reach suited to the part. Record samples judged, inside count, depth and gap. Zero samples leave contact untested. Inspect a grazing view and check whether the mounting surfaces still meet. V2 lost contact after subdivision despite zero boundary edges. The [V3 trial](../../docs/plans/on-mars-3d-revolver-v3.md) moved a support row and checked the assembled result.
+
+- **Slivers across parts.** Run `{"command":"junk_report","all":true,"by_part":true,"sliver_deg":10,"fold_deg":160,"top":0}` for the hard-surface study. Use the same thresholds on each replay. Inspect the leading parts individually with `part` and a positive `top`. Check long strips, bevels and cap fans in wireframe. The revolver passed `check` with 412 flagged faces. Compare matched clay views and silhouette masks before accepting a repair. Record the triangle cost and any lost highlights.
+- **Bevel and fold test.** Before subdivision, run `{"command":"junk_report","part":"grip","fold_deg":160,"sliver_deg":10}` with the actual part name. Inspect the worst faces in wireframe. A revolver grip passed `check` with 6 folds over 160°. Narrowing the bevel removed the folds but raised the sliver count from 53 to 85. Recheck both counts after each change. If a closed part reports backfacing pixels, repeat at adjacent image sizes and angles. A resolution-sensitive count needs investigation before you alter the shape.
 - **Water motion.** Compare fixed views at two time offsets, including the suspected loop length. Inspect a strip near the far bank as well as the foreground. A near-field picture check passed while the last 19 m of a 61 m channel stayed still. Check the waterline at a fixed post and compare `scene.water_sample` at that point. A moving reflection alone can leave a boat level. See the [river checks](../../docs/systems/renderer.md#moving-rivers).
 
 - **A roof hides the floor from indirect light.** A canopy facing down
@@ -325,21 +441,23 @@ crossings at each pose used for slow playback and at the clip keys.
 A 10 Hz sweep missed both passes of the thighs in a sprint. At 96 Hz
 eight poses crossed, even though every face stayed below 2× stretch.
 Select opposing patches in bind space, keep the original vertex IDs
-and evaluate only those vertices with `human_deform.sampling_copy`
-when the mesh allows it. Run `human_checks.crossing_quads` on the
+and evaluate only those vertices with `genos_character::deformation::sampling_copy`
+when the mesh allows it. Run `genos_character::human_checks::crossing_quads` on the
 posed patches. Include approach and separation on both sides of each
 event. Record the sample rate and the first failing time. This checks
 strict crossings at samples. For grazing or sustained contact also
 measure signed separation.
 
 For simulated or procedural motion, capture evaluated positions with
-stable IDs and call `DeformationScan.fields` in bind vertex order for the
+stable IDs and call `DeformationScan::fields` in bind vertex order for the
 selected region. Keep a per-face maximum across samples. Validate contact
 and the rendered shape separately. If the surface remeshes, establish
 correspondence before comparing strain. A clip scan alone cannot check
 simulation, runtime blending or collisions.
 
 ### Poses and animation
+
+- Test a backward elbow as a negative control. Check neck and collar stretch after IK even when sight and joint targets pass. Compare peak speed changes with printed limits. Two reloads passed at 3.67 degrees per tick against 2. See [aim poses](../humanoid/ANIMATION.md#aim-offset-poses).
 
 - Check the angle between elbow-to-wrist and wrist-to-middle-knuckle at keys and between them. An 85° swing cone let a 76° palm bend pass during a rifle switch. [Calibrate the joint frame](../humanoid/RIG.md#calibrate-the-joint-frame) and release or change the grip when the reach fails.
 
@@ -369,7 +487,7 @@ simulation, runtime blending or collisions.
   extends past the neighbouring joints and how far the skin dips
   between the knuckle peaks. Compare at the original camera angle
   after baking. In the engine checkout, run
-  `python3 -m unittest discover -s assets/source/dunlin -p test_motion.py`.
+  `cargo test --release -p genos-tools --bin dunlin motion -- --include-ignored`.
   The [finger root comparison](../../docs/plans/dunlin-review.md#finger-roots)
   shows the landmarks and the limits of this check.
 - **A thumb that looks like another finger.** Compare the open palm,
@@ -399,9 +517,26 @@ simulation, runtime blending or collisions.
 - **Clavicles shoved forward instead of a torso turn:** the A6 carry turned the left clavicle 55° forward to bend the left elbow onto the handguard. The shoulder looked dislocated. Keep each clavicle within 15° forward and 10° up, and turn the torso instead (the chest 10° to 25° right of the root, the spine takes about half).
 - **Floating rifle in the carry:** the carry held the butt 5.5 cm off the vest so that the receiver cleared the pouches, and the rifle floated 5.4 cm in front of the kit. Measure the signed gap from the stock and the receiver to the worn armour and pouches: the least gap at most 0.5 cm, pressed in at most 3 mm, within 1 cm of it over at least 8 cm along the bore.
 - **Steep aim bent from the hips:** the A7 grid bent 46° to 48° forward at the hips aimed 45° down and leaned 25° to 30° back aimed up. Aimed down, bend the knees and keep the torso lean at most 25°; aimed up, lean back at most 10°. Tuck the pelvis and round or arch the back over it.
-- **A range copied into a script or a gate:** the neck's and the clavicles' ranges lived as constants in `body.py` and `body_rom_gates.rs`, and they drifted from each other and from anatomy. The ranges are the skeleton's joint limits now: the generators, the gates and `genos-assets check` read them, and the gates fail on any joint the clips ask past its limit (`past_limits`). A stance preference that is tighter than the joint (the aim's clavicles at most 15 forward and 10 up) is a named style goal in the generator, not a limit.
+- **A range copied into a script or a gate:** the neck's and the clavicles' ranges lived as constants in `tools/character/animation/src/upper/measure.rs` and `body_rom_gates.rs`, and they drifted from each other and from anatomy. The ranges are the skeleton's joint limits now: the generators, the gates and `genos-assets check` read them, and the gates fail on any joint the clips ask past its limit (`past_limits`). A stance preference that is tighter than the joint (the aim's clavicles at most 15 forward and 10 up) is a named style goal in the generator, not a limit.
 - **One neck bone:** the neck skin stretched to 3.9 times its rest length with one neck bone. With `neck_1` and `neck_2`, gate the neck skin and the collar at 1.15 times rest in every aim, carry and action pose (`STRETCH` lines).
-- **A stale copy of a socket:** a script that keeps its own copy of an asset's socket (`body.py` `WEAR_POCKET`) goes stale when the asset changes. The tops stage moved the shoulder pockets 4 cm inboard, and the editor's aim put the butt 2.7 cm off the worn pocket while the script's gate said 0.5 cm. Measure on the asset (the engine gate), and print the asset's commit with the copy.
+- **A stale copy of a socket:** a script that keeps its own copy of an asset's socket (`Context::pocket` in `tools/character/animation/src/upper.rs`) goes stale when the asset changes. The tops stage moved the shoulder pockets 4 cm inboard, and the editor's aim put the butt 2.7 cm off the worn pocket while the script's gate said 0.5 cm. Measure on the asset (the engine gate), and print the asset's commit with the copy.
+
+### Nanite readiness
+
+Run `genos-meshcheck --nanite --asset-role <hero|prop|architecture|foliage>` (add `--json` for per-rule face and part IDs) on every virtualized asset before closing the stage:
+
+- **7 Essential Rules:**
+  1. **Density tier:** triangle density fits the declared `--asset-role` (`hero`, `prop`, `architecture`, or `foliage`) with no wasteful uniform over-subdivision.
+  2. **No sliver triangles:** no long, thin high-aspect-ratio or acute-angle sliver triangles.
+  3. **No hidden or overlapping internal geometry:** occluded interior faces, coplanar overlaps, and unneeded self-intersections are removed.
+  4. **Real-world metre scale:** authored in true metres with uniform `1.0` instance scale (no non-uniform scale or `< 0.25x` / `> 4.0x` distortion).
+  5. **Modular splitting:** large objects (for example, `> 16 m` bounding diagonal) are split into modular parts for culling and streaming.
+  6. **Clean UVs for Lerp UV simplification:** clean chart seams and low distortion so cook-time simplification interpolates UVs cleanly across collapses.
+  7. **Decoupled simple collision:** explicit simple collision shapes (box, sphere, capsule, convex hull, or `<= 256`-triangle proxy) exist in the `Sim` subset; the high-poly render mesh never enters physics or the headless server.
+- **Nanite Foliage (UE 5.7 rules, `--asset-role foliage`):**
+  - Author solid opaque leaf and needle assemblies (modular trunk, branch, spray, and leaf-cluster parts) rather than flat alpha-masked cards that cause pixel overdraw.
+  - Drive motion with skeletal wind (bone weights and wood/leaf tags) instead of material World Position Offset (WPO).
+  - Ship decoupled simple collision shapes for trunks and solid obstacles.
 
 ## 5. Report
 

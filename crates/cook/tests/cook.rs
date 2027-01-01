@@ -1,8 +1,3 @@
-#![cfg_attr(
-    test,
-    expect(clippy::unwrap_used, reason = "a test aborts when a fixture fails")
-)]
-
 //! Cook round trip, incremental rebuild, the load-time check and the manifest.
 
 #[path = "../../../tests/scratch.rs"]

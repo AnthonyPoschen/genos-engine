@@ -96,7 +96,7 @@ All values are the 50th percentile of U.S. Army males in the ANSUR II working da
 
 ## Camouflage print (OCP, Scorpion W2)
 
-The OCP print on `ocp_fabric`, `ocp_cordura` and `helmet_cover` is generated (`camo.layers`), not copied or traced. The layer colours, shares, shape widths and orientation are measured from the photographs below by `tools/character/soldier_tex/camo_check.py` (config `camo_refs.json`, numbers `camo_reference.json`). `camo_check.py fetch` downloads them into `./genos-debug/soldier/camo/refs`; they are not stored in this repository. We did not use MultiCam artwork or any commercial texture. The seven shade names (Cream 524, Tan 525, Pale Green 526, Olive 527, Dark Green 528, Brown 529, Dark Brown 530) are from MIL-DTL-44436; no public document gives their colour values, so the values are sampled from the photographs.
+The OCP print on `ocp_fabric`, `ocp_cordura` and `helmet_cover` is generated (`camo.layers`), not copied or traced. The layer colours, shares, shape widths and orientation are measured from the photographs below by `soldier-tex-camo-check` (config `camo_refs.json`, numbers `camo_reference.json`). `soldier-tex-camo-check fetch` downloads them into `./genos-debug/soldier/camo/refs`; they are not stored in this repository. We did not use MultiCam artwork or any commercial texture. The seven shade names (Cream 524, Tan 525, Pale Green 526, Olive 527, Dark Green 528, Brown 529, Dark Brown 530) are from MIL-DTL-44436; no public document gives their colour values, so the values are sampled from the photographs.
 
 | File | Used for | Source | Licence | Author / credit |
 |---|---|---|---|---|

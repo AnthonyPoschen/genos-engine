@@ -89,3 +89,86 @@ pub(super) fn pressure(owner: &mut Lifecycle<Renderer>, world: &mut World) {
         "zero budget must keep near lighting (guard landscape_distant)"
     );
 }
+
+#[test]
+fn hard_day_night_switches_survive_a_field_handoff() {
+    let (_gpu, mut owner) = super::open();
+    let mut world = super::ground_bounce_scene(0., 5., super::BounceScene::LongHangar(&[0.]));
+    doors(&mut world, true);
+    let daylight = rear(&mut owner, &world, 0., 100.)[0];
+    assert!(daylight > 15);
+    let mut camera = Camera::opening();
+    for (distance, night) in [(6., true), (10., false)] {
+        camera.set_pose(genos_scene::Vec3::new(0., 3., distance), 0., 0.);
+        // Interrupt a replacement after tracing, before the swap.
+        assert!((0..3000).any(|_| {
+            PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+            owner.device.cone_field_report().contains("replacement paths per sample: 128")
+        }), "the walk must reach the replacement solve");
+        // Let a batch write the old direct contribution before the switch.
+        PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+        assert!(!owner.device.cone_field_fine());
+        world.scene.light_mut(0).color = if night { [0.; 3] } else { [5.; 3] };
+        world.scene.sky = (!night).then_some(genos_scene::Sky { color: [0.5; 3] });
+        let mut settled_frames = 0;
+        let mut peak = 0;
+        for step in 0..3000 {
+            let frame = PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+            let wall = center(&frame);
+            let error = if night { wall[0].max(wall[1]).max(wall[2]) } else { wall[0].abs_diff(daylight) };
+            peak = peak.max(error);
+            assert!(error <= if night { 2 } else { 8 }, "night={night}, frame {step}, wall {wall:?}, day {daylight}");
+            if owner.device.cone_field_fine() {
+                settled_frames += 1;
+                if settled_frames == 12 { break; }
+            } else {
+                settled_frames = 0;
+            }
+        }
+        assert_eq!(settled_frames, 12, "replacement did not finish");
+        eprintln!("night={night}, maximum wall error from the first frame through handoff {peak}");
+    }
+}
+
+fn basement_levels(world: &mut World) {
+    use genos_load::{GltfMesh, GltfScene, MeshInstance};
+
+    world.scene.lighting.cone.landscape_cache_mib = 0;
+    let floor = super::bounce_quad(
+        vec![[-18., 0., 18.], [18., 0., 18.], [18., 0., -18.], [-18., 0., -18.]],
+        [0., 1., 0.],
+        0,
+    );
+    world.add_landscape(&GltfScene {
+        meshes: vec![GltfMesh { primitives: vec![floor], ..GltfMesh::default() }],
+        instances: [-3., -6., -9., -12.].map(|y| {
+            let mut transform = genos_render::identity_pose();
+            transform[13] = y;
+            MeshInstance { mesh: 0, transform, node_name: None, skin: None }
+        }).to_vec(),
+        materials: vec![genos_load::PbrMaterial::default()],
+        ..GltfScene::default()
+    });
+}
+
+#[test]
+fn dense_landscape_keeps_the_near_walls_closed() {
+    use super::{ground_bounce_scene, open, wall_bounce_from, BounceScene};
+    use genos_scene::{Sky, Vec3};
+
+    let (_gpu, mut owner) = open();
+    let mut camera = Camera::opening();
+    camera.set_pose(Vec3::new(0., 1., 0.), std::f32::consts::FRAC_PI_4, -0.27);
+    let mut wall = wall_bounce_from(&mut owner, camera);
+    let [open, shut] = [false, true].map(|closed| {
+        let mut world = ground_bounce_scene(0., 0., BounceScene::Hangar { closed });
+        basement_levels(&mut world);
+        world.scene.sky = Some(Sky { color: [0.37, 0.48, 0.62] });
+        wall(&world)
+    });
+    assert!(
+        open.iter().any(|&level| level > 10) && shut.iter().all(|&level| level <= 2),
+        "dense hangar wall RGB open {open:?}, shut {shut:?} (guard {})",
+        genos_render::LANDSCAPE_VISIBILITY
+    );
+}

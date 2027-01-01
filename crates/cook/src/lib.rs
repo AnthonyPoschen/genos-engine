@@ -14,6 +14,7 @@
 //! record. A manifest line with `mat=` can be loaded without the source file.
 //! The draw still reads materials from the source until a later change.
 
+mod cluster_dag;
 mod format;
 pub mod ktx2;
 mod lod;
@@ -26,10 +27,13 @@ use std::path::{Path, PathBuf};
 use genos_bake::{load_or_bake, BakeMesh, BakeSettings};
 use genos_load::{
     decode_materials, decode_skin, encode_materials, encode_skin, hex, materials_path,
-    primitive_shades, sha256, skin_path, ByteSource, GltfMesh, ImportDoc, LoadError, MeshInstance,
-    Sha256, SkinCook, SkinPrimitive,
+    primitive_shades, sha256, skin_path, ByteSource, ClusterDag, ClusterLimits, GltfMesh,
+    ImportDoc, LoadError, MeshInstance, Sha256, SkinCook, SkinPrimitive,
 };
 
+pub use cluster_dag::{
+    build_cluster_dag, build_primitive_cluster_dag, STREAM_PAGE_TARGET_BYTES,
+};
 pub use format::{decode, encode, Input, FORMAT_VERSION, MAGIC};
 pub use lod::{
     lod_chain, lod_cover_budget_hits, LOD_COUNT, LOD_COVER_QUERY_BUDGET, LOD_COVER_STOP_M,
@@ -66,6 +70,8 @@ pub struct Cooked {
     pub instances: Vec<MeshInstance>,
     /// Import notes the runtime does not use, one line each.
     pub unsupported: Vec<String>,
+    /// One Nanite Cluster DAG per mesh, parallel to [`Self::meshes`].
+    pub cluster_dags: Vec<ClusterDag>,
 }
 
 /// Why a cook or a cooked load failed.
@@ -116,6 +122,7 @@ pub fn settings_hash(s: &BakeSettings) -> [u8; 32] {
     let mut h = Sha256::new();
     h.update(&FORMAT_VERSION.to_le_bytes());
     lod::stamp_settings(&mut h);
+    cluster_dag::stamp_settings(&mut h);
     for v in [s.voxels_per_side, s.voxel_min, s.voxel_max, s.card_texel] {
         h.update(&v.to_bits().to_le_bytes());
     }
@@ -146,7 +153,7 @@ pub fn cook_with(
 ) -> Result<Cooked, CookError> {
     let scene = doc.scene.as_ref().ok_or(CookError::NoScene)?;
     let indices: Vec<usize> = (0..scene.meshes.len()).collect();
-    let meshes = map_by_cost(
+    let cooked_meshes = map_by_cost(
         &indices,
         threads,
         |&i| {
@@ -160,15 +167,18 @@ pub fn cook_with(
             let baked =
                 load_or_bake(&BakeMesh::from_gltf(scene, i), settings).map_err(CookError::Bake)?;
             let mesh = scene.meshes[i].clone();
-            Ok(CookedMesh {
+            let dag = build_cluster_dag(&mesh, ClusterLimits::default());
+            let cooked = CookedMesh {
                 lods: lod::lod_chain(&mesh),
                 mesh,
                 bake_key: baked.key,
-            })
+            };
+            Ok((cooked, dag))
         },
     )
     .into_iter()
     .collect::<Result<Vec<_>, CookError>>()?;
+    let (meshes, cluster_dags): (Vec<_>, Vec<_>) = cooked_meshes.into_iter().unzip();
     Ok(Cooked {
         asset_id: doc.asset_id,
         settings: settings_hash(settings),
@@ -181,6 +191,7 @@ pub fn cook_with(
             .filter(|n| n.support == genos_load::Support::LoadedUnsupported)
             .map(ToString::to_string)
             .collect(),
+        cluster_dags,
     })
 }
 
@@ -498,12 +509,11 @@ pub(crate) fn inputs_of(doc: &ImportDoc) -> Vec<Input> {
 /// Every recorded input still hashes the same. Reads files; decodes nothing.
 pub(crate) fn inputs_match(inputs: &[Input], source: &[u8], dir: &Path) -> bool {
     inputs.iter().all(|input| {
-        let bytes = if input.uri.is_empty() {
-            Some(source.to_vec())
+        if input.uri.is_empty() {
+            sha256(source) == input.hash
         } else {
-            std::fs::read(dir.join(&input.uri)).ok()
-        };
-        bytes.is_some_and(|b| sha256(&b) == input.hash)
+            std::fs::read(dir.join(&input.uri)).is_ok_and(|bytes| sha256(&bytes) == input.hash)
+        }
     })
 }
 
@@ -513,5 +523,239 @@ pub(crate) fn inputs_match(inputs: &[Input], source: &[u8], dir: &Path) -> bool 
 ///
 /// A read failure or a record that does not check.
 pub fn load_cooked(path: &Path) -> Result<Cooked, CookError> {
-    decode(&std::fs::read(path)?)
+    let bytes = std::fs::read(path)?;
+    if bytes.starts_with(genos_load::runtime_model::MAGIC) {
+        return decode(&geometry(&bytes)?);
+    }
+    decode(&bytes)
+}
+
+/// Settings hash for per-primitive sidecar `.gcook` v3 Nanite Cluster DAG records.
+#[must_use]
+pub fn sidecar_settings_hash() -> [u8; 32] {
+    let mut h = Sha256::new();
+    h.update(&FORMAT_VERSION.to_le_bytes());
+    cluster_dag::stamp_settings(&mut h);
+    h.update(b"sidecar-prim-dag-v1-bvh1");
+    h.finish()
+}
+
+/// Files to watch in addition to the model and its generated sidecar.
+///
+/// # Errors
+/// Returns an error if the source cannot be read or its URI list cannot be parsed.
+pub fn sidecar_dependencies(source: &Path) -> Result<Vec<PathBuf>, CookError> {
+    dependencies(source, genos_load::gltf_external_uris)
+}
+
+/// Return external buffers that can be omitted from a cooked release.
+///
+/// # Errors
+/// Returns an error for an unreadable or malformed model.
+pub fn sidecar_buffers(source: &Path) -> Result<Vec<PathBuf>, CookError> {
+    dependencies(source, genos_load::gltf_buffer_uris)
+}
+
+fn dependencies(source: &Path, list: fn(&[u8]) -> Result<Vec<String>, LoadError>) -> Result<Vec<PathBuf>, CookError> {
+    use std::io::Read;
+    // A GLB starts with a 12-byte header and the JSON chunk. The binary
+    // payload can be hundreds of MiB and contains no dependency names.
+    let mut file = std::fs::File::open(source)?;
+    let mut bytes = Vec::new();
+    file.by_ref().take(20).read_to_end(&mut bytes)?;
+    if let Some(header) = bytes.get(..20).filter(|h| h.starts_with(b"glTF") && &h[16..] == b"JSON") {
+        let length = u32::from_le_bytes([header[12], header[13], header[14], header[15]]);
+        file.take(u64::from(length)).read_to_end(&mut bytes)?;
+    } else {
+        file.read_to_end(&mut bytes)?;
+    }
+    let dir = source.parent().unwrap_or_else(|| Path::new("."));
+    Ok(list(&bytes)?
+        .into_iter()
+        .map(|uri| dir.join(uri))
+        .collect())
+}
+
+fn sidecar_inputs(bytes: &[u8], dir: &Path) -> Result<Vec<Input>, CookError> {
+    let mut inputs = vec![Input { uri: String::new(), hash: sha256(bytes) }];
+    for uri in genos_load::gltf_external_uris(bytes)? {
+        inputs.push(Input { hash: sha256(&std::fs::read(dir.join(&uri))?), uri });
+    }
+    Ok(inputs)
+}
+
+fn current(record: &Cooked, inputs: &[Input]) -> bool {
+    record.settings == sidecar_settings_hash()
+        && record.asset_id == inputs[0].hash
+        && record.inputs == inputs
+        && record.cluster_dags.iter().any(|dag| !dag.clusters.is_empty())
+}
+
+fn geometry(bytes: &[u8]) -> Result<Vec<u8>, CookError> {
+    genos_load::runtime_model::Model::open(bytes)
+        .and_then(|model| model.geometry())
+        .map_err(|_| CookError::Corrupt("runtime geometry"))
+}
+
+/// Verify the runtime model selected by a release against its original inputs.
+///
+/// # Errors
+/// Returns an error for missing, invalid or stale data.
+pub fn verify_runtime_sidecar(source: &Path, staged: &Path) -> Result<(), CookError> {
+    let bytes = std::fs::read(staged)?;
+    let model = genos_load::runtime_model::Model::open(&bytes)
+        .map_err(|_| CookError::Corrupt("runtime model"))?;
+    let record = decode(&model.geometry().map_err(|_| CookError::Corrupt("geometry"))?)?;
+    let dir = source.parent().unwrap_or_else(|| Path::new("."));
+    if !current(&record, &sidecar_inputs(&std::fs::read(source)?, dir)?) {
+        return Err(CookError::Corrupt("stale or empty sidecar"));
+    }
+    let scene = model.scene().map_err(|_| CookError::Corrupt("runtime scene"))?;
+    if primitives(&scene).len() != record.cluster_dags.len() {
+        return Err(CookError::Corrupt("cluster count"));
+    }
+    Ok(())
+}
+
+/// Verify the current runtime sidecar.
+///
+/// # Errors
+/// Returns an error if a file is missing, corrupt or stale.
+pub fn verify_sidecar(source: &Path) -> Result<(), CookError> {
+    verify_runtime_sidecar(source, &genos_load::sidecar_path_for(source))
+}
+
+fn primitives(scene: &genos_load::GltfScene) -> Vec<&genos_load::Primitive> {
+    scene.meshes.iter().flat_map(|m| &m.primitives)
+        .filter(|p| !p.positions.is_empty() && p.indices.len() >= 3)
+        .collect()
+}
+
+fn pack(data: &[u8], out: &mut Vec<u8>, threads: Threads) -> Result<(), CookError> {
+    use flate2::{write::ZlibEncoder, Compression};
+    use std::io::Write;
+    let size = |n: usize| u32::try_from(n).map_err(|_| CookError::Source("runtime section exceeds 4 GiB".into()));
+    out.extend(size(data.len())?.to_le_bytes());
+    let blocks: Vec<_> = data.chunks(genos_load::runtime_model::BLOCK).collect();
+    let encoded = map_by_cost(&blocks, threads, |b| b.len(), |block| {
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::new(6));
+        encoder.write_all(block)?;
+        encoder.finish()
+    });
+    for block in encoded {
+        let block = block?;
+        out.extend(size(block.len())?.to_le_bytes());
+        out.extend(block);
+    }
+    Ok(())
+}
+
+fn append_topologies(
+    scene: &genos_load::GltfScene,
+    snapshot: &mut Vec<u8>,
+) -> Result<(), CookError> {
+    snapshot.extend(genos_load::runtime_scene::TREE_TAG);
+    for p in primitives(scene) {
+        if p.indices.len() / 3 < genos_load::runtime_scene::MIN_TREE_FACES {
+            continue;
+        }
+        let key = genos_load::runtime_scene::triangle_key(
+            p.indices.iter().map(|&i| p.positions[usize::try_from(i).unwrap_or(usize::MAX)]),
+        );
+        let bounds: Vec<_> = p
+            .indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|tri| {
+                let mut b = genos_mesh::Aabb::EMPTY;
+                for &i in tri {
+                    b.grow(p.positions[usize::try_from(i).unwrap_or(usize::MAX)]);
+                }
+                b
+            })
+            .collect();
+        let tree = genos_mesh::Bvh::from_bounds(&bounds);
+        snapshot.extend(key.to_le_bytes());
+        snapshot.extend(
+            u32::try_from(bounds.len() + tree.node_count())
+                .map_err(|_| CookError::Corrupt("tree length"))?
+                .to_le_bytes(),
+        );
+        for (_, _, items) in tree.preorder() {
+            for &i in items {
+                snapshot.extend(i.to_le_bytes());
+            }
+        }
+        for (_, _, items) in tree.preorder() {
+            snapshot.extend(
+                u32::try_from(items.len())
+                    .map_err(|_| CookError::Corrupt("leaf length"))?
+                    .to_le_bytes(),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Bake the complete scene and its Nanite geometry. Reuse matching v3 DAGs on upgrade.
+///
+/// # Errors
+/// Returns an error for invalid geometry, missing inputs or a failed write.
+pub fn cook_sidecar(source: &Path, threads: Threads) -> Result<(Outcome, PathBuf), CookError> {
+    let out_path = genos_load::sidecar_path_for(source);
+    let dir = source.parent().unwrap_or_else(|| Path::new("."));
+    let source_bytes = std::fs::read(source)?;
+    let inputs = sidecar_inputs(&source_bytes, dir)?;
+    let mut legacy = None;
+    if let Ok(bytes) = std::fs::read(&out_path) {
+        if bytes.starts_with(genos_load::runtime_model::MAGIC) {
+            if geometry(&bytes).and_then(|inner| decode(&inner)).is_ok_and(|record| current(&record, &inputs)) {
+                return Ok((Outcome::UpToDate, out_path));
+            }
+        } else if decode(&bytes).is_ok_and(|record| current(&record, &inputs)) {
+            legacy = Some(bytes);
+        }
+    }
+    let scene = genos_load::load_gltf(&genos_load::MemorySource::new(&source_bytes), &|uri| {
+        genos_load::FileSource::new(dir.join(uri)).read_bytes()
+    })?;
+    drop(source_bytes);
+    let geometry = if let Some(previous) = legacy {
+        previous
+    } else {
+        let limits = ClusterLimits::default();
+        let cluster_dags = map_by_cost(&primitives(&scene), threads, |p| p.indices.len(), |p| {
+            build_primitive_cluster_dag(p, limits)
+        });
+        if cluster_dags.iter().all(|dag| dag.clusters.is_empty()) {
+            return Err(CookError::NoScene);
+        }
+        encode(&Cooked {
+            asset_id: inputs[0].hash,
+            settings: sidecar_settings_hash(),
+            inputs: inputs.clone(),
+            meshes: Vec::new(),
+            instances: Vec::new(),
+            unsupported: Vec::new(),
+            cluster_dags,
+        })
+    };
+    let mut out = genos_load::runtime_model::MAGIC.to_vec();
+    out.extend([0; 4]);
+    pack(&geometry, &mut out, threads)?;
+    drop(geometry);
+    let len = u32::try_from(out.len() - 8).map_err(|_| CookError::Corrupt("geometry length"))?;
+    out[4..8].copy_from_slice(&len.to_le_bytes());
+    let mut snapshot = genos_load::runtime_scene::encode(&scene);
+    append_topologies(&scene, &mut snapshot)?;
+    drop(scene);
+    pack(&snapshot, &mut out, threads)?;
+    drop(snapshot);
+    out.extend(genos_load::runtime_model::checksum(&out));
+    if !inputs_match(&inputs, &std::fs::read(source)?, dir) {
+        return Err(CookError::Source("model changed during cooking".into()));
+    }
+    genos_load::write_atomic(&out_path, &out)?;
+    Ok((Outcome::Cooked, out_path))
 }

@@ -291,7 +291,6 @@ fn interp_name(interpolation: Interpolation) -> &'static str {
 }
 
 #[cfg(test)]
-#[expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
 mod tests {
     use super::{dump_bytes, dump_gskin};
 

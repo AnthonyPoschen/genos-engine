@@ -1,0 +1,8 @@
+{
+ "name":"FrontStudy","pupils":[[522,743],[819,746]],
+ "skin_rgb":[117,73,53],"iris_rgb":[54,34,24],"hair_rgb":[22,17,15],"detail":0.66,
+ "part_x_mm":null,"hairline_mm":75,"sideburn_mm":1,"hair_length":0.22,"brow_density":0.82,"scalp_count":15000,
+ "nose_drop_mm":36,"mouth_drop_mm":59,"chin_drop_mm":106,
+ "nose_depth_mm":-3,"mouth_depth_mm":5,"chin_depth_mm":1,
+ "cheek_scale":1.04,"jaw_scale":1.10,"nose_scale":1.36,"mouth_scale":1.13,"lip_scale":1.48
+}

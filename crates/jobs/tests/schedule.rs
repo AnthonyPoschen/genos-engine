@@ -240,10 +240,6 @@ fn pumped_is_rejected_and_a_duplicate_index_fails() {
     ));
 }
 
-#[expect(
-    clippy::panic,
-    reason = "the task panics so the scheduler must count it and return"
-)]
 #[test]
 fn a_panic_is_counted_and_the_workers_return() {
     let scheduler = Scheduler::new(

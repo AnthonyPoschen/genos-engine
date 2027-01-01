@@ -1371,7 +1371,6 @@ fn as_u32(value: usize) -> u32 {
 }
 
 #[cfg(test)]
-#[expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
 mod tests {
     use super::*;
     use crate::{push_u32, read_u32, DecodeError};

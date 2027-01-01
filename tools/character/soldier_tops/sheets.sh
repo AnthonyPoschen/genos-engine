@@ -8,7 +8,7 @@
 set -e
 DOC=$1
 P=$2
-S="python3 -I tools/character/soldier_tops/sheet.py"
+S="cargo run -q --release -p genos-character-outfit --bin soldier-tops-sheet --"
 # The group overlay is drawn without depth: colour only views where the top is outermost.
 G="--groups tshirt,combat_shirt,blouse"
 F="0,1.15,0.05|0.75"

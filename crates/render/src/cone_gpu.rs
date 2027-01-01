@@ -118,7 +118,7 @@ const CONE_PIPE_NAMES: [&str; CONE_PIPES] = [
     "cone-weights",
     "cone-merge",
     "cone-shade",
-    "cone-lamps",
+    "cone-lamp-starts",
     "cone-spread",
     "cone-light",
     "cone-world",
@@ -215,11 +215,6 @@ fn pack_moving_occluders(shapes: &[crate::MovingOccluder], words: &mut Vec<u32>)
         words[0] += 1;
     }
 }
-/// Points on each lamp's sphere (`cone_lamps.comp`), and the field levels it
-/// is written at: the most lamp-hash entries one lamp can fill.
-const CONE_LAMP_POINTS: u64 = 256;
-const CONE_LAMP_ENTRIES: u64 = CONE_LAMP_POINTS * 8;
-const CONE_LAMP_WORDS: u64 = 9;
 /// Lamps a probe's target list holds (`cone_common.glsl` CONE_TARGETS), and
 /// the header words of the lists' offsets, one a cascade.
 const CONE_TARGETS: u64 = 16;
@@ -227,6 +222,12 @@ const CONE_TARGET_LAYOUT_AT: u64 = 98;
 /// Words a gathered pixel holds: its light, and the lamps it carries
 /// (`cone_common.glsl` CONE_GATHER_WORDS). The grid rounds each screen axis up separately.
 const CONE_GATHER_WORDS: u64 = 5;
+/// Directional starts in cone_lamp_starts.comp. Larger scenes fall back
+/// to the original root for lamps beyond this table.
+const CONE_INDEXED_LAMPS: u32 = 2048;
+const CONE_START_WORDS: u64 = CONE_INDEXED_LAMPS as u64 * 8;
+/// Unpacked irradiance and four shares for the exact gather pixel.
+const CONE_REUSE_WORDS: u64 = 7;
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 struct ConeScreen {
@@ -265,9 +266,6 @@ struct ConeLayout {
     dirs: [u64; 5],
     visibility: [u32; 5],
     count: u32,
-    /// The lamp hash: entries (a power of two) and word offset.
-    lamp_hash: u64,
-    lamp_at: u64,
     /// The sun list (`cone_sun.comp`): a word a screen pixel.
     sun_at: u64,
     /// One record per gather cell and one fill-list slot per screen pixel.
@@ -279,12 +277,13 @@ struct ConeLayout {
     targets_at: [u64; 5],
     /// What cascade 0's probes' rays saw of their targets.
     seen_at: u64,
+    half_words: u64,
     words: u64,
 }
 
 /// `world` is cascade 0's room for the world layer's probes
 /// ([`CONE_WORLD_CAP`]; none under the table-cap knockout).
-fn cone_layout(theta: u32, count: u32, pixels: u64, probe_px: u32, lamps: u64, screen: ConeScreen, world: u64) -> ConeLayout {
+fn cone_layout(theta: u32, count: u32, pixels: u64, probe_px: u32, screen: ConeScreen, ranked: bool, world: u64) -> ConeLayout {
     let px = u64::from(probe_px.max(1));
     let base = pixels.div_ceil(px * px).max(1) * CONE_PROBE_SLACK;
     let count = count.min(5);
@@ -310,23 +309,29 @@ fn cone_layout(theta: u32, count: u32, pixels: u64, probe_px: u32, lamps: u64, s
         at += 2 * u64::from(l.visibility[c]);
         cap = cap.div_ceil(CONE_CASCADE_SHARE);
     }
-    l.lamp_hash = (2 * lamps.max(1) * CONE_LAMP_ENTRIES).next_power_of_two();
-    l.lamp_at = at;
-    at += l.lamp_hash * CONE_LAMP_WORDS;
-    l.sun_at = at;
-    at += screen.pixels();
-    l.gather_at = at;
-    at += screen.cells() * CONE_GATHER_WORDS;
-    l.fill_at = at;
-    at += screen.pixels();
-    l.specular_at = at;
-    at += screen.pixels();
     for c in 0..count as usize {
         l.targets_at[c] = at;
         at += l.cap[c] * CONE_TARGETS;
     }
     l.seen_at = at;
     at += l.cap[0] * CONE_TARGETS;
+    // Only the cascades and their lamp data survive into the next frame.
+    // The shade and resolve passes rebuild all screen lists after the
+    // previous compute reads have completed. Share them across both halves.
+    l.half_words = at - CONE_TABLE_START;
+    at += l.half_words;
+    l.sun_at = at;
+    at += screen.pixels();
+    at += CONE_START_WORDS;
+    l.gather_at = at;
+    at += screen.cells() * CONE_GATHER_WORDS;
+    if ranked && screen.scale > 1 {
+        at += screen.cells() * CONE_REUSE_WORDS;
+    }
+    l.fill_at = at;
+    at += screen.pixels();
+    l.specular_at = at;
+    at += screen.pixels();
     l.words = at;
     l
 }
@@ -339,15 +344,8 @@ impl ConeLayout {
         for at in l.hash_at.iter_mut().chain(&mut l.probes_at).chain(&mut l.cones_at).chain(&mut l.targets_at) {
             *at += by;
         }
-        for at in [&mut l.lamp_at, &mut l.sun_at, &mut l.gather_at, &mut l.fill_at, &mut l.specular_at, &mut l.seen_at] {
-            *at += by;
-        }
+        l.seen_at += by;
         l
-    }
-
-    /// The words one half holds, after the common header and shared bounds.
-    fn half_words(&self) -> u64 {
-        self.words - CONE_TABLE_START
     }
 
     /// Last frame's tables as the shaders read them (`cone_common.glsl`
@@ -363,7 +361,9 @@ impl ConeLayout {
         let w = |v: u64| u32::try_from(v).unwrap_or(u32::MAX);
         (0..5)
             .flat_map(|c| [w(self.hash[c]), w(self.cap[c]), w(self.hash_at[c]), w(self.probes_at[c]), w(self.cones_at[c])])
-            .chain([w(self.lamp_hash), w(self.lamp_at), w(self.sun_at)])
+            // The light grid replaced the per-frame voxel lamp hash. Keep
+            // its disabled header slots so the sun and gather offsets stay put.
+            .chain([0, 0, w(self.sun_at)])
             .collect()
     }
 }
@@ -393,6 +393,7 @@ struct ConeGpu {
     /// The eye the resident field's clip volumes are about.
     clip_eye: [f32; 3],
     ground_key: u64,
+    ground_meshes: crate::cone_field::GroundMeshes,
     landscape: Buffer,
     landscape_capacity: u64,
     retire_regions: bool,
@@ -400,12 +401,15 @@ struct ConeGpu {
     has_fine: bool,
     /// Buffer index, bytes, cursor and destination offset. Index 4 is the region cache.
     pending: Vec<(usize, Vec<u8>, usize, u64)>,
-    /// A field built while another is resident (the clip volumes about a
-    /// moved eye): its four buffers fill here while the resident field stays
-    /// bound, and take its place before a frame once they are full.
+    /// Fill the replacement while the resident field remains bound.
     next: Vec<Buffer>,
+    retired: [Vec<Buffer>; 2],
     next_full: bool,
     next_pairs: u32,
+    budget: LandscapeBudget,
+    preparation: LandscapePreparation,
+    prepared: Option<(u64, u32)>,
+    prepared_points: Option<(u64, u32)>,
     next_report: String,
     dispatch: ConeFieldDispatch,
     next_dispatch: ConeFieldDispatch,
@@ -413,6 +417,7 @@ struct ConeGpu {
     /// work buffer (the light pass reads their irradiance).
     eye: [f32; 3],
     prev_eye: Option<[f32; 3]>,
+    volume_push: Option<[u32; 12]>,
     /// When the light pass last ran (its blend steps by real frame time), and
     /// whether the field in use is new (its voxels take their light at once).
     lit_at: Option<std::time::Instant>,
@@ -426,8 +431,8 @@ struct ConeGpu {
     /// the layout the last recorded frame used.
     half: u64,
     last_layout: ConeLayout,
-    /// The work buffer's shape (theta, cascades, screen, probe_px, lamps, mapped lamps).
-    work_shape: (u32, u32, ConeScreen, u32, u64, u64),
+    /// The work buffer's shape (theta, cascades, screen, probe_px, ranked grid, mapped lamps).
+    work_shape: (u32, u32, ConeScreen, u32, bool, u64),
     /// The lamp maps' word offset in the work buffer, the lamps mapped, and
     /// whether the maps are still to be cleared (a new buffer).
     maps_at: u64,
@@ -476,12 +481,19 @@ struct ConeGpu {
     /// layer) and whether last frame ran a full world-layer pass.
     light_key: u64,
     light_key_set: bool,
+    sun_step: light_key::SunStep,
+    resident_relight: ResidentRelight,
+    point_key: u64,
+    traced_point_key: Option<u64>,
+    landscape_points: Option<u64>,
     light_flush: u32,
     prev_world_full: bool,
     /// The passes' timestamp pool ([`CONE_STAMPS`] a flight), and the flight
     /// the last recorded frame stamped.
     time_pool: Handle,
     time_flight: Option<usize>,
+    // The field can become ready while the other flight is still running.
+    profile_ready: [Option<bool>; 2],
     /// Current and previous frame view-projection frustum planes (6 normalized
     /// planes as `f32::to_bits`), previous/resident/next clip boxes (3 fine
     /// clip levels × 4 i32 words as u32 bits), scene sun index, and geometry
@@ -493,6 +505,8 @@ struct ConeGpu {
     prev_clip: [u32; 12],
     sun_index: u32,
     map_scene_key: (u64, u64, u64),
+    voxel_inputs: u64,
+    last_voxel_inputs: u64,
 }
 
 impl ConeGpu {
@@ -514,19 +528,26 @@ impl ConeGpu {
             building: None,
             clip_eye: [0.0; 3],
             ground_key: 0,
+            ground_meshes: crate::cone_field::GroundMeshes::default(),
             landscape: Buffer::empty(),
             landscape_capacity: 0,
             retire_regions: false,
             has_fine: false,
             pending: Vec::new(),
             next: Vec::new(),
+            retired: Default::default(),
             next_full: false,
             next_pairs: 0,
+            budget: LandscapeBudget::default(),
+            preparation: LandscapePreparation::default(),
+            prepared: None,
+            prepared_points: None,
             next_report: String::new(),
             dispatch: ConeFieldDispatch::default(),
             next_dispatch: ConeFieldDispatch::default(),
             eye: [0.0; 3],
             prev_eye: None,
+            volume_push: None,
             lit_at: None,
             fresh: true,
             visibility_pairs: 0,
@@ -562,10 +583,16 @@ impl ConeGpu {
             sun_turns: 0,
             light_key: 0,
             light_key_set: false,
+            sun_step: Default::default(),
+            resident_relight: ResidentRelight::default(),
+            point_key: 0,
+            traced_point_key: None,
+            landscape_points: None,
             light_flush: 0,
             prev_world_full: false,
             time_pool: std::ptr::null_mut(),
             time_flight: None,
+            profile_ready: [None; 2],
             view_proj: [0.0; 16],
             prev_planes: [0; 24],
             field_clip: [0; 12],
@@ -573,6 +600,8 @@ impl ConeGpu {
             prev_clip: [0; 12],
             sun_index: u32::MAX,
             map_scene_key: (0, 0, 0),
+            voxel_inputs: 0,
+            last_voxel_inputs: 0,
         }
     }
 }
@@ -599,7 +628,7 @@ fn cone_frustum_planes(m: &[f32; 16]) -> [u32; 24] {
 }
 
 /// What a cone-cascade field depends on: the world and its glTF model. The
-/// lamps are written each frame (`cone_lamps.comp`), so a lamp that moves or
+/// light grid updates each frame, so a lamp that moves or
 /// changes does not rebuild it.
 fn cone_world_key(world: &World) -> u64 {
     use std::hash::{Hash, Hasher};
@@ -609,244 +638,17 @@ fn cone_world_key(world: &World) -> u64 {
     h.finish()
 }
 
-/// The scene's point lamps (a sun is not a sphere in the field).
-fn cone_point_lamps(scene: &genos_scene::Scene) -> u64 {
-    (0..scene.light_len())
-        .filter(|&i| {
-            let d = scene.light(i).direction;
-            d.x == 0.0 && d.y == 0.0 && d.z == 0.0
-        })
-        .count() as u64
-}
-
 /// The share of the faces whose sun share the light pass marches again each
 /// frame after a sun turned (`cone_light.comp` CONE_SUN_SHARE): the re-march
 /// runs over this many frames.
 const CONE_SUN_SHARE: u32 = 8;
 
-/// What the faces' sun shares depend on besides the field: each sun's
-/// direction and whether it shines.
-fn cone_sun_key(scene: &genos_scene::Scene) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    for i in 0..scene.light_len() {
-        let light = scene.light(i);
-        let d = light.direction;
-        if d.x != 0.0 || d.y != 0.0 || d.z != 0.0 {
-            [d.x.to_bits(), d.y.to_bits(), d.z.to_bits()].hash(&mut h);
-            light.color.iter().any(|c| *c > 0.0).hash(&mut h);
-        }
-    }
-    h.finish()
-}
+#[path = "cone_gpu/light_key.rs"]
+mod light_key;
+use light_key::{cone_light_key, cone_sun_key};
 
-/// Hash of every light's pose and radiance, sky radiance, and cone light toggles
-/// so any edit flushes kept cones and quarter-rate world turns immediately.
-fn cone_light_key(world: &World, settings: &genos_scene::LightingSettings) -> u64 {
-    let scene = &world.scene;
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    scene.light_len().hash(&mut h);
-    for i in 0..scene.light_len() {
-        let light = scene.light(i);
-        [
-            light.position.x.to_bits(),
-            light.position.y.to_bits(),
-            light.position.z.to_bits(),
-            light.direction.x.to_bits(),
-            light.direction.y.to_bits(),
-            light.direction.z.to_bits(),
-            light.color[0].to_bits(),
-            light.color[1].to_bits(),
-            light.color[2].to_bits(),
-        ]
-        .hash(&mut h);
-    }
-    scene
-        .sky
-        .as_ref()
-        .map(|s| s.color.map(f32::to_bits))
-        .hash(&mut h);
-    (world.terrain_horizon_m > 0.0).hash(&mut h);
-    settings.ambient.ground.map(f32::to_bits).hash(&mut h);
-    settings.sky_ambient_scale().map(f32::to_bits).hash(&mut h);
-    [
-        settings.sky,
-        settings.cone.direct_lamps,
-        settings.cone.sun,
-        settings.cone.bounce,
-    ]
-    .hash(&mut h);
-    h.finish()
-}
-
-fn cone_bytes(words: &[u32]) -> Vec<u8> {
-    words.iter().flat_map(|w| w.to_le_bytes()).collect()
-}
-
-/// Append the fine and total counts, then one linear voxel index per
-/// light invocation. Fine masks are visited in record order so the shader
-/// can use its invocation number as the record index. Aprons have their own
-/// copy pass. A coarse voxel without a seat never receives light.
-fn cone_light_indices(field: &crate::cone_field::ConeField, headers: &mut Vec<u8>) -> u64 {
-    use crate::cone_field::{BRICK, FINE_HEADER, FINE_RECORD, PADDED};
-
-    let first = headers.len();
-    headers.reserve(8 + field.voxels * 4);
-    let records = field.fine_voxels.len() / FINE_RECORD;
-    headers.extend(u32::try_from(records).unwrap_or(u32::MAX).to_le_bytes());
-    headers.extend(0_u32.to_le_bytes());
-    let mut offset = 0_u32;
-    for header in field.fine_bricks.chunks_exact(FINE_HEADER) {
-        for &mask in &header[1..17] {
-            let mut bits = mask;
-            while bits != 0 {
-                headers.extend((offset + bits.trailing_zeros()).to_le_bytes());
-                bits &= bits - 1;
-            }
-            offset += u32::BITS;
-        }
-    }
-    debug_assert_eq!(headers.len() - first, 8 + records * 4);
-    let side = usize::try_from(PADDED).unwrap_or(1);
-    let inner = usize::try_from(BRICK).unwrap_or(0);
-    offset = 0;
-    for brick in field.coarse_seats.chunks_exact(side.pow(3)) {
-        for z in 1..=inner {
-            for y in 1..=inner {
-                let start = (z * side + y) * side + 1;
-                for &seat in &brick[start..start + inner] {
-                    if seat & 0x8000_0000 != 0 {
-                        headers.extend(offset.to_le_bytes());
-                    }
-                    offset += 1;
-                }
-            }
-        }
-    }
-    let count = u32::try_from((headers.len() - first - 8) / 4).unwrap_or(u32::MAX);
-    headers[first + 4..first + 8].copy_from_slice(&count.to_le_bytes());
-    u64::from(count)
-}
-
-/// The table, fine headers and light indices, fine records, and coarse voxels.
-fn cone_field_bytes(field: &crate::cone_field::ConeField) -> ([Vec<u8>; 4], ConeFieldDispatch) {
-    let mut table: Vec<u32> = vec![field.atlas[0], field.atlas[1], field.atlas[2], field.coarse_bricks];
-    for level in &field.levels {
-        table.extend(level.origin.map(|v| u32::from_ne_bytes(v.to_ne_bytes())));
-        table.push(level.offset);
-        table.extend(level.dims);
-        table.push(level.pages_x);
-    }
-    for level in &field.levels {
-        table.extend(level.clip.map(|v| u32::from_ne_bytes(v.to_ne_bytes())));
-    }
-    // info: where the brick origins start in `table`, and the brick counts.
-    let entries = u32::try_from(field.table.len()).unwrap_or(u32::MAX);
-    let fine_count = u32::try_from(field.fine_origins.len()).unwrap_or(u32::MAX);
-    let coarse_count = u32::try_from(field.coarse_origins.len()).unwrap_or(u32::MAX);
-    table.extend([entries, entries + 4 * fine_count, fine_count, coarse_count]);
-    table.extend_from_slice(&field.table);
-    for origin in field.fine_origins.iter().chain(&field.coarse_origins) {
-        table.extend(origin.map(|v| u32::from_ne_bytes(v.to_ne_bytes())));
-    }
-    let cells = field.occupancy.len();
-    let w = CONE_COARSE_VOXEL_WORDS;
-    let mut coarse = vec![0u32; cells * w];
-    for i in 0..cells {
-        for d in 0..7 {
-            let f = &field.faces[d][i * 4..i * 4 + 4];
-            coarse[i * w + 2 * d] = u32::from(f[0]) | (u32::from(f[1]) << 16);
-            coarse[i * w + 2 * d + 1] = u32::from(f[2]) | (u32::from(f[3]) << 16);
-        }
-        coarse[i * w + 14] = u32::from(field.occupancy[i] != 0);
-        coarse[i * w + 15] = field.coarse_seats[i];
-        let a = &field.coarse_albedo[i * 3..i * 3 + 3];
-        coarse[i * w + 16] = u32::from(a[0]) | (u32::from(a[1]) << 16);
-        coarse[i * w + 17] = u32::from(a[2]);
-        let f = &field.coarse_planes[i * 6..i * 6 + 6];
-        for k in 0..3 {
-            coarse[i * w + 18 + k] = u32::from(f[2 * k]) | (u32::from(f[2 * k + 1]) << 16);
-        }
-        let f = &field.coarse_fronts[i * 6..i * 6 + 6];
-        for k in 0..3 {
-            coarse[i * w + 23 + k] = u32::from(f[2 * k]) | (u32::from(f[2 * k + 1]) << 16);
-        }
-    }
-    let mut headers = cone_bytes(&field.fine_bricks);
-    let light_voxels = cone_light_indices(field, &mut headers);
-    let dispatch = ConeFieldDispatch { surfaces: 0, distant: DistantLandscape::default(), light_voxels, coarse_bricks: u64::from(coarse_count) };
-    ([cone_bytes(&table), headers, cone_bytes(&field.fine_voxels), cone_bytes(&coarse)], dispatch)
-}
-
-/// The field for a scene around the eye, built off the frame thread: its
-/// surfaces, the fine levels in clip volumes about `eye`. The lamps are not
-/// in it; they are written each frame.
-/// Seconds a solid stays a mover after it last moved.
-const CONE_MOVER_SECONDS: f32 = 2.0;
-
-/// The scene without the solids `drop` names.
-fn cone_without_solids(scene: &genos_scene::Scene, drop: &std::collections::BTreeSet<usize>) -> genos_scene::Scene {
-    if drop.is_empty() {
-        return scene.clone();
-    }
-    let walls = scene.walls().cloned().collect();
-    let solids = scene.solids().cloned().enumerate().filter(|(i, _)| !drop.contains(i)).map(|(_, s)| s).collect();
-    scene.replace_parts(walls, solids, scene.lights_cloned())
-}
-
-fn cone_build(scene: &genos_scene::Scene, gltf: Option<&crate::gltf_surface::GltfSurface>, eye: [f32; 3], fine: bool, ground: &crate::cone_field::Ground) -> ConeBuilt {
-    let started = std::time::Instant::now();
-    let field = crate::cone_field::FieldVoxels::with_ground(scene, gltf, eye, fine, ground).brick();
-    let (mut bytes, mut dispatch) = cone_field_bytes(&field);
-    let directory = bytes[3].len();
-    bytes[3].extend([0; 8]);
-    dispatch.surfaces = ground.append_visibility(&mut bytes[3]);
-    if dispatch.surfaces != 0 {
-        let base = landscape_address((directory + 8) as u64);
-        bytes[3][directory..directory+4].copy_from_slice(&base.to_le_bytes());
-    }
-    let report = format!(
-        "{} points, {} ground samples ({} below other surfaces), {} side samples, {} underside samples, {} visibility samples, {} voxels, {} fine bricks, {} fine records, {} coarse bricks, {} light voxels, {} MiB, {} brick table bytes, {} paged levels, built in {:.2} s",
-        field.points,
-        ground.count(),
-        ground.lower_samples,
-        ground.side_samples,
-        ground.underside_samples,
-        dispatch.surfaces,
-        field.voxels,
-        field.fine_bricks.len() / crate::cone_field::FINE_HEADER,
-        field.fine_voxels.len() / crate::cone_field::FINE_RECORD,
-        field.coarse_bricks,
-        dispatch.light_voxels,
-        bytes.iter().map(Vec::len).sum::<usize>() >> 20,
-        field.table.len() * 4,
-        field.levels.iter().filter(|level| level.pages_x != 0).count(),
-        started.elapsed().as_secs_f64()
-    );
-    let mut clip = [0u32; 12];
-    for (k, level) in field.levels.iter().take(3).enumerate() {
-        for (a, &v) in level.clip.iter().enumerate() {
-            clip[k * 4 + a] = v.cast_unsigned();
-        }
-    }
-    ConeBuilt { bytes, directory, uploads: Vec::new(), report: if fine { report } else { format!("coarse levels only: {report}") }, fine, dispatch, clip }
-}
-
+include!("cone_gpu/field_build.rs");
 include!("cone_gpu/landscape.rs");
-
-/// A built field as the GPU takes it, packed on the build thread.
-struct ConeBuilt {
-    directory: usize,
-    uploads: Vec<(u64, Vec<u8>)>,
-    bytes: [Vec<u8>; 4],
-    report: String,
-    /// False for the coarse levels alone ([`cone_build`]).
-    fine: bool,
-    dispatch: ConeFieldDispatch,
-    /// Clip boxes of the three fine clip levels (levels 2..5) as raw u32 words.
-    clip: [u32; 12],
-}
 
 /// A field's build and upload time before one has been measured (seconds).
 const CONE_BUILD_SECONDS: f32 = 1.5;
@@ -858,9 +660,9 @@ const CONE_LEAD_MOST: f32 = 2.0;
 /// A field is in use from when it arrives until the next does, a build's
 /// time later: its middle is where the eye is halfway through that.
 const CONE_LEAD_BUILDS: f32 = 1.5;
-/// A step over this in one frame is a jump of the camera, not a walk: it
-/// says nothing of where the eye goes next.
-const CONE_JUMP: f32 = 1.0;
+/// Treat a one-frame move across the whole fine clip as a teleport.
+/// Shorter steps are common on fast flights and slow frames.
+const CONE_JUMP: f32 = 8.0;
 /// The share of a frame's measured velocity taken into the smoothed one a
 /// tenth of a second (by frame time).
 const CONE_VELOCITY_SECONDS: f32 = 0.1;
@@ -1021,11 +823,12 @@ impl Gpu {
     }
 
     fn sync_cone(&mut self, world: &World, eye: [f32; 3]) -> Result<(), String> {
+        self.retire_cone_slot(self.flight);
         let cone = self.lighting.settings.cone;
         if !cone.enabled {
             return Ok(());
         }
-        self.cone_swap_next()?;
+        self.cone_swap_next();
         self.cone.eye = eye;
         pack_moving_occluders(&world.moving_occluders, &mut self.cone.moving_occluders);
         let key = cone_world_key(world);
@@ -1064,6 +867,7 @@ impl Gpu {
         // and built again when that place leaves the middle of the volumes.
         let ahead = cone_eye_ahead(eye, self.cone.eye_velocity, self.cone.build_seconds);
         let stale = new_world || mover_held || !self.cone.has_fine || cone_clip_stale(self.cone.clip_eye, ahead);
+        let approach = landscape_ahead(eye, self.cone.eye_velocity, self.cone.build_seconds);
         let eye = ahead;
         let budget = (u64::from(cone.landscape_cache_mib) << 20).min(u64::from(self.max_storage_range) & !0xfffff);
         let field = &self.cone.dispatch.distant;
@@ -1080,15 +884,16 @@ impl Gpu {
             let fine = !new_world;
             let resident = (self.cone.ready && !new_world && !mover_held && self.cone.visibility_pairs == LANDSCAPE_PAIRS)
                 .then_some(field);
-            let distant = DistantLandscape::capture(world, eye, budget, resident);
+            let hold = field.nearest(approach).filter(|_| !new_world && field.budget == budget);
+            let distant = DistantLandscape::capture(world, approach, budget, resident);
             let anchors: Vec<_> = distant.regions.iter().filter(|r| !r.reused).map(|r| r.anchor).collect();
-            let input = crate::cone_field::GroundSnapshot::capture(world, eye, &anchors);
+            let input = crate::cone_field::GroundSnapshot::capture_cached(world, eye, &anchors, &mut self.cone.ground_meshes);
             self.cone.ground_key = crate::cone_field::ground_key(world, eye, &distant.candidates);
             let handle = std::thread::Builder::new()
                 .name("cone-field".into())
                 .spawn(move || {
                     let ground = input.resolve(eye, false);
-                    cone_build(&scene, gltf.as_deref(), eye, fine, &ground).with_distant(distant, &input)
+                    cone_build(&scene, gltf.as_deref(), eye, fine, &ground).with_distant(distant, &input, hold)
                 })
                 .map_err(|e| format!("cone field thread: {e}"))?;
             self.cone.building = Some((key, eye, handle));
@@ -1105,10 +910,8 @@ impl Gpu {
                 }
             }
         }
-        let screen = ConeScreen::new(self.lighting.dims, cone.shade_scale);
+        let (screen, spacing) = self.cone_grid();
         let pixels = screen.pixels();
-        // Room for at least 16 lamps, so lamps added in play rarely resize it.
-        let lamps = cone_point_lamps(&world.scene).max(16).next_power_of_two();
         self.cone.scene_lights = u32::try_from(world.scene.light_len()).unwrap_or(u32::MAX);
         self.cone.sun_index = (0..world.scene.light_len())
             .find(|&i| {
@@ -1122,7 +925,8 @@ impl Gpu {
             self.cone.sun_key = sun_key;
             self.cone.sun_turns = CONE_SUN_SHARE;
         }
-        let light_key = cone_light_key(world, &self.lighting.settings);
+        self.cone.point_key = light_key::point_positions(world);
+        let light_key = cone_light_key(world, &self.lighting.settings, &mut self.cone.sun_step);
         if !self.cone.light_key_set {
             self.cone.light_key = light_key;
             self.cone.light_key_set = true;
@@ -1132,16 +936,16 @@ impl Gpu {
         }
         // A map for each of the scene's lights (a sun's is never asked for).
         let mapped = if cone.lamp_map_tiles == 0 { 0 } else { (world.scene.light_len() as u64).max(16).next_power_of_two().min(CONE_MAP_LAMPS) };
-        let shape = (cone.theta, cone.count, screen, cone.probe_px, lamps, mapped);
+        let ranked = u64::from(self.cone.scene_lights) > CONE_TARGETS;
+        let shape = (cone.theta, cone.count, screen, spacing, ranked, mapped);
         if pixels > 0 && (self.cone.work_shape != shape || self.cone.work.buffer.is_null()) {
             // Knockout only: tables for a share of the screen and no room for
             // the world layer (its room alone held a small scene's probes,
             // and the knocked-out gate stayed green).
             let guarded = crate::gate::guard(crate::gate::CONE_TABLE_CAP);
             let sized = if guarded { pixels } else { pixels / CONE_KNOCKOUT_SHARE };
-            let layout = cone_layout(cone.theta, cone.count, sized, cone.probe_px, lamps, screen, if guarded { CONE_WORLD_CAP } else { 0 });
-            // Two halves: this frame's cascades and last frame's.
-            let maps_at = CONE_TABLE_START + 2 * layout.half_words();
+            let layout = cone_layout(cone.theta, cone.count, sized, spacing, screen, ranked, if guarded { CONE_WORLD_CAP } else { 0 });
+            let maps_at = layout.words;
             let words = maps_at + CONE_MAP_LIST + mapped * CONE_MAP_LAMP_WORDS;
             self.idle_device();
             let mut old = std::mem::replace(&mut self.cone.work, Buffer::empty());
@@ -1164,7 +968,7 @@ impl Gpu {
             self.cone.time_pool = self.make_query_pool_n(2 * CONE_STAMPS)?;
         }
         if self.cone.pipes[0].is_null() && self.lighting.ready {
-            let codes: [&[u8]; CONE_PIPES] = [CONE_INSERT_SPV, CONE_COMPACT_SPV, CONE_CHAIN_SPV, CONE_TRACE_SPV, CONE_WEIGHTS_SPV, CONE_MERGE_SPV, CONE_SHADE_SPV, CONE_LAMPS_SPV, CONE_SPREAD_SPV, CONE_LIGHT_SPV, CONE_WORLD_SPV, CONE_SUN_SPV, CONE_RESOLVE_SPV, CONE_FILL_SPV, CONE_TARGETS_SPV, CONE_LAMP_SPV, CONE_MAP_LIST_SPV, CONE_MAP_TRACE_SPV, CONE_SPECULAR_SPV, CONE_STARTUP_DIRECT_SPV, CONE_TRACE_SPV, CONE_LANDSCAPE_SPV];
+            let codes: [&[u8]; CONE_PIPES] = [CONE_INSERT_SPV, CONE_COMPACT_SPV, CONE_CHAIN_SPV, CONE_TRACE_SPV, CONE_WEIGHTS_SPV, CONE_MERGE_SPV, CONE_SHADE_SPV, CONE_LAMP_STARTS_SPV, CONE_SPREAD_SPV, CONE_LIGHT_SPV, CONE_WORLD_SPV, CONE_SUN_SPV, CONE_RESOLVE_SPV, CONE_FILL_SPV, CONE_TARGETS_SPV, CONE_LAMP_SPV, CONE_MAP_LIST_SPV, CONE_MAP_TRACE_SPV, CONE_SPECULAR_SPV, CONE_STARTUP_DIRECT_SPV, CONE_TRACE_SPV, CONE_LANDSCAPE_SPV];
             let mut batch = compute_batch::Batch::new(self);
             for (index, ((target, name), code)) in self.cone.pipes.iter_mut().zip(CONE_PIPE_NAMES).zip(codes).enumerate() {
                 // Disable CONE_TRACE_OCCLUDERS in the second trace pipeline.
@@ -1179,6 +983,17 @@ impl Gpu {
     /// A built field: new buffers, and its bytes queued for upload.
     fn cone_take_field(&mut self, key: u64, built: ConeBuilt) -> Result<(), String> {
         let ConeBuilt { bytes, report, dispatch, clip, uploads, .. } = built;
+        // An empty clip in open air has no probes or surfaces to move.
+        // Keep the live descriptors and history if the directory also matches.
+        if self.cone.ready && self.cone.has_fine && built.fine && self.cone.key == key
+            && self.cone.visibility_pairs == LANDSCAPE_PAIRS
+            && self.cone.dispatch.same_empty_field(&dispatch)
+        {
+            self.cone.dispatch.distant = dispatch.distant;
+            self.cone.report = report;
+            self.finish_cone_build();
+            return Ok(());
+        }
         self.prepare_landscape(&dispatch.distant)?;
         self.cone.pending = uploads.into_iter().map(|(at,b)| (4,b,0,at)).collect();
         let share = self.light_families();
@@ -1193,6 +1008,7 @@ impl Gpu {
             self.cone.next_full = false;
             self.cone.next_report = report;
             self.cone.next_pairs = 0;
+            self.cone.preparation = LandscapePreparation::default();
             self.cone.next_dispatch = dispatch;
             self.cone.next_clip = clip;
             self.cone.key = key;
@@ -1291,11 +1107,13 @@ impl Gpu {
 
     /// Put a filled next field in the resident one's place, before a frame
     /// is recorded (the lighting sets are written again).
-    fn cone_swap_next(&mut self) -> Result<(), String> {
+    fn cone_swap_next(&mut self) {
         if !self.cone.next_full {
-            return Ok(());
+            return;
         }
-        self.idle_device();
+        // The other flight still owns its descriptor set and can finish
+        // reading the old field while we record against the new one.
+        self.wait_lighting_world();
         let mut next = std::mem::take(&mut self.cone.next);
         for (k, made) in next.drain(..).enumerate() {
             let target = match k {
@@ -1304,41 +1122,27 @@ impl Gpu {
                 2 => &mut self.cone.records,
                 _ => &mut self.cone.coarse,
             };
-            let mut old = std::mem::replace(target, made);
-            self.destroy_buffer(&mut old);
+            self.cone.retired[1 - self.flight].push(std::mem::replace(target, made));
         }
         self.cone.next_full = false;
         self.cone.report = std::mem::take(&mut self.cone.next_report);
         self.cone.visibility_pairs = self.cone.next_pairs;
+        self.cone.prepared = self.cone.preparation.inputs;
+        self.cone.prepared_points = self.cone.preparation.points;
         self.cone.dispatch = std::mem::take(&mut self.cone.next_dispatch);
         self.cone.field_clip = self.cone.next_clip;
         self.cone.fresh = true;
         self.cone.lamps_frozen = false;
         if self.lighting.ready {
-            self.write_lighting_sets()?;
+            self.write_field_sets(self.flight..self.flight + 1, false);
+            self.write_field_sets(2..3, false);
         }
-        Ok(())
     }
 
     fn bind_cone_field(&self, set: Handle) {
         unsafe {
             (self.fns.cmd_bind_set)(self.cmd, 1, self.lighting.layout, 0, 1, &set, 0, std::ptr::null());
         }
-    }
-
-    fn trace_landscape(&self, mut pass: [u32; 12], surfaces: u32, start: u32) -> u32 {
-        pass[3] = start;
-        pass[11] = (start + 4).min(LANDSCAPE_PAIRS);
-        let n = u64::from(surfaces);
-        if start == 0 {
-            let mut edges = pass;
-            edges[4] = 9;
-            self.cone_dispatch(21, edges, cone_line(n));
-            self.memory_barrier(0x800, 0x800, 0x40, 0x20 | 0x40);
-        }
-        self.cone_dispatch(21, pass, cone_line(n * u64::from(pass[11] - start)));
-        self.memory_barrier(0x800, 0x800, 0x40, 0x20 | 0x40);
-        pass[11]
     }
 
     fn cone_dispatch(&self, pipe: usize, push: [u32; 12], groups: (u32, u32)) {
@@ -1355,10 +1159,13 @@ impl Gpu {
             (self.fns.cmd_push)(self.cmd, self.lighting.layout, 0x20, 0, LIGHTING_PC_BYTES, push.as_ptr().cast::<c_void>());
             (self.fns.cmd_dispatch_indirect)(self.cmd, self.cone.work.buffer, word_offset * 4);
         }
+        // The same storage buffer holds the following cascades' indirect arguments.
+        self.memory_barrier(0x800, 0x800 | 0x2, 0x40, 0x20 | 0x40 | 0x1);
     }
 
     /// Write cone timestamp `index` of this frame (0 resets the frame's set).
     fn cone_stamp(&self, index: u32) {
+        self.diagnostics.cone(self.cmd, index);
         if self.cone.time_pool.is_null() {
             return;
         }
@@ -1383,8 +1190,29 @@ impl Gpu {
             return Vec::new();
         }
         self.idle_device();
+        self.read_cone_times(flight, self.cone.ready)
+    }
+
+    // Called only after this slot's normal fence. No WAIT_BIT or device drain.
+    fn collect_cone_profile(&mut self, slot: usize) {
+        use std::fmt::Write;
+        let Some(ready) = self.cone.profile_ready[slot].take() else { return };
+        let times = self.read_cone_times(slot, ready);
+        if times.is_empty() {
+            return;
+        }
+        if let Some(log) = &mut self.profile {
+            let _ = write!(log, "CONE_MS collected_at={} slot={slot}", self.presented);
+            for (name, ms) in times {
+                let _ = write!(log, " {name}={ms:.4}");
+            }
+            log.push('\n');
+        }
+    }
+
+    fn read_cone_times(&self, flight: usize, ready: bool) -> Vec<(&'static str, f64)> {
         let mut raw = [0u64; CONE_STAGES + 1];
-        let (names, stamps): (&[&str], u32) = if self.cone.ready {
+        let (names, stamps): (&[&str], u32) = if ready {
             (&CONE_STAGE_NAMES, CONE_STAMPS)
         } else {
             (&["startup_direct"], 2)
@@ -1415,15 +1243,21 @@ impl Gpu {
             .collect()
     }
 
+    fn mark_cone_profile(&mut self, ready: bool) {
+        if self.profile.is_some() && !self.cone.time_pool.is_null() {
+            self.cone.profile_ready[self.flight] = Some(ready);
+        }
+    }
+
     /// The cascades for this frame, before compose: probes, chains, cones,
     /// merge and shade. Until the first upload finishes, trace direct light
     /// from the scene without reading the field or the probe buffers.
     fn record_cone(&mut self) {
         let cone = self.lighting.settings.cone;
-        let screen = ConeScreen::new(self.lighting.dims, cone.shade_scale);
+        let (screen, spacing) = self.cone_grid();
         let (theta, count, allocated, probe_px, ..) = self.cone.work_shape;
         if !cone.enabled || self.cone.pipes[0].is_null() || self.cone.work.buffer.is_null()
-            || (theta, count, allocated, probe_px) != (cone.theta, cone.count, screen, cone.probe_px)
+            || (theta, count, allocated, probe_px) != (cone.theta, cone.count, screen, spacing)
         {
             self.cone.prev_eye = None;
             self.cone.time_flight = None;
@@ -1495,24 +1329,27 @@ impl Gpu {
         } else {
             u32::MAX
         };
-        let push = |c: u32| [w, h, finest, 0, c, theta, count, cone.probe_px, flags, CONE_T0.to_bits(), radius, 0];
+        let push = |c: u32| [w, h, finest, 0, c, theta, count, spacing, flags, CONE_T0.to_bits(), radius, 0];
         if !self.cone.ready {
             self.cone.prev_eye = None;
             if matches!(view, 0 | 4) && crate::gate::guard(crate::gate::CONE_FIRST_FRAME) {
+                self.diagnostics.pass(self.cmd, "startup_direct");
                 self.cone_dispatch(19, push(0), (w.div_ceil(8), h.div_ceil(8)));
                 self.memory_barrier(0x800, 0x800, 0x40, 0x20 | 0x40);
                 self.cone_stamp(1);
+                self.mark_cone_profile(false);
             } else {
                 self.cone.time_flight = None;
             }
             return;
         }
+        self.cone.volume_push = Some(push(0));
         // Knockout only: the lamps written once and kept, as when the field held them.
         let write_lamps = crate::gate::guard(crate::gate::CONE_LAMP_FOLLOW) || !self.cone.lamps_frozen;
         // This frame's half of the work buffer, and last frame's.
         let base = self.cone.layout;
-        let layout = base.shifted(self.cone.half * base.half_words());
-        let before = base.shifted((1 - self.cone.half) * base.half_words());
+        let layout = base.shifted(self.cone.half * base.half_words);
+        let before = base.shifted((1 - self.cone.half) * base.half_words);
         self.cone.half = 1 - self.cone.half;
         self.cone.last_layout = layout;
         let header = layout.header();
@@ -1553,6 +1390,13 @@ impl Gpu {
         let maps_at = self.cone.maps_at;
         let maps_lamps = self.cone.maps_lamps;
         let map_scene_key = (self.cone.key, self.mesh_field_key, self.lighting.trace_key);
+        // Cone traces use voxels and analytic occluders. The landscape
+        // triangle trees are tested separately at gather and resolve.
+        let trace_changed = self.cone.last_voxel_inputs != self.cone.voxel_inputs
+            || self.cone.map_scene_key.0 != self.cone.key
+            || self.cone.map_scene_key.2 != self.lighting.trace_key
+            || self.cone.occluders_changed;
+        self.cone.last_voxel_inputs = self.cone.voxel_inputs;
         let geometry_changed = self.cone.map_scene_key != map_scene_key || self.cone.occluders_changed;
         self.cone.occluders_changed = false;
         if self.cone.map_scene_key != map_scene_key {
@@ -1581,7 +1425,7 @@ impl Gpu {
         // A probe traces its cones one frame in `period` and keeps them the
         // others (cone_trace.comp): every frame while a field is new, while
         // lights/sky are flushing, or when no last frame is in the buffer.
-        let same_geometry = !fresh && prev[3] == 1 && !geometry_changed;
+        let same_geometry = !fresh && prev[3] == 1 && !trace_changed;
         let period: u32 = if !same_geometry || flushing {
             1
         } else if dt * 3.0 <= CONE_KEEP_WINDOW {
@@ -1609,28 +1453,11 @@ impl Gpu {
             | if fresh { 0x8000_0000 } else { 0 }
             | if turning { 0x4000_0000 } else { 0 }
             | if prev_world_full { 0x2000_0000 } else { 0 };
-        // Trace the replacement in its own buffers. Until the last batch
-        // finishes, the visible field keeps all of its original paths.
+        let inputs = (self.cone.light_key, self.cone.map_field);
+        let relight = self.cone.light_flush == CONE_LIGHT_FLUSH_FRAMES || (fresh && flushing);
+        let prepared = self.cone.prepared.take() == Some(inputs) && !geometry_changed;
         if !self.cone.next.is_empty() && self.cone.pending.is_empty() && !self.cone.next_full {
-            if cone.bounce {
-                let slot = self.flight;
-                self.write_field_sets(slot..slot + 1, true);
-                self.bind_cone_field(self.lighting.next_field_sets[slot]);
-                let next = &self.cone.next_dispatch;
-                let start = self.cone.next_pairs;
-                let mut pass = push(0);
-                if next.surfaces != 0 {
-                    pass[5] = 0;
-                    self.cone.next_pairs = self.trace_landscape(pass, next.surfaces, start);
-                }
-                for (level, region) in (1..).zip(&next.distant.regions) {
-                    if region.reused { continue; }
-                    pass[5] = level;
-                    self.cone.next_pairs = self.trace_landscape(pass, region.samples, start);
-                }
-                self.bind_cone_field(self.lighting.sets[slot]);
-            }
-            self.cone.next_full = !cone.bounce || self.cone.next_pairs == LANDSCAPE_PAIRS;
+            self.cone.next_full = !cone.bounce || self.prepare_next_light(push(0), ground, inputs, geometry_changed);
             if self.cone.next_full {
                 self.finish_cone_build();
             }
@@ -1639,25 +1466,64 @@ impl Gpu {
             self.cone.visibility_pairs = 0;
         }
         let start = self.cone.visibility_pairs;
+        // A replacement may have finished tracing the point lamps before
+        // the sun changed. Validate both its new and retained regions.
+        let prepared_points = self.cone.prepared_points.take();
+        let points = Some(self.cone.point_key);
+        if fresh {
+            let traced = prepared_points == Some((self.cone.point_key, self.cone.map_field));
+            let retained = self.cone.dispatch.distant.regions.iter().any(|region| region.reused);
+            if traced && (!retained || self.cone.landscape_points == points) {
+                self.cone.landscape_points = points;
+            } else {
+                self.cone.landscape_points = None;
+            }
+        }
+        if geometry_changed || !cone.bounce || start < LANDSCAPE_PAIRS {
+            self.cone.landscape_points = None;
+        }
+        let reuse_points = self.cone.landscape_points == points;
+        let stages = self.cone.resident_relight.passes(
+            relight,
+            self.cone.sun_step.small,
+            !fresh && cone.bounce && start == LANDSCAPE_PAIRS,
+            reuse_points,
+        );
+        let relight = !stages.is_empty();
+        // A visibility batch adds links, never direct irradiance. The seven
+        // exchanges and both filters leave the direct surface slot intact.
+        let stages = if relight {
+            stages
+        } else if !fresh && !geometry_changed && (1..LANDSCAPE_PAIRS).contains(&start) {
+            &LANDSCAPE_STAGES[1..]
+        } else {
+            &LANDSCAPE_STAGES[..]
+        };
+        if cone.bounce && start == LANDSCAPE_PAIRS && relight && self.cone.resident_relight.cloud_batch.is_none() {
+            self.cone.landscape_points = points;
+        }
         let distant = &self.cone.dispatch.distant;
         for (level, samples) in (0..).zip(std::iter::once(surfaces).chain(distant.regions.iter().map(|r| r.samples))) {
-            if samples == 0 || !cone.bounce || !(fresh || start < LANDSCAPE_PAIRS || flushing) {
+            if samples == 0 || !cone.bounce || (prepared && !relight) || !(fresh || start < LANDSCAPE_PAIRS || relight) {
+                continue;
+            }
+            // Reused regions still hold their filtered irradiance. Moving the
+            // local clip alone does not change their light or visibility.
+            if level != 0 && start == LANDSCAPE_PAIRS && !relight && !geometry_changed
+                && distant.regions[usize::try_from(level - 1).unwrap_or(0)].reused
+            {
                 continue;
             }
             let mut pass = push(0);
             pass[5] = level;
             // Only the initial field has no predecessor to light the scene.
             if start < LANDSCAPE_PAIRS {
-                self.cone.visibility_pairs = self.trace_landscape(pass, samples, start);
+                self.cone.visibility_pairs = self.trace_landscape(pass, samples, start, 4);
+                self.memory_barrier(0x800, 0x800, 0x40, 0x20 | 0x40);
             }
             pass[10] = ground;
             pass[11] = self.cone.visibility_pairs;
-            let n = u64::from(samples);
-            for stage in (1..=8).chain([10,11]) {
-                pass[4] = stage;
-                self.cone_dispatch(21, pass, cone_line(n));
-                self.memory_barrier(0x800, 0x800, 0x40, 0x20 | 0x40);
-            }
+            self.solve_resident_landscape(pass, samples, stages, reuse_points);
         }
         self.cone_dispatch(9, light_push, cone_line(light_voxels));
         self.memory_barrier(0x800, 0x800, 0x40, 0x20 | 0x40);
@@ -1717,6 +1583,12 @@ impl Gpu {
         self.cone_stamp(2);
         // Cascade 0 from the pixels, then each cascade from the one below it
         // (its compact first, so its probes are numbered).
+        // The starts and probe insertion write disjoint ranges and share
+        // the barrier below. Read current transforms, including moving roots.
+        if cone.direct_lamps && u64::from(self.cone.scene_lights) > CONE_TARGETS {
+            let lights = self.cone.scene_lights.min(CONE_INDEXED_LAMPS);
+            self.cone_dispatch(7, push(0), (lights.div_ceil(4), 1));
+        }
         self.cone_dispatch(0, push(0), pixels);
         compute(self);
         self.cone_stamp(3);
@@ -1741,7 +1613,6 @@ impl Gpu {
         for c in 0..count {
             if c > 0 {
                 self.cone_dispatch_indirect(8, push(c), CONE_IND_PROBES_AT + u64::from(c - 1) * 3);
-                compute(self);
             }
             self.cone_dispatch(1, push(c), cone_line(layout.hash[c as usize]));
             compute(self);
@@ -1751,9 +1622,9 @@ impl Gpu {
             compute_ind(self);
         }
         self.cone_stamp(5);
-        for c in 1..count {
+        // The chain pass also evaluates moonlight once per terminal probe.
+        for c in 0..count {
             self.cone_dispatch_indirect(2, push(c), CONE_IND_PROBES_AT + u64::from(c) * 3);
-            compute(self);
         }
         self.cone_stamp(6);
         let trace = if self.cone.occluders.is_empty() || !crate::gate::guard(crate::gate::CONE_WALL_VISIBILITY) {
@@ -1774,32 +1645,37 @@ impl Gpu {
                 trace_push[10] = ground;
                 trace_push[11] = period;
                 self.cone_dispatch_indirect(trace, trace_push, CONE_IND_CONES_AT + u64::from(c) * 3);
-                compute(self);
             }
             self.cone_stamp(7 + c);
         }
         for c in 0..count.saturating_sub(1) {
             self.cone_dispatch_indirect(4, push(c), CONE_IND_PROBES_AT + u64::from(c) * 3);
         }
-        compute(self);
         self.cone_stamp(12);
         // Every cascade's merged records, from the coarsest down (its own
         // are its merged ones), into the other half of the buffer: the
         // trace has kept what it keeps of last frame's records there.
         for c in (0..count).rev() {
             self.cone_dispatch_indirect(5, push(c), CONE_IND_CONES_AT + u64::from(c) * 3);
-            compute(self);
         }
         self.cone_stamp(13);
         // Each cascade-0 probe's rays at its lamp targets. Knockout only
         // ([`crate::gate::CONE_LAMP_FOLLOW`]): once, then never again.
         if write_lamps && (cone.direct_lamps || cone.bounce || cone.view == genos_scene::ConeView::LampMap) {
-            self.cone_dispatch_indirect(15, push(0), CONE_IND_PROBES_AT);
-            compute(self);
+            // The unmapped lamp ray reads only the resident voxel field.
+            // The live mesh and moving occluder tests still run this frame.
+            let mut rays = push(0);
+            if !fresh && prev[3] == 1 && self.cone.traced_point_key == Some(self.cone.point_key) {
+                rays[9] = u32::try_from(before.probes_at[0]).unwrap_or(0);
+                rays[11] = u32::try_from(before.seen_at).unwrap_or(0);
+            }
+            self.cone.traced_point_key = Some(self.cone.point_key);
+            self.cone_dispatch_indirect(15, rays, CONE_IND_PROBES_AT);
             let active_lamps = maps_lamps.min(u64::from(self.cone.scene_lights));
             if active_lamps > 0 {
                 // The lamps that moved, the tiles asked for, the tiles to
                 // trace, their rays, then each probe's own share.
+                self.diagnostics.pass(self.cmd, "lamp_maps");
                 let mut map_push = push(0);
                 self.cone_dispatch(16, map_push, cone_line(active_lamps));
                 compute(self);
@@ -1814,14 +1690,14 @@ impl Gpu {
                 let mut trace_push = push(0);
                 trace_push[3] = u32::from(crate::gate::guard(crate::gate::CONE_DRAG_SHADOW));
                 self.cone_dispatch_indirect(17, trace_push, CONE_IND_MAP_TRACE_AT);
-                compute(self);
                 self.cone.maps_new = false;
             }
             let mut seen_push = push(0);
             seen_push[3] = 1;
             self.cone_dispatch_indirect(15, seen_push, CONE_IND_PROBES_AT);
-            compute(self);
             self.cone.lamps_frozen = true;
+        } else {
+            self.cone.traced_point_key = None;
         }
         self.cone_stamp(14);
         // The gather at one pixel of each square of `scale`, the resolve to
@@ -1839,6 +1715,7 @@ impl Gpu {
         compute(self);
         self.cone_stamp(15);
         let mut spread_push = push(0);
+        spread_push[3] = pick;
         spread_push[11] = scale;
         self.cone_dispatch(12, spread_push, pixels);
         compute(self);
@@ -1848,11 +1725,9 @@ impl Gpu {
         compute_ind(self);
         self.cone_stamp(16);
         self.cone_dispatch_indirect(13, spread_push, CONE_IND_FILL_AT);
-        compute(self);
         self.cone_stamp(17);
         if cone.sun && matches!(view, 0 | 3 | 4) {
             self.cone_dispatch_indirect(11, push(0), CONE_IND_SUN_AT);
-            compute(self);
         }
         self.cone_stamp(18);
         // The metal pixels the resolve listed: one specular cone each. With
@@ -1861,9 +1736,9 @@ impl Gpu {
             let mut specular_push = push(0);
             specular_push[10] = ground;
             self.cone_dispatch_indirect(18, specular_push, CONE_IND_SPECULAR_AT);
-            compute(self);
         }
         self.cone_stamp(19);
+        self.mark_cone_profile(true);
         self.cone.prev_eye = Some(self.cone.eye);
         self.cone.prev_planes = cone_frustum_planes(&self.cone.view_proj);
         self.cone.prev_clip = self.cone.field_clip;
@@ -1916,7 +1791,7 @@ impl Gpu {
         let dirs_at = CONE_PICK_DIRS_AT - usize::try_from(CONE_PICK_AT).unwrap_or(0);
         // The pick is of the pixel that gathers for this one's square.
         let dims = [self.lighting.dims[0], self.lighting.dims[1]];
-        let [x, y] = cone_gather_pixel([x, y], self.lighting.settings.cone.shade_scale.clamp(1, 4), dims);
+        let [x, y] = cone_gather_pixel([x, y], self.cone.work_shape.2.scale.max(1), dims);
         let pixel = y * dims[0] + x + 1;
         if w.len() < words || w[0] != pixel {
             return Ok(None);
@@ -2045,6 +1920,9 @@ impl Gpu {
     }
 
     fn destroy_cone(&mut self) {
+        for slot in 0..2 {
+            self.free_retired_field(slot);
+        }
         for pipe in &mut self.cone.pipes {
             if !pipe.is_null() {
                 unsafe { (self.fns.destroy_pipeline)(self.device, *pipe, std::ptr::null()) };
@@ -2072,6 +1950,7 @@ impl Gpu {
         if !self.cone.time_pool.is_null() {
             unsafe { (self.fns.destroy_query_pool)(self.device, self.cone.time_pool, std::ptr::null()) };
             self.cone.time_pool = std::ptr::null_mut();
+            self.cone.profile_ready = [None; 2];
             self.cone.time_flight = None;
         }
         self.cone.next_full = false;
@@ -2088,6 +1967,28 @@ impl Gpu {
 mod cone_field_tests {
     use super::{cone_build, cone_clip_stale, cone_eye_ahead, CONE_UPLOAD_STEP};
     use crate::cone_field::{FIELD_FINEST, FIELD_LEVELS, WHOLE_FINEST};
+
+    #[test]
+    fn both_cascade_histories_fit_before_one_screen_of_scratch() {
+        use super::{cone_layout, ConeScreen, CONE_GATHER_WORDS, CONE_REUSE_WORDS, CONE_START_WORDS, CONE_TARGETS, CONE_WORLD_CAP};
+        for scale in 1..=4 {
+            let screen = ConeScreen::new([1921, 1081, 0, 0], scale);
+            let first = cone_layout(2, 5, screen.pixels(), 12, screen, true, CONE_WORLD_CAP);
+            let small = cone_layout(2, 5, screen.pixels(), 12, screen, false, CONE_WORLD_CAP);
+            assert_eq!(small.fill_at - small.gather_at, screen.cells() * CONE_GATHER_WORDS);
+            let second = first.shifted(first.half_words);
+            assert_eq!(first.seen_at + first.cap[0] * CONE_TARGETS, second.hash_at[0]);
+            assert_eq!(second.seen_at + second.cap[0] * CONE_TARGETS, first.sun_at);
+            for frame in [first, second] {
+                assert_eq!(frame.sun_at + screen.pixels() + CONE_START_WORDS, frame.gather_at);
+                let extra = if scale > 1 { CONE_REUSE_WORDS } else { 0 };
+                assert_eq!(frame.gather_at + screen.cells() * (CONE_GATHER_WORDS + extra), frame.fill_at);
+                assert_eq!(frame.header()[25..27], [0, 0]);
+                assert_eq!(frame.fill_at + screen.pixels(), frame.specular_at);
+                assert_eq!(frame.specular_at + screen.pixels(), first.words);
+            }
+        }
+    }
 
     // Read the shader's lv[2*k + 1].w from the uploaded layout, after head.
     fn directory_widths(table: &[u8]) -> [u32; FIELD_LEVELS] {

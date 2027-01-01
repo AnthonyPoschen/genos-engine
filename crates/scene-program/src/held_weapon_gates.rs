@@ -41,7 +41,6 @@
 //! reach ramps cut to one tick; the carrier's travel cut; the side rifle with
 //! the hand's turn off; the empty change with no `drop` marker; no pouch;
 //! the ejection socket missing; a remote that drops the hand action.
-#![expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
 
 use std::collections::BTreeMap;
 
@@ -708,13 +707,13 @@ fn the_ak_on_the_soldier_keeps_the_hands_on_its_grips() {
     partial.state.mag = Some(10);
     let mut w = partial.clone();
     let t = act(&b, &mut w, &|w: &mut HeldWeapon| w.reload(), ON);
-    gate(&mut fails, t.miss <= HAND_MISS && t.ticks_full > 0 && t.kinds == ["mag_tactical"] && w.state.mag == Some(w.mech.capacity) && t.mag_step <= MAG_STEP,
+    gate(&mut fails, t.jump <= JUMP && t.miss <= HAND_MISS && t.ticks_full > 0 && t.kinds == ["mag_tactical"] && w.state.mag == Some(w.mech.capacity) && t.mag_step <= MAG_STEP,
         format!("ak reload, 10 left: plays {:?}, after mag {:?}; magazine step {:.1} cm/tick; {}", t.kinds, w.state.mag, t.mag_step * 100.0, line(&t)));
     let mut w = ak.clone();
     w.state.mag = None;
     w.state.chamber = Chamber::Empty;
     let t = act(&b, &mut w, &|w: &mut HeldWeapon| w.reload(), ON);
-    gate(&mut fails, t.miss <= HAND_MISS && t.kinds == ["mag_tactical", "rack"] && w.state.chamber == Chamber::Loaded && t.right_pull.is_some_and(|(m, _)| m <= HAND_MISS),
+    gate(&mut fails, t.jump <= JUMP && t.miss <= HAND_MISS && t.kinds == ["mag_tactical", "rack"] && w.state.chamber == Chamber::Loaded && t.right_pull.is_some_and(|(m, _)| m <= HAND_MISS),
         format!("ak reload, no magazine and an empty chamber: plays {:?} (the magazine, then the right-hand charge), after chamber {:?}; right wrist {} cm from the handle at the pull; {}", t.kinds, w.state.chamber, t.right_pull.map_or("-".into(), |(m, _)| format!("{:.2}", m * 100.0)), line(&t)));
     assert!(fails.is_empty(), "AK gates fail: {fails:?}");
 }

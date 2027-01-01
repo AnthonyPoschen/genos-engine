@@ -5,10 +5,6 @@
         reason = "the renderer reads GENOS_LIGHTING_LAMP_PICK_DIAG; this test is the argument that turns the counters on"
     )
 )]
-#![cfg_attr(
-    test,
-    expect(clippy::expect_used, reason = "a test aborts when a fixture fails")
-)]
 
 //! s7 on lavapipe: 96×54, 4200 settle frames, 64 still and 64 pan.
 //!

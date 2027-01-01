@@ -40,5 +40,5 @@ Pending: PR #135 (unmerged) renames `Fallback` to `Fallback` (name `fallback`, w
 
 ## What not to do
 
-- **No env-var-only quality knobs.** An environment variable mirrors a struct field and a launch argument. It is never the only way to set a value. `scripts/lint-env-mirrors.py` enforces this, and `kind = "todo"` entries are the backlog. Do not add new ones.
+- **No env-var-only quality knobs.** An environment variable mirrors a struct field and a launch argument. It is never the only way to set a value. `scripts/rust-tools/src/bin/lint-env-mirrors.rs` enforces this, and `kind = "todo"` entries are the backlog. Do not add new ones.
 - **No hard-coded per-GPU branches.** The renderer must not branch on vendor or device ID to change quality. Startup may pick a preset from the device (VRAM, ray-query support), but the pick is only a preset value that the player and tools can change.

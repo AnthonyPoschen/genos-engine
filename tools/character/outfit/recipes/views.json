@@ -1,0 +1,18 @@
+[
+  ["front_pouches", {"yaw": 80, "pitch": 35, "center": [0.0, 1.2, 0.2], "extent": 0.15}, ["pouch_front_c", "pouch_admin", "strap_pouch_front_c"]],
+  ["front_pouches_low", {"yaw": 25, "pitch": -25, "center": [0.0, 1.13, 0.22], "extent": 0.1}, ["pouch_front_l", "strap_pouch_front_l"]],
+  ["side_l", {"yaw": 0, "pitch": 0, "center": [0.25, 1.15, 0.02], "extent": 0.12}, ["pouch_side_l", "strap_pouch_side_l"]],
+  ["side_r", {"yaw": 0, "pitch": 0, "center": [-0.25, 1.15, 0.02], "extent": 0.12}, ["pouch_side_r", "strap_pouch_side_r"]],
+  ["back", {"yaw": 90, "pitch": 10, "center": [0.0, 1.25, -0.17], "extent": 0.16}, ["back", "strap_back"]],
+  ["dump", {"yaw": 150, "pitch": 10, "center": [0.09, 1.01, -0.13], "extent": 0.1}, ["pouch_dump", "strap_pouch_dump"]],
+  ["holster", {"yaw": -10, "pitch": 0, "center": [-0.21, 0.82, 0.03], "extent": 0.16}, ["holster", "strap_holster"]],
+  ["holster_side", {"yaw": -95, "pitch": 5, "center": [-0.2, 0.88, 0.02], "extent": 0.2}, ["holster", "strap_holster"]],
+  ["helmet_side", {"yaw": 90, "pitch": 0, "center": [0.0, 1.7, 0.03], "extent": 0.15}, ["rail_l", "counterweight"]],
+  ["helmet_back", {"yaw": 160, "pitch": 30, "center": [0.0, 1.72, 0.0], "extent": 0.14}, ["counterweight", "rail_r"]],
+  ["helmet_front", {"yaw": 0, "pitch": 10, "center": [0.0, 1.7, 0.1], "extent": 0.12}, ["nvg_shroud"]],
+  ["nvg_graze", {"yaw": 85, "pitch": 20, "center": [0.0, 1.74, 0.12], "extent": 0.07}, ["nvg_shroud"]],
+  ["eyewear_low", {"yaw": 20, "pitch": -15, "center": [0.0, 1.665, 0.12], "extent": 0.09}, ["eyewear_lens"]],
+  ["eyewear_side", {"yaw": 90, "pitch": 0, "center": [0.0, 1.67, 0.07], "extent": 0.1, "hide_slots": ["helmet"]}, ["temple_l"]],
+  ["eyewear_top", {"yaw": 0, "pitch": 85, "center": [0.0, 1.68, 0.08], "extent": 0.11, "hide_slots": ["helmet"]}, ["eyewear_lens", "temple_l", "temple_r"]],
+  ["eyewear_back", {"yaw": 135, "pitch": 10, "center": [0.07, 1.68, 0.02], "extent": 0.07, "hide_slots": ["helmet"]}, ["temple_l"]]
+]

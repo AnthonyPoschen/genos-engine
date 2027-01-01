@@ -78,6 +78,9 @@ layout(push_constant) uniform Push {
     // z: spatial radius in pixels (0 skips the neighbour merge)
     // w: M cap for the biased merge
     uvec4 lamp;
+#ifdef PARTICLE_VOLUME
+    uvec4 volume;
+#endif
 } pc;
 
 #include "lighting_cache_slots.glsl"
@@ -205,7 +208,13 @@ const vec4 LIGHTING_MISS = vec4(-1.0, 0.0, 0.0, 0.0);
 // scene.view_up.w is 0 for a perspective view. Above 0 the view is parallel
 // and it is half the picture's height in metres: every ray runs along the
 // view, and starts at the pixel's place on the plane through the eye.
+bool monitor_pixel(uvec2 p, out vec2 uv) {
+    vec2 ndc = (vec2(p) + 0.5) * (2. / vec2(pc.dims.xy)) - 1.;
+    return monitor_panel(ndc, uv) >= 0;
+}
 vec3 lighting_eye_origin(uvec2 p) {
+    vec2 uv;
+    if (scene.monitor_eye.w > 0. && monitor_pixel(p, uv)) return scene.monitor_eye.xyz;
     float half_height = scene.view_up.w;
     if (!(half_height > 0.0)) {
         return scene.eye.xyz;
@@ -216,6 +225,10 @@ vec3 lighting_eye_origin(uvec2 p) {
            + ndc.y * half_height * scene.view_up.xyz;
 }
 vec3 lighting_eye_dir(uvec2 p) {
+    vec2 uv;
+    if (scene.monitor_eye.w > 0. && monitor_pixel(p, uv)) {
+        return normalize(scene.monitor_forward.xyz + uv.x * scene.monitor_right.xyz + uv.y * scene.monitor_down.xyz);
+    }
     if (scene.view_up.w > 0.0) {
         return scene.view_forward.xyz;
     }
@@ -234,6 +247,17 @@ vec3 lighting_eye_dir(uvec2 p) {
                      + ndc.y * t * scene.view_up.xyz);
 }
 
+#include "curvature.glsl"
+
+// The depth buffer measures the projected surface. Lighting probes and
+// shadow triangles use the original mesh height. Undo the horizon drop
+// before adding the eye, while the offset still has millimetre precision.
+vec3 lighting_surface_offset(uvec2 p, float dist) {
+    vec3 offset = lighting_eye_dir(p) * dist;
+    if (scene.relative_z != 0.0) offset.y += curve_drop(offset.xz);
+    return offset;
+}
+
 // Slim G-buffer surface read: position and normal only (2 words instead of 5).
 bool lighting_pos_normal(uvec2 p, out vec3 pos, out vec3 n) {
     uint pixel = p.y * pc.dims.x + p.x;
@@ -243,7 +267,7 @@ bool lighting_pos_normal(uvec2 p, out vec3 pos, out vec3 n) {
     if (!(dist > 0.0)) {
         return false;
     }
-    pos = lighting_eye_origin(p) + lighting_eye_dir(p) * dist;
+    pos = lighting_eye_origin(p) + lighting_surface_offset(p, dist);
     n = lighting_unpack_normal(gbuf_word(pixel, 1u));
     return true;
 }
@@ -260,7 +284,7 @@ bool lighting_surface(uvec2 p, out vec3 pos, out vec3 n, out vec3 albedo, out bo
     if (!(dist > 0.0)) {
         return false;
     }
-    pos = lighting_eye_origin(p) + lighting_eye_dir(p) * dist;
+    pos = lighting_eye_origin(p) + lighting_surface_offset(p, dist);
     n = lighting_unpack_normal(g.y);
     vec4 a = unpackUnorm4x8(g.z);
     albedo = a.rgb;
@@ -316,7 +340,7 @@ uint lighting_hash(uint v) {
 
 // The one key for an integer cell (S86): each coordinate goes through the hash
 // in turn, then the salt. Never XOR per-axis products (x * p1 ^ y * p2 ^ ...):
-// sign-mirrored cells share that key exactly (scripts/lint-shader-hashes.py).
+// sign-mirrored cells share that key exactly (scripts/rust-tools/src/bin/lint-shader-hashes.rs).
 uint hash_cell3(ivec3 c, uint salt) {
     return lighting_hash(uint(c.x) ^ lighting_hash(uint(c.y) ^ lighting_hash(uint(c.z) ^ lighting_hash(salt))));
 }

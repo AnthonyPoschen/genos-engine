@@ -8,6 +8,7 @@
 //   4  a local volume bound is ignored (sphere and box)
 //   8  slice edges are linear in i
 //   16 Henyey-Greenstein g is negated
+//   64 frame slices start at the eye and reach the last volume
 
 struct FroxelVolume {
     // xyz centre. w is 0 for a box and 1 for a sphere.
@@ -23,7 +24,11 @@ struct FroxelLamp {
     vec4 color;
 };
 
+#ifdef PARTICLE_VOLUME
+layout(std430, set = 1, binding = 2) readonly buffer FroxelParams {
+#else
 layout(std430, set = 0, binding = 1) readonly buffer FroxelParams {
+#endif
     // width, height, slices, flags
     uvec4 size;
     vec4 origin;
@@ -55,15 +60,20 @@ const float FROXEL_TAIL_COS = 1.0e-4;
 const float FROXEL_TAIL_INF = 1.0e8;
 const float FROXEL_TAU_SAT = 1.0e6;
 
+bool froxel_frame() { return (fog.size.w & 64u) != 0u; }
+
+float froxel_far() { return froxel_frame() ? fog.origin.w : FROXEL_Z_FAR; }
+
 float froxel_slice_edge(uint index, uint slices) {
     if (slices == 0u) {
         return FROXEL_Z_FAR;
     }
+    if (index == 0u && froxel_frame()) return 0.0;
     float t = float(index) / float(slices);
     if ((fog.size.w & 8u) != 0u) {
         return mix(FROXEL_Z_NEAR, FROXEL_Z_FAR, t);
     }
-    return FROXEL_Z_NEAR * pow(FROXEL_Z_FAR / FROXEL_Z_NEAR, t);
+    return FROXEL_Z_NEAR * pow(froxel_far() / FROXEL_Z_NEAR, t);
 }
 
 float froxel_phase_g(float g) {
@@ -127,6 +137,25 @@ float froxel_falloff(FroxelVolume volume, vec3 point) {
     return clamp(face / volume.shade.z, 0.0, 1.0);
 }
 
+// The projected cell center can miss a bank entirely. Clip the segment
+// before averaging its density so that hard boxes conserve optical depth.
+float froxel_segment_weight(FroxelVolume volume, vec3 p, vec3 delta) {
+    if (volume.position.w < FROXEL_HALF && volume.shade.z <= 0.0) {
+        vec3 offset = volume.position.xyz - p;
+        vec3 inv = 1.0 / mix(delta, vec3(1e-12), lessThan(abs(delta), vec3(1e-12)));
+        vec3 a = (offset - volume.extents.xyz) * inv;
+        vec3 b = (offset + volume.extents.xyz) * inv;
+        vec3 near = min(a,b), far = max(a,b);
+        return max(0.0, min(1.0,min(far.x,min(far.y,far.z))) -
+                        max(0.0,max(near.x,max(near.y,near.z))));
+    }
+    float sum = 0.0;
+    [[dont_unroll]] for (uint tap = 0u; tap < 8u; tap++) {
+        sum += froxel_falloff(volume, p + delta * ((float(tap) + 0.5) / 8.0));
+    }
+    return sum / 8.0;
+}
+
 float froxel_local_density(vec3 point) {
     float sum = 0.0;
     uint n = min(fog.counts.x, 8u);
@@ -152,7 +181,12 @@ float froxel_sigma(vec3 p0, vec3 delta, float distance, vec3 centre) {
         );
         sigma = optical / distance;
     }
-    return sigma + froxel_local_density(centre);
+    if (!froxel_frame()) return sigma + froxel_local_density(centre);
+    [[dont_unroll]] for (uint i = 0u; i < min(fog.counts.x, 8u); i++) {
+        FroxelVolume v = fog.volumes[i];
+        sigma += max(v.extents.w,0.0) * froxel_segment_weight(v,p0,delta);
+    }
+    return sigma;
 }
 
 // ADR 0026 F2. Bit 32 selects the fog-ref column: closed-form optical depth,

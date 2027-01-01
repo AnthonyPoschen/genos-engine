@@ -1,3 +1,4 @@
+mod cuts;
 use std::collections::BTreeMap;
 
 use genos_render::{DrawKind, Object, World};
@@ -5,6 +6,7 @@ use genos_terrain::collision::{Obstacles, Piece};
 
 #[derive(Default)]
 pub(super) struct Damage {
+    cuts: cuts::Cuts,
     structures: BTreeMap<String, Structure>,
     revision: u64,
     moving: bool,
@@ -23,7 +25,8 @@ struct Fragment {
 impl Fragment {
     fn update(&self, object: &mut Object, obstacles: &Obstacles, changed: bool) {
         if changed && !self.structure.is_empty() {
-            object.hidden = !obstacles.split_panel(&self.structure, &self.panel);
+            object.hidden = !obstacles.split_panel(&self.structure, &self.panel)
+                || obstacles.pulverized(self.id);
         }
         if object.hidden {
             return;
@@ -65,6 +68,15 @@ impl Stage {
         let structure = fields.next().filter(|s| !s.is_empty())?;
         let piece = fields.next().filter(|s| !s.is_empty())?;
         let stage = match (piece, fields.next()?, fields.next()) {
+            // Cosmetic nodes share the solid's state. The optional final
+            // field lets exporters keep each child name unique.
+            (_, "intact", None) => Self::Intact(piece.to_owned()),
+            (_, "intact", Some(label))
+                if !matches!(label, "" | "solid" | "shard" | "deck" | "walk" | "ground")
+                    && fields.next().is_none() =>
+            {
+                Self::Intact(piece.to_owned())
+            }
             ("pile", "rubble", None) => Self::Rubble,
             (_, "debris", None) => Self::Debris(piece.to_owned()),
             _ => return None,
@@ -104,8 +116,10 @@ impl Damage {
         model: &genos_load::GltfScene,
         first: usize,
         obstacles: &Obstacles,
+        stream: bool,
+        mut bind_child: impl FnMut(usize, usize) -> bool,
     ) {
-        for (instance, index) in world.add_landscape_instances(model) {
+        for (instance, index) in world.terrain_parts(model, stream) {
             let name = model.instances[instance]
                 .node_name
                 .as_deref()
@@ -142,6 +156,9 @@ impl Damage {
                 .as_deref()
                 .and_then(Stage::parse)
             else {
+                if !bind_child(instance, index - first) {
+                    world.fix_terrain_placement(index);
+                }
                 continue;
             };
             let object = &mut world.objects[index];
@@ -175,27 +192,57 @@ impl Damage {
         }
     }
 
-    pub(super) fn sync(&mut self, obstacles: &Obstacles, scenery: &mut [Object], dt: f32) {
+    pub(super) fn cache_fragments(&self, world: &mut World, first: usize) {
+        if !self.fragments.is_empty() {
+            world.set_dormant_fragments(self.fragments.iter().map(|f| first + f.index));
+        }
+    }
+
+    pub(super) fn sync(&mut self, obstacles: &Obstacles, scenery: &mut [Object], dt: f32) -> bool {
         if self.structures.is_empty() && self.fragments.is_empty() {
-            return;
+            return false;
         }
         let revision = obstacles.damage_revision();
         let changed = revision != self.revision;
         let active = obstacles.loose_stats().1 > 0;
         if !active && !changed && !self.moving {
-            return;
+            return false;
         }
         self.revision = revision;
         self.moving = active || obstacles.rubble_stats().1 > 0;
         for fragment in &self.fragments {
+            if changed
+                && !fragment.structure.is_empty()
+                && obstacles.split_panel(&fragment.structure, &fragment.panel)
+            {
+                self.cuts.apply(
+                    fragment.index,
+                    &mut scenery[fragment.index].kind,
+                    obstacles,
+                    &fragment.structure,
+                    &fragment.panel,
+                );
+            }
             fragment.update(&mut scenery[fragment.index], obstacles, changed);
         }
         for (name, group) in &mut self.structures {
             if changed {
                 group.refresh(name, obstacles, scenery);
+                for draw in &group.draws {
+                    if let Stage::Intact(id) = &draw.stage {
+                        self.cuts.apply(
+                            draw.index,
+                            &mut scenery[draw.index].kind,
+                            obstacles,
+                            name,
+                            id,
+                        );
+                    }
+                }
             }
             self.moving |= group.advance(scenery, dt);
         }
+        changed
     }
 }
 
@@ -254,11 +301,15 @@ impl Structure {
 impl super::Stream {
     pub(crate) fn piece_draws(&self, structure: &str) -> Vec<(&str, usize)> {
         let first = self.base - self.models;
-        self.damage.structures.get(structure).into_iter()
+        self.damage
+            .structures
+            .get(structure)
+            .into_iter()
             .flat_map(|group| &group.draws)
             .filter_map(|draw| match &draw.stage {
                 Stage::Intact(name) => Some((name.as_str(), first + draw.index)),
                 _ => None,
-            }).collect()
+            })
+            .collect()
     }
 }

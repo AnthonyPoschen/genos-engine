@@ -70,7 +70,7 @@ impl Frame<'_> {
         while conn.sent.len() > SNAPSHOT_HISTORY {
             conn.sent.pop_front();
         }
-        let (datagrams, wire) = split(&mut conn.endpoint, now_us, tick, &encoded.payload);
+        let (datagrams, wire) = split(&mut conn.endpoint, now_us, tick, &encoded.payload, &[]);
         let wire_u64 = u64::try_from(wire).unwrap_or(0);
         conn.stats.bytes_down += wire_u64;
         conn.stats.snapshots += 1;

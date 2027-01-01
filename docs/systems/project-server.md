@@ -1,6 +1,7 @@
 # Genos project server
 
-Use this Linux server to read and edit saved solids in a shared scene.
+Use this Linux server to edit saved solids in a shared scene. The stdio
+bridge also edits [private mesh documents](#edit-a-mesh).
 Each project root has a separate backend. A chat can change its target
 without moving another chat or restarting Codex.
 
@@ -81,6 +82,65 @@ project location qualify. A standalone project can select only itself.
 Each stdio connection has one active selection. Chats that share a
 transport must use separate connections for independent selections.
 
+## Edit a mesh
+
+Use the project MCP connection for native meshes. After a bridge upgrade,
+reconnect the client and check `tools/list` for `mesh.doc_open`. A worker
+restart alone leaves the old stdio bridge in place.
+
+Select the checkout as above. Pass its `selection_id` on **every** mesh
+call. Each connection keeps a separate set of documents per checkout.
+Switch back to resume an edit. Disconnecting drops unsaved meshes.
+No mesh command changes the shared scene or its revision.
+
+1. Call `mesh.docs` to list open names, kinds and revisions.
+   Call `mesh.native_help` with just `selection_id` for the full index by
+   task and a starter batch. Pass `query` to search for a task such as
+   `bevel` or a command such as `select_move`. Exact names come first.
+   If `more` is true, choose a name from `groups` to narrow the search.
+2. Call `mesh.doc_open` with a name and `"native":{}` for a new mesh.
+   Use `"native":{"import":"assets/cab.gmesh"}` to edit a binary mesh.
+   To resume a native JSON file or restore saved history, open an empty
+   document and send `load` with its path as a separate command.
+3. Call `mesh.doc_command` with `{"command":"describe"}` in the
+   `command` field. Use the returned mesh revision for `expect_revision`.
+   Send one intent per batch, up to 1024 commands. For example, this
+   request adds a named panel to a new document.
+
+```json
+{
+  "selection_id": "<from worktree.select>",
+  "name": "cab",
+  "expect_revision": 1,
+  "command": [
+    {"command":"add_primitive","part":"roof","primitive":{"kind":"cuboid","size":[2,0.2,1]}},
+    {"command":"set_part_material","name":"roof","material":"paint"}
+  ]
+}
+```
+
+4. Inspect the result with `describe`, `check` and
+   `{"command":"render_view","yaw":35,"pitch":20,"size":384,"png":"roof.png"}`.
+   Read `mesh.doc_journal` to see the requests. Use `mesh.doc_undo` with
+   the document name to undo the batch. Add `"redo":true` to replay it.
+5. Save a kept edit separately with
+   `{"command":"save","path":"cab.gmesh"}`. The file stem must match
+   the document name. Reopen and check it before `mesh.doc_close`.
+   Undo changes memory only. Save again to update the file.
+
+Use relative paths inside the selected checkout. Run only in trusted
+projects. Mesh commands run synchronously with local file access. File
+outputs survive undo and failed batches. Coordinate saves with other
+editors because mesh revisions cover private memory only.
+
+For a [mesh asset](mesh-asset.md) use `"asset":{}` and retrieve the
+bundle as JSON with `read`. For live placement and mesh-workbench
+sessions use the [standalone editor](mesh-workbench.md).
+
+Run `cargo test -p genos-engine --test project_server mesh_edits` to
+check discovery, selection, revision conflicts, undo, isolation and a
+binary round trip through the stdio bridge.
+
 ## Share a scene
 
 Each open file has one revision. When two clients edit revision 7, the first
@@ -116,10 +176,39 @@ authorship. A new bridge receives a new identity.
 
 ## Open a window and play
 
-From the checkout you want to edit, run `genos-engine editor`. Use
-`--project ROOT` to choose it explicitly and `--size 1280x720` to request
-an initial size. The launcher passes the display name to the worker and
-returns after the first frame. A second launch uses the existing window.
+Run `genos-engine editor` from a trusted checkout. Use `--project ROOT`
+to choose it explicitly and `--size 1280x720` to request an initial size.
+
+A game with a Rust editor can add `.genos/launch.json` alongside
+`.genos/project.toml`.
+
+```json
+{
+  "bin": "my-editor",
+  "features": "editor",
+  "scene": "assets/scenes/region.scene",
+  "env": { "GENOS_MCP_PORT": "8767" }
+}
+```
+
+The command runs the Cargo binary in the foreground from the project root
+with a locked release build. Cargo builds it on demand. The scene must
+resolve inside the checkout. Its filename stem must match the scene name.
+Genos sets `GENOS_SCENES` to the containing directory and passes the stem
+to `--scene`. Set `"resume": true` for editors that support `--default-scene`.
+This makes the configured scene a fallback for the last saved viewport.
+The optional `features` string selects Cargo features.
+The optional `env` object supplies string defaults for unset variables.
+Pass additional editor arguments after `--`. This launches project code
+and uses the caller’s display. Close it in the editor.
+
+Use `genos-engine editor --shared` for the shared viewport. This is the
+default without `.genos/launch.json`. The shared scene and its Play
+executable still come from `.genos/project.toml`. Only this viewport
+responds to `genos-engine editor --close`. The launcher resolves relative
+Wayland socket names in the caller's runtime directory before sending
+them to the worker, which may have started without `XDG_RUNTIME_DIR`.
+It returns after the first frame. A second launch uses the existing window.
 A named Wayland connection takes priority. X11 needs a display that the
 worker can authenticate to. The author and the bridges must share the
 same private runtime directory.
@@ -162,9 +251,11 @@ conflict rules as an agent edit.
 
 For agent controls, verify the worktree and read `editor.context`. The
 `author` object describes the native editor. Its selection is independent
-of the agent's `editor.select`. Open the same scene in the bridge before
-changing the author's controls. Include the current `selection_id` on each
-change. The inspector is available while the window is closed.
+of the agent's `editor.select`. `marked_cells` lists the terrain cells the
+author marked in **Cells**. The same object is on `author.marked_cells`.
+Open the same scene in the bridge before changing the author's controls.
+Include the current `selection_id` on each change. The inspector is
+available while the window is closed.
 
 For a temporary [tool](editor/agent-inspection.md#contextual-tools), call
 `editor.tool` with the actual scene and target. This example adds a button
@@ -259,6 +350,100 @@ The other menu entries act on the project.
   window cancels the queue. Resume before restarting the worker. Check
   `hold` and `held` in `mcp status --json`.
 
+## Edit terrain grades
+
+Call `editor.terrain` with `selection_id`, a project-relative terrain `scene`
+such as `assets/scenes/island.scene`, and `action: "read"`. The reply lists
+saved modifiers. Supply `id` to filter that list. An unknown ID returns an
+empty list. The `revision` string covers the entire grade set, even when
+filtered. Use that string as `expected_revision` on each write.
+
+Use `action: "upsert"` with a complete `modifier` object. This example
+sets a pad at 23.65 m and raises it by 5 mm per metre towards positive Z.
+
+```json
+{
+  "id": "Service pad",
+  "points": [[100,50],[120,50],[120,60],[100,60]],
+  "height": 23.65,
+  "slope": [0,0.005],
+  "falloff": 2,
+  "spacing": 0.3125,
+  "priority": 2
+}
+```
+
+Supply at least three map points in metres, ordered around the boundary.
+Height applies at the first point. Omit `color` to inherit the ground
+colour or supply three RGB bytes. An existing ID keeps its position in
+the list. To remove a grade, use `action: "delete"` with its top-level
+`id`. After a conflict, read again before retrying.
+
+Set `relative` to true to add the height to existing terrain. For an
+absolute grade, optional `surface` selects grass, pavement, gravel,
+loose_gravel, dirt, mud or metal. Optional `follow` takes an object
+with the terrain child's `source` string and the initial `anchor` in
+world [X,Y,Z] metres. The saved polygon stays in those original map
+coordinates. The runtime adds the child's translation since that anchor.
+See [local grading](terrain.md#grade-local-terrain).
+
+Each write saves the sibling `island.grades.json` immediately. The solid
+document's undo history and numeric revision are separate. Use **Terrain**
+then **Refresh terrain** to load changes. Coordinate with any open terrain editor
+before writing because reads only include saved grades.
+
+## Plan terrain subgroups
+
+Call `editor.cell_plan` with a current `selection_id` and the scene's declared
+name. Use `action: "read"` to inspect saved groups even when the terrain
+window is closed. Use `editor.context` for the author's live selection.
+
+Preview a batch under an existing group. New subgroups can include
+`elevation_m` as an inclusive pair of whole metres above sea level, low
+then high. Include negative depths for submerged ground. The range is
+planning metadata and stays fixed when cells or terrain change.
+
+A subgroup with regional cells may also supply `detail_cells`, a list of
+256 m cells along the boundary. Exclude detail cells covered by a full
+cell in that subgroup. Both lists together can contain up to 4096 marks.
+For a purely detailed group, use `cell_m` 256 and `cells` alone.
+Each coordinate is a global [X, Z] index on its own grid. Use floor
+division for negative metres.
+
+```json
+{
+  "selection_id": "<from worktree.select>",
+  "scene": "island",
+  "action": "preview",
+  "changes": [
+    {"name":"Apron","parent":"Airfield","cell_m":64,"cells":[[2,3],[3,3]],"elevation_m":[12,18],"description":"Keep the taxi lane clear"},
+    {"name":"Tower","parent":"Apron","cell_m":16,"cells":[[8,12]],"notes":[{"cell_m":16,"cell":[8,12],"text":"Face the runway"}]}
+  ]
+}
+```
+
+Review the returned groups. Repeat the changes with `action: "apply"` and
+the returned `preview` token. The whole batch saves together. If the file
+or changes differ, preview again. List each group once, parents before
+children. For an existing group send only its name and new notes. An agent
+cannot replace an existing note, delete a group or change terrain through
+this tool. The editor picks up additions without changing the selection.
+If a field is being edited, finish that edit and reopen Cells to refresh.
+
+## Standalone terrain context
+
+Every project MCP client can read `editor.context.terrain_view` while the
+standalone editor has terrain open in this checkout. This field identifies
+the standalone scene, camera and [marked cells](editor/agent-inspection.md).
+The shared document and its revision keep their own identity. Use the
+standalone editor's own MCP port to access its Ask queue.
+
+The worker reads the newest responding terrain window through a read-only
+Unix socket in the same private runtime directory. Start the editor from
+the project root with a scene inside the checkout. The view is optional.
+It is absent when no matching editor responds within 500 ms or the reply
+exceeds the 4 MiB limit. Closing the window ends the live feed.
+
 ## Ask an agent
 
 Open **Ask** from the toolbar or a selected object's panel. Type in the
@@ -266,8 +451,8 @@ message field or click the microphone to [record a walkthrough or an
 object message](editor/ask-audio.md). Stop the recording, then press
 Enter or click the send arrow. Escape drops the draft. The × on a
 queued row cancels that request. The panel shows listeners and claims.
-The request records the author's scene path, revision, selection and
-camera at submission. A listener polls the same project's
+The request records the author's scene path, revision, selection,
+camera and marked cells at submission. A listener polls the same project's
 `editor.context` over stdio. Submitting a request does not start a
 Codex turn. Check the listener count before expecting a response.
 
@@ -302,6 +487,8 @@ and project-relative `scene`. The default is 960×540. The result includes
 a PNG and its path, client, document, revision, preview flag, dimensions
 and camera. Images go under the client's `capture_dir` in the project.
 The inspection light and sky affect only the rendered copy.
+The native viewport and private captures both use FXAA on supported
+display formats, as the editor does.
 
 The worker creates Vulkan resources on the first capture or window open.
 A failed render leaves scene reads and edits available. Two offscreen

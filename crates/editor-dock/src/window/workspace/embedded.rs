@@ -26,6 +26,14 @@ impl Editor {
         self.show_surface("find")
     }
 
+    /// Open Cells from the host toolbar.
+    ///
+    /// # Errors
+    /// An unfinished preview blocks the change of panel.
+    pub fn show_cells(&mut self) -> Result<(), String> {
+        self.show_surface("cells")
+    }
+
     /// Consume a request to open the host's Settings panel.
     pub fn take_settings(&mut self) -> bool {
         self.workspace

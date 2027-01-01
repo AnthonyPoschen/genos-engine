@@ -4,7 +4,7 @@ use genos_mcp::{
     json::{self, int, object, string, Value},
     ProjectPicture, ProjectSession,
 };
-use genos_render::Renderer;
+use genos_render::{Antialias, Renderer};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -84,7 +84,7 @@ impl Captures {
         };
         if let Some((key, _)) = fields
             .iter()
-            .find(|(k, _)| !matches!(k.as_str(), "width" | "height" | "scene"))
+            .find(|(k, _)| !matches!(k.as_str(), "width" | "height" | "scene" | "aa"))
         {
             return Err(format!("unknown capture field {key}"));
         }
@@ -97,6 +97,10 @@ impl Captures {
                 .ok_or_else(|| format!("{key} must be between 64 and {limit}")),
         };
         let (width, height) = (extent("width", 960, 1920)?, extent("height", 540, 1080)?);
+        let aa = match args.get("aa") {
+            None => super::preferences::Preferences::load(None).antialias(),
+            Some(value) => Antialias::parse(value.as_str().ok_or("aa must be a string")?)?,
+        };
         let scene = args
             .get("scene")
             .map(|_| wire::text(args, "scene"))
@@ -105,6 +109,13 @@ impl Captures {
         let renderer = self.target(token, &picture, width, height)?;
         let mut camera = picture.camera.clone();
         let world = worlds.get(&picture, &mut camera, None, None)?;
+        renderer.set_antialias(aa);
+        if aa.is_temporal() {
+            const WARMUP_FRAMES: usize = 16;
+            for _ in 0..WARMUP_FRAMES {
+                renderer.draw(world, &camera, false)?;
+            }
+        }
         let pixels = renderer
             .draw(world, &camera, true)?
             .ok_or("no pixels returned from GPU")?;
@@ -120,6 +131,7 @@ impl Captures {
             ("path", string(path.display().to_string())),
             ("scene", string(picture.path.display().to_string())),
             ("client", string(client)),
+            ("aa", string(aa.name())),
             (
                 "revision",
                 int(i64::try_from(picture.revision).map_err(|e| e.to_string())?),

@@ -1,6 +1,3 @@
-#![cfg_attr(test, expect(clippy::expect_used, reason = "a test aborts when a fixture fails"))]
-#![cfg_attr(test, expect(clippy::unwrap_used, reason = "a test aborts when a fixture fails"))]
-
 //! A section title folds the rows under it, and the next frame keeps that fold.
 
 use genos_scene::Camera;

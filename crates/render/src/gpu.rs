@@ -48,10 +48,6 @@
 )]
 #![cfg_attr(
     test,
-    expect(clippy::expect_used, reason = "a test aborts when a fixture fails")
-)]
-#![cfg_attr(
-    test,
     expect(
         clippy::field_reassign_with_default,
         reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
@@ -176,27 +172,49 @@ use crate::world::World;
 include!(concat!(env!("OUT_DIR"), "/shaders.rs"));
 
 mod atlas;
+mod overlay;
+use overlay::screen_quads_ext;
+mod times;
+pub use times::{
+    check_gi_metrics_arg, check_gpu_times_arg, gi_metrics_flag_needs_value,
+    gpu_times_flag_needs_value,
+};
+use times::{
+    gi_metrics_enabled, gpu_times_every, overlap_ms, pass_times, present_name, roll_printed_times,
+    FrameStamp, GpuTimes, FRAME_STAMPS, GI_SAMPLE_CAP, LIGHTING_STAMPS, RESTIR_PREPARE_AT,
+    RESTIR_STAMP_AT,
+};
+mod preview_materials;
 mod exposure;
 mod compute_batch;
 mod fog;
+mod weather_shadow;
 mod media_check;
+mod nanite_caps;
+mod nanite_pass;
+pub use nanite_pass::{
+    NaniteClusterVertex, NaniteFullFrameInput, NaniteFullFrameReport, NaniteGpuFrameInput,
+    NaniteGpuFrameReport, SkinDrawStats,
+};
 mod opening;
+mod heat_pass;
 mod particle_pass;
+mod profile;
 mod pass_sync;
-mod plant_hiz;
-mod plant_inputs;
-mod plant_pass;
 mod pipeline_cache;
 mod present;
+mod presenter;
 mod shapes;
+mod upscale;
 mod skinning;
 mod skin_cache;
-mod skin_draws;
-pub use skin_draws::SkinDrawStats;
 mod stage;
+mod field_upload;
+mod scene_upload;
 mod stream_probe;
 mod view_quality;
 mod memory_log;
+mod diagnostics;
 mod traffic;
 
 pub use stream_probe::{StreamPartProbe, StreamProbe, StreamTextureProbe};
@@ -297,14 +315,19 @@ impl MaterialStats {
     }
 }
 
-struct SceneExposure {
+struct ParentLayer {
+    identity: u64,
+    shape_keys: Vec<Option<u64>>,
+    pool_objects: std::collections::BTreeSet<usize>,
     scale: f32,
     ev100: f64,
     look: Option<crate::hdr_output::HdrLook>,
 }
 
 pub struct Renderer {
-    scene_exposure: Option<SceneExposure>,
+    layers: Vec<ParentLayer>,
+    drawn_depth: usize,
+    expected_parent: Option<u64>,
     returning_from_preview: bool,
     gpu: Gpu,
     water_worker: crate::water_worker::WaterWorker,
@@ -317,15 +340,20 @@ pub struct Renderer {
     shapes: crate::pool::MeshPool,
     plant_stats: crate::foliage::PlantCullStats,
     shape_keys: Vec<Option<u64>>,
+    pool_objects: std::collections::BTreeSet<usize>,
+    warmup: shapes::Warmup,
     /// Last overlay list. The same list reuses its vertices.
     overlay_rects: Vec<ScreenRect>,
     /// Lines drawn with the overlay rectangles, in the same draw.
     overlay_lines: Vec<ScreenLine>,
     /// Alpha-blended SDF rounded quads and textured RGBA sprites drawn over the overlay.
     overlay_quads: Vec<ScreenQuad>,
+    atlas_panels: [Option<crate::monitor::AtlasPanel>; 2],
     overlay_verts: Vec<crate::pack::GpuVertex>,
     /// Every frame copies its picture into host memory, for `read_earlier_frame`.
     keep_pictures: bool,
+    kept_picture: Option<usize>,
+    earlier_picture: Option<usize>,
     /// Debug view and lighting overrides ([`debug_view`]).
     debug: debug_view::DebugState,
     /// One wait inside `poll_idle`, planted by the quit harness.
@@ -335,69 +363,19 @@ pub struct Renderer {
     slow_fence: Option<Duration>,
     /// The optic the eye looks through this frame (`scope.rs`); none draws no lens.
     scope: Option<crate::scope::ScopeView>,
+    monitor: Option<crate::monitor::MonitorView>,
     native_scope: bool,
     /// The lens history's jitter and camera (`scope::LensHistory`).
     lens_history: crate::scope::LensHistory,
     /// Each draw's own demand on its streamed atlas, last frame ([`Self::stream_probe`]).
     stream_parts: Vec<crate::material_stream::PartDemand>,
+    /// Cached World -> Nanite compiler for rigid opaque scene geometry.
+    nanite_world: crate::nanite_world::NaniteWorldCompiler,
 }
 
+mod startup;
+
 impl Renderer {
-    pub fn open(
-        display: *mut c_void,
-        surface: *mut c_void,
-        width: u32,
-        height: u32,
-    ) -> Result<(Self, genos_window::ShutdownPermit), String> {
-        Self::open_with_overlay(display, surface, width, height, &[])
-    }
-
-    /// Present an initial set of screen rectangles before compiling lighting.
-    /// This transient presentation does not advance scene history or frame counters.
-    /// An empty slice preserves the normal clear on launch.
-    ///
-    /// # Errors
-    /// Returns the device, swapchain or pipeline error that prevented startup.
-    pub fn open_with_overlay(
-        display: *mut c_void,
-        surface: *mut c_void,
-        width: u32,
-        height: u32,
-        overlay: &[ScreenRect],
-    ) -> Result<(Self, genos_window::ShutdownPermit), String> {
-        Self::open_window(display, surface, width, height, overlay, false)
-    }
-
-    /// Open one window with GI counters for its performance panel.
-    ///
-    /// # Errors
-    /// Returns the device, swapchain or pipeline error that prevented startup.
-    pub fn open_with_metrics(
-        display: *mut c_void, surface: *mut c_void, width: u32, height: u32,
-    ) -> Result<(Self, genos_window::ShutdownPermit), String> {
-        Self::open_window(display, surface, width, height, &[], true)
-    }
-
-    fn open_window(
-        display: *mut c_void, surface: *mut c_void, width: u32, height: u32,
-        overlay: &[ScreenRect], metrics: bool,
-    ) -> Result<(Self, genos_window::ShutdownPermit), String> {
-        let mut gpu = Gpu::open(Some((display, surface)), width, height, overlay, metrics)?;
-        gpu.window_owned = true;
-        Ok((Self::from_gpu(gpu), genos_window::ShutdownPermit::issue()))
-    }
-
-    /// Draw into SDR color targets without a display connection. Drop retires all GPU work.
-    ///
-    /// # Errors
-    /// Returns the Vulkan startup error or an invalid extent.
-    pub fn open_offscreen(width: u32, height: u32) -> Result<Self, String> {
-        if width == 0 || height == 0 {
-            return Err("offscreen dimensions must be positive".into());
-        }
-        Gpu::open(None, width, height, &[], false).map(Self::from_gpu)
-    }
-
     fn from_gpu(gpu: Gpu) -> Self {
         let width = gpu.extent_w;
         let height = gpu.extent_h;
@@ -408,27 +386,36 @@ impl Renderer {
             height,
             wire_on: false,
             world_identity: 0,
-            scene_exposure: None,
+            layers: Vec::new(),
+            drawn_depth: 0,
+            expected_parent: None,
             returning_from_preview: false,
             water_worker: crate::water_worker::WaterWorker::default(),
             memory: FrameMemory::default(),
             shapes: crate::pool::MeshPool::default(),
             plant_stats: crate::foliage::PlantCullStats::default(),
             shape_keys: Vec::new(),
+            pool_objects: std::collections::BTreeSet::new(),
+            warmup: shapes::Warmup::default(),
             overlay_rects: Vec::new(),
             overlay_lines: Vec::new(),
             overlay_quads: Vec::new(),
+            atlas_panels: [None; 2],
             overlay_verts: Vec::new(),
             keep_pictures: false,
+            kept_picture: None,
+            earlier_picture: None,
             debug: debug_view::DebugState {
                 unfilled,
                 ..debug_view::DebugState::default()
             },
             slow_fence: None,
             scope: None,
+            monitor: None,
             native_scope: false,
             lens_history: crate::scope::LensHistory::default(),
             stream_parts: Vec::new(),
+            nanite_world: crate::nanite_world::NaniteWorldCompiler::default(),
         }
     }
 
@@ -482,6 +469,11 @@ impl Renderer {
         }
     }
 
+    /// Project the atlas onto a visible world panel before ordinary UI overlays.
+    pub fn set_atlas_panels(&mut self, panels: [Option<crate::monitor::AtlasPanel>; 2]) {
+        self.atlas_panels = panels;
+    }
+
     /// Upload an RGBA8888 sprite atlas for textured [`ScreenQuad`] overlays.
     /// Uploads only when `atlas.key` changes.
     pub fn set_overlay_atlas(&mut self, atlas: Option<&OverlayAtlas>) -> Result<(), String> {
@@ -515,12 +507,12 @@ impl Renderer {
         self.gpu.submit_pending
     }
 
-    /// Pixels from the frame before the latest submit. That frame keeps its own lamp.
+    /// Pixels retained before the latest draw attempt, including a failed acquire.
     ///
     /// Needs `set_keep_pictures(true)` before both draws. A flight whose fence was
     /// reset and not submitted is not waited.
     pub fn read_earlier_frame(&mut self) -> Result<Vec<u8>, String> {
-        let slot = self.gpu.flight;
+        let slot = self.earlier_picture.take().ok_or("no earlier picture retained")?;
         self.gpu.read_host(slot)
     }
 
@@ -583,7 +575,7 @@ impl Renderer {
     }
 
     pub fn resize(&mut self, width: u32, height: u32) -> Result<(), String> {
-        if !extent_needed(self.width, self.height, width, height) {
+        if !extent_needed(self.gpu.native[0], self.gpu.native[1], width, height) {
             return Ok(());
         }
         self.gpu.recreate(width, height)?;
@@ -835,6 +827,16 @@ impl Renderer {
         self.gpu.lighting_span_ms()
     }
 
+    /// Stop accumulating profile rows if the output fills up.
+    pub fn stop_performance_samples(&mut self) {
+        self.gpu.profile = None;
+    }
+
+    /// Read profile data collected since the previous call.
+    pub fn take_performance_samples(&mut self) -> Option<String> {
+        self.gpu.profile.as_mut().map(std::mem::take)
+    }
+
     /// Surface-cache counters from the latest world round, or the frame copy
     /// when that round has not written yet.
     ///
@@ -1038,6 +1040,32 @@ impl Renderer {
         self.gpu.device_bytes.get()
     }
 
+    /// Return the latest failed allocation, even if a smaller retry succeeded.
+    pub fn take_allocation_failure(&self) -> Option<String> {
+        self.gpu.allocation_failure.take()
+    }
+
+    /// A change can retire all sampled images before the next frame completes.
+    pub fn materials_changed(&self, world: &World) -> bool {
+        !self.gpu.materials_current(world)
+    }
+
+    /// Window allocations grouped by call site. Driver heap usage includes
+    /// resources outside the allocation tracker. Field and mip bytes overlap sites.
+    #[must_use]
+    pub fn memory_report(&self) -> String {
+        let gpu = &self.gpu;
+        let heap = gpu.heap_usage().map_or_else(
+            || "budget=unknown".to_owned(),
+            |(budget, usage)| format!("budget_bytes={budget} usage_bytes={usage}"),
+        );
+        let fields = gpu.landscape_layout.2;
+        let reserved = gpu.mesh_field_cap;
+        let mips = self.material_page_bytes();
+        let sites = traffic::local_sites(&gpu.memory_props.types);
+        format!("gpu frame={} {heap} field_bytes={fields} field_capacity={reserved} mip_bytes={mips} {sites}", gpu.presented)
+    }
+
     /// Vulkan traffic for the window since process startup. Offscreen devices use
     /// separate entry points. Their memory usage is available via [`Self::device_bytes`].
     #[must_use]
@@ -1188,7 +1216,12 @@ impl Renderer {
         let began = Instant::now();
         let limited = self.gpu.lighting.view_quality.limited_camera(camera);
         let camera = limited.as_ref().unwrap_or(camera);
+        // Acquire can fail after the next fence resets, before the flight
+        // advances. Only a successful submit gives us a new picture.
+        self.earlier_picture = self.kept_picture.take();
+        self.gpu.begin_history(camera, world.scene.light_len());
         let result = self.draw_frame(world, camera, overlay, readback, wireframe, prepared);
+        self.gpu.end_history(result.as_ref().err().map(String::as_str));
         self.gpu.draw_ms = Some(began.elapsed().as_secs_f32() * 1000.0);
         if result.is_ok() {
             self.gpu.checkpoint_pipeline_cache();
@@ -1205,9 +1238,9 @@ impl Renderer {
         wireframe: bool,
         prepared: Option<&crate::WaterFrame>,
     ) -> Result<Option<Vec<u8>>, String> {
-        let mut timings = self.gpu.gpu_times.as_ref()
-            .filter(|times| times.print && times.every == 1)
-            .map(|_| (std::time::Instant::now(), String::new()));
+        let mut timings = (self.gpu.profile.is_some() || self.gpu.gpu_times.as_ref()
+            .is_some_and(|times| times.print && times.every == 1))
+            .then(|| (std::time::Instant::now(), String::new()));
         let mut checkpoint = |phase: &str| {
             if let Some((last, line)) = &mut timings {
                 use std::fmt::Write;
@@ -1218,18 +1251,40 @@ impl Renderer {
         };
         // A different world is a scene switch: the cached texels belong to the
         // old one (docs/systems/lighting/surface-cache-wall-leak.md).
-        if world.identity() != self.world_identity {
+        let depth = self.layers.len();
+        if world.identity() != self.world_identity || depth != self.drawn_depth {
+            let returning = self.expected_parent.take().is_some_and(|id| id == world.identity());
+            let linked = depth > 0 || returning;
             if self.world_identity != 0 {
                 self.reset_lighting_cache();
             }
+            self.gpu.temporal.previous = None;
+            if linked {
+                // Compiled geometry is content keyed. Only the view, instance
+                // bindings and explicit scene batches depend on this layer.
+                if !returning {
+                    self.shape_keys.clear();
+                    self.pool_objects.clear();
+                }
+                self.nanite_world.switch_layer();
+                self.gpu.invalidate_nanite_view();
+            } else {
+                self.shape_keys.clear();
+                self.pool_objects.clear();
+                self.warmup = shapes::Warmup::default();
+                self.nanite_world.clear();
+                self.gpu.invalidate_nanite_cache();
+            }
+            self.drawn_depth = depth;
             self.world_identity = world.identity();
-            self.shape_keys.clear();
         }
         // A lamp added, removed, recoloured or dimmed is followed incrementally
         // (lighting_wrc_note_lamps: the change ring and the settle rounds drain
         // the old bounce), not by dropping the cache: a reset showed the frame
         // after a power step with no bounce at all, a pop below both levels.
-        self.gpu.sync_materials(world)?;
+        checkpoint("switch");
+        self.gpu.sync_materials(world, depth)?;
+        checkpoint("atlas");
         // A resize may arrive before the next snapshot. Keep the projection
         // and the worker's near-plane waterline on the same aspect meanwhile.
         let [width, height] = prepared.map_or([self.width, self.height], crate::WaterFrame::extent);
@@ -1237,6 +1292,9 @@ impl Renderer {
         let native = self.scope.as_ref()
             .filter(|_| self.native_scope && !wireframe && self.gpu.lighting_active())
             .and_then(|view| view.native_mask(camera, height, aspect));
+        let monitor = self.monitor.as_ref()
+            .filter(|_| self.scope.is_none() && !wireframe && self.gpu.lighting_active())
+            .and_then(|view| view.frame(camera, aspect, [width, height]));
         let history = self.scope.as_ref().filter(|_| native.is_none());
         let mut fresh = false;
         if history.is_some_and(crate::scope::ScopeView::temporal) {
@@ -1248,35 +1306,52 @@ impl Renderer {
             lens.shift = mask.shift_px;
         }
         let (projection, relative_z) = world.projection(camera, aspect);
+        checkpoint("projection");
+        let temporal = self.gpu.antialias.is_temporal() && self.gpu.defocus == 0.
+            && crate::gate::guard(crate::gate::TEMPORAL_AA)
+            && self.gpu.lighting_active() && self.gpu.antialias.fxaa_layout(self.gpu.format).is_some()
+            && self.scope.is_none() && monitor.is_none() && !wireframe && camera.parallel_half <= 0.
+            && self.debug.view.mode == crate::ViewMode::Full;
+        if self.gpu.temporal.mode != self.gpu.antialias {
+            self.gpu.temporal.previous = None;
+            self.gpu.temporal.mode = self.gpu.antialias;
+        }
+        let jitter = self.gpu.temporal.begin(camera, temporal, world.weather_light_key);
+        let shift = if temporal { jitter } else { lens.jitter };
+        let matrix = crate::scope::jitter_view_proj(projection, camera, shift, self.width, self.height);
         let request = if prepared.is_none() {
-            self.water_worker.begin(world, camera, relative_z, aspect)?
+            self.water_worker.begin(world, camera, relative_z, aspect, &matrix)?
         } else {
             None
         };
-        let matrix = crate::scope::jitter_view_proj(projection, camera, lens.jitter, self.width, self.height);
         let eye = [camera.position.x, camera.position.y, camera.position.z];
-        if let Some(view) = &self.scope {
-            self.gpu.scope_portal = view.portal_words(camera);
-            self.gpu.scope_lens = view.lens_words(camera.view_tan, aspect, &lens);
-        } else {
-            self.gpu.scope_portal = [0; crate::scope::PORTAL_WORDS];
-            self.gpu.scope_lens = [0; crate::scope::LENS_WORDS];
-        }
-        self.memory.set_limit(world.frame_budget_bytes);
-        self.memory.begin_frame();
+        self.gpu.prepare_optics(self.scope.as_ref(), camera, aspect, &lens, world.image_intensifier);
+        checkpoint("water_request");
+        self.begin_geometry(world.frame_budget_bytes);
         self.shapes.begin_frame();
         self.shape_keys.resize(world.objects.len(), None);
         self.gpu.scope_mask = native;
+        self.gpu.monitor = monitor;
         let zoom = native.map(|mask| {
             self.gpu.scope_lens[7] |= crate::scope::NATIVE;
             mask.project(matrix)
-        });
-        let mut mirrors = crate::mesh_mirror::visible(world, camera, &matrix, aspect);
+        }).or_else(|| monitor.map(|frame| frame.zoom));
+        checkpoint("geometry");
+        let mut mirrors = crate::mesh_mirror::visible(world, camera, &matrix, aspect, [self.width, self.height]);
         let single_view = world.reflectors.is_empty() && mirrors.is_empty();
         let opaque = !wireframe && camera.parallel_half <= 0. && self.gpu.lighting_active() && single_view;
         let mask = native.filter(|_| opaque);
-        let indirect = opaque && self.gpu.use_indirect_plants(world);
-        let raster = pack::PlantRaster { opaque, indirect, mirrors: &mirrors };
+        let nanite_rigid = self.gpu.lighting_active()
+            && monitor.is_none()
+            && !wireframe
+            && self.gpu.nanite_caps.atomic_int64_buffer
+            && (world.projectors.is_empty() || !crate::gate::guard(crate::gate::PROJECTORS));
+        let batch_terrain = nanite_rigid && single_view && zoom.is_none();
+        // Game, studio and standalone views can change lens without touching the world.
+        let zoom_factor = self.scope.as_ref().map_or(1., crate::scope::ScopeView::magnification);
+        let foliage_focal = 0.5 * genos_math::f32_from_f64(f64::from(self.height)) * zoom_factor
+            / camera.view_tan.max(0.001);
+        let raster = pack::PlantRaster { batch_terrain, viewport: [self.width, self.height], opaque, remote: monitor.is_some(), mirrors: &mirrors };
         checkpoint("setup");
         let (pack, ranges, stats) = pack::pack_frame_with_lens(world, &matrix, eye, &mut self.memory, zoom.as_ref(), mask, raster);
         self.plant_stats = stats;
@@ -1290,13 +1365,28 @@ impl Renderer {
             self.overlay_rects.clear();
             self.overlay_rects.extend_from_slice(overlay);
         }
-        let overlay_verts = self.overlay_verts.clone();
+        let mut overlay_verts = self.overlay_verts.clone();
+        self.gpu.panel_matrices = self.atlas_panels.map(|panel| {
+            let panel = panel?;
+            let projection = panel.projection(camera.position, matrix, relative_z)?;
+            overlay_verts.extend(screen_quads_ext(&[ScreenQuad {
+                x: 0.,
+                y: 0.,
+                w: 1.,
+                h: 1.,
+                color: [1.; 3],
+                alpha: 1.,
+                radius: 0.,
+                uv: Some(panel.uv),
+            }]));
+            Some(projection)
+        });
         self.wire_on = wireframe;
         checkpoint("pack");
         let demand = self.gpu.demand_cache.views(
             world, camera, ([self.width, self.height], &matrix),
-            zoom.as_ref().map(|vp| (vp, f32::from_bits(self.gpu.scope_lens[2]))),
-            &pack, &self.gpu.streamer,
+            zoom.as_ref().map(|vp| (vp, monitor.map_or(f32::from_bits(self.gpu.scope_lens[2]), |frame| frame.power))),
+            (&pack, readback), &self.gpu.streamer,
         );
         checkpoint("views");
         self.gpu.tick_materials(self.memory.accounted(), &demand.views)?;
@@ -1313,17 +1403,52 @@ impl Renderer {
         // OUT_OF_DATE acquire leaves the slot in that state.
         if self.gpu.flight_live[slot] {
             self.gpu.wait_flight(slot)?;
+            let fb = self.gpu.collect_nanite_feedback(slot);
+            self.gpu.nanite_feedback.extend(fb);
         }
         checkpoint("wait");
         self.gpu.bind_flight();
         // Field movers must be noted before instance oid tagging so mesh KEEP
         // ids (10001+) match this frame's live set.
-        self.sync_fields(world)?;
+        self.sync_fields(world, &mut checkpoint)?;
         checkpoint("fields");
         let mut dynamic = Vec::new();
         let mut draws = Vec::new();
         let mut instances = vec![identity_instance()];
-        let mut skin_bounds = vec![None];
+        let profile_geometry = self.gpu.profile.is_some() || self.gpu.gpu_times.as_ref().is_some_and(|t| t.print && t.every == 1);
+        let mut misses = 0;
+        let mut build_us = 0;
+        let mut largest = (0, 0);
+        let mut ready = self.prepare_visible(world, &pack.draws, nanite_rigid && single_view);
+        if let Some(unconsumed) = self.gpu.nanite_frame.take() {
+            let recycled = self.nanite_world.reclaim_unconsumed_frame(unconsumed);
+            self.gpu.nanite_frame_recycle = Some(recycled);
+        }
+        self.nanite_world
+            .configure_frame(world.scene.geometry, self.gpu.vram, self.gpu.transfer_bytes);
+        let slice_budget = (!readback && !self.keep_pictures && self.gpu.presented > 0)
+            .then_some(std::time::Duration::from_millis(5));
+        self.nanite_world.begin_frame_with_budget(slice_budget);
+        if !self.gpu.nanite_feedback.is_empty() || self.nanite_world.has_streamed_dags() {
+            let feedback = std::mem::take(&mut self.gpu.nanite_feedback);
+            self.nanite_world.process_gpu_feedback(&feedback);
+        }
+        if nanite_rigid {
+            self.nanite_world.prepare_visible_misses(
+                world,
+                &pack.draws,
+                &pack.draw_object,
+                &pack.draw_skin,
+                &ranges,
+                &mut self.memory,
+            );
+        }
+        checkpoint("prepare");
+        let mut nanite_skip_instance = Vec::new();
+        let mut nanite_plant_candidates = 0_usize;
+        let track_legacy = self.gpu.measure_nanite();
+        let (mut leg_draws, mut leg_strand, mut leg_cut, mut leg_occ, mut leg_det, mut leg_fin, mut leg_oth) =
+            (0_u32, 0_u64, 0_u64, 0_u64, 0_u64, 0_u64, 0_u64);
         for (draw_i, item) in pack.draws.iter().enumerate() {
             match item {
                 pack::PackedDraw::Shape {
@@ -1342,18 +1467,19 @@ impl Renderer {
                     if !self.memory.contains_shape(*key) {
                         continue;
                     }
-                    let Some(block) = self.resident_shape(*key, world, source) else {
-                        continue;
-                    };
-                    let instance = instances.len() as u32;
                     // Stable draw→mover id: occluder KEEP index + 1, or mesh
                     // field KEEP index + 10001. Static / non-KEEP stays 0.
                     let occ = pack.draw_occluder.get(draw_i).copied().flatten();
                     let obj = pack.draw_object.get(draw_i).copied();
-                    if let Some(index) = obj {
-                        self.shape_keys[index] = Some(*key);
-                    }
-                    let object_id = self.gpu.mover_object_id_for_draw(occ, obj);
+                    // Reserve an ID outside the mover ranges for transient
+                    // geometry. Both raster paths carry it to taa.comp.
+                    let object_id = if obj.is_some_and(|i| world.transient_mesh(i))
+                        && crate::gate::guard(crate::gate::TRANSIENT_HISTORY)
+                    {
+                        0x4000_0000
+                    } else {
+                        self.gpu.mover_object_id_for_draw(occ, obj)
+                    };
                     let (skin_base, skin_count) =
                         pack.draw_skin.get(draw_i).copied().unwrap_or((0, 0));
                     let object = obj.and_then(|i| world.objects.get(i));
@@ -1361,14 +1487,84 @@ impl Renderer {
                     let plants = skin_count != 0 && matches!(
                         object.map(|o| &o.kind), Some(crate::world::DrawKind::Mesh { .. })
                     );
+                    let nanite_plant_eligible = nanite_rigid && plants;
+                    if nanite_plant_eligible {
+                        let start = usize::try_from(skin_base).unwrap_or(0);
+                        let count = usize::try_from(skin_count).unwrap_or(0);
+                        let records = if batch_terrain { &self.memory.plant_scratch } else { &pack.bones };
+                        let placements = records
+                            .get(start..start.saturating_add(count))
+                            .unwrap_or(&[]);
+                        nanite_plant_candidates += self.nanite_world.push_plant_batch(
+                            world,
+                            &crate::nanite_world::NanitePlantInput {
+                                focal_px: foliage_focal,
+                                magnification: zoom_factor,
+                                key: *key,
+                                object_id,
+                                color: *color,
+                                emission: *emission,
+                                roughness: *roughness,
+                                metallic: *metallic,
+                                material_flags: *material_flags,
+                                obj_index: obj,
+                                placements,
+                                branches: ranges.get(draw_i).copied().unwrap_or_default(),
+                                eye,
+                            },
+                        );
+                        if single_view {
+                            if let Some(index) = obj {
+                                self.shape_keys[index] = Some(*key);
+                            }
+                            continue;
+                        }
+                    }
+                    let nanite_routed = nanite_rigid
+                        && !plants
+                        && self.nanite_world.push_packed_shape(
+                            world,
+                            &crate::nanite_world::NanitePackedShape {
+                                grouped: obj.is_some_and(|i| pack.copies.contains_key(&i)),
+                                copies: obj.and_then(|i| pack.copies.get(&i)).map_or(&[], Vec::as_slice),
+                                draw: item,
+                                object_id,
+                                obj_index: obj,
+                                skin_base,
+                                skin_count,
+                                opaque_batch_track: opaque && pack.draws.len() >= 256,
+                                eye,
+                            },
+                        );
+                    if nanite_routed && single_view {
+                        if let Some(index) = obj {
+                            self.shape_keys[index] = Some(*key);
+                        }
+                        continue;
+                    }
+                    let miss = (profile_geometry && !self.shapes.contains(*key)).then(std::time::Instant::now);
+                    let Some(block) = self.resident_shape(*key, world, source, &mut ready) else {
+                        continue;
+                    };
+                    if let Some(start) = miss {
+                        let us = start.elapsed().as_micros();
+                        misses += 1;
+                        build_us += us;
+                        largest = largest.max((us, *key));
+                    }
+                    let instance = instances.len() as u32;
+                    if nanite_routed || nanite_plant_eligible {
+                        nanite_skip_instance.resize(instance as usize + 1, false);
+                        nanite_skip_instance[instance as usize] = true;
+                    }
+                    if let Some(index) = obj {
+                        self.shape_keys[index] = Some(*key);
+                        self.pool_objects.insert(index);
+                    }
                     let copies = if plants { skin_count } else {
                         crate::foliage::copies(*material_flags, object)
                     };
                     let palette = if plants { skin_count | (1 << 31) } else { skin_count };
-                    skin_bounds.push(object.filter(|o| {
-                        copies == 1 && skin_count != 0 && material_flags & crate::foliage::MAT_STRAND == 0
-                            && matches!(o.kind, crate::DrawKind::SkinnedMesh { .. })
-                    }).map(|o| o.live_bounds(&world.scene)));
                     instances.push(InstanceRec {
                         model: *model,
                         // w: emitted light as shared-exponent bits (0: none) for the
@@ -1390,8 +1586,30 @@ impl Renderer {
                         _ => &[],
                     };
                     let spans = DrawSpan::shape(block, hidden, plants, copies, instance);
+                    let mut span_tris = 0_u64;
                     for span in spans {
+                        if track_legacy && !(nanite_routed || nanite_plant_eligible) {
+                            span_tris = span_tris.saturating_add(
+                                u64::from(span.count / 3).saturating_mul(u64::from(span.copies)),
+                            );
+                        }
                         span.append(&mut draws, ranges.get(draw_i).copied().unwrap_or_default());
+                    }
+                    if track_legacy && !(nanite_routed || nanite_plant_eligible) {
+                        leg_draws = leg_draws.saturating_add(1);
+                        if (*material_flags & crate::foliage::MAT_STRAND) != 0 {
+                            leg_strand = leg_strand.saturating_add(span_tris);
+                        } else if *cutoff > 0.0 {
+                            leg_cut = leg_cut.saturating_add(span_tris);
+                        } else if (*material_flags & (1 << 26)) != 0 {
+                            leg_occ = leg_occ.saturating_add(span_tris);
+                        } else if (*material_flags & crate::world::MAT_DETAIL_HEIGHT) != 0 {
+                            leg_det = leg_det.saturating_add(span_tris);
+                        } else if (*material_flags & 128) != 0 {
+                            leg_fin = leg_fin.saturating_add(span_tris);
+                        } else {
+                            leg_oth = leg_oth.saturating_add(span_tris);
+                        }
                     }
                 }
                 pack::PackedDraw::Dynamic(verts) => {
@@ -1407,6 +1625,7 @@ impl Renderer {
                         first_copy: 0,
                         copies: 1,
                         shapes: false,
+                        page: 0,
                         index_bytes: None,
                         first,
                         count: verts.len() as u32,
@@ -1415,11 +1634,45 @@ impl Renderer {
                 }
             }
         }
+        if nanite_plant_candidates > 0 {
+            self.plant_stats.gpu_candidates = nanite_plant_candidates;
+        }
+        checkpoint("draws");
         self.memory.finish_frame();
         let radius = self.retain_nearby_shapes(world, eye);
         self.shapes.finish_frame();
-        checkpoint("draws");
-        if let Err(error) = self.gpu.upload_shapes(&mut self.shapes, &mut draws, radius) {
+        checkpoint("retain");
+        let visible_vertices = self.shapes.pending().len();
+        if !readback && world.terrain_horizon_m > 0. {
+            self.warm_scenery(world, eye, radius, &matrix, nanite_rigid && single_view);
+            if nanite_rigid && single_view && self.layers.is_empty() {
+                self.nanite_world.warm_scenery(
+                    world,
+                    eye,
+                    radius,
+                    &matrix,
+                    &mut self.memory,
+                    &mut self.shape_keys,
+                    self.gpu.frame_dt,
+                );
+            }
+        }
+        checkpoint("prefetch");
+        if profile_geometry {
+            let stride = shapes::STRIDE;
+            let visible = visible_vertices as u64 * stride;
+            let prefetch = self.shapes.pending().len() as u64 * stride - visible;
+            let row = format!("GEOMETRY frame={} misses={misses} build_us={build_us} slowest_us={} key={:x} visible_bytes={visible} speculative_bytes={prefetch} retained_bytes={}\n",
+                self.gpu.presented + 1, largest.0, largest.1, self.shapes.retained_vertices() * stride);
+            if let Some(profile) = &mut self.gpu.profile {
+                profile.push_str(&row);
+            } else {
+                eprint!("{row}");
+            }
+        }
+        if let Err(error) = self.gpu.upload_shapes(&self.shapes, &mut draws, radius) {
+            self.gpu.wait_all_inflight()?;
+            self.gpu.release_shape_pages();
             self.shapes = crate::pool::MeshPool::default();
             return Err(error);
         }
@@ -1440,6 +1693,7 @@ impl Renderer {
                     first_copy: 0,
                     copies: 1,
                     shapes: false,
+                    page: 0,
                     index_bytes: None,
                     first: 0,
                     count,
@@ -1472,22 +1726,22 @@ impl Renderer {
         };
         self.gpu.upload_parts(&dynamic, tail)?;
         let mut pack = pack;
+        pack.monitor = monitor.map(|frame| frame.words);
         pack.scope_mask = native.filter(|_| crate::gate::guard(crate::gate::SCOPE_LIGHTING));
         if crate::gate::guard(crate::gate::TERRAIN_DEPTH) {
             pack.relative_z = relative_z;
         }
         checkpoint("parts");
         self.gpu.prepare_skin_cache(&mut pack.bones, &pack.tables)?;
-        let batch = !wireframe && zoom.is_none() && single_view;
-        self.gpu.prepare_skin_draws(&mut draws, &skin_bounds, batch, opaque, pack.relative_z)?;
-        let plants = indirect.then_some(plant_inputs::Frame {
-            world, pack: &pack, matrix: &matrix, eye, zoom: zoom.as_ref(), mask, draws: &draws,
-        });
-        self.gpu.write_palettes(&mut instances, &pack.bones, &pack.tables, plants)?;
+        self.gpu.write_bones(&pack.bones, &pack.tables, 0)?;
+        if self.nanite_world.needs_grass_cover() {
+            self.nanite_world.set_grass_cover(&world.grass_cover.nodes);
+        }
         pack.bones.clear();
         self.memory.bone_scratch = std::mem::take(&mut pack.bones);
         checkpoint("palettes");
         self.gpu.write_instances(&instances)?;
+        checkpoint("instances");
         if self.memory.image_uploaded() {
             // The particle image is one shared buffer. Both frames can sample it.
             let (width, height) = self.memory.image_size();
@@ -1500,6 +1754,13 @@ impl Renderer {
             self.memory.clear_image_upload();
         }
         pack::apply_view(&mut pack, camera, aspect);
+        if temporal {
+            // Raster moved right/down, so a pixel centre sees the ray to its left/up.
+            let scale = 2. * camera.view_tan / height.max(1) as f32;
+            for axis in 0..3 {
+                pack.view_forward[axis] += scale * (jitter[1] * pack.view_up[axis] - jitter[0] * pack.view_right[axis]);
+            }
+        }
         self.gpu.unfilled_eye = [camera.position.x, camera.position.y, camera.position.z];
         self.gpu.unfilled_yaw = camera.yaw;
         self.gpu.unfilled_pitch = camera.pitch;
@@ -1530,27 +1791,82 @@ impl Renderer {
         self.debug.apply(&mut pack);
         self.debug.view = saved_debug_view;
         self.gpu.upload_scene(&pack)?;
+        checkpoint("scene_bytes");
         self.gpu.reflection.relative_z = pack.relative_z;
         self.gpu.note_vertex_count(world_dynamic);
         self.gpu.set_draws(draws);
+        self.gpu.nanite_skip_instance = nanite_skip_instance;
+        if track_legacy {
+            self.gpu.set_nanite_legacy_breakdown(
+                leg_draws, leg_strand, leg_cut, leg_occ, leg_det, leg_fin, leg_oth,
+            );
+        }
+        let recycle = self.gpu.nanite_frame_recycle.take();
+        self.gpu.nanite_frame = if self.gpu.lighting_active()
+            && !wireframe
+            && self.gpu.nanite_caps.atomic_int64_buffer
+            && crate::gate::guard(crate::gate::NANITE_VIS_GBUFFER)
+            && self.width > 0
+            && self.height > 0
+        {
+            Some(self.nanite_world.finish_frame(
+                world,
+                eye,
+                pack.relative_z,
+                camera.parallel_half,
+                pack.view_forward,
+                recycle,
+            ))
+        } else {
+            self.gpu.nanite_frame_recycle = recycle;
+            None
+        };
+        checkpoint("nanite_finish");
         self.gpu.note_overlay_count(overlay_count);
         self.gpu
             .note_reflections(world, camera, aspect, quad_first, water);
         self.gpu
-            .note_particles(&world.scene.particles, camera, aspect);
+            .note_particles(world, camera, aspect);
+        self.gpu.note_heat(world, camera, aspect);
         self.gpu.wire_on = wireframe;
+        if self.gpu.profile.is_some() {
+            use std::fmt::Write;
+            let path = if self.gpu.has_nanite_work(world) {
+                "nanite"
+            } else if !self.gpu.nanite_caps.atomic_int64_buffer {
+                "legacy_no_atomic_int64_buffer"
+            } else if wireframe {
+                "legacy_wireframe"
+            } else if !self.gpu.lighting_active() {
+                "legacy_unlit"
+            } else if self.gpu.nanite_frame.is_none() {
+                "legacy_disabled"
+            } else {
+                "legacy_no_candidates"
+            };
+            let streamed = self.gpu.nanite_frame.as_ref().is_some_and(|f| f.stream_active);
+            if let Some(profile) = &mut self.gpu.profile {
+                let _ = writeln!(profile,
+                    "NANITE_PATH frame={} path={path} streamed={streamed} runtime_builds={} legacy_draws={leg_draws}",
+                    self.gpu.presented + 1, self.nanite_world.uncooked_builds());
+            }
+        }
         self.gpu.copy_picture = readback || self.keep_pictures;
         self.gpu.sync_lighting_settings(&world.scene)?;
+        checkpoint("effects");
         self.gpu.sync_cone(world, [camera.position.x, camera.position.y, camera.position.z])?;
         self.gpu.set_froxel_frame(&world.scene, camera, aspect);
         checkpoint("scene");
-        if !self.gpu.record_and_submit(&matrix)? {
+        if !self.gpu.record_and_submit(world, &matrix, eye)? {
             return Ok(None);
         }
+        self.gpu.temporal.submitted(camera, world.weather_light_key);
+        self.kept_picture = self.keep_pictures.then_some(slot);
         let pixels = if readback {
             self.gpu.wait_gpu()?;
-            self.gpu.collect_plants(slot, &mut self.plant_stats)?;
-            self.gpu.collect_skin_draws(slot)?;
+            self.gpu.collect_nanite_cull_stats()?;
+            let fb = self.gpu.collect_nanite_feedback(slot);
+            self.gpu.nanite_feedback.extend(fb);
             let pixels = self.gpu.read_color()?;
             if !self.keep_pictures {
                 self.gpu.free_picture_host();
@@ -1560,64 +1876,29 @@ impl Renderer {
             None
         };
         checkpoint("submit");
-        let result = self.gpu.present()?;
+        let result = self.gpu.present_scene(!readback)?;
         checkpoint("present");
         if let Some((_, line)) = timings {
-            eprintln!("RENDER_US frame={}{}", self.gpu.presented, line);
+            if let Some(profile) = &mut self.gpu.profile {
+                use std::fmt::Write;
+                let _ = writeln!(profile, "RENDER_US frame={}{}", self.gpu.presented, line);
+            } else {
+                eprintln!("RENDER_US frame={}{}", self.gpu.presented, line);
+            }
         }
         if result == OUT_OF_DATE || result == SUBOPTIMAL {
-            self.gpu.recreate(self.width, self.height)?;
+            self.gpu.recreate_surface()?;
             self.width = self.gpu.extent_w;
             self.height = self.gpu.extent_h;
         }
         Ok(pixels)
     }
 
-    /// Draw one frame and record a Vulkan timestamp span around that GPU work.
-    ///
-    /// `cpu` is the host time of this call. `gpu` is the timestamp span when the
-    /// fence has already signaled, for example after a readback wait. The fence
-    /// wait is not the GPU time. [`Renderer::draw`] does not record timestamps.
-    pub fn draw_profiled(
-        &mut self,
-        world: &World,
-        camera: &Camera,
-        overlay: &[ScreenRect],
-        readback: bool,
-        wireframe: bool,
-    ) -> Result<(Option<Vec<u8>>, DrawProfile), String> {
-        if self.gpu.timestamp_period <= 0.0 || self.gpu.timestamp_bits == 0 {
-            return Err("Vulkan timestamp queries are not available on this device".into());
-        }
-        let start = Instant::now();
-        self.gpu.profile_submit = true;
-        let drawn = self.draw_with_overlay(world, camera, overlay, readback, wireframe);
-        let cpu = start.elapsed();
-        self.gpu.profile_submit = false;
-        let pixels = drawn?;
-        let gpu = self.gpu.collect_submitted_if_ready()?;
-        Ok((pixels, DrawProfile { cpu, gpu }))
-    }
-
-    /// GPU times whose fences have signaled, in submit order. This does not wait.
-    pub fn poll_gpu_times(&mut self) -> Result<Vec<Duration>, String> {
-        self.gpu.collect_ready(false)?;
-        Ok(self.gpu.ready.drain(..).collect())
-    }
-
-    /// Wait for outstanding timestamp queries and return those GPU times.
-    ///
-    /// The wait is not added to the returned durations. Call this before the
-    /// renderer is dropped so a finished run can store the device times.
-    pub fn finish_gpu_times(&mut self) -> Result<Vec<Duration>, String> {
-        self.gpu.collect_ready(true)?;
-        Ok(self.gpu.ready.drain(..).collect())
-    }
-
     /// Hand the GPU tracer the world's mesh SDF instances when they changed.
-    fn sync_fields(&mut self, world: &World) -> Result<(), String> {
+    fn sync_fields(&mut self, world: &World, checkpoint: &mut dyn FnMut(&str)) -> Result<(), String> {
         let live = crate::mesh_field::live_instances(world);
         self.gpu.note_field_movers(&live);
+        checkpoint("movers");
         let key = crate::mesh_field::field_key(&live);
         self.gpu.sync_fields(key, &live, crate::landscape::Landscape::new(world))
     }
@@ -1627,13 +1908,12 @@ impl Renderer {
         let camera = Camera::opening();
         let matrix = view_proj(&camera, 1.0);
         let eye = [camera.position.x, camera.position.y, camera.position.z];
-        self.memory.set_limit(world.frame_budget_bytes);
-        self.memory.begin_frame();
+        self.begin_geometry(world.frame_budget_bytes);
         let mut pack = pack::pack_frame(world, &matrix, eye, &mut self.memory);
         let aspect = self.width as f32 / self.height.max(1) as f32;
         pack::apply_view(&mut pack, &camera, aspect);
         self.gpu.wait_all_inflight()?;
-        self.sync_fields(world)?;
+        self.sync_fields(world, &mut |_| {})?;
         self.gpu.upload_scene(&pack)?;
         Ok(())
     }
@@ -1779,29 +2059,6 @@ impl Renderer {
 
     pub fn height(&self) -> u32 {
         self.height
-    }
-
-    /// Blur the scene before overlays. Zero restores normal resolve. Values from one to four widen the blur.
-    pub fn set_defocus(&mut self, amount: f32) {
-        self.gpu.defocus = if amount.is_finite() && crate::gate::guard(crate::gate::DEFOCUS) {
-            amount.clamp(0.0, 4.0)
-        } else {
-            0.0
-        };
-    }
-
-    /// Requested defocus on this renderer.
-    pub fn defocus(&self) -> f32 {
-        self.gpu.defocus
-    }
-
-    /// Picture filter for the next draw. The renderer starts at `Off`.
-    pub fn set_antialias(&mut self, mode: Antialias) {
-        self.gpu.antialias = mode;
-    }
-
-    pub fn antialias(&self) -> Antialias {
-        self.gpu.antialias
     }
 
     /// Frames in a row GI has seen the same scene (camera, lights, objects): its
@@ -2120,6 +2377,7 @@ struct DrawSpan {
     first_copy: u32,
     copies: u32,
     shapes: bool,
+    page: usize,
     index_bytes: Option<u64>,
     first: u32,
     count: u32,
@@ -2204,63 +2462,6 @@ fn screen_lines(lines: &[ScreenLine]) -> Vec<GpuVertex> {
     verts
 }
 
-fn screen_quads_ext(quads: &[ScreenQuad]) -> Vec<GpuVertex> {
-    let mut verts = Vec::with_capacity(quads.len() * 6);
-    for q in quads {
-        if q.w <= 0.0 || q.h <= 0.0 || q.alpha <= 0.001 {
-            continue;
-        }
-        let x0 = q.x;
-        let y0 = q.y;
-        let x1 = q.x + q.w;
-        let y1 = q.y + q.h;
-        let alpha = q.alpha.clamp(0.0, 1.0);
-        if let Some([u0, v0, u1, v1]) = q.uv {
-            let shade = -(3.0 + alpha);
-            let corner = |x: f32, y: f32, u: f32, v: f32| GpuVertex {
-                pos: [x, y, 0.0],
-                albedo: q.color,
-                normal: [0.0; 3],
-                shade,
-                uv: [u, v],
-                joints: [0; 4],
-                weights: [0; 4],
-            };
-            verts.extend([
-                corner(x0, y0, u0, v0),
-                corner(x1, y0, u1, v0),
-                corner(x1, y1, u1, v1),
-                corner(x0, y0, u0, v0),
-                corner(x1, y1, u1, v1),
-                corner(x0, y1, u0, v1),
-            ]);
-        } else {
-            let hw = q.w * 0.5;
-            let hh = q.h * 0.5;
-            let shade = -(1.0 + alpha);
-            let normal = [hw, hh, q.radius];
-            let corner = |x: f32, y: f32, lx: f32, ly: f32| GpuVertex {
-                pos: [x, y, 0.0],
-                albedo: q.color,
-                normal,
-                shade,
-                uv: [lx, ly],
-                joints: [0; 4],
-                weights: [0; 4],
-            };
-            verts.extend([
-                corner(x0, y0, -hw, -hh),
-                corner(x1, y0, hw, -hh),
-                corner(x1, y1, hw, hh),
-                corner(x0, y0, -hw, -hh),
-                corner(x1, y1, hw, hh),
-                corner(x0, y1, -hw, hh),
-            ]);
-        }
-    }
-    verts
-}
-
 /// Column-major map from pixel space to Vulkan NDC. (0, 0) is the top-left.
 fn pixel_matrix(width: f32, height: f32) -> [f32; 16] {
     let mut matrix = [0.0; 16];
@@ -2279,6 +2480,7 @@ pub(crate) fn extent_needed(old_w: u32, old_h: u32, new_w: u32, new_h: u32) -> b
 
 #[allow(dead_code)]
 struct Gpu {
+    diagnostics: diagnostics::Diagnostics,
     get_instance: GetProc,
     get_device: GetProc,
     instance: Handle,
@@ -2290,6 +2492,7 @@ struct Gpu {
     compute_queue: Handle,
     compute_family: u32,
     presentation: Option<Presentation>,
+    presenter: presenter::Presenter,
     window_owned: bool,
     swapchain: Handle,
     format: i32,
@@ -2302,6 +2505,8 @@ struct Gpu {
     scrgb_white: f64,
     /// `VK_EXT_hdr_metadata` was enabled on the device.
     hdr_metadata: bool,
+    native: [u32; 2],
+    scale: u32,
     extent_w: u32,
     extent_h: u32,
     /// Swapchain present mode: 0 immediate, 1 mailbox, 2 FIFO.
@@ -2315,22 +2520,24 @@ struct Gpu {
     /// Alias of `vertices[flight]`. Drop destroys `vertices`, not this copy.
     vertex: Buffer,
     vertices: [Buffer; 2],
-    /// Shared shape pool. Compaction remaps the current draws before submission.
-    shapes: Buffer,
-    /// How many shape vertices have been read by a submitted frame.
-    shapes_submitted: u32,
+    /// Page indices are stable for the lifetime of a resident block.
+    shapes: Vec<Buffer>,
+    retired_shapes: [Vec<Buffer>; 2],
     shape_upload_bytes: u64,
+    shape_updates: Option<shapes::Updates>,
+    shape_copy: Option<(Handle, Handle, Buffer)>,
     /// One instance buffer per frame in flight. The vertex shader reads the
     /// buffer for its flight. A moving box can update the idle flight without
     /// waiting for the frame still on the GPU.
     instance_bufs: [Buffer; 2],
     bone_bufs: [Buffer; 2],
+    palettes: [skinning::Palette; 2],
     table_keys: [Vec<u64>; 2],
     skin_cache: skin_cache::Cache,
-    skin_draws: skin_draws::Pass,
     draws: Vec<DrawSpan>,
     vertex_count: u32,
     overlay_count: u32,
+    panel_matrices: [Option<[f32; 16]>; 2],
     render_pass: Handle,
     pipeline: Handle,
     /// Depth only, over the opaque shapes, before `pipeline` (aa_gpu.rs raster_scene).
@@ -2384,6 +2591,8 @@ struct Gpu {
     /// `[1]` names the same buffer). A frame copies only the 256-byte blocks that
     /// differ, from the staging buffer, in the frame's command stream.
     scene_shadow: Vec<u8>,
+    full_sky: bool,
+    weather_shadow: weather_shadow::Cache,
     particle_buf: Buffer,
     overlay_atlas_buf: Buffer,
     overlay_atlas_key: u64,
@@ -2404,13 +2613,15 @@ struct Gpu {
     atlas_mode: Buffer,
     atlas_linear: u32,
     atlas_lod: [u32; 2],
-    plant_hiz: plant_hiz::HiZ,
-    plant_pass: plant_pass::PlantPass,
-    plant_draw_limit: u32,
-    plant_pipes: [Handle; 2],
-    plants: plant_inputs::Inputs,
+    nanite_pass: nanite_pass::NanitePass,
+    nanite_frame: Option<crate::nanite_world::NaniteFrameUpload>,
+    nanite_frame_recycle: Option<crate::nanite_world::NaniteFrameUpload>,
+    nanite_feedback: Vec<crate::nanite_vis::GpuPageRequest>,
+    nanite_skip_instance: Vec<bool>,
     /// The device enabled `textureCompressionBC`.
     bc_textures: bool,
+    nanite_caps: crate::nanite_raster::DeviceRasterCaps,
+    draw_indirect_count: bool,
     /// One texel copied from the colour atlas by the transfer. The CPU never
     /// stores a mip byte here.
     atlas_readback: Buffer,
@@ -2425,6 +2636,10 @@ struct Gpu {
     stream_sources: Vec<StreamSource>,
     /// Device images that received a real transfer copy.
     stream_pages: Vec<StreamPage>,
+    preview_materials: bool,
+    allocation_failure: std::cell::Cell<Option<String>>,
+    material_depth: usize,
+    saved_materials: std::cell::Cell<Vec<(usize, Box<preview_materials::Saved>)>>,
     /// Signalled by a transfer submit the next graphics submit must see.
     transfer_done: Handle,
     /// The graphics submit waits on `transfer_done` once.
@@ -2434,9 +2649,10 @@ struct Gpu {
     /// them on the device and share the world's storage until upload.
     mesh_field: Buffer,
     mesh_field_cap: u64,
+    instance_trees: crate::landscape::InstanceTrees,
     mesh_field_key: u64,
     mesh_field_layout: u64,
-    landscape_pending: Vec<std::sync::Arc<[u32]>>,
+    landscape_pending: Vec<std::sync::Arc<crate::landscape::Tree>>,
     landscape_layout: (u64, usize, usize),
     mesh_field_shadow: Vec<u8>,
     mesh_field_dirty: Vec<(usize, usize)>,
@@ -2492,7 +2708,10 @@ struct Gpu {
     media_groups: u32,
     /// Stage-1 particle buffers. Absent until an emitter dispatches.
     particle_pass: Option<particle_pass::Pass>,
+    heat: heat_pass::State,
     /// The emitter the next compute step runs. None skips the dispatch.
+    effect_bytes: Vec<u8>,
+    effect_frame: Option<crate::effects::Frame>,
     particle_job: Option<particle_pass::Job>,
     /// Seconds for the next particle step. Zero does not integrate or emit.
     particle_dt: f32,
@@ -2521,6 +2740,7 @@ struct Gpu {
     particle_stamps_pending: [bool; 2],
     /// View-projection used by the flight that stored scene depth.
     particle_view_proj: [[f32; 16]; 2],
+    monitor: Option<crate::monitor::Frame>,
     scope_mask: Option<crate::scope::ScopeMask>,
     /// The scope portal's fragment push words for this frame (`scope_portal.glsl`).
     scope_portal: [u32; crate::scope::PORTAL_WORDS],
@@ -2562,7 +2782,7 @@ struct Gpu {
     /// Non-null buffers and images freed after the drain. Zero means the
     /// lighting step freed nothing the test can see.
     teardown_frees: std::cell::Cell<u32>,
-    /// Accepted presents or offscreen draws.
+    /// Queued presents or offscreen draws.
     presented: u64,
     /// The lifecycle is draining and destroying. Lighting waits must not block.
     lifecycle_release: bool,
@@ -2580,6 +2800,7 @@ struct Gpu {
     shutdown_fence: Handle,
     /// Fence for the compute-queue drain submit, when that queue is distinct.
     shutdown_compute: Handle,
+    shutdown_present: Handle,
     max_storage_range: u32,
     max_image_2d: u32,
     atlas_layout: [atlas::Layout; 2],
@@ -2593,6 +2814,7 @@ struct Gpu {
     /// per-pass GPU times of every frame and light build,
     /// averaged and printed every `frames` frames ([`GPU_TIMES_FRAMES`] by default).
     gpu_times: Option<Box<GpuTimes>>,
+    profile: Option<String>,
     demand_cache: crate::material_stream::DemandCache,
     profile_submit: bool,
     stamp_pending: [bool; 2],
@@ -2600,6 +2822,7 @@ struct Gpu {
     ready: VecDeque<Duration>,
     submitted_slot: Option<usize>,
     antialias: Antialias,
+    dlaa_supported: std::sync::OnceLock<bool>,
     defocus: f32,
     /// Last known layout of each flight's color image. `0` is undefined. `6` is transfer source.
     color_layout: [u32; 2],
@@ -2613,6 +2836,7 @@ struct Gpu {
     aa_desc_layout: Handle,
     aa_layout: Handle,
     aa_fxaa: Handle,
+    temporal: Temporal,
     aa_pool: Handle,
     aa_sets: [Handle; 2],
     /// Mirror views, water surfaces and the grade buffer.
@@ -2678,7 +2902,7 @@ struct StreamSource {
     /// This chain is the image the fragment shader fetches.
     sampled: bool,
     original: [u32; 2],
-    chain: crate::material_stream::Chain,
+    chain: atlas::UploadChain,
     /// Mip last copied into the device atlas. `None` until the first copy.
     shown: Option<u32>,
 }
@@ -2924,6 +3148,7 @@ impl Gpu {
         height: u32,
         opening: &[ScreenRect],
         metrics: bool,
+        cache: Option<&std::path::Path>,
     ) -> Result<Self, String> {
         unsafe {
             let get_instance = load_instance_proc()?;
@@ -2994,7 +3219,7 @@ impl Gpu {
                 app_version: 1,
                 engine: app_name.as_ptr() as *const c_char,
                 engine_version: 1,
-                api: API_VERSION,
+                api: nanite_caps::instance_api_version(get_instance, if native_library(Antialias::Fsr).is_some() || native_library(Antialias::Dlaa).is_some() { API_VERSION | (2 << 12) } else { API_VERSION }),
             };
             #[repr(C)]
             struct InstInfo {
@@ -3185,6 +3410,14 @@ impl Gpu {
             } else {
                 1
             };
+            // Use another queue in the same present-capable family. The
+            // swapchain images stay in that family and need no ownership transfer.
+            let present_index = queue_infos[0].count;
+            let dedicated = window.is_some() && gfx_queues > present_index
+                && surface_extension_name() == b"VK_KHR_wayland_surface\0";
+            if dedicated {
+                queue_infos[0].count += 1;
+            }
             let enumerate_device_ext: unsafe extern "system" fn(
                 Handle,
                 *const c_char,
@@ -3226,16 +3459,19 @@ impl Gpu {
             } else {
                 None
             };
-            // VkPhysicalDeviceFeatures: fragmentStoresAndAtomics (26) for the GI
-            // G-buffer, textureCompressionBC (22) when the device has it, and
-            // shaderInt64 (40) only when the device reports it. A SPIR-V module
-            // that declares OpCapability Int64 is illegal without the feature.
+            // VkPhysicalDeviceFeatures: fragmentStoresAndAtomics (26), geometryShader (4,
+            // gl_PrimitiveID in vis_hw), textureCompressionBC (22), shaderInt64 (40).
             type FnFeatures = unsafe extern "system" fn(Handle, *mut u32);
             let get_features: FnFeatures = transmute(load(b"vkGetPhysicalDeviceFeatures\0"));
             let mut have = [0u32; 55];
             get_features(physical, have.as_mut_ptr());
             let mut features = [0u32; 55];
+            features[4] = have[4];
             features[26] = 1;
+            if native_library(Antialias::Fsr).is_some() {
+                features[29] = have[29]; // shaderStorageImageExtendedFormats
+                features[32] = have[32]; // shaderStorageImageWriteWithoutFormat
+            }
             features[9] = have[9]; // multiDrawIndirect
             features[10] = have[10]; // drawIndirectFirstInstance
             let bc_textures = have[22] != 0;
@@ -3260,6 +3496,7 @@ impl Gpu {
             if hdr_meta {
                 dev_exts.push(hdr_meta_ext.as_ptr() as *const c_char);
             }
+            let checkpoints = has_props2 && diagnostics::enable(&mut dev_exts, &dev_listed, dev_ext_count);
             push_device_extensions(&mut dev_exts, &dev_listed, dev_ext_count);
             #[repr(C)]
             struct DevInfo {
@@ -3274,9 +3511,14 @@ impl Gpu {
                 exts: *const *const c_char,
                 features: *const c_void,
             }
+            let native_address = NativeAddress::enable(&mut dev_exts, &dev_listed, dev_ext_count);
+            let mut nanite_enable = nanite_caps::NaniteDeviceEnable::prepare(
+                (get_instance, instance, physical), has_props2, &prop_bytes, have[40] != 0,
+                &mut dev_exts, &dev_listed, dev_ext_count,
+            );
             let dev_info = DevInfo {
                 s_type: 3,
-                next: std::ptr::null(),
+                next: nanite_enable.chain_onto(native_address.as_ref().map_or(std::ptr::null(), |a| std::ptr::from_ref(a).cast())),
                 flags: 0,
                 queue_count: queue_info_count,
                 queues: queue_infos.as_ptr(),
@@ -3306,6 +3548,10 @@ impl Gpu {
             } else if gfx_queues >= 2 {
                 get_device_queue(device, queue_family, 1, &mut compute_queue);
             }
+            let mut present_queue = std::ptr::null_mut();
+            if dedicated {
+                get_device_queue(device, queue_family, present_index, &mut present_queue);
+            }
             let transfer_queue = queue;
             let materials = genos_load::MaterialSettings::default();
 
@@ -3318,6 +3564,7 @@ impl Gpu {
             let args: Vec<String> = std::env::args().skip(1).collect();
             let refs: Vec<&str> = args.iter().map(String::as_str).collect();
             let mut gpu = Self {
+                diagnostics: diagnostics::Diagnostics::new(checkpoints, dload, &prop_bytes),
                 get_instance,
                 get_device,
                 instance,
@@ -3328,6 +3575,7 @@ impl Gpu {
                 compute_queue,
                 compute_family,
                 presentation: startup.presentation,
+                presenter: presenter::Presenter::start(present_queue),
                 window_owned: false,
                 swapchain: std::ptr::null_mut(),
                 format: 44,
@@ -3336,6 +3584,8 @@ impl Gpu {
                 pq_white: 0.0,
                 scrgb_white: 0.0,
                 hdr_metadata: hdr_meta,
+                native: [width.max(1), height.max(1)],
+                scale: 100,
                 extent_w: width.max(1),
                 extent_h: height.max(1),
                 present_mode: 2,
@@ -3347,17 +3597,20 @@ impl Gpu {
                 host: Buffer::empty(),
                 vertex: Buffer::empty(),
                 vertices: [Buffer::empty(), Buffer::empty()],
-                shapes: Buffer::empty(),
-                shapes_submitted: 0,
+                shapes: Vec::new(),
+                retired_shapes: Default::default(),
                 shape_upload_bytes: 0,
+                shape_updates: None,
+                shape_copy: None,
                 instance_bufs: [Buffer::empty(), Buffer::empty()],
                 bone_bufs: [Buffer::empty(), Buffer::empty()],
+                palettes: Default::default(),
                 table_keys: Default::default(),
                 skin_cache: skin_cache::Cache::default(),
-                skin_draws: skin_draws::Pass::default(),
                 draws: Vec::new(),
                 vertex_count: 0,
                 overlay_count: 0,
+                panel_matrices: [None; 2],
                 render_pass: std::ptr::null_mut(),
                 pipeline: std::ptr::null_mut(),
                 depth_pipeline: std::ptr::null_mut(),
@@ -3406,18 +3659,14 @@ impl Gpu {
                 atlas_mode: Buffer::empty(),
                 atlas_linear: 0,
                 atlas_lod: [0, 0],
-                plant_pipes: [std::ptr::null_mut(); 2],
-                plant_hiz: plant_hiz::HiZ::default(),
-                // VkPhysicalDeviceLimits::maxPerStageDescriptorStorageBuffers
-                plant_pass: plant_pass::PlantPass::new(have[10] != 0, u32::from_ne_bytes(prop_bytes[372..376].try_into().unwrap()) >= 5),
-                // VkPhysicalDeviceLimits::maxDrawIndirectCount.
-                plant_draw_limit: if have[9] == 0 {
-                    1
-                } else {
-                    u32::from_ne_bytes(prop_bytes[560..564].try_into().unwrap()).max(1)
-                },
-                plants: plant_inputs::Inputs::default(),
+                nanite_pass: nanite_pass::NanitePass::default(),
+                nanite_frame: None,
+                nanite_frame_recycle: None,
+                nanite_feedback: Vec::new(),
+                nanite_skip_instance: Vec::new(),
                 bc_textures,
+                nanite_caps: nanite_enable.caps(),
+                draw_indirect_count: nanite_enable.draw_indirect_count(),
                 atlas_readback: Buffer::empty(),
                 page_readback: Buffer::empty(),
                 material_key: 0,
@@ -3425,10 +3674,15 @@ impl Gpu {
                 stream_keys: Vec::new(),
                 stream_sources: Vec::new(),
                 stream_pages: Vec::new(),
+                preview_materials: false,
+                allocation_failure: std::cell::Cell::new(None),
+                material_depth: 0,
+                saved_materials: std::cell::Cell::default(),
                 transfer_done: std::ptr::null_mut(),
                 transfer_wait: false,
                 mesh_field: Buffer::empty(),
                 mesh_field_cap: 0,
+                instance_trees: crate::landscape::InstanceTrees::default(),
                 mesh_field_key: 0,
                 mesh_field_layout: 0,
                 landscape_pending: Vec::new(),
@@ -3445,7 +3699,7 @@ impl Gpu {
                 depth_equal_only: false,
                 pipeline_times: Vec::new(),
                 pipeline_cache: std::ptr::null_mut(),
-                pipeline_cache_disk: pipeline_cache::DiskCache::from_properties(&prop_bytes),
+                pipeline_cache_disk: pipeline_cache::DiskCache::from_properties(&prop_bytes, cache),
                 desc_layout: std::ptr::null_mut(),
                 desc_pool: std::ptr::null_mut(),
                 desc_set: std::ptr::null_mut(),
@@ -3453,6 +3707,8 @@ impl Gpu {
                 frame_scene: [Buffer::empty(), Buffer::empty()],
                 frame_bytes: Vec::new(),
                 scene_shadow: Vec::new(),
+                full_sky: std::env::var_os("GENOS_FULL_SKY").is_some(),
+                weather_shadow: weather_shadow::Cache::default(),
                 compute_pool: std::ptr::null_mut(),
                 background: [0.0; 3],
                 audio_rays: Buffer::empty(),
@@ -3468,6 +3724,9 @@ impl Gpu {
                 media_ms: None,
                 media_groups: 1,
                 particle_pass: None,
+                heat: heat_pass::State::new(),
+                effect_bytes: Vec::new(),
+                effect_frame: None,
                 particle_job: None,
                 particle_dt: 0.0,
                 frame_dt: 1.0 / 60.0,
@@ -3482,6 +3741,7 @@ impl Gpu {
                 particle_query_ready: [false, false],
                 particle_stamps_pending: [false, false],
                 particle_view_proj: [[0.0; 16]; 2],
+                monitor: None,
                 scope_mask: None,
                 scope_portal: [0; crate::scope::PORTAL_WORDS],
                 scope_lens: [0; crate::scope::LENS_WORDS],
@@ -3510,6 +3770,7 @@ impl Gpu {
                 shutdown_armed: false,
                 shutdown_fence: std::ptr::null_mut(),
                 shutdown_compute: std::ptr::null_mut(),
+                shutdown_present: std::ptr::null_mut(),
                 // VkPhysicalDeviceLimits starts at 296. maxImageDimension2D is its second word.
                 max_image_2d: u32::from_ne_bytes(prop_bytes[300..304].try_into().unwrap()),
                 atlas_layout: [atlas::Layout::DIRECT; 2],
@@ -3523,12 +3784,24 @@ impl Gpu {
                 demand_cache: {
                     crate::material_stream::DemandCache::new(&refs, std::env::var("GENOS_MIP_MODE").ok().as_deref())
                 },
+                profile: refs.contains(&"--performance-profile").then(|| {
+                    // VkPhysicalDeviceProperties starts with five words and deviceName[256].
+                    let word = |i| u32::from_ne_bytes(prop_bytes[i..i+4].try_into().unwrap());
+                    let name = String::from_utf8_lossy(&prop_bytes[20..276]);
+                    let caps = nanite_enable.caps();
+                    format!(
+                        "GPU model={:?} vendor_id={:04x} device_id={:04x} driver_raw={} vulkan_raw={} local_bytes={} timestamps={}\nNANITE_CAPS shader_int64={} atomic_int64_buffer={} atomic_int64_image={} mesh_shader={} subgroup_size={}\n",
+                        name.trim_end_matches('\0'), word(8), word(12), word(4), word(0),
+                        memory_props.device_local_bytes, timestamp_period > 0.0,
+                        caps.shader_int64, caps.atomic_int64_buffer, caps.atomic_int64_image, caps.mesh_shader, caps.subgroup_size
+                    )
+                }),
                 gpu_times: {
                     let env = std::env::var("GENOS_GPU_TIMES").ok();
                     let metrics_env = std::env::var("GENOS_GI_METRICS").ok();
                     let every = gpu_times_every(&refs, env.as_deref())?;
                     let record = metrics || gi_metrics_enabled(&refs, metrics_env.as_deref())?;
-                    if every.is_none() && !record {
+                    if every.is_none() && !record && !refs.contains(&"--performance-profile") {
                         None
                     } else {
                         Some(Box::new(GpuTimes {
@@ -3545,6 +3818,11 @@ impl Gpu {
                 ready: VecDeque::new(),
                 submitted_slot: None,
                 antialias: Antialias::Off,
+                dlaa_supported: if native_address.is_some() && prop_bytes[8..12] == 0x10de_u32.to_ne_bytes() {
+                    std::sync::OnceLock::new()
+                } else {
+                    std::sync::OnceLock::from(false)
+                },
                 defocus: 0.0,
                 color_layout: [0, 0],
                 keep_pass: std::ptr::null_mut(),
@@ -3555,6 +3833,7 @@ impl Gpu {
                 aa_desc_layout: std::ptr::null_mut(),
                 aa_layout: std::ptr::null_mut(),
                 aa_fxaa: std::ptr::null_mut(),
+                temporal: Temporal::new(),
                 aa_pool: std::ptr::null_mut(),
                 aa_sets: [std::ptr::null_mut(); 2],
                 reflection: ReflectionGpu::idle(),
@@ -3774,11 +4053,15 @@ impl Gpu {
         self.depth_pipeline = block(|| self.make_depth_pipeline())?;
         self.note_pipeline_time("depth", start);
         let start = Instant::now();
-        self.overlay_pipeline = block(|| self.make_pipeline(false, true, false))?;
+        self.overlay_pipeline = block(|| self.make_overlay_pipeline())?;
         self.note_pipeline_time("overlay", start);
         let start = Instant::now();
         self.wire_pipeline = block(|| self.make_pipeline(false, false, true))?;
         self.note_pipeline_time("wire", start);
+        // Compile after the first clear, before a turn can reveal the first pane.
+        let start = Instant::now();
+        self.ensure_glass_pipeline()?;
+        self.note_pipeline_time("glass", start);
         let start = Instant::now();
         self.make_aa_pipes()?;
         self.note_pipeline_time("aa", start);
@@ -3927,22 +4210,23 @@ impl Gpu {
         self.idle_device();
         self.destroy_targets();
         self.destroy_swapchain();
-        self.destroy_plant_pipes();
         self.destroy_color_pipelines();
         self.format = format;
         self.color_space = space;
         self.hdr_output = mode;
         self.destroy_particle_pass();
+        self.destroy_heat_pass();
         self.render_pass = self.make_render_pass(false, false)?;
         self.keep_pass = self.make_render_pass(true, false)?;
         self.render_pass_store = self.make_render_pass(false, true)?;
         self.keep_pass_store = self.make_render_pass(true, true)?;
         self.pipeline = block(|| self.make_pipeline(true, true, false))?;
         self.depth_pipeline = block(|| self.make_depth_pipeline())?;
-        self.overlay_pipeline = block(|| self.make_pipeline(false, true, false))?;
+        self.overlay_pipeline = block(|| self.make_overlay_pipeline())?;
         self.wire_pipeline = block(|| self.make_pipeline(false, false, true))?;
+        self.ensure_glass_pipeline()?;
         self.remake_gbuffer_pipe()?;
-        self.create_targets(self.extent_w, self.extent_h)
+        self.create_targets(self.native[0], self.native[1])
     }
 
     fn destroy_color_pipelines(&mut self) {
@@ -4164,6 +4448,7 @@ impl Gpu {
                 ),
                 "image list",
             )?;
+            self.apply_scale(&formats);
             self.make_present_sems()
         }
     }
@@ -4172,6 +4457,7 @@ impl Gpu {
         if let Some(target) = self.presentation {
             self.create_swapchain(target, width, height)?;
         } else {
+            self.native = [width, height];
             self.extent_w = width;
             self.extent_h = height;
         }
@@ -4208,27 +4494,44 @@ impl Gpu {
         self.draws = draws;
     }
 
+    // Upload and draw are ordered on the graphics queue by the vertex
+    // input barrier. Keep copy resources until the
+    // copy fence retires, even if acquiring the next image fails.
+    fn finish_shape_copy(&mut self) -> Result<(), String> {
+        self.finish_shape_updates()?;
+        if let Some((fence, pool, mut buffer)) = self.shape_copy.take() {
+            let result = self.wait_fence(fence, "shape copy");
+            self.drop_copy_pool(pool);
+            self.destroy_buffer(&mut buffer);
+            unsafe { (self.fns.destroy_fence)(self.device, fence, std::ptr::null()) };
+            result?;
+        }
+        Ok(())
+    }
+
     fn upload_verts_to_device(
-        &self,
-        dst: &Buffer,
+        &mut self,
         verts: &[GpuVertex],
-        spans: &[(u32, u32)],
-        resident: &[BufferCopy],
+        spans: &[(usize, u32, u32)],
     ) -> Result<(), String> {
         let stride = std::mem::size_of::<GpuVertex>() as u64;
         let mut total = 0u64;
-        for &(offset, count) in spans {
+        for &(page, offset, count) in spans {
             if count == 0 {
                 continue;
             }
             let end = (u64::from(offset) + u64::from(count)) * stride;
-            if dst.size < end {
+            if self.shapes[page].size < end {
                 return Err("shape buffer is smaller than the block".into());
             }
             total = total.saturating_add(u64::from(count) * stride);
         }
         if total != std::mem::size_of_val(verts) as u64 {
             return Err("shape staging spans do not match the pending records".into());
+        }
+        self.finish_shape_copy()?;
+        if shapes::inline_update(total, spans.len()) {
+            return self.update_shapes(verts, spans);
         }
         let mut staging = if total == 0 {
             Buffer::empty()
@@ -4248,13 +4551,13 @@ impl Gpu {
                     (self.fns.unmap_mem)(self.device, staging.memory);
                 }
                 let mut cursor = 0;
-                for &(offset, count) in spans {
+                for &(_, offset, count) in spans {
                     let size = u64::from(count) * stride;
                     copies.push(BufferCopy { src: cursor, dst: u64::from(offset) * stride, size });
                     cursor += size;
                 }
             }
-            let pool = self.cache_copy_pool()?;
+            let pool = self.copy_pool(1)?;
             let cmd = match self.cache_copy_cmd(pool) {
                 Ok(cmd) => cmd,
                 Err(err) => {
@@ -4262,38 +4565,40 @@ impl Gpu {
                     return Err(err);
                 }
             };
-            if !resident.is_empty() && crate::gate::guard(crate::gate::SHAPE_GROWTH) {
-                use pass_sync::{TRANSFER, TRANSFER_READ, TRANSFER_WRITE};
-                self.oracle_barrier(cmd, TRANSFER, TRANSFER, TRANSFER_WRITE, TRANSFER_READ);
-                unsafe {
-                    (self.fns.cmd_copy_buffer)(
-                        cmd,
-                        self.shapes.buffer,
-                        dst.buffer,
-                        u32::try_from(resident.len()).unwrap_or(0),
-                        resident.as_ptr().cast(),
-                    );
-                }
-                self.oracle_barrier(cmd, TRANSFER, TRANSFER, TRANSFER_WRITE, TRANSFER_WRITE);
-            }
-            if !copies.is_empty() {
-                self.oracle_barrier(cmd, 0x4000, 0x1000, 0x4000, 0x800);
+            self.diagnostics.pass(cmd, "shape_copy_begin");
+            self.oracle_barrier(cmd, 0x4000, 0x1000, 0x4000, 0x800);
+            let mut first = 0;
+            for run in spans.chunk_by(|a, b| a.0 == b.0) {
+                self.diagnostics.page("copy_dst", run[0].0, &self.shapes[run[0].0]);
                 unsafe {
                     (self.fns.cmd_copy_buffer)(
                         cmd,
                         staging.buffer,
-                        dst.buffer,
-                        u32::try_from(copies.len()).unwrap_or(0),
-                        copies.as_ptr().cast(),
+                        self.shapes[run[0].0].buffer,
+                        u32::try_from(run.len()).unwrap_or(0),
+                        copies[first..].as_ptr().cast(),
                     );
                 }
+                first += run.len();
             }
             // TRANSFER_WRITE -> VERTEX_INPUT / VERTEX_ATTRIBUTE_READ | INDEX_READ.
             self.oracle_barrier(cmd, 0x1000, 0x4, 0x1000, 0x6);
+            self.diagnostics.pass(cmd, "shape_copy_end");
             let ended = unsafe { check((self.fns.end_cmd)(cmd), "end shape copy") };
-            let submitted = ended.and_then(|()| self.oracle_submit(cmd));
-            self.drop_copy_pool(pool);
-            submitted
+            let fence = match ended.and_then(|()| self.make_plain_fence()) {
+                Ok(fence) => fence,
+                Err(err) => {
+                    self.drop_copy_pool(pool);
+                    return Err(err);
+                }
+            };
+            if let Err(err) = self.submit_copy(cmd, fence) {
+                unsafe { (self.fns.destroy_fence)(self.device, fence, std::ptr::null()) };
+                self.drop_copy_pool(pool);
+                return Err(err);
+            }
+            self.shape_copy = Some((fence, pool, std::mem::replace(&mut staging, Buffer::empty())));
+            Ok(())
         })();
         self.destroy_buffer(&mut staging);
         upload_res
@@ -4384,7 +4689,9 @@ impl Gpu {
     }
 
     fn make_stage(&self, size: u64, families: &[u32]) -> Result<stage::Staged, String> {
-        let buffer = self.make_buffer_queues(size, 1, Memory::Upload, families)?;
+        // Only the transfer reads this buffer. Keep the high-water mark of
+        // a large scene upload out of the heap used for shader inputs.
+        let buffer = self.make_buffer_queues(size, 1, Memory::Staging, families)?;
         let mut mapped = std::ptr::null_mut();
         let result = unsafe {
             (self.fns.map_mem)(self.device, buffer.memory, 0, buffer.size, 0, &mut mapped)
@@ -4435,6 +4742,9 @@ impl Gpu {
         for extra in &mut overflow {
             self.drop_staged(extra);
         }
+        // A scene upload can exceed half a GiB. The overflow buffers
+        // already served it. Only grow the reusable slot for routine updates.
+        let filled = filled.min(16 << 20);
         if filled > main_size && main_size > 0 {
             let cap = filled
                 .max(4096)
@@ -4471,7 +4781,7 @@ impl Gpu {
             let ptr = unsafe { slot.main.mapped.add(offset) };
             return Ok((slot.main.buffer.buffer, aligned, ptr));
         }
-        let cap = size.max(4096).checked_next_power_of_two().unwrap_or(size);
+        let cap = size.max(4096);
         let extra = self.make_stage(cap, &families)?;
         let handle = extra.buffer.buffer;
         let ptr = extra.mapped;
@@ -4532,6 +4842,13 @@ impl Gpu {
 
     /// One swapchain image, or `VK_ERROR_OUT_OF_DATE_KHR` when the surface moved.
     fn acquire_index(&self, target: Presentation) -> (i32, u32) {
+        let previous = self.presenter.before_acquire();
+        if previous != VK_SUCCESS {
+            if self.presenter.driver_replied() {
+                self.note_device_loss(previous, "async present");
+            }
+            return (previous, 0);
+        }
         let mut index = 0u32;
         let result = unsafe {
             traffic::counted_acquire(
@@ -4544,6 +4861,7 @@ impl Gpu {
                 &mut index,
             )
         };
+        self.note_device_loss(result, "acquire");
         (result, index)
     }
 
@@ -4557,7 +4875,7 @@ impl Gpu {
             if self.extent_w == 0 || self.extent_h == 0 {
                 return Ok(None);
             }
-            self.recreate(self.extent_w, self.extent_h)?;
+            self.recreate_surface()?;
             self.bind_flight();
             (acquire, index) = self.acquire_index(target);
         }
@@ -4580,7 +4898,7 @@ impl Gpu {
         Ok(Some(self.swap_images[image]))
     }
 
-    fn record_and_submit(&mut self, matrix: &[f32; 16]) -> Result<bool, String> {
+    fn record_and_submit(&mut self, world: &World, matrix: &[f32; 16], eye: [f32; 3]) -> Result<bool, String> {
         if self.unfilled.dump_pct.is_some() {
             self.copy_picture = true;
         }
@@ -4615,6 +4933,7 @@ impl Gpu {
         let fences = [self.fence];
         unsafe {
             self.collect_slot_after_wait(slot)?;
+            self.collect_landscape_cost(slot);
             if self.lighting_active() {
                 self.take_unfilled(slot);
             }
@@ -4639,11 +4958,11 @@ impl Gpu {
             } else {
                 None
             };
-            if self.plants.hiz { self.bind_hiz()?; }
-            self.bind_skin_draws(matrix)?;
             check((self.fns.reset_cmd)(self.cmd, 0), "reset cmd")?;
             self.begin_reused(self.cmd)?;
-            if profiled {
+            let measure = self.lighting.settings.cone.enabled && !self.query_pool.is_null();
+            self.cone.budget.work[slot] = None;
+            if profiled || measure {
                 self.reset_queries(slot);
                 // Top of pipe, before the GPU work. The value is device ticks.
                 self.write_stamp(slot, 0, 1);
@@ -4651,9 +4970,13 @@ impl Gpu {
             self.frame_stamp(slot, FrameStamp::Start);
             self.write_atlas_mode()?;
             self.init_fresh_atlas();
-            self.update_resident_scene()?;
+            self.diagnostics.pass(self.cmd, "scene_upload");
+            // Rain shelter samples the current landscape instance tree.
             self.update_resident_fields()?;
+            self.upload_weather_scene(slot)?;
+            self.frame_stamp(slot, FrameStamp::WeatherShadow);
             self.cone.view_proj = *matrix;
+            self.diagnostics.pass(self.cmd, "field_upload");
             self.cone_upload()?;
             if let Some(image) = swap {
                 // The first transition must wait at the acquire semaphore's color output stage.
@@ -4668,35 +4991,69 @@ impl Gpu {
                     self.lighting_begin(slot)?;
                 }
                 self.frame_stamp(slot, FrameStamp::Setup);
+                self.diagnostics.pass(self.cmd, "particles");
                 self.record_particle_compute()?;
+                self.diagnostics.pass(self.cmd, "skin");
                 self.record_skin_cache();
-                if !self.skin_draws.hiz { self.record_skin_draws(); }
-                self.record_plants(false);
-                self.raster_scene(
-                    self.framebuffer,
-                    self.extent_w,
-                    self.extent_h,
-                    matrix,
-                    !filtering && !lighting && self.glass_span.1 == 0,
-                );
+                if self.has_nanite_work(world) {
+                    self.clear_scene_targets(self.framebuffer, self.extent_w, self.extent_h);
+                    let draw_overlay = !filtering && !lighting && self.glass_span.1 == 0;
+                    let interleave_legacy = self.monitor.is_none();
+                    if !interleave_legacy {
+                        self.diagnostics.pass(self.cmd, "raster");
+                        self.stamp_nanite_legacy_raster(false)?;
+                        self.raster_scene_after_nanite(
+                            self.framebuffer,
+                            self.extent_w,
+                            self.extent_h,
+                            matrix,
+                            draw_overlay,
+                        );
+                        self.stamp_nanite_legacy_raster(true)?;
+                    }
+                    self.diagnostics.pass(self.cmd, "nanite");
+                    self.record_nanite_vis_and_depth(
+                        world,
+                        self.extent_w,
+                        self.extent_h,
+                        matrix,
+                        eye,
+                        interleave_legacy,
+                        draw_overlay,
+                    )?;
+                } else {
+                    self.diagnostics.pass(self.cmd, "raster");
+                    self.raster_scene(
+                        self.framebuffer,
+                        self.extent_w,
+                        self.extent_h,
+                        matrix,
+                        !filtering && !lighting && self.glass_span.1 == 0,
+                    );
+                }
                 self.color_layout[slot] = 6;
                 self.frame_stamp(slot, FrameStamp::Gbuffer);
                 self.froxel_wrote = false;
+                self.diagnostics.pass(self.cmd, "froxel");
                 self.record_froxel()?;
                 if !self.froxel_wrote {
                     self.release_froxel_header()?;
                 }
+                self.frame_stamp(slot, FrameStamp::Froxel);
                 if lighting {
+                    self.diagnostics.pass(self.cmd, "lighting");
                     self.lighting_passes(slot)?;
                 }
                 self.frame_stamp(slot, FrameStamp::Lighting);
                 self.reflections_after_lighting(matrix)?;
+                self.frame_stamp(slot, FrameStamp::Reflections);
                 if self.glass_span.1 > 0 {
                     self.ensure_glass_pipeline()?;
                     self.begin_target_pass(self.keep_pass_store, self.framebuffer, false);
                     self.raster_world(self.extent_w, self.extent_h, matrix, RasterStage::Glass);
                     (self.fns.cmd_end_rp)(self.cmd);
                 }
+                self.frame_stamp(slot, FrameStamp::Glass);
                 // No antialias: the overlay is its own pass, after lighting, so its
                 // time stays out of the lighting span.
                 if (lighting || self.glass_span.1 > 0) && !filtering && self.overlay_count > 0 {
@@ -4707,7 +5064,7 @@ impl Gpu {
                 }
                 self.frame_stamp(slot, FrameStamp::EarlyOverlay);
                 if let Some(layout) = fxaa {
-                    self.resolve_fxaa(slot, layout)?;
+                    self.resolve_aa(slot, layout)?;
                 }
             }
             self.frame_stamp(slot, FrameStamp::Resolve);
@@ -4720,7 +5077,7 @@ impl Gpu {
             self.finish_hdr(slot);
             self.frame_stamp(slot, FrameStamp::Overlay);
             if let Some(image) = swap {
-                self.copy_color_to(image);
+                self.present_color(image);
                 self.image_barrier(image, 7, 1000001002, 0x1000, 0x2000, 0x1000, 0);
             }
             // The host copy is a whole picture over the bus; only a readback pays it.
@@ -4729,7 +5086,7 @@ impl Gpu {
                 self.copy_color_to_buffer();
             }
             self.frame_stamp(slot, FrameStamp::Copy);
-            if profiled {
+            if profiled || measure {
                 // Bottom of pipe, after the draw and the copies.
                 // The value is device ticks, not the CPU time spent in submit.
                 self.write_stamp(slot, 1, 0x2000);
@@ -4767,7 +5124,7 @@ impl Gpu {
                 signal_count: present_count,
                 signals: signal_sem.as_ptr(),
             };
-            check(
+            self.check_gpu(
                 (self.fns.queue_submit)(
                     self.queue,
                     1,
@@ -4777,9 +5134,15 @@ impl Gpu {
                 "submit",
             )?;
             self.flight_live[slot] = true;
+            self.history_submitted();
+            self.cone.budget.pending[slot] = measure;
+            if let Some(frame) = &self.effect_frame {
+                frame.consume();
+            }
             self.particle_stamps_pending[slot] = self.particle_stamped;
             self.particle_query_ready[slot] = false;
             let status = (self.fns.fence_status)(self.device, self.fence);
+            self.note_device_loss(status, "submit fence");
             self.submit_pending = status == 1;
             if profiled {
                 self.stamp_pending[slot] = true;
@@ -4829,52 +5192,6 @@ impl Gpu {
             )?;
         }
         Ok(pool)
-    }
-
-    /// A frame timestamp for `GENOS_GPU_TIMES`, at the end of everything recorded so far.
-    fn frame_stamp(&self, slot: usize, stamp: FrameStamp) {
-        let Some(times) = self.gpu_times.as_ref() else {
-            return;
-        };
-        let first = slot as u32 * FRAME_STAMPS;
-        unsafe {
-            if stamp == FrameStamp::Start {
-                (self.fns.cmd_reset_query)(self.cmd, times.pool, first, FRAME_STAMPS);
-                (self.fns.cmd_write_timestamp)(self.cmd, 0x1, times.pool, first);
-            } else {
-                (self.fns.cmd_write_timestamp)(self.cmd, 0x2000, times.pool, first + stamp as u32);
-            }
-        }
-    }
-
-    /// Bloom and display timestamps from the previous frame. Zero when the device
-    /// has no timestamp queries or the pair was not written.
-    fn collect_hdr_time(&mut self, slot: usize) {
-        let base = self.lighting.hdr_query[slot];
-        if self.hdr_time_pool.is_null() || base == u32::MAX || self.timestamp_period <= 0.0 {
-            self.lighting.hdr_ms = 0.0;
-            return;
-        }
-        let mut raw = [0u64; 2];
-        let got = unsafe {
-            (self.fns.get_query_results)(
-                self.device,
-                self.hdr_time_pool,
-                base,
-                2,
-                16,
-                raw.as_mut_ptr() as *mut c_void,
-                8,
-                0x1,
-            )
-        };
-        self.lighting.hdr_ms = if got == 0 {
-            tick_delta(raw[0], raw[1], self.timestamp_bits) as f64
-                * f64::from(self.timestamp_period)
-                / 1.0e6
-        } else {
-            0.0
-        };
     }
 
     /// Read a finished frame's stamps (its fence has been waited) and print the averages
@@ -4928,6 +5245,12 @@ impl Gpu {
         } else {
             [0; LIGHTING_STATS_WORDS]
         };
+        self.collect_cone_profile(slot);
+        let nanite_line = self.collect_nanite_live_times(slot);
+        if let (Some(profile), Some(line)) = (&mut self.profile, &nanite_line) {
+            profile.push_str(line);
+            profile.push('\n');
+        }
         let cascade = if self.gpu_times.as_ref().is_some_and(|times| times.print) {
             self.read_cascade_times();
             Some(self.lighting.cascade_times)
@@ -4967,15 +5290,20 @@ impl Gpu {
         if got != 0 {
             return;
         }
-        let mut lighting_span = 0.0;
+        let spans = std::array::from_fn(|i| {
+            tick_delta(raw[i], raw[i + 1], bits) as f64 * period / 1.0e6
+        });
+        let p = pass_times(&spans);
+        if let Some(profile) = &mut self.profile {
+            use std::fmt::Write;
+            let _ = writeln!(profile,
+                "GPU_MS collected_at={} slot={slot} frame={:.3} setup={:.3} gbuffer={:.3} lighting={:.3} reflections={:.3} glass={:.3} aa({antialias:?})={:.3} overlay={:.3} copy={:.3} froxel={:.3} weather_sky={:.3} weather_shelter={:.3} weather_shadow={:.3}",
+                self.presented, p.frame, p.setup, p.gbuffer, p.lighting, p.reflections,
+                p.glass, p.aa, p.overlay, p.copy, p.froxel, p.weather_sky, p.weather_shelter, p.weather_shadow);
+        }
         if times.print {
-            for (k, w) in raw.windows(2).enumerate() {
-                let ms = tick_delta(w[0], w[1], bits) as f64 * period / 1.0e6;
-                // Span 2 is gbuffer bottom to lighting bottom: the GPU_MS lighting column.
-                if k == 2 {
-                    lighting_span = ms;
-                }
-                times.frame[k] += ms;
+            for (sum, ms) in times.frame.iter_mut().zip(spans) {
+                *sum += ms;
             }
             times
                 .frame_spans
@@ -5111,7 +5439,7 @@ impl Gpu {
                 self.lighting.last_ms = bucket_ms;
                 self.lighting.last_dispatches = counts;
                 self.lighting.pass_id_ms = pass_id_ms;
-                self.lighting.span_ms = lighting_span;
+                self.lighting.span_ms = p.lighting;
                 self.lighting.pass_samples = self.lighting.pass_samples.saturating_add(1);
                 if times.record {
                     let world_rays = std::mem::take(&mut times.pending_world_rays);
@@ -5144,7 +5472,7 @@ impl Gpu {
         let f = times.frame.map(|v| v / n);
         let passes = pass_times(&f);
         eprintln!(
-            "GPU_MS frames={} size={}x{} present={} setup={:.3} gbuffer={:.3} aa({:?})={:.3} overlay={:.3} copy={:.3} nonlight={:.3} lighting={:.3} frame={:.3} hdr={:.3} | fps={:.0}",
+            "GPU_MS frames={} size={}x{} present={} setup={:.3} gbuffer={:.3} aa({:?})={:.3} overlay={:.3} copy={:.3} nonlight={:.3} lighting={:.3} frame={:.3} hdr={:.3} reflections={:.3} glass={:.3} froxel={:.3} weather_sky={:.3} weather_shelter={:.3} weather_shadow={:.3} | fps={:.0}",
             times.frames,
             self.extent_w,
             self.extent_h,
@@ -5159,8 +5487,17 @@ impl Gpu {
             passes.lighting,
             passes.frame,
             self.lighting.hdr_ms,
+            passes.reflections,
+            passes.glass,
+            passes.froxel,
+            passes.weather_sky,
+            passes.weather_shelter,
+            passes.weather_shadow,
             n / seconds,
         );
+        if let Some(line) = nanite_line {
+            eprintln!("{line}");
+        }
         if times.lighting_frames > 0 && std::env::var_os("GENOS_GPU_DISPATCH").is_some() {
             let lf = f64::from(times.lighting_frames);
             let parts: Vec<String> = times
@@ -5305,7 +5642,7 @@ impl Gpu {
         if status == 1 {
             return Ok(None);
         }
-        check(status, "timestamp fence")?;
+        self.check_gpu(status, "timestamp fence")?;
         let duration = self.read_span(slot)?;
         self.stamp_pending[slot] = false;
         self.inflight.pop_front();
@@ -5326,7 +5663,7 @@ impl Gpu {
                 if status == 1 {
                     break;
                 }
-                check(status, "profile fence")?;
+                self.check_gpu(status, "profile fence")?;
             }
             let duration = self.read_span(slot)?;
             self.stamp_pending[slot] = false;
@@ -5362,10 +5699,11 @@ impl Gpu {
         Ok(Duration::from_nanos(nanos.round() as u64))
     }
 
-    fn idle_device(&self) {
+    fn idle_device(&self) -> VkResult {
+        self.presenter.wait();
         let wait = self.fns.device_wait;
         let device = self.device;
-        block(|| unsafe { wait(device) });
+        block(|| unsafe { wait(device) })
     }
 
     /// Wait until `fence` signals. A short wait stays on this thread. A longer
@@ -5378,20 +5716,22 @@ impl Gpu {
         if status == VK_SUCCESS {
             return Ok(());
         }
+        self.note_device_loss(status, what);
         let timed = unsafe { (self.fns.wait_fences)(self.device, 1, &fence, 1, FENCE_BUDGET_NS) };
         if timed == VK_SUCCESS {
             return Ok(());
         }
         if timed != VK_TIMEOUT && timed != VK_NOT_READY {
-            return check(timed, what);
+            return self.check_gpu(timed, what);
         }
+        self.note_slow_wait(fence, what);
         let wait = self.fns.wait_fences;
         let device = self.device;
         let mut result = VK_SUCCESS;
         block(|| {
             result = unsafe { wait(device, 1, &fence, 1, u64::MAX) };
         });
-        check(result, what)
+        self.check_gpu(result, what)
     }
 
     fn wait_flight(&mut self, slot: usize) -> Result<(), String> {
@@ -5438,6 +5778,10 @@ impl Gpu {
     }
 
     fn read_host(&mut self, slot: usize) -> Result<Vec<u8>, String> {
+        // Recreating the swapchain can release a previously retained host.
+        if self.hosts[slot].memory.is_null() || self.hosts[slot].size < self.picture_host_bytes() {
+            return Err(format!("earlier picture unavailable in flight {slot}"));
+        }
         self.wait_live_fence(self.fences[slot], "earlier frame")?;
         let saved = copy_buffer(&self.host);
         self.host = copy_buffer(&self.hosts[slot]);
@@ -5469,7 +5813,11 @@ impl Gpu {
     }
 
     fn present(&mut self) -> Result<VkResult, String> {
-        let result = self.queue_present()?;
+        self.present_scene(false)
+    }
+
+    fn present_scene(&mut self, overlap: bool) -> Result<VkResult, String> {
+        let result = self.send_present(overlap)?;
         if result != OUT_OF_DATE {
             self.presented += 1;
             if self.presented == 1 || self.presented.is_multiple_of(300) {
@@ -5480,41 +5828,23 @@ impl Gpu {
     }
 
     fn queue_present(&self) -> Result<VkResult, String> {
-        let Some(target) = self.presentation else {
-            return Ok(VK_SUCCESS);
+        self.send_present(false)
+    }
+
+    fn send_present(&self, overlap: bool) -> Result<VkResult, String> {
+        let Some(target) = self.presentation else { return Ok(VK_SUCCESS) };
+        let request = presenter::Request {
+            call: target.present,
+            queue: self.queue,
+            swap: self.swapchain,
+            index: self.present_index,
+            wait: self.render_done,
         };
-        unsafe {
-            let swap = [self.swapchain];
-            let index = [self.present_index];
-            let wait = [self.render_done];
-            #[repr(C)]
-            struct Present {
-                s_type: i32,
-                next: *const c_void,
-                wait_count: u32,
-                waits: *const Handle,
-                swap_count: u32,
-                swaps: *const Handle,
-                indices: *const u32,
-                results: *mut i32,
-            }
-            let info = Present {
-                s_type: 1000001001,
-                next: std::ptr::null(),
-                wait_count: 1,
-                waits: wait.as_ptr(),
-                swap_count: 1,
-                swaps: swap.as_ptr(),
-                indices: index.as_ptr(),
-                results: std::ptr::null_mut(),
-            };
-            let result = traffic::counted_present(
-                target.present, self.queue, std::ptr::from_ref(&info).cast(),
-            );
-            if result != VK_SUCCESS && result != SUBOPTIMAL && result != OUT_OF_DATE {
-                return Err(format!("present failed: {result}"));
-            }
-            Ok(result)
+        let result = self.presenter.submit(request, overlap)?;
+        self.note_device_loss(result, "present");
+        match result {
+            VK_SUCCESS | SUBOPTIMAL | OUT_OF_DATE => Ok(result),
+            _ => Err(format!("present failed: {result}")),
         }
     }
 
@@ -5562,7 +5892,7 @@ impl Gpu {
                 signal_count: 0,
                 signals: std::ptr::null(),
             };
-            check(
+            self.check_gpu(
                 (self.fns.queue_submit)(
                     self.queue,
                     1,
@@ -5830,9 +6160,10 @@ impl Gpu {
         self.write_buffer(&self.page_readback, &[0, 0, 0, 0])?;
         // S70C: one resident scene, written by deltas in the frame's command stream.
         self.frame_scene[0] =
-            self.make_buffer(pack::SCENE_CAPACITY as u64, 0x20 | 0x2, Memory::Device)?;
+            self.make_buffer(fog::frame_scene_bytes(), 0x20 | 0x2, Memory::Device)?;
         self.frame_scene[1] = copy_buffer(&self.frame_scene[0]);
         self.scene_shadow.clear();
+        self.weather_shadow = weather_shadow::Cache::default();
         self.write_buffer(&self.particle_buf, &vec![0u8; 16])?;
         self.mesh_field_cap = 1 << 16;
         self.mesh_field =
@@ -5908,6 +6239,7 @@ impl Gpu {
             self.raster_sets = sets;
         }
         self.desc_set = self.raster_sets[0];
+        self.log_bindings();
         self.write_raster_sets()?;
         self.write_buffer(&self.scene_buf, &vec![0u8; pack::SCENE_TAIL])?;
         self.make_compute_pool()?;
@@ -6322,6 +6654,7 @@ impl Gpu {
             )?;
             check((self.fns.reset_cmd)(self.audio_cmd, 0), "audio reset")?;
             self.begin_reused(self.audio_cmd)?;
+            self.diagnostics.pass(self.audio_cmd, "audio_begin");
             #[repr(C)]
             struct MemBar {
                 s_type: i32,
@@ -6378,6 +6711,7 @@ impl Gpu {
                 0,
                 std::ptr::null(),
             );
+            self.diagnostics.pass(self.audio_cmd, "audio_end");
             check((self.fns.end_cmd)(self.audio_cmd), "audio end")?;
             #[repr(C)]
             struct Submit {
@@ -6403,7 +6737,7 @@ impl Gpu {
                 signal_count: 0,
                 signals: std::ptr::null(),
             };
-            check(
+            self.check_gpu(
                 (self.fns.queue_submit)(
                     self.queue,
                     1,
@@ -6419,95 +6753,6 @@ impl Gpu {
         let map = self.fns.map_mem;
         let unmap = self.fns.unmap_mem;
         read_f32s(map, unmap, device, memory, sources.len())
-    }
-
-    /// Write the traced mesh instances when they changed (`key`). Waits for the GPU
-    /// first: every pass in flight reads the buffer.
-    /// Bring the resident mesh field up to `live`. Same layout (only poses, albedo or
-    /// emission changed): the changed records are marked for the next frame, no wait.
-    /// A new layout repacks everything; only growing the buffer waits for the device.
-    fn sync_fields(
-        &mut self,
-        key: u64,
-        live: &[&crate::mesh_field::FieldInstance],
-        landscape: crate::landscape::Landscape<'_>,
-    ) -> Result<(), String> {
-        let (key, geometry) = landscape.keys(key);
-        if key == self.mesh_field_key {
-            return Ok(());
-        }
-        let mut parts = crate::mesh_field::field_parts(live, false);
-        let layout = parts.layout ^ geometry;
-        let tail_at = parts.head.len() + parts.data_len;
-        if geometry != 0 {
-            parts.head[4] = u32::try_from(tail_at + parts.emission.len())
-                .map_err(|_| "mesh field exceeds the device address range")?;
-        }
-        let repack = layout != self.mesh_field_layout;
-        if !repack {
-            landscape.append_instances(&mut parts.emission);
-            self.mark_field(0, &crate::mesh_field::words_bytes(&parts.head));
-            self.mark_field(tail_at * 4, &crate::mesh_field::words_bytes(&parts.emission));
-            self.mesh_field_key = key;
-            return Ok(());
-        }
-        let mut words = parts.head;
-        words.extend(crate::mesh_field::field_parts(live, true).data);
-        words.extend(parts.emission);
-        landscape.append_instances(&mut words);
-        let bytes = crate::mesh_field::words_bytes(&words);
-        let trees = landscape.triangles().map(|t| std::mem::size_of_val(&**t));
-        let size = bytes.len() + trees.sum::<usize>();
-        if size as u64 > self.mesh_field_cap {
-            // The old buffer may be in use by frames in flight.
-            self.idle_device();
-            let share = self.light_families();
-            let cap = (size as u64).next_power_of_two();
-            let mut old = std::mem::replace(&mut self.mesh_field, Buffer::empty());
-            self.destroy_buffer(&mut old);
-            self.mesh_field = self.make_buffer_queues(cap, 0x20 | 0x2, Memory::Device, &share)?;
-            self.mesh_field_cap = cap;
-            self.write_raster_sets()?;
-            if self.lighting.ready {
-                self.write_lighting_sets()?;
-            }
-            self.mesh_field_shadow.clear();
-            self.landscape_layout = (0, 0, 0);
-        }
-        if self.landscape_layout != (geometry, bytes.len(), size) {
-            self.landscape_pending = landscape.triangles().cloned().collect();
-            self.landscape_layout = (geometry, bytes.len(), size);
-        }
-        self.mark_field(0, &bytes);
-        self.mesh_field_shadow.truncate(bytes.len());
-        self.mesh_field_layout = layout;
-        self.mesh_field_key = key;
-        Ok(())
-    }
-
-    /// Put `bytes` at `at` in the field's shadow and mark the 128-byte records that
-    /// changed for the next frame.
-    fn mark_field(&mut self, at: usize, bytes: &[u8]) {
-        const BLOCK: usize = 128;
-        let end = at + bytes.len();
-        if self.mesh_field_shadow.len() < end {
-            self.mesh_field_shadow.resize(end, 0);
-            self.mesh_field_dirty.push((at, end));
-            self.mesh_field_shadow[at..end].copy_from_slice(bytes);
-            return;
-        }
-        let mut b = at;
-        while b < end {
-            let e = (b + BLOCK).min(end);
-            if self.mesh_field_shadow[b..e] != bytes[b - at..e - at] {
-                self.mesh_field_shadow[b..e].copy_from_slice(&bytes[b - at..e - at]);
-                match self.mesh_field_dirty.last_mut() {
-                    Some((_, stop)) if *stop == b => *stop = e,
-                    _ => self.mesh_field_dirty.push((b, e)),
-                }
-            }
-            b = e;
-        }
     }
 
     /// Record the field's marked ranges into this frame (before any pass reads it).
@@ -6556,7 +6801,7 @@ impl Gpu {
         let mut trees = std::mem::take(&mut self.landscape_pending).into_iter().peekable();
         let mut batch = Vec::new();
         while let Some(tree) = trees.next() {
-            batch.extend(tree.iter().flat_map(|w| w.to_le_bytes()));
+            batch.extend(tree.words().iter().flat_map(|w| w.to_le_bytes()));
             if batch.len() >= 4 << 20 || trees.peek().is_none() {
                 self.write_device(self.cmd, self.mesh_field.buffer, offset as u64, &batch)?;
                 offset += batch.len();
@@ -6565,6 +6810,7 @@ impl Gpu {
             }
         }
         self.memory_barrier(0x1000, 0x10000, 0x1000, 0x20 | 0x8);
+        self.diagnostics.mesh_upload(sent);
         if crate::scene_delta_trace() {
             eprintln!(
                 "field delta runs {} bytes {} of {}",
@@ -6574,30 +6820,6 @@ impl Gpu {
             );
         }
         Ok(())
-    }
-
-    fn upload_scene(&mut self, pack: &Pack) -> Result<(), String> {
-        let bytes = pack::scene_bytes(pack);
-        self.frame_bytes.clone_from(&bytes);
-        self.lighting.light_scene = lighting_scene_key(pack, &bytes);
-        self.lighting.trace_key = lighting_trace_key(pack);
-        if self.cone.occluders != pack.occs {
-            self.cone.occluders.clone_from(&pack.occs);
-            self.cone.occluders_changed = true;
-        }
-        self.note_lighting_sun(pack);
-        self.background = pack.sky.map(crate::mesh::tone);
-        Ok(())
-    }
-
-    /// Bring audio's copy of the occluders up to the latest scene (only when audio
-    /// asks: the frame itself reads the resident scene).
-    fn sync_audio_scene(&self) -> Result<(), String> {
-        if self.frame_bytes.is_empty() {
-            return Ok(());
-        }
-        let len = self.frame_bytes.len().min(self.scene_buf.size as usize);
-        self.write_buffer(&self.scene_buf, &self.frame_bytes[..len])
     }
 
     fn upload_image(&self, bytes: &[u8]) -> Result<(), String> {
@@ -6666,16 +6888,40 @@ impl Gpu {
                 let sent: usize = runs.iter().map(|(a, b)| b - a).sum();
                 eprintln!("scene delta runs {} bytes {} of {}", runs.len(), sent, len);
             }
+        } else {
+            // The other flight can supply the last transfer even when this
+            // frame has no deltas. Make it visible to fragment storage reads.
+            self.buffer_barrier(self.frame_scene[0].buffer, 0x1000, 0x80, 0x1000, 0x20);
         }
         self.frame_bytes = bytes;
         Ok(())
     }
 
-    fn sync_materials(&mut self, world: &World) -> Result<(), String> {
+    fn sync_materials(&mut self, world: &World, depth: usize) -> Result<(), String> {
+        self.preview_materials = depth != 0;
+        let previous = self.material_depth;
         if self.materials_current(world) {
+            for stream in self.stream_sources.iter_mut().filter(|s| s.sampled) {
+                stream.chain.refresh_source(if stream.color { &world.color_atlas } else { &world.normal_atlas });
+            }
+            // A child borrowing identical images does not need a saved copy.
+            if previous > depth {
+                self.trim_materials(depth);
+                self.material_depth = depth;
+            }
             return Ok(());
         }
-        self.idle_device();
+        check(self.idle_device(), "vkDeviceWaitIdle before texture change")?;
+        self.budget_tick = 0;
+        self.transfer_busy = false;
+        self.transfer_bytes = 0;
+        self.material_depth = depth;
+        if previous > depth && self.restore_materials(world, depth) {
+            return self.write_raster_sets();
+        }
+        if depth > previous {
+            self.save_materials(world, previous)?;
+        }
         self.drop_stream_resources();
         self.streamer.replace_atlas();
         // The last draw timed the old atlas. Give the new one its normal first frame.
@@ -6693,7 +6939,9 @@ impl Gpu {
     }
 
     fn materials_current(&self, world: &World) -> bool {
-        self.material_key == world.color_atlas.key
+        !self.sampled_color.image.is_null()
+            && !self.sampled_normal.image.is_null()
+            && self.material_key == world.color_atlas.key
             && self.normal_key == world.normal_atlas.key
             && self.stream_keys.len() == world.stream_textures.len()
             && self
@@ -6736,7 +6984,7 @@ impl Gpu {
             }
         }
         let started = Instant::now();
-        let bytes = chain.level_bytes();
+        let bytes: Vec<_> = chain.levels.iter().map(atlas::UploadLevel::bytes).collect();
         let total = bytes.iter().sum();
         let index = self.streamer.texture_count();
         // UV derivatives are normalized to the source atlas, before folding.
@@ -6773,15 +7021,23 @@ impl Gpu {
         {
             return Ok(());
         }
-        let image = self.make_atlas_image(width, height, format, mips)?;
-        self.sampled_format[slot] = format;
-        self.sampled_mips[slot] = mips.max(1);
+        // sync_materials already waited for the device and moved any
+        // saved preview aside. Retire this atlas before allocating its
+        // replacement so a resize never needs both images in VRAM.
         let mut old = if color {
-            std::mem::replace(&mut self.sampled_color, image)
+            std::mem::replace(&mut self.sampled_color, Image::empty())
         } else {
-            std::mem::replace(&mut self.sampled_normal, image)
+            std::mem::replace(&mut self.sampled_normal, Image::empty())
         };
         self.destroy_image(&mut old);
+        let image = self.make_atlas_image(width, height, format, mips)?;
+        if color {
+            self.sampled_color = image;
+        } else {
+            self.sampled_normal = image;
+        }
+        self.sampled_format[slot] = format;
+        self.sampled_mips[slot] = mips.max(1);
         self.sampled_size[slot] = (width, height);
         self.sampled_layout[slot] = 0;
         self.sampled_cleared[slot] = false;
@@ -7115,10 +7371,7 @@ impl Gpu {
             } else {
                 self.vert_override.unwrap_or(VERT_SPV)
             })?;
-            let plant_depth = depth_only && self.vert_override.is_some();
-            let frag = self.shader(if plant_depth {
-                PLANT_DEPTH_FRAG
-            } else if depth_only {
+            let frag = self.shader(if depth_only {
                 DEPTH_MASK_SPV
             } else if additive {
                 WIRE_FRAG_SPV
@@ -7234,7 +7487,7 @@ impl Gpu {
                 flags: 0,
                 bind_count: 1,
                 binds: &bind,
-                attr_count: if plant_depth { 1 } else { 7 },
+                attr_count: 7,
                 attrs: attrs.as_ptr(),
             };
             #[repr(C)]
@@ -7362,15 +7615,15 @@ impl Gpu {
                 flags: 0,
                 test: depth_on,
                 write: depth_write,
-                // LESS for the depth pass, LESS_OR_EQUAL after it: the same shape
-                // (scene.vert's invariant position) passes at the depth it wrote.
+                // GREATER for the reversed-Z depth pass, GREATER_OR_EQUAL after it:
+                // the same shape (scene.vert's invariant position) passes at the depth it wrote.
                 // EQUAL for a pass that only shades what the depth pass kept.
                 compare: if depth_only {
-                    1
+                    4
                 } else if self.depth_equal_only {
                     2
                 } else {
-                    3
+                    6
                 },
                 bounds: 0,
                 stencil: 0,
@@ -7929,7 +8182,7 @@ impl Gpu {
     }
 
     fn poison_new_buffer(&self, buffer: &Buffer, memory_kind: Memory) {
-        if memory_kind == Memory::Device {
+        if matches!(memory_kind, Memory::Device | Memory::GeometryPool) {
             return;
         }
         if genos_scene::lighting_env_os("GENOS_BUFFER_POISON").is_none() {
@@ -7973,7 +8226,8 @@ impl Gpu {
 
     #[track_caller]
     fn alloc(&self, size: u64, type_bits: u32, memory: Memory, resource: &'static str) -> Result<Handle, String> {
-        if memory == Memory::Device {
+        let host = !matches!(memory, Memory::Device | Memory::GeometryPool);
+        if !host {
             let pending = self.fail_device_allocs.get();
             if pending > 0 {
                 self.fail_device_allocs.set(pending - 1);
@@ -7985,7 +8239,7 @@ impl Gpu {
         // device has it (resizable BAR, or the 256 MB BAR window): from plain host memory
         // every probe, scene and tier read crossed PCIe. Readbacks want cached host memory.
         let first = match memory {
-            Memory::Device | Memory::Staging => None,
+            Memory::Device | Memory::GeometryPool | Memory::Staging => None,
             Memory::Upload => Some(1 | 2 | 4),
             Memory::Readback => Some(2 | 4 | 8),
         };
@@ -7995,7 +8249,7 @@ impl Gpu {
         }
         if let Some(want) = first {
             if let Some(index) = self.memory_index(type_bits, want) {
-                if let Ok(handle) = self.alloc_index(size, index, memory, resource) {
+                if let Ok((handle, _)) = self.alloc_index(size, index, memory, resource, None) {
                     self.note_memory_type(index);
                     if memory == Memory::Upload {
                         let [local, all] = self.upload_local.get();
@@ -8005,15 +8259,14 @@ impl Gpu {
                 }
             }
         }
-        let host = memory != Memory::Device;
         let want = if host { 2 | 4 } else { 1 };
-        let mut index = if memory == Memory::Staging {
+        let non_local = || {
             (0..self.memory_props.count).find(|&i| {
                 type_bits & (1 << i) != 0 && self.memory_props.types[i as usize] & 7 == 6
             })
-        } else {
-            None
-        }.or_else(|| self.memory_index(type_bits, want));
+        };
+        let mut index = if memory == Memory::Staging { non_local() } else { None }
+            .or_else(|| self.memory_index(type_bits, want));
         if index.is_none() && !host {
             for i in 0..self.memory_props.count {
                 if type_bits & (1 << i) != 0 {
@@ -8025,9 +8278,16 @@ impl Gpu {
         let Some(index) = index else {
             return Err("no memory type".into());
         };
-        let handle = self.alloc_index(size, index, memory, resource)?;
+        // Geometry pool growth temporarily needs the old and new buffers.
+        // Only a compatible, non-local heap can relieve device pressure.
+        let fallback = if memory == Memory::GeometryPool {
+            non_local().filter(|&i| i != index)
+        } else {
+            None
+        };
+        let (handle, index) = self.alloc_index(size, index, memory, resource, fallback)?;
         self.note_memory_type(index);
-        if memory == Memory::Device {
+        if !host && self.last_memory_flags.get() & 1 != 0 {
             self.device_bytes
                 .set(self.device_bytes.get().saturating_add(size));
         }
@@ -8050,7 +8310,14 @@ impl Gpu {
     }
 
     #[track_caller]
-    fn alloc_index(&self, size: u64, index: u32, kind: Memory, resource: &'static str) -> Result<Handle, String> {
+    fn alloc_index(
+        &self,
+        size: u64,
+        index: u32,
+        kind: Memory,
+        resource: &'static str,
+        fallback: Option<u32>,
+    ) -> Result<(Handle, u32), String> {
         #[repr(C)]
         struct Info {
             s_type: i32,
@@ -8066,12 +8333,28 @@ impl Gpu {
         };
         let mut memory = std::ptr::null_mut();
         unsafe {
-            let result = (self.fns.alloc_mem)(
+            let mut result = (self.fns.alloc_mem)(
                 self.device,
                 &info as *const Info as *const u8,
                 std::ptr::null(),
                 &mut memory,
             );
+            if result == VK_ERROR_OUT_OF_DEVICE_MEMORY && self.discard_saved_materials() {
+                traffic::free_parked(self.device);
+                result = (self.fns.alloc_mem)(
+                    self.device,
+                    &info as *const Info as *const u8,
+                    std::ptr::null(),
+                    &mut memory,
+                );
+            }
+            if result == VK_ERROR_OUT_OF_DEVICE_MEMORY {
+                if let Some(host) = fallback {
+                    let allocation = self.alloc_index(size, host, kind, resource, None)?;
+                    eprintln!("gpu_pool_fallback bytes={size} device_type={index} host_type={host}");
+                    return Ok(allocation);
+                }
+            }
             if result != VK_SUCCESS {
                 self.log_failure(size, kind, resource, Some(index), &result.to_string());
             }
@@ -8083,7 +8366,7 @@ impl Gpu {
                 traffic::label_memory(memory, kind, resource);
             }
         }
-        Ok(memory)
+        Ok((memory, index))
     }
 
     fn apply_material_settings(&mut self, settings: genos_load::MaterialSettings) {
@@ -8108,6 +8391,14 @@ impl Gpu {
             .saturating_add(self.non_texture_extra)
             .saturating_add(pixels);
         self.refresh_vram(non_texture);
+        // The heap sample includes lighting, geometry buffers and resident images.
+        // Without EXT_memory_budget the device allocation ledger supplies the floor.
+        if self.heap_override.is_none() && !self.vram.extension {
+            self.vram.heap_usage = self.vram.heap_usage.max(self.device_bytes.get());
+        }
+        if self.preview_materials && self.vram.heap_usage > self.vram.ceiling() {
+            self.discard_saved_materials();
+        }
         let ready = self.transfer_signaled();
         if self.transfer_busy && ready {
             if self.transfer_bytes > 0 {
@@ -8123,7 +8414,10 @@ impl Gpu {
         self.streamer
             .set_transfer_ready(!self.transfer_busy || ready);
         let budget = self.vram;
-        self.streamer.step(&budget, views, base_ms, FRAME_BUDGET_MS);
+        let local_staging = !(0..self.memory_props.count)
+            .any(|i| self.memory_props.types[i as usize] & 7 == 6);
+        self.streamer
+            .step_with_staging(&budget, views, base_ms, FRAME_BUDGET_MS, local_staging);
         self.reclaim_unheld();
         Ok(())
     }
@@ -8131,7 +8425,7 @@ impl Gpu {
     fn refresh_vram(&mut self, non_texture: u64) {
         self.budget_tick = self.budget_tick.wrapping_add(1);
         if self.heap_override.is_none()
-            && (self.budget_tick == 1 || self.budget_tick.is_multiple_of(4))
+            && (self.transfer_busy || self.budget_tick == 1 || self.budget_tick.is_multiple_of(4))
         {
             self.query_heaps();
         }
@@ -8187,6 +8481,7 @@ impl Gpu {
             return true;
         }
         let status = unsafe { (self.fns.fence_status)(self.device, self.transfer_fence) };
+        self.note_device_loss(status, "texture fence");
         status == VK_SUCCESS
     }
 
@@ -8215,6 +8510,7 @@ impl Gpu {
             )?;
             check((self.fns.reset_cmd)(self.transfer_cmd, 0), "transfer reset")?;
             self.begin_reused(self.transfer_cmd)?;
+            self.diagnostics.pass(self.transfer_cmd, "textures_begin");
         }
         let mut copied = 0u64;
         if let Some((staging, _)) = &self.transfer_staging {
@@ -8233,7 +8529,7 @@ impl Gpu {
                     mip.height.max(1),
                     block_texel(chain.format),
                 );
-                copied += mip.rgba.len() as u64;
+                copied += mip.bytes();
                 self.stream_pages[slot].copied = true;
                 self.stream_pages[slot].layout = 6;
             }
@@ -8289,6 +8585,7 @@ impl Gpu {
             self.filter_atlas(false);
         }
         unsafe {
+            self.diagnostics.pass(self.transfer_cmd, "textures_end");
             check((self.fns.end_cmd)(self.transfer_cmd), "transfer end")?;
             #[repr(C)]
             struct Submit {
@@ -8315,7 +8612,7 @@ impl Gpu {
                 signal_count: 1,
                 signals: signal.as_ptr(),
             };
-            check(
+            self.check_gpu(
                 (self.fns.queue_submit)(
                     self.transfer_queue,
                     1,
@@ -8372,7 +8669,7 @@ impl Gpu {
                 continue;
             }
             let chain = &self.stream_sources[page.index].chain;
-            let len = chain.levels[page.level as usize].rgba.len() as u64;
+            let len = chain.levels[page.level as usize].bytes();
             if len != 0 {
                 due.push((slot, size));
                 size += len.next_multiple_of(16);
@@ -8399,7 +8696,12 @@ impl Gpu {
         for &(slot, offset) in due {
             let page = &self.stream_pages[slot];
             let chain = &self.stream_sources[page.index].chain;
-            self.write_buffer_at(buffer, offset, &chain.levels[page.level as usize].rgba)?;
+            let mut at = offset;
+            chain.levels[page.level as usize].upload(|chunk| {
+                self.write_buffer_at(buffer, at, chunk)?;
+                at += chunk.len() as u64;
+                Ok(())
+            })?;
         }
         Ok(())
     }
@@ -8416,6 +8718,7 @@ impl Gpu {
             let levels = self.streamer.level_count(index);
             for level in 0..levels {
                 if self.streamer.is_resident(index, level)
+                    && self.needs_resident_page(index, level)
                     && !self.page_has(index, level)
                     && !due.contains(&(index, level))
                 {
@@ -8424,6 +8727,16 @@ impl Gpu {
             }
         }
         due
+    }
+
+    /// After the transfer fence, the sampled atlas owns the visible texels.
+    /// Keep small fallbacks ready for pressure changes. Rebuild larger ones
+    /// from the source chain only when a change of level needs another blit.
+    fn needs_resident_page(&self, index: usize, level: u32) -> bool {
+        let source = &self.stream_sources[index];
+        !source.sampled
+            || source.chain.levels[level as usize].bytes() < 1024 * 1024
+            || (source.shown != Some(level) && self.streamer.finest_resident(index) == Some(level))
     }
 
     fn page_has(&self, index: usize, level: u32) -> bool {
@@ -9013,10 +9326,16 @@ impl Gpu {
     }
 
     fn reclaim_unheld(&mut self) {
+        if self.transfer_busy && !self.transfer_signaled() {
+            return;
+        }
         let pages = std::mem::take(&mut self.stream_pages);
         let mut keep = Vec::new();
         for mut page in pages {
-            if self.streamer.holds_memory(page.index, page.level) {
+            if self.streamer.holds_memory(page.index, page.level)
+                && (!self.streamer.is_resident(page.index, page.level)
+                    || self.needs_resident_page(page.index, page.level))
+            {
                 keep.push(page);
             } else {
                 self.free_page(&mut page);
@@ -9480,6 +9799,10 @@ fn pod_bytes<T>(value: &T) -> &[u8] {
     }
 }
 
+pub(crate) fn float_bytes(values: &[f32]) -> &[u8] {
+    pod_slice(values)
+}
+
 fn pod_slice<T>(values: &[T]) -> &[u8] {
     unsafe {
         std::slice::from_raw_parts(values.as_ptr().cast::<u8>(), std::mem::size_of_val(values))
@@ -9518,6 +9841,7 @@ impl Buffer {
 
 impl Drop for Gpu {
     fn drop(&mut self) {
+        self.presenter.wait();
         if self.torn_down {
             return;
         }
@@ -9555,6 +9879,7 @@ impl Gpu {
             && self.transfer_retired()
             && self.fence_retired(self.shutdown_fence)
             && self.fence_retired(self.shutdown_compute)
+            && self.fence_retired(self.shutdown_present)
             && (!self.lighting.world_busy || self.fence_retired(self.lighting.world_fence))
     }
 
@@ -9689,6 +10014,9 @@ impl Gpu {
     }
 
     fn arm_shutdown(&mut self) -> bool {
+        if !self.presenter.poll() {
+            return false;
+        }
         if self.shutdown_armed {
             return true;
         }
@@ -9705,6 +10033,13 @@ impl Gpu {
             };
             self.shutdown_compute = fence;
         }
+        if self.presenter.queue().is_some() {
+            let Ok(fence) = self.make_plain_fence() else {
+                self.destroy_shutdown_fences();
+                return false;
+            };
+            self.shutdown_present = fence;
+        }
         // The queue can block in the driver until the compositor releases a
         // buffer. The seat thread answers that while this thread waits.
         let graphics_submitted = block(|| self.submit_empty(self.queue, self.shutdown_fence));
@@ -9719,6 +10054,14 @@ impl Gpu {
                 (self.fns.destroy_fence)(self.device, self.shutdown_compute, std::ptr::null());
             }
             self.shutdown_compute = std::ptr::null_mut();
+        }
+        if let Some(queue) = self.presenter.queue() {
+            if !block(|| self.submit_empty(queue, self.shutdown_present)) {
+                unsafe {
+                    (self.fns.destroy_fence)(self.device, self.shutdown_present, std::ptr::null());
+                }
+                self.shutdown_present = std::ptr::null_mut();
+            }
         }
         self.shutdown_armed = true;
         true
@@ -9785,20 +10128,13 @@ impl Gpu {
     }
 
     fn destroy_shutdown_fences(&mut self) {
-        if self.device.is_null() {
-            self.shutdown_fence = std::ptr::null_mut();
-            self.shutdown_compute = std::ptr::null_mut();
-            return;
-        }
-        unsafe {
-            if !self.shutdown_fence.is_null() {
-                (self.fns.destroy_fence)(self.device, self.shutdown_fence, std::ptr::null());
-                self.shutdown_fence = std::ptr::null_mut();
+        for fence in [&mut self.shutdown_fence, &mut self.shutdown_compute, &mut self.shutdown_present] {
+            if !self.device.is_null() && !fence.is_null() {
+                unsafe {
+                    (self.fns.destroy_fence)(self.device, *fence, std::ptr::null());
+                }
             }
-            if !self.shutdown_compute.is_null() {
-                (self.fns.destroy_fence)(self.device, self.shutdown_compute, std::ptr::null());
-                self.shutdown_compute = std::ptr::null_mut();
-            }
+            *fence = std::ptr::null_mut();
         }
     }
 
@@ -9817,7 +10153,10 @@ impl Gpu {
         // Stream pages and staging buffers are device memory. Free them here,
         // on the lifecycle step, instead of waiting idle in Drop.
         teardown_phase("drop_stages", || self.drop_stages());
-        teardown_phase("drop_stream_resources", || self.drop_stream_resources());
+        teardown_phase("drop_stream_resources", || {
+            self.discard_saved_materials();
+            self.drop_stream_resources();
+        });
         let rest = Instant::now();
         unsafe {
             self.destroy_targets();
@@ -9835,13 +10174,11 @@ impl Gpu {
             let mut audio_gains = std::mem::replace(&mut self.audio_gains, Buffer::empty());
             self.destroy_buffer(&mut vertices[0]);
             self.destroy_buffer(&mut vertices[1]);
-            let mut shapes = std::mem::replace(&mut self.shapes, Buffer::empty());
+            self.release_shape_pages();
             let mut instance_bufs =
                 std::mem::replace(&mut self.instance_bufs, [Buffer::empty(), Buffer::empty()]);
-            self.destroy_buffer(&mut shapes);
             self.destroy_buffer(&mut instance_bufs[0]);
             self.destroy_buffer(&mut instance_bufs[1]);
-            self.destroy_skin_draws();
             self.destroy_bone_buffers();
             self.destroy_buffer(&mut scene_buf);
             // [1] names the same buffer as [0] (S70C).
@@ -9891,10 +10228,9 @@ impl Gpu {
             self.destroy_buffer(&mut audio_rays);
             self.destroy_buffer(&mut audio_gains);
             self.destroy_media_check();
-            self.destroy_plant_pipes();
-            self.destroy_hiz();
-            self.destroy_plant_pass();
+            self.destroy_nanite_pass();
             self.destroy_particle_pass();
+            self.destroy_heat_pass();
             self.destroy_froxel();
             if !self.audio_fence.is_null() {
                 (self.fns.destroy_fence)(self.device, self.audio_fence, std::ptr::null());
@@ -9973,6 +10309,9 @@ impl Gpu {
                     std::ptr::null(),
                 );
             }
+            if !self.temporal.pipe.is_null() {
+                (self.fns.destroy_pipeline)(self.device, self.temporal.pipe, std::ptr::null());
+            }
             if !self.aa_fxaa.is_null() {
                 (self.fns.destroy_pipeline)(self.device, self.aa_fxaa, std::ptr::null());
             }
@@ -9985,14 +10324,7 @@ impl Gpu {
             if !self.aa_desc_layout.is_null() {
                 (self.fns.destroy_desc_layout)(self.device, self.aa_desc_layout, std::ptr::null());
             }
-            if !self.shutdown_fence.is_null() {
-                (self.fns.destroy_fence)(self.device, self.shutdown_fence, std::ptr::null());
-                self.shutdown_fence = std::ptr::null_mut();
-            }
-            if !self.shutdown_compute.is_null() {
-                (self.fns.destroy_fence)(self.device, self.shutdown_compute, std::ptr::null());
-                self.shutdown_compute = std::ptr::null_mut();
-            }
+            self.destroy_shutdown_fences();
             self.destroy_reflection();
         }
         eprintln!(
@@ -10126,7 +10458,13 @@ fn check(result: VkResult, what: &str) -> Result<(), String> {
     if result == VK_SUCCESS {
         Ok(())
     } else {
-        Err(format!("{what} failed: {result}"))
+        let name = match result {
+            -1 => "VK_ERROR_OUT_OF_HOST_MEMORY",
+            -2 => "VK_ERROR_OUT_OF_DEVICE_MEMORY",
+            -4 => "VK_ERROR_DEVICE_LOST",
+            _ => return Err(format!("{what} failed: {result}")),
+        };
+        Err(format!("{what} failed: {result} ({name})"))
     }
 }
 
@@ -10302,378 +10640,23 @@ fn tick_delta(start: u64, end: u64, bits: u32) -> u64 {
 }
 
 include!("aa_gpu.rs");
+include!("temporal.rs");
+include!("native_aa.rs");
 include!("scope_gpu.rs");
 include!("lighting_gpu.rs");
 include!("cone_gpu.rs");
 include!("reflections_frame.rs");
 include!("vk_platform.rs");
 
-/// `Some(true)` when `arg` is `--gpu-times` and the count is the next argument.
-/// `Some(false)` when the flag already includes its value. `None` otherwise.
-pub fn gpu_times_flag_needs_value(arg: &str) -> Option<bool> {
-    let (name, inline) = gpu_times_dash(arg)?;
-    (name == "gpu-times").then_some(inline.is_none())
-}
-
-/// Reject a bad `--gpu-times` argument. `next` is the following argument when
-/// [`gpu_times_flag_needs_value`] is `Some(true)`.
-pub fn check_gpu_times_arg(arg: &str, next: Option<&str>) -> Result<(), String> {
-    parse_gpu_times_flag(arg, next).map(|_| ())
-}
-
-/// Frames per printed line. `Some` turns the timestamps on. An argument wins.
-/// `GENOS_GPU_TIMES` applies only when `--gpu-times` was omitted. A mirror that
-/// is not a number uses [`GPU_TIMES_FRAMES`].
-fn gpu_times_every(args: &[&str], env: Option<&str>) -> Result<Option<u32>, String> {
-    let mut chosen = None;
-    let mut i = 0;
-    while i < args.len() {
-        let next = args.get(i + 1).copied();
-        match parse_gpu_times_flag(args[i], next)? {
-            None => i += 1,
-            Some(every) => {
-                let extra = gpu_times_flag_needs_value(args[i]).unwrap_or(false);
-                chosen = Some(every);
-                i += 1 + usize::from(extra);
-            }
-        }
-    }
-    if let Some(every) = chosen {
-        return Ok(Some(every.max(1)));
-    }
-    Ok(env.map(|value| value.parse().unwrap_or(GPU_TIMES_FRAMES).max(1)))
-}
-
-fn gpu_times_dash(arg: &str) -> Option<(&str, Option<&str>)> {
-    let rest = arg.strip_prefix("--")?;
-    if rest.is_empty() {
-        return None;
-    }
-    match rest.split_once('=') {
-        Some((name, value)) => Some((name, Some(value))),
-        None => Some((rest, None)),
-    }
-}
-
-fn parse_gpu_times_flag(arg: &str, next: Option<&str>) -> Result<Option<u32>, String> {
-    let Some((name, inline)) = gpu_times_dash(arg) else {
-        return Ok(None);
-    };
-    if name != "gpu-times" {
-        return Ok(None);
-    }
-    let value = match inline {
-        Some(value) => value,
-        None => next.ok_or_else(|| "--gpu-times needs a value".to_string())?,
-    };
-    if value.is_empty() {
-        return Err("--gpu-times needs a value".into());
-    }
-    let every = value
-        .parse::<u32>()
-        .map_err(|_| format!("--gpu-times {value} is not a number"))?;
-    Ok(Some(every))
-}
-
-/// Frame timestamps per flight slot for `GENOS_GPU_TIMES`.
-const FRAME_STAMPS: u32 = 8;
-/// Intervals between [`FRAME_STAMPS`] (one fewer than the stamps).
-const FRAME_SPANS: usize = FRAME_STAMPS as usize - 1;
-/// Frames averaged per `GENOS_GPU_TIMES` line unless it gives a number.
-const GPU_TIMES_FRAMES: u32 = 120;
-
-/// `Some(true)` when `arg` is `--gi-metrics` and the switch is the next argument.
-/// `Some(false)` when the flag already includes its value. `None` otherwise.
-///
-/// A bare `--gi-metrics` is on and takes no value. `--gi-metrics=on` and
-/// `--gi-metrics=off` carry the switch.
-pub fn gi_metrics_flag_needs_value(arg: &str) -> Option<bool> {
-    let (name, _) = gpu_times_dash(arg)?;
-    (name == "gi-metrics").then_some(false)
-}
-
-/// Reject a bad `--gi-metrics` argument.
-pub fn check_gi_metrics_arg(arg: &str, next: Option<&str>) -> Result<(), String> {
-    parse_gi_metrics_flag(arg, next).map(|_| ())
-}
-
-/// `--gi-metrics` wins. `GENOS_GI_METRICS` applies only when the argument was
-/// omitted. `0`, `off`, `false`, and `no` are off. Anything else set is on.
-fn gi_metrics_enabled(args: &[&str], env: Option<&str>) -> Result<bool, String> {
-    let mut chosen = None;
-    for arg in args {
-        if let Some(on) = parse_gi_metrics_flag(arg, None)? {
-            chosen = Some(on);
-        }
-    }
-    if let Some(on) = chosen {
-        return Ok(on);
-    }
-    Ok(env.is_some_and(gi_metrics_env_on))
-}
-
-fn gi_metrics_env_on(value: &str) -> bool {
-    !matches!(value.trim(), "" | "0" | "off" | "false" | "no")
-}
-
-fn parse_gi_metrics_flag(arg: &str, _next: Option<&str>) -> Result<Option<bool>, String> {
-    let Some((name, inline)) = gpu_times_dash(arg) else {
-        return Ok(None);
-    };
-    if name != "gi-metrics" {
-        return Ok(None);
-    }
-    // A bare `--gi-metrics` is on. It does not take the next argument.
-    let Some(value) = inline else {
-        return Ok(Some(true));
-    };
-    if value.is_empty() {
-        return Err("--gi-metrics needs on or off".into());
-    }
-    match value {
-        "1" | "on" | "true" | "yes" => Ok(Some(true)),
-        "0" | "off" | "false" | "no" => Ok(Some(false)),
-        other => Err(format!("--gi-metrics {other} is not on or off")),
-    }
-}
-
-/// Where a frame timestamp sits. Lighting is its own span so `GPU_MS` does not
-/// fold it into the raster.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum FrameStamp {
-    Start = 0,
-    /// After the resident updates, the swapchain barrier, and `lighting_begin`.
-    Setup = 1,
-    /// After the depth prepass and the shaded scene raster.
-    Gbuffer = 2,
-    /// After `lighting_passes` (no overlay, no antialias).
-    Lighting = 3,
-    /// After the overlay that runs when lighting is on and antialias is off.
-    EarlyOverlay = 4,
-    /// After the antialias resolve.
-    Resolve = 5,
-    /// After the overlay that runs when antialias is on.
-    Overlay = 6,
-    /// After the swapchain copy and the optional host copy.
-    Copy = 7,
-}
-
-/// `GPU_MS` buckets. `nonlight` is every pass except the lighting span.
-struct PassTimes {
-    setup: f64,
-    gbuffer: f64,
-    aa: f64,
-    overlay: f64,
-    copy: f64,
-    nonlight: f64,
-    lighting: f64,
-    frame: f64,
-}
-
-fn present_name(mode: i32) -> &'static str {
-    match mode {
-        0 => "immediate",
-        1 => "mailbox",
-        _ => "fifo",
-    }
-}
-
-/// Split one frame's stamp intervals into the `GPU_MS` line.
-///
-/// `span` is setup, gbuffer, lighting, early overlay, antialias, late overlay, copy.
-fn pass_times(span: &[f64; FRAME_SPANS]) -> PassTimes {
-    let setup = span[0];
-    let gbuffer = span[1];
-    let lighting = span[2];
-    let overlay = span[3] + span[5];
-    let aa = span[4];
-    let copy = span[6];
-    let nonlight = setup + gbuffer + aa + overlay + copy;
-    PassTimes {
-        setup,
-        gbuffer,
-        aa,
-        overlay,
-        copy,
-        nonlight,
-        lighting,
-        frame: nonlight + lighting,
-    }
-}
-
-/// Running sums for `GENOS_GPU_TIMES`.
 /// Where a buffer lives: GPU-only, written by the CPU and read by the GPU, or read back.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Memory {
     Device,
+    /// Prefer device memory. A growing pool may spill to GPU-accessible host RAM.
+    GeometryPool,
     Upload,
     Staging,
     Readback,
-}
-
-struct GpuTimes {
-    pool: Handle,
-    /// Frames per printed line.
-    every: u32,
-    /// `--gpu-times` asked for the `GPU_MS` line. Metrics-only runs stay quiet.
-    print: bool,
-    /// `--gi-metrics` records one [`GiSample`] per collected lighting frame.
-    record: bool,
-    samples: VecDeque<GiSample>,
-    recorded: u64,
-    /// Async cache-round rays and relit entries not yet folded into a sample.
-    pending_world_rays: u32,
-    pending_world_relit: u32,
-    /// A slot's stamps hold a frame that has not been read yet.
-    written: [bool; 2],
-    frames: u32,
-    /// Setup, gbuffer, lighting, early overlay, antialias, late overlay, copy.
-    frame: [f64; FRAME_SPANS],
-    /// When this line's first frame was read: frames per second count from there.
-    since: Option<std::time::Instant>,
-    /// The memory placement line has been printed.
-    placed: bool,
-    /// GI pass stamps (2 slots x LIGHTING_STAMPS), whether a slot holds a full frame's
-    /// passes, and the per-pass sums over `lighting_frames`.
-    lighting_pool: Handle,
-    lighting_ids: [Vec<usize>; 2],
-    /// Dispatch width and height beside `lighting_ids`, same slots.
-    lighting_geom: [Vec<(u32, u32)>; 2],
-    // GENOS_GPU_DISPATCH: per-dispatch ms (pass id, summed ms) in dispatch order.
-    lighting_disp: Vec<(usize, f64)>,
-    /// gx, gy for each `lighting_disp` row. Indirect kinds use gy past 1<<30.
-    lighting_shape: Vec<(u32, u32)>,
-    lighting_frames: u32,
-    lighting: [f64; 9],
-    /// Per-bucket sums, including cache rays and hit light. The shadows slot stays
-    /// zero: it would only mirror the direct and hit-light dispatches.
-    lighting_bucket: [f64; 12],
-    /// ReSTIR sums over `restir_frames`: initial, temporal, spatial, prepare, shade.
-    restir: [f64; 5],
-    restir_frames: u32,
-    /// Frames in this line whose prefill scout was due. Printed as a fraction,
-    /// not a millisecond: the scout shares the cache-ray dispatch.
-    prefill_frames: u32,
-    /// Async light cache rounds (GI) and their GPU time.
-    world_runs: u32,
-    world_ms: f64,
-    /// The async round's passes: compact, trace, light, cache (sums over world_runs).
-    world_pass: [f64; 4],
-    /// Absolute GPU spans (ticks) of frames and async light cache rounds since the last
-    /// line, to show how much of that work ran while a frame was on the GPU.
-    frame_spans: Vec<(u64, u64)>,
-    light_spans: Vec<(u64, u64)>,
-    /// Cascade stamp sums over `cascade_frames`: claim and pick, the coarse,
-    /// mid and fine upper bands, then level 0. They sit inside the compose stamp.
-    cascade: [f64; 5],
-    cascade_frames: u32,
-}
-
-/// Stamps per frame for the GI passes, plus two for bloom and the display pass.
-/// One before the passes, one after each dispatch, then the HDR pair when it fits.
-/// ReSTIR uses four pass queries at [`RESTIR_STAMP_AT`] and two prepare
-/// queries at [`RESTIR_PREPARE_AT`], past the pass list.
-const LIGHTING_STAMPS: u32 = 38;
-/// Before initial, after initial, after temporal, after spatial.
-const RESTIR_STAMP_AT: u32 = 32;
-/// Before the prefix upload, and after it. Shade is the direct-pass sum, not a query.
-const RESTIR_PREPARE_AT: u32 = 36;
-
-/// Frames kept for a gate's p50 and p99. One scenario is shorter than this.
-const GI_SAMPLE_CAP: usize = 16_384;
-
-/// Drop the printed sums. The other flight slot's pass list is still unread.
-///
-/// A print every frame used to replace `lighting_ids` with two empty vecs.
-/// The slot that had not been collected yet then had no pass list, the
-/// lighting queries were skipped, and `pass_samples` moved once per run.
-fn roll_printed_times(times: &mut GpuTimes) {
-    let pool = times.pool;
-    let lighting_pool = times.lighting_pool;
-    let written = times.written;
-    let every = times.every;
-    let print = times.print;
-    let record = times.record;
-    let samples = std::mem::take(&mut times.samples);
-    let recorded = times.recorded;
-    let pending_world_rays = times.pending_world_rays;
-    let pending_world_relit = times.pending_world_relit;
-    let lighting_ids = std::mem::take(&mut times.lighting_ids);
-    let lighting_geom = std::mem::take(&mut times.lighting_geom);
-    *times = GpuTimes {
-        pool,
-        lighting_pool,
-        written,
-        every,
-        placed: true,
-        print,
-        record,
-        samples,
-        recorded,
-        pending_world_rays,
-        pending_world_relit,
-        lighting_ids,
-        lighting_geom,
-        ..GpuTimes::default()
-    };
-}
-
-/// Milliseconds of `spans` that fall inside any of `within` (ticks, `period` ns each).
-fn overlap_ms(spans: &[(u64, u64)], within: &[(u64, u64)], period: f64) -> (f64, f64) {
-    let mut total = 0.0;
-    let mut inside = 0.0;
-    for &(a, b) in spans {
-        if b <= a {
-            continue;
-        }
-        total += (b - a) as f64;
-        for &(c, d) in within {
-            let lo = a.max(c);
-            let hi = b.min(d);
-            if hi > lo {
-                inside += (hi - lo) as f64;
-            }
-        }
-    }
-    (total * period / 1.0e6, inside * period / 1.0e6)
-}
-
-impl Default for GpuTimes {
-    fn default() -> Self {
-        Self {
-            pool: std::ptr::null_mut(),
-            every: GPU_TIMES_FRAMES,
-            print: true,
-            record: false,
-            samples: VecDeque::new(),
-            recorded: 0,
-            pending_world_rays: 0,
-            pending_world_relit: 0,
-            written: [false; 2],
-            frames: 0,
-            frame: [0.0; FRAME_SPANS],
-            since: None,
-            placed: false,
-            lighting_pool: std::ptr::null_mut(),
-            lighting_ids: [Vec::new(), Vec::new()],
-            lighting_geom: [Vec::new(), Vec::new()],
-            lighting_disp: Vec::new(),
-            lighting_shape: Vec::new(),
-            world_runs: 0,
-            world_ms: 0.0,
-            world_pass: [0.0; 4],
-            lighting_frames: 0,
-            lighting: [0.0; 9],
-            lighting_bucket: [0.0; 12],
-            restir: [0.0; 5],
-            restir_frames: 0,
-            prefill_frames: 0,
-            frame_spans: Vec::new(),
-            light_spans: Vec::new(),
-            cascade: [0.0; 5],
-            cascade_frames: 0,
-        }
-    }
 }
 
 /// Run one teardown call and print how long it took, so a slow quit names
@@ -10685,8 +10668,6 @@ fn note_startup(name: &str, start: Instant) {
     );
 }
 
-/// Driver pipeline cache file. Lives under ./genos-debug so the renderer
-/// does not read the environment to choose a path.
 fn teardown_phase(name: &str, f: impl FnOnce()) {
     let start = Instant::now();
     f();
@@ -10694,124 +10675,6 @@ fn teardown_phase(name: &str, f: impl FnOnce()) {
         "vk_teardown phase={name} ms={:.2}",
         start.elapsed().as_secs_f64() * 1000.0
     );
-}
-
-#[cfg(test)]
-mod pass_time_tests {
-    use super::pass_times;
-
-    #[test]
-    fn nonlight_leaves_out_the_lighting_span() {
-        // setup, gbuffer, lighting, early overlay, aa, late overlay, copy.
-        let span = [0.20, 1.50, 8.00, 0.05, 0.30, 0.10, 0.15];
-        let times = pass_times(&span);
-        assert!((times.lighting - 8.0).abs() < 1e-9);
-        assert!((times.overlay - 0.15).abs() < 1e-9);
-        assert!((times.gbuffer - 1.50).abs() < 1e-9);
-        assert!((times.aa - 0.30).abs() < 1e-9);
-        assert!((times.copy - 0.15).abs() < 1e-9);
-        assert!((times.setup - 0.20).abs() < 1e-9);
-        let nonlight = 0.20 + 1.50 + 0.30 + 0.15 + 0.15;
-        assert!((times.nonlight - nonlight).abs() < 1e-9);
-        assert!((times.frame - (nonlight + 8.0)).abs() < 1e-9);
-    }
-
-    #[test]
-    fn a_print_keeps_the_unread_slot_pass_list() {
-        let mut times = super::GpuTimes::default();
-        times.every = 1;
-        times.lighting_ids[1] = vec![3, 9, 7];
-        let _taken = std::mem::take(&mut times.lighting_ids[0]);
-        super::roll_printed_times(&mut times);
-        assert!(
-            times.lighting_ids[0].is_empty(),
-            "the slot just collected stays empty until the next record"
-        );
-        assert_eq!(
-            times.lighting_ids[1],
-            vec![3, 9, 7],
-            "the other slot's pass list is read on the next frame"
-        );
-        assert!(times.placed);
-        assert_eq!(times.every, 1);
-    }
-}
-
-#[cfg(test)]
-mod gpu_times_launch {
-    use super::{check_gpu_times_arg, gpu_times_every, gpu_times_flag_needs_value};
-
-    #[test]
-    fn arguments_win_and_env_is_the_mirror() {
-        assert_eq!(gpu_times_every(&[], None).unwrap(), None);
-        assert_eq!(gpu_times_every(&[], Some("30")).unwrap(), Some(30));
-        assert_eq!(gpu_times_every(&[], Some("nope")).unwrap(), Some(120));
-        assert_eq!(
-            gpu_times_every(&["--gpu-times", "10"], Some("30")).unwrap(),
-            Some(10)
-        );
-        assert_eq!(
-            gpu_times_every(&["--gpu-times=4"], Some("30")).unwrap(),
-            Some(4)
-        );
-        assert_eq!(
-            gpu_times_every(&["--scale", "big"], Some("8")).unwrap(),
-            Some(8)
-        );
-        assert_eq!(
-            gpu_times_every(&["--gpu-times", "0"], None).unwrap(),
-            Some(1)
-        );
-        assert!(gpu_times_flag_needs_value("--gpu-times").unwrap());
-        assert!(gpu_times_flag_needs_value("--gpu-times=3").is_some_and(|needs| !needs));
-        assert!(gpu_times_flag_needs_value("--preset").is_none());
-        assert_eq!(
-            check_gpu_times_arg("--gpu-times", None).unwrap_err(),
-            "--gpu-times needs a value"
-        );
-        assert_eq!(
-            check_gpu_times_arg("--gpu-times", Some("nope")).unwrap_err(),
-            "--gpu-times nope is not a number"
-        );
-        assert_eq!(
-            check_gpu_times_arg("--gpu-times=", None).unwrap_err(),
-            "--gpu-times needs a value"
-        );
-        assert!(check_gpu_times_arg("--gpu-times", Some("30")).is_ok());
-    }
-}
-
-#[cfg(test)]
-mod gi_metrics_launch {
-    use super::{check_gi_metrics_arg, gi_metrics_enabled, gi_metrics_flag_needs_value};
-
-    #[test]
-    fn the_argument_wins_and_the_env_is_the_mirror() {
-        assert!(!gi_metrics_enabled(&[], None).unwrap());
-        assert!(gi_metrics_enabled(&[], Some("1")).unwrap());
-        assert!(gi_metrics_enabled(&[], Some("on")).unwrap());
-        assert!(!gi_metrics_enabled(&[], Some("0")).unwrap());
-        assert!(!gi_metrics_enabled(&[], Some("off")).unwrap());
-        assert!(!gi_metrics_enabled(&[], Some("false")).unwrap());
-        assert!(gi_metrics_enabled(&["--gi-metrics"], Some("0")).unwrap());
-        assert!(!gi_metrics_enabled(&["--gi-metrics=off"], Some("1")).unwrap());
-        assert!(gi_metrics_enabled(&["--gi-metrics=on"], Some("0")).unwrap());
-        assert!(gi_metrics_enabled(&["--preset", "high", "--gi-metrics"], None).unwrap());
-        assert!(!gi_metrics_enabled(&["--preset", "high"], Some("no")).unwrap());
-        assert!(gi_metrics_flag_needs_value("--gi-metrics").is_some_and(|needs| !needs));
-        assert!(gi_metrics_flag_needs_value("--gi-metrics=on").is_some_and(|needs| !needs));
-        assert!(gi_metrics_flag_needs_value("--preset").is_none());
-        assert_eq!(
-            check_gi_metrics_arg("--gi-metrics=maybe", None).unwrap_err(),
-            "--gi-metrics maybe is not on or off"
-        );
-        assert_eq!(
-            check_gi_metrics_arg("--gi-metrics=", None).unwrap_err(),
-            "--gi-metrics needs on or off"
-        );
-        assert!(check_gi_metrics_arg("--gi-metrics", None).is_ok());
-        assert!(check_gi_metrics_arg("--gi-metrics=off", None).is_ok());
-    }
 }
 
 #[cfg(test)]

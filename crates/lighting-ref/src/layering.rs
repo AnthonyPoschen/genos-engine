@@ -1,18 +1,3 @@
-#![cfg_attr(
-    test,
-    expect(
-        clippy::panic,
-        reason = "a fixture test aborts when the grader itself errors"
-    )
-)]
-#![cfg_attr(
-    test,
-    expect(
-        clippy::unwrap_used,
-        reason = "a fixture test aborts when the grader itself errors"
-    )
-)]
-
 //! Picture grades for lamp-layer settling.
 //!
 //! The comparisons are the ones in `docs/systems/lamp-layering-design.md`.

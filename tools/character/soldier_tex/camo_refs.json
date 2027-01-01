@@ -1,5 +1,5 @@
 {
- "note": "OCP (Scorpion W2) reference photographs for camo_check.py. US Government works (public domain). camo_check.py fetch downloads them into genos-debug; they are not stored in the repository. Credits: assets/source/soldier/CREDITS.md.",
+ "note": "OCP (Scorpion W2) reference photographs for soldier-tex-camo-check. US Government works (public domain). soldier-tex-camo-check fetch downloads them into genos-debug; they are not stored in the repository. Credits: assets/source/soldier/CREDITS.md.",
  "palette_note": "lab: sampled from the four acu patches (k-means, 12 clusters in CIELAB with L at half weight, after the white balance to the backdrop at albedo 0.8), grouped into the seven OCP colours by hand; shadows in folds join the dark colours. The shade names are from MIL-DTL-44436 (Cream 524 ground, six printed colours); no public document gives their numbers.",
  "colors": [
   {"name": "dark_brown", "spec": "Dark Brown 530", "lab": [27, 5, 10]},

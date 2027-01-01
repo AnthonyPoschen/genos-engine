@@ -218,6 +218,19 @@ fn draw_for(window: &mut Window, renderer: &mut Renderer, world: &World, camera:
 /// never again.
 #[test]
 fn a_moved_lamp_lights_from_its_new_place_in_the_next_frame() {
+    check_lamp_move(scene);
+}
+
+#[test]
+fn an_unmapped_lamp_discards_cached_rays_on_the_frame_it_moves() {
+    check_lamp_move(|| {
+        let mut world = scene();
+        world.lighting.cone.lamp_map_tiles = 0;
+        world
+    });
+}
+
+fn check_lamp_move(scene: impl Fn() -> Scene) {
     let (_gpu, mut owner) = open();
     let window = &mut *owner.window;
     let renderer = &mut *owner.device;
@@ -1109,4 +1122,30 @@ fn the_room_shadows_keep_their_outlines_as_the_lamp_moves() {
     }
     assert!(top_error <= 2.0 && floor_error <= 2.0,
         "shadow notch on green box {top_error} px, floor {floor_error} px (guard {CONE_LAMP_OUTLINE})");
+}
+
+/// Sweep the projected 6.25 cm shadow edge through the detail transition.
+/// A dimming lamp or a missing map tile must not black out the wall.
+#[test]
+fn a_lamp_stays_lit_as_its_shadow_detail_becomes_subpixel() {
+    let (_gpu, mut owner) = open();
+    let mut room = scene();
+    room.lighting = LightingSettings::preset(LightingPreset::High);
+    room.lighting.cone.view = genos_scene::ConeView::Direct;
+    let world = World::from_scene(room);
+    let mut eye = camera(0.0);
+    eye.set_pose(Vec3::new(0., 1., 6.), 0., 0.);
+    resident(&mut owner.window, &mut owner.device, &world, &eye);
+    let mut samples = Vec::new();
+    for step in (0_u16..=112).chain((0..112).rev()) {
+        let depth = 6. + f32::from(step) * 0.5;
+        eye.set_pose(Vec3::new(0., 1., depth), 0., 0.);
+        let luma = PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &eye).luma();
+        let centre = (89..91).map(|y| luma[y * 320 + 159] + luma[y * 320 + 160]).sum::<f64>() * 0.25;
+        samples.push(centre);
+    }
+    let low = samples.iter().copied().fold(f64::INFINITY, f64::min);
+    let step = samples.windows(2).map(|w| (w[0] - w[1]).abs()).fold(0., f64::max);
+    eprintln!("lamp sweep minimum {low:.2}, largest step {step:.2}");
+    assert!(low > 30. && step < 18., "light lost or flashed at a detail boundary");
 }

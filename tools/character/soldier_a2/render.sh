@@ -7,7 +7,7 @@
 #
 # --rifle PATH  the rifle document with grip_r (the master rifle,
 #               assets/meshes/m4_rifle.json, as a JSON file)
-# --rules DIR   the folder of the S3a weight_rules.py and commands.py
+# --rules DIR   S3a tools folder below a character package (or executable overrides)
 #               (branch soldier-v2-s3a, tools/character/soldier_s3a)
 # --out DIR     work folder (default ./genos-debug/soldier/a2)
 # --tag TAG     a name for this round of sheets (default r1)
@@ -31,20 +31,29 @@ while [ $# -gt 0 ]; do
 	esac
 done
 [ -n "$RIFLE" ] && [ -n "$RULES" ] || { echo "give --rifle and --rules" >&2; exit 2; }
+rules() {
+    name="soldier-s3a-$1"
+    shift
+    if [ -x "$RULES/$name" ]; then
+        "$RULES/$name" "$@"
+    else
+        cargo run -q --release --manifest-path "$RULES/../Cargo.toml" --bin "$name" -- "$@"
+    fi
+}
 MESH_DO=target/release/examples/mesh_do
 SKEL=assets/rigs/humanoid.skeleton
 mkdir -p "$OUT"
-python3 -I "$RULES/commands.py" bones "$SKEL" "$OUT/bones.json" > /dev/null
+rules commands bones "$SKEL" "$OUT/bones.json" > /dev/null
 cp assets/source/soldier/body_cage.gmesh "$OUT/bound.gmesh"
 $MESH_DO "$OUT/bound.gmesh" "$OUT/bones.json" > /dev/null
 $MESH_DO "$OUT/bound.gmesh" "[{\"command\":\"auto_weights\",\"count\":4},{\"command\":\"save\",\"path\":\"$OUT/bound.json\"}]" > /dev/null
 rm -f "$OUT"/rules_*.json
-python3 -I "$RULES/weight_rules.py" "$OUT/bound.json" "$SKEL" "$OUT/rules.json"
+rules weight-rules "$OUT/bound.json" "$SKEL" "$OUT/rules.json"
 for f in "$OUT"/rules_*.json; do $MESH_DO "$OUT/bound.gmesh" "$f" > /dev/null; done
 rm -f "$OUT/bound.json"
-python3 -I tools/character/soldier_a2/place_rifle.py "$RIFLE" "$OUT/rifle_placed.json"
+cargo run -q --release -p genos-character-animation -- place-rifle "$RIFLE" "$OUT/rifle_placed.json"
 cp "$OUT/bound.gmesh" "$OUT/armed.gmesh"
 $MESH_DO "$OUT/armed.gmesh" "[{\"command\":\"import_document\",\"path\":\"$OUT/rifle_placed.json\",\"part\":\"rifle\",\"bone\":\"weapon\"}]" > "$OUT/import.log"
 rm -f "$OUT/rifle_placed.json"
-python3 -I tools/character/soldier_a1/render_sheets.py "$OUT/baked/humanoid_baked.clips" --body "$OUT/armed.gmesh" --out "$OUT/sheets" --tag "$TAG" --frames 6 \
+cargo run -q --release -p genos-character-animation -- render-sheets "$OUT/baked/humanoid_baked.clips" --body "$OUT/armed.gmesh" --out "$OUT/sheets" --tag "$TAG" --frames 6 \
 	--only carry_walk,carry_run,carry_crouch_walk,walk_to_aim,idle_to_aim --group carry

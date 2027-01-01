@@ -12,7 +12,7 @@ packages=(
     libwayland-dev wayland-protocols libxkbcommon-dev  # crates/window
     libvulkan1 mesa-vulkan-drivers vulkan-tools   # lavapipe (software Vulkan)
     weston                                        # headless Wayland compositor
-    python3-numpy python3-pil                     # tools/lighting/dump.py
+    sqlite3 curl libarchive-tools                 # inventory queries and offline asset converters
 )
 missing=()
 for p in "${packages[@]}"; do

@@ -2,14 +2,92 @@ use super::{Grass, Stroke};
 use genos_json::{array, float, int, object, Value};
 use genos_math::f32_from_f64;
 
+/// Read the optional ground material on a foliage stroke.
+///
+/// # Errors
+/// Refuses unknown materials and non-string values.
+pub fn parse_litter(stroke: &Value) -> Result<bool, String> {
+    match stroke.get("ground") {
+        None => Ok(false),
+        Some(id) if id.as_str() == Some("litter") => Ok(true),
+        Some(_) => Err("expected grass ground material litter or omit ground".into()),
+    }
+}
+
 impl Grass {
+    /// Apply one JSON stroke, including authored corners and scale ranges.
+    ///
+    /// # Errors
+    /// Rejects malformed brush settings or invalid outlines.
+    pub fn apply_json(
+        &mut self,
+        value: &Value,
+        ground: impl Fn(f32, f32) -> Option<f32>,
+    ) -> Result<(), String> {
+        let stroke = Stroke::from_json(value)?;
+        let id = self.strokes.len();
+        self.bind(id, value, stroke)?;
+        let result = self.apply_zone(
+            stroke,
+            super::parse_mix(value)?,
+            parse_litter(value)?,
+            super::palette::scales(value)?,
+            super::zone::parse(value)?,
+            ground,
+        );
+        if result.is_err() {
+            self.stamps.remove(&id);
+            self.mixes.remove(&id);
+        }
+        result
+    }
+
     /// Save the brush history. Ground heights and spring state stay local.
     #[must_use]
     pub fn to_json(&self) -> Value {
-        object([(
+        let mut doc = object([(
             "strokes",
-            array(self.strokes.iter().copied().map(Stroke::to_json).collect()),
-        )])
+            array(
+                self.strokes
+                    .iter()
+                    .enumerate()
+                    .map(|(id, stroke)| {
+                        let mut value = stroke.to_json();
+                        if let (Some(stamp), Value::Object(fields)) =
+                            (self.stamps.get(&id), &mut value)
+                        {
+                            fields.push(("template".into(), Value::String(stamp.name.clone())));
+                            if stamp.scale.to_bits() != 1f32.to_bits() {
+                                fields.push(("patch_scale".into(), float(stamp.scale.into())));
+                            }
+                        } else if let (Some(mix), Value::Object(fields)) =
+                            (self.mixes.get(&id), &mut value)
+                        {
+                            fields.push(("mix".into(), mix.to_json()));
+                        }
+                        if let (Some(points), Value::Object(fields)) =
+                            (self.polygon(id), &mut value)
+                        {
+                            fields.push((
+                                "polygon".into(),
+                                array(points.iter().copied().map(super::zone::json).collect()),
+                            ));
+                        }
+                        if self.is_litter(id) {
+                            if let Value::Object(fields) = &mut value {
+                                fields.push(("ground".into(), Value::String("litter".into())));
+                            }
+                        }
+                        value
+                    })
+                    .collect(),
+            ),
+        )]);
+        if let (Some(e), Value::Object(fields)) = (&self.exclusions, &mut doc) {
+            fields.push(("exclusions".into(), e.source.clone()));
+        }
+        self.library.write(&mut doc);
+        doc
     }
 
     /// Rebuild the same distribution on the supplied ground.
@@ -24,10 +102,14 @@ impl Grass {
             .get("strokes")
             .and_then(Value::as_array)
             .ok_or("expected grass strokes")?;
-        let mut grass = Self::default();
+        let mut grass = Self {
+            exclusions: super::exclusion::Exclusions::read(value)?,
+            library: super::terrain::Library::read(value)?,
+            ..Self::default()
+        };
         for (index, value) in strokes.iter().enumerate() {
-            Stroke::from_json(value)
-                .and_then(|stroke| grass.apply(stroke, &height_at))
+            grass
+                .apply_json(value, &height_at)
                 .map_err(|error| format!("grass stroke {index}: {error}"))?;
         }
         Ok(grass)
@@ -75,9 +157,15 @@ impl Stroke {
             }
             Err(format!("expected two numbers for {key}"))
         };
+        let polygon = super::zone::parse(value)?;
+        let (center, radius) = if polygon.is_empty() {
+            (pair("center")?, number("radius")?)
+        } else {
+            super::zone::bounds(&polygon)?
+        };
         let stroke = Self {
-            center: pair("center")?,
-            radius: number("radius")?,
+            center,
+            radius,
             density: integer("density")?,
             length: pair("length")?,
             width: number("width")?,

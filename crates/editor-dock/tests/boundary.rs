@@ -1,6 +1,5 @@
 //! ADR 0047: a crate under `crates/` that a game links does not name an editor crate.
 
-#![expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
 
 use std::process::Command;
 

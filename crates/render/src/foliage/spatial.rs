@@ -97,9 +97,20 @@ impl View<'_> {
 
 const LEAF: usize = 16;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum BatchKind {
+    #[default]
+    Plant,
+    Grass,
+    Infill,
+    Shrub,
+    Rigid,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Batch {
     pub(crate) family: usize,
+    pub(crate) kind: BatchKind,
     pub(crate) index: Arc<Index>,
     pub(crate) members: Vec<u16>,
 }
@@ -134,6 +145,7 @@ impl Batch {
         index.build(0, members.len());
         Self {
             family,
+            kind: BatchKind::Plant,
             index: Arc::new(index),
             members,
         }
@@ -147,6 +159,22 @@ impl Batch {
 }
 
 impl Index {
+    /// A scope is contained by the main view. An independent sensor can
+    /// also see whole batches behind the viewer, with separate occlusion.
+    pub(crate) fn classify_views(&self, view: &View<'_>, remote: Option<&[f32; 16]>, stats: &mut PlantCullStats) -> Vec<Visibility> {
+        use Visibility::{Both, Hidden, Lens, Main};
+        let mut flags = self.classify(view, stats);
+        if let Some(vp) = remote {
+            let sensor = View { vp, lens: None, terrain: None, mask: None, wind: view.wind };
+            for (main, feed) in flags.iter_mut().zip(self.classify(&sensor, stats)) {
+                if feed != Hidden {
+                    *main = if *main == Main { Both } else { Lens };
+                }
+            }
+        }
+        flags
+    }
+
     pub(crate) fn envelope(&self, id: u16) -> Bounds {
         let p = &self.plants[usize::from(id)];
         let mut bounds = p.envelope();
@@ -255,7 +283,7 @@ impl Index {
                 && (glass_disk == Relation::Outside
                     || (narrow == Relation::Inside
                         && (view.mask.is_none() || glass_disk == Relation::Inside)))
-                && (ids.len() <= LEAF || view.terrain.is_none())
+                && view.terrain.is_none()
                 && disk != Relation::Edge
             {
                 let value = if covered {
@@ -274,6 +302,10 @@ impl Index {
                 for &id in ids {
                     let i = usize::from(id);
                     let b = self.plants[i].wind_bounds(view.wind);
+                    if view.terrain.as_ref().is_some_and(|t| t.hidden(b)) {
+                        stats.terrain_rejected += 1;
+                        continue;
+                    }
                     if wide == Relation::Inside || in_view(view.vp, b) {
                         let hit = glass_disk != Relation::Outside
                             && view.lens.is_some_and(|l| {

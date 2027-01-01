@@ -54,6 +54,7 @@ pub(crate) fn visible(
     camera: &Camera,
     matrix: &[f32; 16],
     aspect: f32,
+    extent: [u32; 2],
 ) -> Vec<MeshMirror> {
     let settings = world.scene.reflections;
     let reserved = world
@@ -73,7 +74,9 @@ pub(crate) fn visible(
         return Vec::new();
     }
     let mut mirrors = Vec::new();
-    for object in &world.objects {
+    // Terrain batching excludes all mirror materials at import.
+    for index in world.loose_objects(true) {
+        let object = &world.objects[index];
         let DrawKind::Mesh {
             vertices,
             pose,
@@ -106,7 +109,15 @@ pub(crate) fn visible(
             aspect,
             world.reflection_sky,
         ) {
-            mirrors.push(mirror);
+            // Ignore scissor padding. A small patch retains its base material
+            // instead of replaying the scene and disabling main-view batching.
+            let [_, _, width, height] = mirror.scissor(extent);
+            let pixels = width.saturating_sub(2).saturating_mul(height.saturating_sub(2));
+            // Above 1080p, preserve the same angular cutoff as resolution rises.
+            let min_side = (extent[1] / 64).max(16);
+            if pixels >= min_side.saturating_mul(min_side) {
+                mirrors.push(mirror);
+            }
         }
     }
     mirrors.sort_by(|a, b| a.distance.total_cmp(&b.distance));
@@ -187,4 +198,37 @@ fn face(
         face,
         distance: points[0].length_squared(),
     })
+}
+
+#[test]
+fn mirror_views_follow_projected_size() {
+    let mut world = crate::grade_world(genos_math::optics::ReflectionPreset::Medium);
+    world.objects.clear();
+    world.reflectors.clear();
+    world.surfaces = vec![crate::Surface { mirror: true, ..Default::default() }];
+    let mut camera = crate::grade_camera();
+    let matrix = genos_scene::view_proj(&camera, 1.);
+    let vertices = vec![[-0.005, 1.495, 0.], [0.005, 1.495, 0.], [0., 1.505, 0.]];
+    world.objects.push(crate::Object {
+        hidden: false,
+        affects_light: false,
+        bounds: Bounds { center: [0., 1.5, 0.], half: [0.005; 3] },
+        kind: DrawKind::Mesh {
+            vertices: vertices.into(),
+            normals: Default::default(),
+            texcoords: Default::default(),
+            color: [1.; 3],
+            colors: Default::default(),
+            pose: crate::identity_pose(),
+            emission: [0.; 3],
+            surface: Some(0),
+        },
+    });
+    assert!(visible(&world, &camera, &matrix, 1., [128; 2]).is_empty());
+    // A few pixels on a distant vehicle must not trigger another world draw.
+    assert!(visible(&world, &camera, &matrix, 1., [4096; 2]).is_empty());
+    camera.position.z = 0.25;
+    let close = genos_scene::view_proj(&camera, 1.);
+    assert_eq!(visible(&world, &camera, &close, 1., [810; 2]).len(), 1);
+    assert_eq!(visible(&world, &camera, &close, 1., [4096; 2]).len(), 1);
 }

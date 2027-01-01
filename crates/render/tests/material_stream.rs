@@ -149,11 +149,11 @@ fn world() -> World {
             half: [3.0, 3.0, 3.0],
         },
         kind: DrawKind::Mesh {
-            vertices,
-            normals: Vec::new(),
-            texcoords,
+            vertices: vertices.into(),
+            normals: Default::default(),
+            texcoords: texcoords.into(),
             color: [1.0, 1.0, 1.0],
-            colors: Vec::new(),
+            colors: Default::default(),
             pose: identity_pose(),
             emission: [0.0; 3],
             surface: Some(0),
@@ -189,11 +189,11 @@ fn stream_card(span: f32, place_z: f32, bounds_z: f32) -> Object {
                 [-half, y - half, place_z],
                 [half, y - half, place_z],
                 [-half, y + half, place_z],
-            ],
-            normals: Vec::new(),
-            texcoords: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+            ].into(),
+            normals: Default::default(),
+            texcoords: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]].into(),
             color: [1.0, 1.0, 1.0],
-            colors: Vec::new(),
+            colors: Default::default(),
             pose: identity_pose(),
             emission: [0.0; 3],
             surface: None,
@@ -260,7 +260,7 @@ fn place_card(object: &mut Object, span: f32, place_z: f32, bounds_z: f32) {
         [-half, y - half, place_z],
         [half, y - half, place_z],
         [-half, y + half, place_z],
-    ];
+    ].into();
 }
 
 fn flood_meter(renderer: &mut Renderer) {
@@ -355,6 +355,29 @@ fn the_frame_streamer_is_read_back() {
 }
 
 #[test]
+fn heap_pressure_defers_refinement_without_losing_the_fallback() {
+    let (_gpu, mut owner) = open();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    let world = world();
+    let camera = Camera::new(0.0, 4.0, 0.0);
+    renderer.set_heap_budget_override(Some((4 << 30, 4 << 30)));
+    for _ in 0..6 {
+        draw(window, renderer, &world, &camera);
+    }
+    assert_eq!(renderer.material_texel(), [127, 127]);
+    assert!(renderer.material_stats().refused > 0);
+    renderer.set_heap_budget_override(Some((4 << 30, 1 << 30)));
+    for _ in 0..128 {
+        draw(window, renderer, &world, &camera);
+        if renderer.material_texel() == [255, 255] {
+            break;
+        }
+    }
+    assert_eq!(renderer.material_texel(), [255, 255]);
+}
+
+#[test]
 fn an_evicted_mip_can_be_uploaded_again_after_staging_is_cleared() {
     let (_gpu, mut owner) = open();
     let window = &mut *owner.window;
@@ -381,6 +404,16 @@ fn an_evicted_mip_can_be_uploaded_again_after_staging_is_cleared() {
     }
 }
 
+// The shape upload counter measures the legacy vertex cache. Solid
+// cards use the separate Nanite cluster pool on capable devices.
+fn draw_wire(window: &mut Window, renderer: &mut Renderer, world: &World, camera: &Camera) {
+    let _ = window.pump();
+    renderer
+        .draw_with_overlay(world, camera, &[], true, true)
+        .expect("wireframe draw")
+        .expect("readback");
+}
+
 #[test]
 fn a_turn_reuses_nearby_geometry_until_the_vram_reserve_is_needed() {
     let (_gpu, mut owner) = open();
@@ -399,14 +432,14 @@ fn a_turn_reuses_nearby_geometry_until_the_vram_reserve_is_needed() {
     back.yaw = std::f32::consts::PI;
     let gib = 1_u64 << 30;
     renderer.set_heap_budget_override(Some((4 * gib, gib)));
-    draw(window, renderer, &world, &front);
+    draw_wire(window, renderer, &world, &front);
     let both = renderer.shape_upload_bytes();
     assert!(both > 0);
-    for (used, expected) in [(gib, 0), (3 * gib + gib / 4, both / 2), (4 * gib, both)] {
+    for (used, expected) in [(gib, 0), (3 * gib + gib / 4, both / 2), (4 * gib, both), (4 * gib, both), (gib, 0)] {
         renderer.set_heap_budget_override(Some((4 * gib, used)));
         let before = renderer.shape_upload_bytes();
-        draw(window, renderer, &world, &back);
-        draw(window, renderer, &world, &front);
+        draw_wire(window, renderer, &world, &back);
+        draw_wire(window, renderer, &world, &front);
         assert_eq!(renderer.shape_upload_bytes() - before, expected, "usage {used}");
     }
 }
@@ -424,17 +457,17 @@ fn a_distant_mesh_survives_a_turn_but_yields_after_travel() {
     let mut away = front.clone();
     away.yaw = std::f32::consts::PI;
     renderer.set_heap_budget_override(Some((4 << 30, 1 << 30)));
-    draw(window, renderer, &world, &front);
+    draw_wire(window, renderer, &world, &front);
     let initial = renderer.shape_upload_bytes();
     assert!(initial > 0);
-    draw(window, renderer, &world, &away);
-    draw(window, renderer, &world, &front);
+    draw_wire(window, renderer, &world, &away);
+    draw_wire(window, renderer, &world, &front);
     assert_eq!(renderer.shape_upload_bytes(), initial);
     for _ in 0..3 {
         away.position.x += 500.0;
-        draw(window, renderer, &world, &away);
+        draw_wire(window, renderer, &world, &away);
     }
-    draw(window, renderer, &world, &front);
+    draw_wire(window, renderer, &world, &front);
     assert_eq!(renderer.shape_upload_bytes(), 2 * initial);
 }
 
@@ -508,6 +541,9 @@ fn an_out_of_device_memory_retry_frees_device_memory() {
     let before = renderer.device_bytes();
     renderer.fail_next_device_allocs(1);
     let retried = renderer.retry_texture_alloc();
+    let event = renderer.take_allocation_failure().expect("the failed request must survive the retry");
+    assert!(event.contains("result=injected") && event.contains("requested_bytes="));
+    assert!(renderer.take_allocation_failure().is_none());
     let after = renderer.device_bytes();
     let pages_after = renderer.material_page_bytes();
     let dropped = before.saturating_sub(after);
@@ -680,4 +716,91 @@ fn a_material_beyond_the_device_limit_keeps_its_colour() {
     let texture = renderer.stream_probe().textures[0];
     assert!(texture.width.max(texture.height) <= limit, "{texture:?}");
     assert!(visible.abs_diff(reference) < reference / 20, "red pixels {visible} vs {reference} (guard atlas_strips)");
+}
+
+#[test]
+fn a_published_large_atlas_releases_its_transfer_images_and_can_change_level() {
+    let (_gpu, mut owner) = open();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    let mut settings = renderer.material_settings();
+    settings.headroom_percent = 0;
+    settings.headroom_floor_mb = 0;
+    settings.dwell_frames = 0;
+    renderer.set_material_settings(settings);
+    let mut card = world();
+    card.color_atlas = solid_atlas(1024, 211);
+    let camera = Camera::new(0.0, 4.0, 0.0);
+    for (target, level) in [(None, 0), (Some(2 << 20), 1), (None, 0)] {
+        let heap = renderer.vram_budget().non_texture;
+        renderer.set_heap_budget_override(target.map(|bytes| (heap + bytes, 0)));
+        for _ in 0..128 {
+            draw(window, renderer, &card, &camera);
+            if renderer.stream_probe().textures[0].shown == Some(level) {
+                break;
+            }
+        }
+        for _ in 0..3 {
+            draw(window, renderer, &card, &camera);
+            assert_eq!(renderer.stream_probe().textures[0].shown, Some(level));
+            assert_eq!(renderer.material_texel(), [211, 211]);
+            let pages = renderer.material_page_bytes();
+            assert!(pages < 1 << 20, "still holding {pages} bytes of transfer images");
+        }
+    }
+}
+
+#[test]
+fn preview_reuses_the_world_atlas_until_the_heap_needs_it() {
+    let (_gpu, mut owner) = open();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    let main = world();
+    let mut preview = world();
+    preview.color_atlas = solid_atlas(64, 99);
+    let camera = Camera::new(0.0, 4.0, 0.0);
+    renderer.set_heap_budget_override(Some((4 << 30, 0)));
+    for _ in 0..6 {
+        draw(window, renderer, &main, &camera);
+    }
+    assert_eq!(renderer.material_texel(), [255, 255]);
+    for pressure in [false, true] {
+        renderer.set_preview_world(true);
+        for _ in 0..6 {
+            draw(window, renderer, &preview, &camera);
+        }
+        assert_eq!(renderer.material_texel(), [99, 99]);
+        let mut bench = world();
+        bench.color_atlas = solid_atlas(64, 47);
+        renderer.push_world_layer();
+        for _ in 0..6 {
+            draw(window, renderer, &bench, &camera);
+        }
+        assert_eq!(renderer.material_texel(), [47, 47]);
+        let allocated = renderer.vk_traffic().create_image;
+        renderer.pop_world_layer();
+        draw(window, renderer, &preview, &camera);
+        assert_eq!(renderer.material_texel(), [99, 99]);
+        assert_eq!(renderer.vk_traffic().create_image, allocated);
+        if pressure {
+            renderer.set_heap_budget_override(Some((4 << 30, 4 << 30)));
+            draw(window, renderer, &preview, &camera);
+            renderer.set_heap_budget_override(Some((4 << 30, 0)));
+        }
+        let before = renderer.vk_traffic().create_image;
+        renderer.set_preview_world(false);
+        draw(window, renderer, &main, &camera);
+        let images = renderer.vk_traffic().create_image - before;
+        eprintln!("preview return pressure={pressure} new images={images}");
+        assert_eq!(images > 0, pressure);
+        assert_eq!(renderer.material_texel(), [255, 255]);
+    }
+
+    renderer.set_preview_world(true);
+    draw(window, renderer, &preview, &camera);
+    let mut replacement = world();
+    replacement.color_atlas = solid_atlas(8, 53);
+    renderer.set_preview_world(false);
+    draw(window, renderer, &replacement, &camera);
+    assert_eq!(renderer.material_texel(), [53, 53]);
 }

@@ -137,7 +137,7 @@ An item fits a slot when all of these hold:
 2. The slot has no `categories`, or the item's category is one of them.
 3. Some mount the slot accepts and some mount the item provides are the same standard, no room parameter of the item is larger than the slot's, and every same parameter is equal.
 
-`fits` lists each refusal's reasons (`rail_slots 16 is more than the slot's 11`; `category optic; the slot takes laser, light, sight`; `m4 excludes it on top`) and the option of the weapon's mesh document that equips the item. A physical clash the mount data cannot see (a scope bell that hits a sight post) is the fit check's job: `assets/source/m4/build/fit_check.py` places every option; the follow-up below runs it over every weapon and option pair that `fits` reports.
+`fits` lists each refusal's reasons (`rail_slots 16 is more than the slot's 11`; `category optic; the slot takes laser, light, sight`; `m4 excludes it on top`) and the option of the weapon's mesh document that equips the item. A physical clash the mount data cannot see (a scope bell that hits a sight post) is the fit check's job: `target/release/examples/weapon_build fit m4` places every option; the follow-up below runs it over every weapon and option pair that `fits` reports.
 
 ### Shared attachment space
 
@@ -243,7 +243,7 @@ The catalogue is built from the index it reads (`Index::build`), plus one read o
 ## Limits and follow-ups
 
 - Shared space measures one contiguous strip. Separate rows do not reserve positions on each other.
-- The fit check (`fit_check.py`) is per weapon and Python. A follow-up reads `genos-assets fits --json` and places every weapon and option pair that fits.
+- The fit check (`weapon_build fit m4`) uses a Rust implementation for each weapon. A follow-up reads `genos-assets fits --json` and places every weapon and option pair that fits.
 - Thumbnails are the main texture's albedo; meshes need a rendered thumbnail (see [asset browser](asset-browser.md)).
 - The panel shows roles and descriptions in rows of the existing tree. A grouped view by family, a fits view for a selected slot, and thumbnails in rows are later UI work.
 - `new` makes the folder and the manifest, not the mesh. The mesh, maps and rig are made with the mesh tools, then listed in `files`.

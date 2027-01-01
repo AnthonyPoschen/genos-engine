@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use super::*;
 
 use crate::bake_maps::{bake_maps, BakeOptions};
-use crate::build_asset::{build_game_mesh, write_png, BuildRequest, OutputFormat};
+use crate::build_asset::{build_game_mesh, write_png, BuildMode, BuildRequest, OutputFormat};
 use crate::multires::Level;
 
 const BAKE_FIELDS: &[&str] = &[
@@ -32,6 +32,7 @@ const BUILD_FIELDS: &[&str] = &[
     "source_dir",
     "out_dir",
     "name",
+    "mode",
     "cage",
     "size",
     "ao_samples",
@@ -210,6 +211,10 @@ fn build_game_mesh_command(mesh: &mut Mesh, command: &Value) -> Result<Value, St
         None => PathBuf::from("./genos-debug/mesh-build").join(&asset_label),
         Some(v) => PathBuf::from(v.as_str().ok_or("out_dir is a directory path")?),
     };
+    let mode = match command.get("mode") {
+        None => BuildMode::Virtual,
+        Some(v) => BuildMode::parse(v.as_str().ok_or("mode is virtual or cage")?)?,
+    };
     let cage_path = opt_path(command, "cage")?;
     let size_px = usize::try_from(count(command, "size", 1024)?).unwrap_or(1024);
     let ao_samples = usize::try_from(count(command, "ao_samples", 16)?).unwrap_or(16);
@@ -230,6 +235,7 @@ fn build_game_mesh_command(mesh: &mut Mesh, command: &Value) -> Result<Value, St
         source_dir,
         out_dir,
         name,
+        mode,
         cage_path,
         bake: BakeOptions {
             size: size_px,

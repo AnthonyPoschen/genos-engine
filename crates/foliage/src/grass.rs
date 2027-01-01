@@ -1,14 +1,49 @@
 //! World-space paint strokes that regenerate static roots on resident ground.
 
+mod terrain;
+pub use terrain::{Edge, EdgePattern, Ground, Material, TerrainLayer};
+mod canopy;
+pub use canopy::{CanopyPatch, SHRUB_RADIUS_M, TREE_RADIUS_M};
+mod clumps;
+pub use clumps::Clump;
+mod exclusion;
+mod forest;
+mod index;
 mod landscape;
 pub mod meadow;
 mod replay;
+mod zone;
+pub use replay::parse_litter;
+mod palette;
+pub use palette::parse_mix;
 
 use crate::strand::{Batch, Root};
 use crate::{Contact, Wind};
 use genos_math::Vec3;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+
+/// Built-in grass variant and its near-camera density selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GrassBundle {
+    pub form: usize,
+    pub dense: bool,
+}
+
+impl GrassBundle {
+    #[must_use]
+    pub fn parse(id: &str) -> Option<Self> {
+        let suffix = id.strip_prefix("grass:")?;
+        let dense = suffix.strip_prefix("dense:");
+        match dense.unwrap_or(suffix).as_bytes() {
+            [digit @ b'0'..=b'7'] => Some(Self {
+                form: usize::from(*digit - b'0'),
+                dense: dense.is_some(),
+            }),
+            _ => None,
+        }
+    }
+}
 
 /// Reserve room for every painted root so loading more ground always fits.
 pub const MAX_RESIDENT_ROOTS: usize = 100_000;
@@ -27,7 +62,18 @@ pub struct Stroke {
 
 #[derive(Clone, Debug, Default)]
 pub struct Grass {
+    library: terrain::Library,
+    stamps: BTreeMap<usize, terrain::Stamp>,
     strokes: Vec<Stroke>,
+    polygons: BTreeMap<usize, Vec<[f32; 2]>>,
+    mixes: BTreeMap<usize, palette::Palette>,
+    tree_meshes: std::collections::BTreeSet<String>,
+    litter: std::collections::BTreeSet<usize>,
+    exclusions: Option<Arc<exclusion::Exclusions>>,
+    paint: index::Paint,
+    canopy: canopy::Index,
+    tiles: clumps::Tiles,
+    guides_only: bool,
     air: (Wind, f32),
     planar: BTreeMap<[u32; 2], Arc<[Root]>>,
     batches: BTreeMap<[u32; 3], Batch>,
@@ -44,22 +90,108 @@ impl Grass {
         stroke: Stroke,
         height_at: impl Fn(f32, f32) -> Option<f32>,
     ) -> Result<(), String> {
+        self.apply_mix(stroke, Vec::new(), height_at)
+    }
+
+    /// Paint a stable weighted selection of mesh IDs, or use the default
+    /// variants when the list is empty.
+    ///
+    /// # Errors
+    /// Rejects invalid mesh weights, empty IDs and invalid strokes.
+    pub fn apply_mix(
+        &mut self,
+        stroke: Stroke,
+        mix: Vec<(String, u32)>,
+        height_at: impl Fn(f32, f32) -> Option<f32>,
+    ) -> Result<(), String> {
+        self.apply_ground(stroke, mix, false, height_at)
+    }
+
+    /// True when the stroke requests leaf litter beneath the foliage.
+    #[must_use]
+    pub fn is_litter(&self, index: usize) -> bool {
+        self.litter.contains(&index)
+    }
+
+    /// Paint a weighted mesh list and choose the material beneath the plants.
+    ///
+    /// # Errors
+    /// Rejects invalid mesh weights, empty IDs and invalid strokes.
+    pub fn apply_ground(
+        &mut self,
+        stroke: Stroke,
+        mix: Vec<(String, u32)>,
+        litter: bool,
+        height_at: impl Fn(f32, f32) -> Option<f32>,
+    ) -> Result<(), String> {
+        self.apply_zone(stroke, mix, litter, vec![], vec![], height_at)
+    }
+
+    /// Apply a disc or a simple polygon with per-entry scale ranges.
+    /// Empty scales use the original brush heights. Empty points use a disc.
+    ///
+    /// # Errors
+    /// Invalid polygons, ranges and strokes leave the field unchanged.
+    pub fn apply_zone(
+        &mut self,
+        mut stroke: Stroke,
+        mix: Vec<(String, u32)>,
+        litter: bool,
+        scales: Vec<[f32; 2]>,
+        polygon: Vec<[f32; 2]>,
+        height_at: impl Fn(f32, f32) -> Option<f32>,
+    ) -> Result<(), String> {
+        let index = self.strokes.len();
+        if !polygon.is_empty() {
+            (stroke.center, stroke.radius) = zone::bounds(&polygon)?;
+        }
+        if !mix.is_empty() || !scales.is_empty() {
+            self.mixes
+                .insert(index, palette::Palette::new(mix, scales, stroke.length[1])?);
+        }
+        if !polygon.is_empty() {
+            self.polygons.insert(index, polygon);
+        }
+        let result = self.paint_stroke(stroke, height_at);
+        if result.is_err() {
+            self.polygons.remove(&index);
+            self.mixes.remove(&index);
+        } else {
+            self.index_canopy(index);
+            if litter {
+                self.litter.insert(index);
+            }
+        }
+        result
+    }
+
+    fn paint_stroke(
+        &mut self,
+        stroke: Stroke,
+        height_at: impl Fn(f32, f32) -> Option<f32>,
+    ) -> Result<(), String> {
         stroke.validate()?;
         if let Some(eye) = self.focus {
+            if !eye.length_squared().is_finite() {
+                return Err("expected a finite grass eye".into());
+            }
+            self.paint.insert(self.strokes.len(), stroke);
             self.strokes.push(stroke);
             // Invalidate the footprint only. Paint away from the camera is just history.
-            if let Err(e) = self.refresh(eye, &height_at, Some(stroke), false) {
+            if let Err(e) = self.refresh(eye, &height_at, Some(stroke), None) {
                 self.strokes.pop();
+                self.reindex();
                 return Err(e);
             }
             return Ok(());
         }
         stroke.validate_static()?;
+        let area = self.area(self.strokes.len(), stroke);
         let replaced = stroke
             .squares()
             .filter_map(|origin| self.planar.get(&origin.map(f32::to_bits)))
             .flat_map(|roots| roots.iter())
-            .filter(|root| stroke.contains(root.position.x, root.position.z))
+            .filter(|root| area.contains(root.position.x, root.position.z))
             .count();
         let painted: usize = self.planar.values().map(|roots| roots.len()).sum();
         let mut room = MAX_RESIDENT_ROOTS - painted + replaced;
@@ -73,11 +205,11 @@ impl Grass {
                     previous
                         .iter()
                         .copied()
-                        .filter(|root| !stroke.contains(root.position.x, root.position.z)),
+                        .filter(|root| !area.contains(root.position.x, root.position.z)),
                 );
             }
             let retained = roots.len();
-            stroke.scatter(&mut roots, origin, &mut room)?;
+            stroke.scatter(&mut roots, origin, &mut room, area)?;
             if retained == roots.len() && old.is_none_or(|previous| retained == previous.len()) {
                 continue;
             }
@@ -100,6 +232,7 @@ impl Grass {
                 self.batches.remove(&key);
             }
         }
+        self.paint.insert(self.strokes.len(), stroke);
         self.strokes.push(stroke);
         Ok(())
     }
@@ -111,7 +244,7 @@ impl Grass {
     /// Returns an error without changing the grass if projection fails.
     pub fn reproject(&mut self, height_at: impl Fn(f32, f32) -> Option<f32>) -> Result<(), String> {
         if let Some(eye) = self.focus {
-            self.refresh(eye, &height_at, None, true)?;
+            self.refresh(eye, &height_at, None, Some(&|_, _| true))?;
             return Ok(());
         }
         let mut next = BTreeMap::new();
@@ -152,6 +285,7 @@ impl Grass {
         trees: impl IntoIterator<Item = &'a crate::tree::Tree>,
     ) {
         if self.batches.is_empty() {
+            self.step(dt_s, time_s, wind, contacts);
             return;
         }
         let mut wood: Vec<_> = trees
@@ -184,8 +318,8 @@ impl Grass {
 
 impl Stroke {
     fn validate(self) -> Result<(), String> {
-        if !self.center.into_iter().all(|v| v.abs() <= 32_768.0) {
-            return Err("grass center must be within 32768 m of the origin on both axes".into());
+        if !self.center.into_iter().all(|v| v.abs() <= 131_072.0) {
+            return Err("grass center must be within 131072 m of the origin on both axes".into());
         }
         if !(self.radius > 0.0 && self.radius <= 32768.0) {
             return Err("grass radius must be positive and at most 32768 m".into());
@@ -206,6 +340,9 @@ impl Stroke {
     }
 
     fn validate_static(self) -> Result<(), String> {
+        if !self.center.into_iter().all(|v| v.abs() <= 32_768.0) {
+            return Err("grass center must be within 32768 m of the origin on both axes".into());
+        }
         if !(self.radius > 0.0 && self.radius <= 128.0) {
             return Err("grass radius must be positive and at most 128 m".into());
         }
@@ -238,9 +375,12 @@ impl Stroke {
         roots: &mut Vec<Root>,
         [x, z]: [f32; 2],
         room: &mut usize,
+        area: zone::Area<'_>,
     ) -> Result<(), String> {
         for root in self.candidates([x, z], 1., self.density) {
-            if !self.contains(root.position.x, root.position.z) {
+            if !area.contains(root.position.x, root.position.z)
+                || !area.grows(root.position.x, root.position.z)
+            {
                 continue;
             }
             *room = room.checked_sub(1).ok_or_else(|| {
@@ -252,7 +392,7 @@ impl Stroke {
     }
 }
 
-fn mix(mut value: u32) -> u32 {
+pub(crate) fn mix(mut value: u32) -> u32 {
     value = (value ^ (value >> 16)).wrapping_mul(0x7feb_352d);
     value = (value ^ (value >> 15)).wrapping_mul(0x846c_a68b);
     value ^ (value >> 16)

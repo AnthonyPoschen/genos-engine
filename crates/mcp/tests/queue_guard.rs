@@ -1,7 +1,5 @@
 //! A job thread must not drain the command queue.
 
-#![expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
-#![expect(clippy::unwrap_used, reason = "a test aborts when a fixture fails")]
 
 #[test]
 fn a_worker_cannot_take_the_command_queue() {

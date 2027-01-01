@@ -492,13 +492,13 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
             with_selection(mesh, &change)
         }
         "select_inset" => {
-            only(command, &["command", "thickness", "amount", "region", "round_outline"])?;
+            only(command, &["command", "thickness", "amount", "region", "round_outline", "relief", "cylinder"])?;
             let region = command.get("region").and_then(Value::as_bool) == Some(true);
             let rounds = count(command, "round_outline", 0)?;
             if rounds > 0 && !region {
                 return Err("round_outline rounds a region's outline; give region: true".into());
             }
-            if rounds > 0 {
+            if rounds > 0 && command.get("cylinder").is_none() {
                 mesh.round_outline(rounds)?;
             }
             let thickness = if command.get("thickness").is_some() {
@@ -507,7 +507,19 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                 "amount"
             };
             let depth = number(command, thickness, 0.0)?;
+            let relief = number(command, "relief", 0.0)?;
+            if let Some(surface) = command.get("cylinder") {
+                if !region {
+                    return Err("cylinder needs region true".into());
+                }
+                only(surface, &["origin", "axis"])?;
+                let change = mesh.cylinder_inset(depth, relief, rounds, vec3(surface, "origin", [0.0; 3])?, vec3(surface, "axis", [0.0; 3])?)?;
+                return Ok(Some(with_selection(mesh, &change)));
+            }
             let change = if region { mesh.inset_region(depth)? } else { mesh.inset_selection(depth)? };
+            if relief != 0.0 {
+                mesh.offset_inset(relief, &change.added_faces)?;
+            }
             with_selection(mesh, &change)
         }
         "select_bevel" => {
@@ -848,7 +860,11 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
             ])
         }
         "junk_report" => {
-            only(command, &["command", "all", "part", "sliver_deg", "fold_deg", "top", "skip_intended"])?;
+            only(command, &["command", "all", "part", "sliver_deg", "fold_deg", "top", "skip_intended", "by_part"])?;
+            let by_part = match command.get("by_part") {
+                None => false,
+                Some(value) => value.as_bool().ok_or("by_part must be a boolean")?,
+            };
             let scope: std::collections::BTreeSet<u64> = if command.get("all").and_then(Value::as_bool) == Some(true) {
                 std::collections::BTreeSet::new()
             } else if let Some(name) = command.get("part").and_then(Value::as_str) {
@@ -859,10 +875,11 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                 mesh.selection.vertices.clone()
             };
             let top = usize::try_from(count(command, "top", 12)?).unwrap_or(12);
-            let found = mesh.junk_report(&scope, number(command, "sliver_deg", 10.0)?, number(command, "fold_deg", 100.0)?, top, command.get("skip_intended").and_then(Value::as_bool) == Some(true))?;
+            let found = mesh.junk_findings(&scope, number(command, "sliver_deg", 10.0)?, number(command, "fold_deg", 100.0)?, command.get("skip_intended").and_then(Value::as_bool) == Some(true))?;
             let worst: Vec<Value> = found
                 .worst
                 .iter()
+                .take(top)
                 .map(|j| {
                     object([
                         ("kind", string(j.kind)),
@@ -872,15 +889,26 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                     ])
                 })
                 .collect();
-            object([
+            let mut reply = object([
                 ("clean", Value::Bool(found.clean())),
                 ("faces", size(found.faces)),
                 ("degenerate", size(found.degenerate)),
                 ("slivers", size(found.slivers)),
+                ("sliver_triangles", size(found.sliver_triangles)),
+                ("min_angle_deg", found.min_angle_deg.map_or(Value::Null, float)),
                 ("folds", size(found.folds)),
                 ("intended_skipped", size(found.intended)),
                 ("worst", array(worst)),
-            ])
+            ]);
+            if by_part {
+                let groups = found.slivers_by_part(mesh).into_iter()
+                    .map(|(part, count)| object([("part", part.map_or(Value::Null, string)), ("slivers", size(count))]))
+                    .collect();
+                if let Value::Object(pairs) = &mut reply {
+                    pairs.push(("slivers_by_part".to_owned(), array(groups)));
+                }
+            }
+            reply
         }
         "select_subdivide" => {
             only(command, &["command"])?;

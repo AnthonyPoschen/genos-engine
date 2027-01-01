@@ -1,8 +1,6 @@
 //! A command that outruns its caller's wait keeps running as a job, and its
 //! reply is collected later instead of lost.
 
-#![expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
-#![expect(clippy::unwrap_used, reason = "a test aborts when a fixture fails")]
 
 use std::time::Duration;
 

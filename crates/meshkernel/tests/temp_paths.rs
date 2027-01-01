@@ -1,6 +1,5 @@
 //! Test files must not share temp paths: the tests run in parallel.
 
-#![expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
 
 mod common;
 

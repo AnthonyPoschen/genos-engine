@@ -2,6 +2,24 @@
 // Included by gpu.rs: `impl Gpu`.
 
 impl Gpu {
+    fn prepare_optics(
+        &mut self,
+        scope: Option<&crate::scope::ScopeView>,
+        camera: &genos_scene::Camera,
+        aspect: f32,
+        lens: &crate::scope::LensFrame,
+        gain_stops: u8,
+    ) {
+        if let Some(view) = scope {
+            self.scope_portal = view.portal_words(camera);
+            self.scope_lens = view.lens_words(camera.view_tan, aspect, lens);
+        } else {
+            self.scope_portal = [0; crate::scope::PORTAL_WORDS];
+            self.scope_lens = [0; crate::scope::LENS_WORDS];
+        }
+        self.scope_lens[7] |= u32::from(gain_stops.min(7)) << 13;
+    }
+
     /// Bytes of the lens history: two halves (one per frame parity) of one
     /// RGBA16F texel per pixel.
     fn lens_history_bytes(&self) -> u64 {
@@ -46,6 +64,11 @@ impl Gpu {
 }
 
 impl Renderer {
+    /// Set this frame's remote camera. An active optic takes priority.
+    pub fn set_monitor(&mut self, view: Option<crate::monitor::MonitorView>) {
+        self.monitor = view;
+    }
+
     /// The optic the eye looks through from the next draw (`docs/systems/scopes.md`).
     /// `None` draws no lens. The frame stays at 1x
     /// ([`crate::scope::ScopeView::render_tan`]); the weapon goes through

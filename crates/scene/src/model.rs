@@ -91,6 +91,20 @@ impl Component for Model {
 pub const DOCUMENT_SOURCE: &str = "mesh_doc:";
 
 impl Model {
+    /// Stable placement key supplied by the terrain importer.
+    #[must_use]
+    pub fn terrain_child_id(&self) -> Option<u64> {
+        Self::parse_child_id(self.source.strip_prefix("terrain-child:")?)
+    }
+
+    pub(crate) fn parse_child_id(key: &str) -> Option<u64> {
+        if key.len() == 16 && key.bytes().all(|c| c.is_ascii_hexdigit()) {
+            u64::from_str_radix(key, 16).ok()
+        } else {
+            None
+        }
+    }
+
     /// The open mesh document this row draws, when it is a placed one. The
     /// inspector's Open mesh button reads this name.
     #[must_use]

@@ -10,6 +10,17 @@ target, unless a task says so.
 Gap classes used in retros: (a) tool too rigid, (b) tool missing, (c) right
 tool missed, (d) tool not doing what it claims.
 
+## Slivers on machined parts
+
+- **Missed check (c).** The [revolver replay](../plans/on-mars-3d-revolver.md#sliver-repair) passed `check` with 412 sliver faces. Use `junk_report` with `all: true, by_part: true, top: 0` to rank the whole assembly in one call.
+- **Construction (a).** [Bounded refinement](mesh-kernel.md#prevent-thin-faces-in-a-prism-or-lathe) plus simpler bevels cleared all 412 warnings. The assembly grew from 2,344 to 3,662 triangles. The guard, spur and top strip lost their rounded highlights. Evaluate the close view before applying that tradeoff elsewhere.
+
+## Curved hard-surface grips
+
+- **Missed check (c).** The [revolver trial](../plans/on-mars-3d-revolver.md) found 6 folds on a prism that passed `check`. One extra `junk_report` in the same batch caught them before subdivision.
+- **Construction cost (a), resolved for elliptical sections.** The [native loft replay](../plans/on-mars-3d-revolver.md#native-loft-replay) reduced the grip from 40 commands to 1 and the vase from 37 to 1. The 204-triangle grip kept 0 folds and 0 slivers. Use [loft](mesh-kernel.md#loft-a-curved-part) when section centers and radii vary. Use a lathe for a circular profile on one axis.
+- **Open question.** The same collar produced 0, 15 and 0 backfacing pixels at adjacent image sizes. Isolate raster coverage before changing the mesh.
+
 ## Blockout and outline fitting
 
 - **Level:** working. `conform_warp` (biharmonic) takes a head blockout to
@@ -1276,7 +1287,7 @@ kept beside the asset under `genos-debug/soldier/`, not in the repository.
   - No way to see what the editor's scene `camera` and `screenshot` show
     after the orbit camera moves; a screenshot on a Retina display was
     over 16 MB. Not reproduced here. (d)
-  - Texture painting is offline (a Python bake through the UVs). A bake
+  - Texture painting is offline (a Rust bake through the UVs). A bake
     or paint command on the document is missing. (b)
 
 ## Soldier v2 + Assets Browser session retro
@@ -1375,7 +1386,7 @@ and the docked `Assets` + `Selection` Inspector workflow.
     `.history.json` synchronously on the UI thread (~132 MB after subdivision). Both need a
     spatial index (BVH/KD-tree) and background/async execution. (c)
   - **Missing kernel weight-smoothing and built-in two-bone IK commands**: Eliminating armpit
-    and crotch stretch required an external Python Laplacian weight-diffusion pass and
+    and crotch stretch required an external Laplacian weight-diffusion pass and
     two-bone IK solver. Adding `smooth_weights {iterations, factor}` and a clip IK helper to
     `meshkernel` would make high-detail character rigging self-contained. (b)
 

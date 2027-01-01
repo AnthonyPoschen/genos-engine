@@ -8,7 +8,7 @@ use std::process::ExitCode;
 
 use genos_json::encode;
 use genos_meshkernel::bake_maps::BakeOptions;
-use genos_meshkernel::build_asset::{build_game_mesh, BuildRequest, OutputFormat};
+use genos_meshkernel::build_asset::{build_game_mesh, BuildMode, BuildRequest, OutputFormat};
 use genos_meshkernel::material_bake::MaterialOptions;
 use genos_meshkernel::{primitives, MaterialRef, Mesh};
 
@@ -180,6 +180,7 @@ fn run() -> Result<(), String> {
         source_dir: source,
         out_dir: args.out.join("built"),
         name: Some("swatches".to_owned()),
+        mode: BuildMode::Cage,
         cage_path: None,
         // AO reaches half a box: the next box is a box away, so it does not
         // shade this one (the default radius is a quarter of the whole row).

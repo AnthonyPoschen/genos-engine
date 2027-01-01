@@ -1,11 +1,3 @@
-#![cfg_attr(
-    test,
-    expect(
-        clippy::expect_used,
-        reason = "a test aborts when a fixture fails"
-    )
-)]
-
 //! Participating-medium settings.
 //!
 //! The froxel reads this value. Grid width, height, slices, and the sample

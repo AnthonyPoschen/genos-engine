@@ -1,30 +1,14 @@
-# Fractional literals that are not exactly 0 or 1, outside a const or #define line.
-# scripts/lint-shader-constants.py fails when a file is above its count. Date: 2026-10-14.
-# See docs/LINT_RULES.md.
-crates/gpuref/shaders/path.comp 19
-crates/render/shaders/dither.glsl 4
-crates/render/shaders/fxaa.comp 22
-crates/render/shaders/gbuffer.frag 14
-crates/render/shaders/lighting_cache.comp 89
-crates/render/shaders/lighting_cache.glsl 303
-crates/render/shaders/lighting_cascade.glsl 34
-crates/render/shaders/lighting_cascade_l0_shade.comp 4
-crates/render/shaders/lighting_cascade_l0_trace.comp 2
-crates/render/shaders/lighting_cascade_upper_shade.comp 5
-crates/render/shaders/lighting_cascade_upper_trace.comp 2
-crates/render/shaders/lighting_check.comp 4
-crates/render/shaders/lighting_common.glsl 35
-crates/render/shaders/lighting_compact.comp 2
-crates/render/shaders/lighting_compose.comp 22
-crates/render/shaders/lighting_direct.comp 27
-crates/render/shaders/lighting_lamp_pick.glsl 7
-crates/render/shaders/lighting_pack.glsl 6
-crates/render/shaders/lighting_sun_compose.comp 17
-crates/render/shaders/lighting_trace.comp 2
-crates/render/shaders/material_atlas.glsl 6
-crates/render/shaders/mesh_field.glsl 18
-crates/render/shaders/overlay.frag 4
-crates/render/shaders/reflections_check.comp 71
-crates/render/shaders/scene_rays.glsl 42
-crates/render/shaders/transmit.comp 1
-crates/render/shaders/wire.frag 3
+# Unnamed shader thresholds and scale/offset pairs. See docs/LINT_RULES.md.
+crates/gpuref/shaders/path.comp 2
+crates/render/shaders/gbuffer.frag 3
+crates/render/shaders/lighting_cache.comp 6
+crates/render/shaders/lighting_cache.glsl 53
+crates/render/shaders/lighting_cascade.glsl 9
+crates/render/shaders/lighting_common.glsl 6
+crates/render/shaders/lighting_compact.comp 1
+crates/render/shaders/lighting_lamp_pick.glsl 1
+crates/render/shaders/lighting_pack.glsl 1
+crates/render/shaders/material_atlas.glsl 1
+crates/render/shaders/mesh_field.glsl 3
+crates/render/shaders/overlay.frag 1
+crates/render/shaders/scene_rays.glsl 9

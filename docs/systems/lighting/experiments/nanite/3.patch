@@ -1,0 +1,25 @@
+diff --git i/crates/render/shaders/cone_resolve.comp w/crates/render/shaders/cone_resolve.comp
+index 0a8ff7d6..1d42c1b9 100644
+--- i/crates/render/shaders/cone_resolve.comp
++++ w/crates/render/shaders/cone_resolve.comp
+@@ -229,7 +229,20 @@ mat3 filtered_flux(uint center) {
+     return sum / total;
+ }
+
++// The final distance includes Nanite, legacy and scope coverage. No lane
++// needs the shared gather grid when the entire tile is background.
++shared uint tile_occupied;
++
+ void main() {
++    uvec2 sample_at = gl_GlobalInvocationID.xy;
++    if (gl_LocalInvocationIndex == 0u) tile_occupied = 0u;
++    barrier();
++    if (all(lessThan(sample_at, pc.dims.xy))) {
++        uint index = sample_at.y * pc.dims.x + sample_at.x;
++        if (uintBitsToFloat(gbuf_word(index, 0u)) > 0.0) atomicOr(tile_occupied, 1u);
++    }
++    barrier();
++    if (tile_occupied == 0u) return;
+     uint scale = max(pc.lamp.w, 1u);
+     bool diffuse_grid = scale > 1u && landscape_rank_lamps();
+     uvec2 cells = cone_gather_cells(scale);

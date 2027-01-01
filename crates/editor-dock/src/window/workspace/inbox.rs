@@ -49,6 +49,7 @@ impl AskInbox {
         scene: String,
         camera: Value,
         selection: Value,
+        marked_cells: Value,
     ) {
         self.requests.push(Request {
             id,
@@ -62,6 +63,7 @@ impl AskInbox {
                 asset: Value::Null,
                 recorded_pins: array(vec![]),
                 timeline: None,
+                marked_cells,
             },
         });
     }

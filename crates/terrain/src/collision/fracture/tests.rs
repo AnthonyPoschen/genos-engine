@@ -76,6 +76,20 @@ fn contact(half: f32) -> Strike {
 }
 
 #[test]
+fn dust_removes_collision_without_spawning_a_body() -> Result<(), String> {
+    let walls = panel(&[block(0., 0.), block(1., 0.)])?;
+    let hit = walls.fracture_with_dust(0, contact(3.), 0.5).ok_or("no fracture")?;
+    assert_eq!(hit.released, 2);
+    assert!(walls.pulverized(0));
+    assert!(walls.fragment_pose(0).is_none());
+    assert!(walls.fragment_pose(1).is_some());
+    assert_eq!(walls.rubble_stats().0, 1);
+    walls.reset_damage();
+    assert!(walls.dust_cells().is_empty());
+    Ok(())
+}
+
+#[test]
 fn stress_crosses_a_shared_face_and_stops_at_a_small_gap() -> Result<(), String> {
     let walls = panel(&[block(0., 0.), block(1., 0.), block(2.005, 0.)])?;
     let hit = walls.fracture(0, contact(3.)).ok_or("no fracture")?;
@@ -94,5 +108,28 @@ fn edge_contact_cannot_hold_a_fragment_after_its_footing_breaks() -> Result<(), 
     assert_eq!(hit.released, 2);
     assert!(walls.fragment_pose(1).is_some());
     assert!(walls.fragment_pose(2).is_none());
+    Ok(())
+}
+
+#[test]
+fn local_wear_follows_cell_boundaries_and_releases_an_island() -> Result<(), String> {
+    let cells = (0_u16..9)
+        .map(|i| block(f32::from(i % 3), f32::from(i / 3)))
+        .collect::<Vec<_>>();
+    let walls = panel(&cells)?;
+    let face = |i: usize| walls.fracture.cells[i].triangles.start;
+    assert_eq!(walls.wear_cell(face(1), 0.5, contact(3.)), Some(0.5));
+    assert_eq!(walls.cell_wear(face(1) + 1), 0.5);
+    assert_eq!(walls.cell_wear(face(0)), 0.);
+    walls.reset_damage();
+    assert_eq!(walls.cell_wear(face(1)), 0.);
+    for i in [1, 3, 5, 7] {
+        assert!(walls.fragment_pose(4).is_none());
+        assert_eq!(walls.wear_cell(face(i), 1., contact(3.)), Some(1.));
+    }
+    assert!(walls.fragment_pose(4).is_some());
+    assert_eq!(walls.broken_faces().len(), 5);
+    walls.reset_damage();
+    assert!(walls.broken_faces().is_empty());
     Ok(())
 }

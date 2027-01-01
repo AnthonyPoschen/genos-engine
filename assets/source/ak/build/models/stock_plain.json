@@ -1,0 +1,13 @@
+[
+{"prism":{"part":"stock","outline":[[0.0,0.0059],[-0.06,0.0046],[-0.15,0.001],[-0.229,-0.0035],[-0.232,-0.006],[-0.234,-0.04],[-0.236,-0.088],[-0.235,-0.094],[-0.229,-0.0954],[-0.15,-0.066],[-0.06,-0.045],[-0.01,-0.038],[0.0,-0.0373]],"depth":0.04,"x":0.0,"bevel":0.006,"seg":5,"sink":0.0}},
+{"prism":{"part":"butt_plate","outline":[[-0.229,-0.0025],[-0.2365,-0.0046],[-0.2385,-0.04],[-0.2385,-0.088],[-0.237,-0.0965],[-0.2295,-0.0968],[-0.2335,-0.088],[-0.2336,-0.04],[-0.232,-0.006]],"depth":0.041,"x":0.0,"bevel":0.001,"seg":null,"sink":0.0}},
+{"bbox":{"part":"butt_trap","lo":[-0.009,-0.062,-0.2392],"hi":[0.009,-0.034,-0.2376],"bevel":0.0006,"seg":2}},
+{"prism":{"part":"stock_tang","outline":[[-0.028,-0.024],[0.0,-0.024],[0.0,-0.037],[-0.028,-0.034]],"depth":0.014,"x":0.0,"bevel":0.0008,"seg":null,"sink":0.0}},
+{"prism":{"part":"stock_swivel","outline":[[-0.195,-0.0795],[-0.1595,-0.071],[-0.1595,-0.073],[-0.195,-0.0815]],"depth":0.014,"x":0.0,"bevel":0.0005,"seg":null,"sink":0.0}},
+{"lathe":{"part":"stock_swivel","profile":[[0.004,0.0],[0.0065,0.0],[0.0065,0.0024],[0.004,0.0024]],"at":[-0.0012,-0.086,-0.176],"seg_hi":24,"seg_lo":8,"axis":"x","closed":true}},
+{"command":"set_part_material","name":"stock","material":"wood_plain"},
+{"command":"set_part_material","name":"butt_plate","material":"blued_steel"},
+{"command":"set_part_parent","name":"butt_trap","parent":"butt_plate"},
+{"command":"set_part_material","name":"stock_tang","material":"blued_steel"},
+{"command":"set_part_material","name":"stock_swivel","material":"blued_steel"}
+]

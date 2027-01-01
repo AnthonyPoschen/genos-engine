@@ -22,10 +22,6 @@
     clippy::doc_markdown,
     reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
 )]
-#![cfg_attr(
-    test,
-    expect(clippy::expect_used, reason = "a test aborts when a fixture fails")
-)]
 #![expect(
     clippy::many_single_char_names,
     reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
@@ -54,10 +50,6 @@
     clippy::unnested_or_patterns,
     reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
 )]
-#![cfg_attr(
-    test,
-    expect(clippy::unwrap_used, reason = "a test aborts when a fixture fails")
-)]
 #![expect(
     clippy::wildcard_enum_match_arm,
     reason = "TODO(lint-2026-10-14): pre-existing wildcard match. docs/LINT_RULES.md"
@@ -72,7 +64,16 @@
 //! lamp above an object colors the floor all around, a side lamp does not
 //! color the far side, and a lit wall brightens the near floor shadow.
 
-mod relief;
+mod cloud_noise;
+mod fog_billboard;
+use fog_billboard::push_fog_billboard;
+mod scene;
+pub use scene::scene_bytes;
+pub(crate) use scene::{encode_scene, sky_scale};
+use scene::{sky_of, ceiling_of};
+mod lamps;
+pub(crate) mod relief;
+use lamps::lamps_of;
 
 use genos_scene::{Shape, Vec3};
 
@@ -83,8 +84,9 @@ use crate::world::{
 };
 
 pub use genos_scene::{MAX_LAMPS, MAX_OCCLUDERS};
-/// Objects the draw rasterizes in one frame.
-pub const MAX_OBJECTS: usize = 8192;
+mod admission;
+pub(crate) mod scenery;
+pub(crate) mod workers;
 /// Bytes of the resident scene block: the fixed fields, then the lamps, occluders and
 /// their grids (see [`scene_bytes`]).
 pub const SCENE_CAPACITY: usize = 8 << 20;
@@ -102,7 +104,16 @@ pub(crate) const OCC_CELL: f32 = 2.0;
 /// Smallest lamp grid cell, in metres.
 const LAMP_CELL: f32 = 4.0;
 /// Most lamp grid cells along one axis.
-const LAMP_CELLS: f32 = 128.0;
+const LAMP_CELLS: f32 = 48.0;
+
+pub(crate) fn rounded_byte(value: f32) -> u8 {
+    u8::try_from(rounded_u16(value)).unwrap_or(u8::MAX)
+}
+
+pub(crate) fn rounded_u16(value: f32) -> u16 {
+    let biased = value.max(0.).round().min(65535.) + 8_388_608.;
+    u16::try_from(biased.to_bits() & 0xffff).unwrap_or(u16::MAX)
+}
 
 pub(crate) fn unorm16(value: f32) -> u16 {
     let biased = value.clamp(0.0, 1.0) * 65535.0 + 8_388_608.0;
@@ -194,15 +205,18 @@ impl GpuOcc {
 }
 
 pub struct Pack {
+    pub(crate) copies: std::collections::HashMap<usize, Vec<usize>>,
     /// Visible thin panes, back to front. These never enter the opaque depth pass.
     pub glass: Vec<GpuVertex>,
     pub objects: Vec<GpuObject>,
     pub lamps: Vec<GpuLamp>,
+    pub(crate) spotlights: Vec<(usize, genos_scene::Spotlight)>,
     projectors: [Option<crate::Projector>; 2],
     pub occs: Vec<GpuOcc>,
     pub eye: [f32; 3],
     pub(crate) terrain_horizon_m: f32,
     pub(crate) relative_z: f32,
+    pub(crate) monitor: Option<[[f32; 4]; 10]>,
     pub(crate) scope_mask: Option<crate::scope::ScopeMask>,
     pub floor_center: [f32; 3],
     pub floor_half_x: f32,
@@ -212,6 +226,11 @@ pub struct Pack {
     pub ceiling: [f32; 4],
     /// Radiance of the sky around the scene (genos_scene::Sky); zero for none.
     pub sky: [f32; 3],
+    pub(crate) weather: Option<std::sync::Arc<[u8]>>,
+    pub atmosphere_per_km: f32,
+    pub clouds: [f32; 4],
+    pub(crate) cloud_flow: Option<[f32; 3]>,
+    pub night_sky: Option<genos_scene::NightSky>,
     pub fire: FireLight,
     pub puffs: Vec<Puff>,
     pub(crate) view_right: [f32; 3],
@@ -358,7 +377,8 @@ pub enum PackedDraw {
         color_rect: [f32; 4],
         /// Normal-atlas rect. `w == 0` keeps the vertex normal.
         normal_rect: [f32; 4],
-        /// Alpha cutoff. 0 does not discard.
+        /// Positive values mask alpha. Opaque pavement uses the negative
+        /// range for its drain fraction. Both raster paths share this word.
         cutoff: f32,
         roughness: f32,
         metallic: f32,
@@ -419,28 +439,8 @@ pub(crate) fn build_shape<'a>(world: &'a World, source: &'a ShapeSource) -> std:
             shade,
         } => match world.objects.get(*object_index).map(|o| &o.kind) {
             Some(DrawKind::Terrain { patch, .. }) => return patch.vertices.corners().collect::<Vec<_>>().into(),
-            Some(kind @ DrawKind::Mesh {
-                vertices,
-                normals,
-                texcoords,
-                colors,
-                ..
-            }) => {
-                let pose = crate::world::identity_pose();
-                push_mesh(
-                    &mut verts, vertices, normals, texcoords, *shade, white, colors, &pose,
-                );
-                if let Some(map) = world.mesh_occlusion(kind) {
-                    for (i, vertex) in verts.iter_mut().enumerate() {
-                        let uv = map.texcoords.get(i).copied().unwrap_or(vertex.uv);
-                        let [u, v] = uv.map(|x| {
-                            let [a, b, c, d] = x.to_le_bytes();
-                            [u16::from_le_bytes([a, b]), u16::from_le_bytes([c, d])]
-                        });
-                        vertex.joints = map.rect;
-                        vertex.weights = [u[0], u[1], v[0], v[1]];
-                    }
-                }
+            Some(kind @ DrawKind::Mesh { .. }) => {
+                return rigid_vertices(kind, *shade, world.mesh_occlusion(kind)).into();
             }
             Some(DrawKind::SkinnedMesh {
                 vertices,
@@ -507,16 +507,42 @@ pub(crate) fn translation(x: f32, y: f32, z: f32) -> [f32; 16] {
 }
 
 impl World {
+    // Enclose the entire curved box, including any interior height maximum.
+    fn projected_bounds(&self, mut b: crate::Bounds, eye: [f32; 3]) -> crate::Bounds {
+        if self.terrain_horizon_m > 0. {
+            let x = (b.center[0] - eye[0]).abs();
+            let z = (b.center[2] - eye[2]).abs();
+            let [a, _, c] = b.half;
+            let low = genos_math::curvature::drop_m(x + a, z + c);
+            let high = genos_math::curvature::drop_m((x - a).max(0.), (z - c).max(0.));
+            b.center[1] -= low.midpoint(high);
+            b.half[1] += (low - high) * 0.5;
+        }
+        b
+    }
+
     /// True when a visible object has at least one candidate in the main frustum.
     /// A plant batch can span the camera even with every placement outside.
     #[must_use]
     pub fn object_in_view(&self, object: &crate::world::Object, view_proj: &[f32; 16]) -> bool {
-        if object.hidden || !crate::world::in_view(view_proj, relief::bounds(self, object)) {
+        self.object_in_frustum(object, &crate::world::frustum_planes(view_proj))
+    }
+
+    fn object_in_frustum(&self, object: &crate::world::Object, planes: &[[f32; 4]; 6]) -> bool {
+        self.projected_in_frustum(object, planes, None)
+    }
+
+    fn projected_in_frustum(&self, object: &crate::world::Object, planes: &[[f32; 4]; 6], eye: Option<[f32;3]>) -> bool {
+        let visible = |bounds| {
+            let b = eye.map_or(bounds, |e| self.projected_bounds(bounds, e));
+            planes.iter().all(|plane| !crate::world::fully_outside(*plane, b))
+        };
+        if object.hidden || !visible(relief::bounds(self, object)) {
             return false;
         }
         if let DrawKind::Mesh { surface: Some(slot), .. } = &object.kind {
             if let Some(batch) = self.plants.get(slot) {
-                return batch.iter().any(|p| crate::world::in_view(view_proj, p.wind_bounds(self.plant_wind)));
+                return batch.iter().any(|p| visible(p.wind_bounds(self.plant_wind)));
             }
         }
         true
@@ -547,9 +573,40 @@ pub(crate) struct CopyRanges {
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct PlantRaster<'a> {
+    pub batch_terrain: bool,
+    pub viewport: [u32; 2],
     pub mirrors: &'a [crate::mesh_mirror::MeshMirror],
     pub opaque: bool,
-    pub indirect: bool,
+    pub remote: bool,
+}
+
+// For visible points |clip.xy / w| <= 1. A change in depth contributes
+// at most |delta w| to either numerator. Bound the full pixel extent at
+// the closest corner, including the perspective change across the box.
+pub(crate) struct PixelExtent {
+    pub(crate) axes: [[f32; 3]; 2],
+    depth: [f32; 4],
+}
+
+impl PixelExtent {
+    pub(crate) fn new(matrix: &[f32; 16], viewport: [u32; 2]) -> Option<Self> {
+        if viewport.contains(&0) || matrix[15] == 1. && matrix[3] == 0. && matrix[7] == 0. && matrix[11] == 0. {
+            return None;
+        }
+        let depth: [f32; 4] = std::array::from_fn(|i| matrix[4 * i + 3]);
+        let axes = std::array::from_fn(|axis| std::array::from_fn(|i| {
+            (matrix[4 * i + axis].abs() + depth[i].abs()) * viewport[axis] as f32 + depth[i].abs()
+        }));
+        Some(Self { axes, depth })
+    }
+
+    fn subpixel(&self, bounds: crate::Bounds) -> bool {
+        let [x, y, z] = bounds.center;
+        let [a, b, c, d] = self.depth;
+        let depth = x * a + y * b + z * c + d;
+        let [hx, hy, hz] = bounds.half;
+        self.axes.iter().all(|[i, j, k]| i * hx + j * hy + k * hz < depth)
+    }
 }
 
 pub(crate) fn pack_frame_with_lens(
@@ -564,29 +621,68 @@ pub(crate) fn pack_frame_with_lens(
     use crate::foliage::{PlantCulling, PlantCullStats, spatial::View};
     let mut stats = PlantCullStats::default();
     let mut view = View {
-        vp: view_proj, lens, wind: world.plant_wind, terrain: None,
+        vp: view_proj, lens: lens.filter(|_| !raster.remote), wind: world.plant_wind, terrain: None,
         mask: mask.filter(|_| matches!(world.plant_culling, PlantCulling::HiZ | PlantCulling::Gpu | PlantCulling::Hierarchy | PlantCulling::Mask)),
     };
     let terrain_grid = world.plant_occluder.as_ref().filter(|_| {
-        raster.opaque && !raster.indirect && matches!(world.plant_culling, PlantCulling::HiZ | PlantCulling::Gpu | PlantCulling::Hierarchy)
+        raster.opaque && matches!(world.plant_culling, PlantCulling::HiZ | PlantCulling::Gpu | PlantCulling::Hierarchy)
     });
     let mut visibility = std::collections::HashMap::new();
     let mut ranges = Vec::new();
     let split = lens.is_some() || !world.plant_branches.is_empty();
     memory.clear_frames();
-    let mut staged: Vec<StagedDraw> = Vec::new();
+    let mut visible = Vec::new();
+    let pixels = PixelExtent::new(view_proj, raster.viewport);
+    let mut batches = std::collections::HashMap::<usize, (usize, Vec<usize>)>::new();
+    let prototypes = if raster.batch_terrain && !world.fields.iter().filter_map(|field| field.object)
+        .any(|i| world.terrain_prototypes.get(i).is_some_and(|&id| id != usize::MAX))
+    {
+        &world.terrain_prototypes[..]
+    } else {
+        &[]
+    };
     let mut shape_bytes = Vec::new();
     let mut occs = Vec::new();
-    let mut object_occluder: Vec<Option<u32>> = vec![None; world.objects.len()];
+    let mut object_occluder = std::collections::HashMap::new();
     let (fire, puffs) = particles::medium(world, eye);
     let mut panes = Vec::new();
-    let mut reserved = 0usize;
-    for (index, object) in world.objects.iter().enumerate() {
+    let planes = crate::world::frustum_planes(view_proj);
+    let lens_planes = lens.map(crate::world::frustum_planes);
+    let curved = (view_proj[3] != 0. || view_proj[7] != 0. || view_proj[11] != 0.).then_some(eye);
+    let clustered = !prototypes.is_empty() && world.fixed_scenery.len() <= world.objects.len();
+    if clustered {
+        world.scenery_index().select(world, &planes, pixels.as_ref(), eye, &mut visible, &mut batches);
+    }
+    for index in world.loose_objects(clustered) {
+        let object = &world.objects[index];
+        if let Some(&id) = prototypes.get(index).filter(|&&i| i != usize::MAX) {
+            let bounds = match world.fixed_scenery[index] {
+                Some(bounds) => Some(bounds),
+                None if object.hidden => continue,
+                None if object.affects_light => None,
+                None => Some(relief::bounds(world, object)),
+            };
+            if let Some(bounds) = bounds {
+                let projected = curved.map_or(bounds, |e| world.projected_bounds(bounds, e));
+                if pixels.as_ref().is_some_and(|p| p.subpixel(projected))
+                    || planes.iter().any(|p| crate::world::fully_outside(*p, projected))
+                {
+                    continue;
+                }
+                if relief::outside_refinement(bounds, eye) {
+                    let (leader, copies) = batches.entry(id).or_insert_with(|| (index, Vec::new()));
+                    if *leader == index { visible.push(index); } else { copies.push(index); }
+                    continue;
+                }
+            }
+        }
+        let remote = raster.remote && !particle_cards(object)
+            && lens_planes.as_ref().is_some_and(|vp| world.object_in_frustum(object, vp));
         if let DrawKind::Mesh { surface: Some(slot), vertices, color, pose, .. } = &object.kind {
             if let Some((glass, roughness)) = world.surfaces.get(*slot)
                 .and_then(|s| s.glass.map(|g| (g, s.roughness)))
             {
-                if !object.hidden && world.object_in_view(object, view_proj) {
+                if !object.hidden && (remote || world.projected_in_frustum(object, &planes, curved)) {
                     let [x, y, z] = object.bounds.center;
                     let depth = view_proj[2] * x + view_proj[6] * y + view_proj[10] * z;
                     panes.push((depth, vertices, pose, *color, glass, roughness));
@@ -594,65 +690,64 @@ pub(crate) fn pack_frame_with_lens(
                 continue;
             }
         }
-        if object.affects_light {
+        if object.affects_light && occs.len() < MAX_OCCLUDERS {
             if let Some(occ) = occluder(world, object) {
-                if occs.len() < MAX_OCCLUDERS {
-                    object_occluder[index] = Some(u32::try_from(occs.len()).unwrap_or(u32::MAX));
-                    occs.push(occ);
-                }
+                object_occluder.insert(index, u32::try_from(occs.len()).unwrap_or(u32::MAX));
+                occs.push(occ);
             }
         }
-        // A portal destination can sit outside the main frustum. Keep it when
-        // the frame will draw a reflection view.
+        // Reflections may see beyond the main frustum.
         // Plant palettes are only consumed by the main raster. An empty LOD
         // batch has no palette and would otherwise become a rigid origin draw.
-        let plant = matches!(&object.kind, DrawKind::Mesh { surface: Some(slot), .. }
-            if world.plants.contains_key(slot));
-        let reflect = !plant && (!world.reflectors.is_empty() || raster.mirrors.iter()
-            .any(|mirror| mirror.sees(object.live_bounds(&world.scene), eye)));
-        if object.hidden || (!reflect && !world.object_in_view(object, view_proj)) {
+        if object.hidden {
             continue;
         }
-        if reserved >= MAX_OBJECTS {
-            continue;
+        if !remote && !world.projected_in_frustum(object, &planes, curved) {
+            if world.reflectors.is_empty() && raster.mirrors.is_empty() {
+                continue;
+            }
+            let plant = matches!(&object.kind, DrawKind::Mesh { surface: Some(slot), .. }
+                if world.plants.contains_key(slot));
+            if plant || (world.reflectors.is_empty() && !raster.mirrors.iter()
+                .any(|mirror| mirror.sees(object.live_bounds(&world.scene), eye))) {
+                continue;
+            }
         }
-        let color = object_color(world, object);
-        if particle_cards(object) {
-            staged.push(StagedDraw::Particle { index, color });
-            reserved += 1;
-            continue;
-        }
-        let Some(mut draw) = pack_draw(world, index, object, eye, None, color, memory) else {
-            continue;
-        };
-        relief::refine(world, object, eye, memory, &mut draw);
-        if let PackedDraw::Shape { key, source, .. } = &draw {
-            let bytes = memory
-                .shape_bytes(*key)
-                .unwrap_or_else(|| shape_vertex_bytes(world, source));
+        visible.push(index);
+    }
+    let mut staged = stage_visible(world, eye, &visible, memory);
+    for item in &mut staged {
+        let StagedDraw::Ready { draw, object_index, .. } = item else { continue };
+        let index = *object_index;
+        relief::refine(world, &world.objects[index], eye, memory, draw);
+        if let PackedDraw::Shape { key, source, .. } = draw {
+            let bytes = world.cooked_dag(index).map_or_else(
+                || memory.shape_bytes(*key).unwrap_or_else(|| shape_vertex_bytes(world, source)),
+                |d| u64::try_from(d.root_page.encoded_byte_size()).unwrap_or(256).max(256),
+            );
             shape_bytes.push((*key, bytes));
         }
-        staged.push(StagedDraw::Ready {
-            draw,
-            color,
-            object_index: index,
-        });
-        reserved += 1;
     }
-    memory.admit_shapes(&shape_bytes);
-    let places = resident_atlas(memory, world, view_proj);
+    admission::select(world, eye, memory, &mut staged, &shape_bytes);
+    let places = if staged.iter().any(|d| matches!(d, StagedDraw::Particle { .. })) {
+        resident_atlas(memory, world, view_proj)
+    } else {
+        Vec::new()
+    };
+    memory.plant_scratch.clear();
     let mut bones = std::mem::take(&mut memory.bone_scratch);
     let mut tables = crate::correctives::Tables::default();
     let mut skin_ranges = vec![None; world.skins.len()];
     let mut cover_base = None;
     let mut wind_base = None;
-    let mut draws = Vec::new();
-    let mut draw_object = Vec::new();
-    let mut draw_occluder = Vec::new();
-    let mut draw_skin = Vec::new();
-    let mut objects = Vec::new();
-    for item in staged {
+    let mut draws = Vec::with_capacity(staged.len());
+    let mut draw_object = Vec::with_capacity(staged.len());
+    let mut draw_occluder = Vec::with_capacity(staged.len());
+    let mut draw_skin = Vec::with_capacity(staged.len());
+    let mut objects = Vec::with_capacity(staged.len());
+    for item in staged.drain(..) {
         match item {
+            StagedDraw::Skip => {}
             StagedDraw::Ready {
                 draw,
                 color,
@@ -668,30 +763,22 @@ pub(crate) fn pack_frame_with_lens(
                 }
                 let mut copies = CopyRanges::default();
                 let skin_range = match world.objects.get(object_index).map(|o| &o.kind) {
-                    Some(DrawKind::Mesh { surface: Some(slot), .. }) if raster.indirect && world.plants.contains_key(slot) => {
-                        // Reserve a range for each branch. Compute fills the palette after
-                        // shape admission. Keep the surface index until then.
-                        let length = world.plants[slot].members.len();
-                        if let Some(branch) = world.plant_branches.get(slot) {
-                            copies.alternate = u32::try_from(length - branch.original_count).unwrap_or_default();
-                            copies.head = branch.head;
-                            copies.tail = branch.tail;
-                        }
-                        (u32::try_from(*slot).unwrap_or_default(), u32::try_from(length).unwrap_or_default())
-                    }
                     Some(DrawKind::Mesh { surface: Some(slot), .. }) if world.plants.contains_key(slot) => {
                         let batch = &world.plants[slot];
                         let branches = world.plant_branches.get(slot);
-                        let flags = (world.plant_culling != PlantCulling::Linear).then(|| {
+                        let flags = (raster.remote || world.plant_culling != PlantCulling::Linear).then(|| {
                             visibility.entry(batch.family).or_insert_with(|| {
-                                batch.index.classify(&view, &mut stats)
+                                batch.index.classify_views(&view, lens.filter(|_| raster.remote), &mut stats)
                             }).as_slice()
                         });
                         let (original, other) = batch.members.split_at(branches.map_or(batch.members.len(), |b| b.original_count));
+                        // A single Nanite view consumes these records on the CPU only.
+                        // Mirror and legacy draws still index their GPU palette.
+                        let records = if raster.batch_terrain { &mut memory.plant_scratch } else { &mut bones };
                         let mut append = |plants: &[u16]| {
                             crate::foliage::plants::append_visible(
                                 batch, plants, flags, view_proj,
-                                lens, world.plant_wind, &mut bones,
+                                lens, world.plant_wind, records,
                             )
                         };
                         let ((base, count), hits, inner) = append(original);
@@ -745,12 +832,12 @@ pub(crate) fn pack_frame_with_lens(
                 draws.push(draw);
                 if split {
                     if skin_range.1 == 0 || !matches!(world.objects[object_index].kind, DrawKind::Mesh { .. }) {
-                        copies.lens = if lens.is_some_and(|vp| world.object_in_view(&world.objects[object_index], vp)) { u32::MAX } else { 0 };
+                        copies.lens = if lens_planes.as_ref().is_some_and(|vp| world.object_in_frustum(&world.objects[object_index], vp)) { u32::MAX } else { 0 };
                     }
                     ranges.push(copies);
                 }
                 draw_object.push(object_index);
-                draw_occluder.push(object_occluder.get(object_index).copied().flatten());
+                draw_occluder.push(object_occluder.get(&object_index).copied());
                 draw_skin.push(skin_range);
                 objects.push(gpu_object(color));
             }
@@ -777,12 +864,13 @@ pub(crate) fn pack_frame_with_lens(
                     ranges.push(CopyRanges { lens: 1, ..CopyRanges::default() });
                 }
                 draw_object.push(index);
-                draw_occluder.push(object_occluder.get(index).copied().flatten());
+                draw_occluder.push(object_occluder.get(&index).copied());
                 draw_skin.push((0, 0));
                 objects.push(gpu_object(color));
             }
         }
     }
+    memory.staging.draws = staged;
     let lamps = lamps_of(world);
     let grid = build_grid(&lamps, &occs, eye, genos_scene::CAMERA_FAR);
     panes.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -803,15 +891,20 @@ pub(crate) fn pack_frame_with_lens(
         }
     }
     let pack = Pack {
+        copies: batches.into_values().collect(),
         glass,
         grid,
         objects,
+        spotlights: (0..lamps.len())
+            .filter_map(|i| world.scene.spotlight(i).map(|spot| (i, spot)))
+            .collect(),
         lamps,
         projectors: std::array::from_fn(|i| world.projectors.get(i).copied()),
         occs,
         eye,
         terrain_horizon_m: world.terrain_horizon_m,
         relative_z: 0.0,
+        monitor: None,
         scope_mask: None,
         floor_center: floor_center_of(&world.scene),
         floor_half_x: world.scene.floor.half_x,
@@ -819,6 +912,11 @@ pub(crate) fn pack_frame_with_lens(
         floor_color: world.scene.floor.color,
         ceiling: ceiling_of(&world.scene),
         sky: sky_of(&world.scene),
+        weather: world.weather_for_frame(),
+        atmosphere_per_km: world.scene.lighting.atmosphere_per_km,
+        clouds: world.scene.lighting.clouds,
+        cloud_flow: world.cloud_flow(),
+        night_sky: world.scene.night_sky.filter(|_| world.scene.lighting.atmosphere_per_km > 0.),
         fire,
         puffs,
         view_right: [0.0; 3],
@@ -839,6 +937,7 @@ pub(crate) fn pack_frame_with_lens(
 }
 
 enum StagedDraw {
+    Skip,
     Ready {
         draw: PackedDraw,
         color: [f32; 3],
@@ -886,7 +985,61 @@ fn packed_material_flags(flags: u32) -> u32 {
     }
 }
 
-fn pack_draw(
+#[derive(Default)]
+pub(crate) struct DrawScratch {
+    draws: Vec<StagedDraw>,
+    pending: [crate::budget::PendingKeys; crate::budget::PACK_LANES],
+}
+
+// Adjacent objects often have similar costs. Let each free worker take the
+// next block and write directly to its final positions in scene order.
+fn stage_visible(world: &World, eye: [f32; 3], visible: &[usize], memory: &mut FrameMemory) -> Vec<StagedDraw> {
+    use crate::budget::KeyAccess;
+    const BLOCK: usize = 64;
+    let stage = |index: usize, keys: &mut KeyAccess<'_>| {
+        let object = &world.objects[index];
+        let color = object_color(world, object);
+        if particle_cards(object) {
+            return Some(StagedDraw::Particle { index, color });
+        }
+        let draw = draw_with_keys(world, index, object, eye, None, color, keys)?;
+        Some(StagedDraw::Ready { draw, color, object_index: index })
+    };
+    let width = memory.packing.width(visible.len());
+    let mut staged = std::mem::take(&mut memory.staging.draws);
+    staged.clear();
+    staged.reserve(visible.len());
+    if width == 1 {
+        let mut keys = KeyAccess::Direct(&mut memory.mesh_keys);
+        staged.extend(visible.iter().filter_map(|&i| stage(i, &mut keys)));
+        return staged;
+    }
+    staged.resize_with(visible.len(), || StagedDraw::Skip);
+    let pending = &mut memory.staging.pending[..width];
+    let work = std::sync::Mutex::new(visible.chunks(BLOCK).zip(staged.chunks_mut(BLOCK)));
+    let known = &memory.mesh_keys;
+    memory.packing.run(pending, |updates| {
+        updates.clear();
+        let mut keys = KeyAccess::Batch(known, updates);
+        loop {
+            // Release the lock before touching any scene data.
+            let next = work.lock().unwrap_or_else(std::sync::PoisonError::into_inner).next();
+            let Some((indices, slots)) = next else { break };
+            for (&i, slot) in indices.iter().zip(slots) {
+                if let Some(draw) = stage(i, &mut keys) {
+                    *slot = draw;
+                }
+            }
+        }
+    });
+    for updates in pending {
+        memory.mesh_keys.merge(updates);
+    }
+    staged.retain(|item| !matches!(item, StagedDraw::Skip));
+    staged
+}
+
+pub(crate) fn pack_draw(
     world: &World,
     object_index: usize,
     object: &crate::world::Object,
@@ -894,6 +1047,19 @@ fn pack_draw(
     place: Option<AtlasPlace>,
     color: [f32; 3],
     memory: &mut FrameMemory,
+) -> Option<PackedDraw> {
+    let keys = &mut crate::budget::KeyAccess::Direct(&mut memory.mesh_keys);
+    draw_with_keys(world, object_index, object, eye, place, color, keys)
+}
+
+fn draw_with_keys(
+    world: &World,
+    object_index: usize,
+    object: &crate::world::Object,
+    eye: [f32; 3],
+    place: Option<AtlasPlace>,
+    color: [f32; 3],
+    memory: &mut crate::budget::KeyAccess<'_>,
 ) -> Option<PackedDraw> {
     match &object.kind {
         DrawKind::Fixed(FixedPart::Floor) => {
@@ -1056,7 +1222,14 @@ fn pack_draw(
                     (
                         s.color.map(|v| v as f32),
                         s.normal.map(|v| v as f32),
-                        s.cutoff,
+                        if s.drain_percent > 0
+                            && s.cutoff == 0.
+                            && s.material_flags & crate::world::MAT_PAVEMENT != 0
+                        {
+                            -f32::from(s.drain_percent) / 100.
+                        } else {
+                            s.cutoff
+                        },
                         s.roughness,
                         s.metallic,
                         s.material_flags,
@@ -1177,25 +1350,10 @@ fn shape_key_mesh(
             blend.map(unorm16).hash(&mut hasher);
         }
     }
-    for position in positions {
-        for value in position {
-            value.to_bits().hash(&mut hasher);
-        }
-    }
-    for uv in uvs {
-        for value in uv {
-            value.to_bits().hash(&mut hasher);
-        }
-    }
-    for color in colors {
-        for value in color {
-            value.to_bits().hash(&mut hasher);
-        }
-    }
-    for offset in morph {
-        for value in offset {
-            value.to_bits().hash(&mut hasher);
-        }
+    // Hash contiguous streams in bulk, including their boundaries.
+    for stream in [positions.as_flattened(), uvs.as_flattened(), colors.as_flattened(), morph.as_flattened()] {
+        stream.len().hash(&mut hasher);
+        hasher.write(crate::gpu::float_bytes(stream));
     }
     hasher.finish()
 }
@@ -1211,31 +1369,6 @@ fn shape_key_verts(tag: u64, verts: &[GpuVertex]) -> u64 {
         }
     }
     hasher.finish()
-}
-
-/// The roof is a plane like the floor, so the light shaders test it directly and it
-/// takes no occluder slot.
-fn sky_of(scene: &genos_scene::Scene) -> [f32; 3] {
-    let scale = scene.lighting.sky_ambient_scale();
-    scene.sky.as_ref().map_or([0.0; 3], |sky| {
-        [
-            sky.color[0].max(0.0) * scale[0],
-            sky.color[1].max(0.0) * scale[1],
-            sky.color[2].max(0.0) * scale[2],
-        ]
-    })
-}
-
-fn ceiling_of(scene: &genos_scene::Scene) -> [f32; 4] {
-    match &scene.ceiling {
-        Some(ceiling) => [
-            ceiling.height,
-            ceiling.color[0],
-            ceiling.color[1],
-            ceiling.color[2],
-        ],
-        None => [0.0; 4],
-    }
 }
 
 fn push_ceiling_local(out: &mut Vec<GpuVertex>, half_x: f32, half_z: f32, color: [f32; 3]) {
@@ -1296,152 +1429,7 @@ pub(crate) fn shape_corners(world: &World, view_proj: &[f32; 16]) -> Vec<[f32; 3
 
 /// Byte offset of the tail in the scene block (scene_data.glsl): the fixed fields end
 /// here and the lamps, occluders and grid words follow.
-pub const SCENE_TAIL: usize = 288;
-
-/// Bytes matching the std430 scene block the shaders read (scene_data.glsl): the fixed
-/// fields, then a tail of 16-byte words with the lamps (two words each), the occluders
-/// (four each) and the grid words (four per tail word). Past [`SCENE_CAPACITY`] the
-/// last lamps, occluders or grid cells are dropped, never written out of bounds.
-pub fn scene_bytes(pack: &Pack) -> Vec<u8> {
-    let tail_words =
-        |lamps: usize, occs: usize, grid: usize| lamps * 2 + occs * 4 + grid.div_ceil(4);
-    let projectors = if crate::gate::guard(crate::gate::PROJECTORS) {
-        pack.projectors.iter().flatten().count()
-    } else {
-        0
-    };
-    let room = (SCENE_CAPACITY - SCENE_TAIL) / 16 - projectors * 3;
-    let mut lamp_count = pack.lamps.len().min(MAX_LAMPS);
-    let mut occ_count = pack.occs.len().min(MAX_OCCLUDERS);
-    let mut grid = pack.grid.clone();
-    if tail_words(lamp_count, occ_count, grid.words.len()) > room {
-        // Over capacity: keep the lamps and occluders, drop the grid lists (every cell
-        // empty), then trim the lists themselves if even that does not fit.
-        grid = build_grid(&[], &[], pack.eye, genos_scene::CAMERA_FAR);
-        lamp_count = lamp_count.min(room / 4);
-        occ_count = occ_count.min((room - lamp_count * 2) / 4);
-    }
-    let words = tail_words(lamp_count, occ_count, grid.words.len());
-    let mut bytes = Vec::with_capacity(SCENE_TAIL + (words + projectors * 3) * 16);
-    if projectors != 0 {
-        grid.lamp[3] = f32::from_bits(u32::try_from(words * 4 + projectors).unwrap_or(0));
-    }
-    push_u32(&mut bytes, lamp_count as u32);
-    push_u32(&mut bytes, occ_count as u32);
-    push_u32(&mut bytes, pack.objects.len() as u32);
-    push_u32(&mut bytes, 0);
-    push_f32(&mut bytes, pack.eye[0]);
-    push_f32(&mut bytes, pack.eye[1]);
-    push_f32(&mut bytes, pack.eye[2]);
-    push_f32(&mut bytes, pack.terrain_horizon_m);
-    push_f32(&mut bytes, pack.fire.position[0]);
-    push_f32(&mut bytes, pack.fire.position[1]);
-    push_f32(&mut bytes, pack.fire.position[2]);
-    push_f32(&mut bytes, pack.fire.strength);
-    push_f32(&mut bytes, pack.fire.color[0]);
-    push_f32(&mut bytes, pack.fire.color[1]);
-    push_f32(&mut bytes, pack.fire.color[2]);
-    push_f32(&mut bytes, 0.0);
-    push_f32(&mut bytes, pack.floor_center[0]);
-    push_f32(&mut bytes, pack.floor_center[1]);
-    push_f32(&mut bytes, pack.floor_center[2]);
-    push_f32(&mut bytes, pack.floor_half_x);
-    push_f32(&mut bytes, pack.floor_half_z);
-    push_f32(&mut bytes, pack.floor_color[0]);
-    push_f32(&mut bytes, pack.floor_color[1]);
-    push_f32(&mut bytes, pack.floor_color[2]);
-    push_f32(&mut bytes, pack.view_right[0]);
-    push_f32(&mut bytes, pack.view_right[1]);
-    push_f32(&mut bytes, pack.view_right[2]);
-    push_f32(&mut bytes, pack.view_tan);
-    push_f32(&mut bytes, pack.view_up[0]);
-    push_f32(&mut bytes, pack.view_up[1]);
-    push_f32(&mut bytes, pack.view_up[2]);
-    push_f32(&mut bytes, pack.view_parallel);
-    push_f32(&mut bytes, pack.view_forward[0]);
-    push_f32(&mut bytes, pack.view_forward[1]);
-    push_f32(&mut bytes, pack.view_forward[2]);
-    push_f32(&mut bytes, pack.view_aspect);
-    for value in pack.ceiling {
-        push_f32(&mut bytes, value);
-    }
-    for value in pack.sky {
-        push_f32(&mut bytes, value);
-    }
-    push_f32(&mut bytes, pack.relative_z);
-    for value in grid.occ.into_iter().chain(grid.lamp) {
-        push_f32(&mut bytes, value);
-    }
-    for value in grid.dims {
-        push_u32(&mut bytes, value);
-    }
-    let lamp_at = 0u32;
-    let occ_at = lamp_at + lamp_count as u32 * 2;
-    let grid_at = occ_at + occ_count as u32 * 4;
-    for value in [lamp_at, occ_at, grid_at, grid.suns] {
-        push_u32(&mut bytes, value);
-    }
-    for value in grid.at.into_iter().chain([pack.debug_view]) {
-        push_u32(&mut bytes, value);
-    }
-    for value in pack.scope_mask.map_or([0.; 8], crate::scope::ScopeMask::lighting_words) {
-        push_f32(&mut bytes, value);
-    }
-    debug_assert_eq!(bytes.len(), SCENE_TAIL);
-    for lamp in &pack.lamps[..lamp_count] {
-        push_f32(&mut bytes, lamp.pos[0]);
-        push_f32(&mut bytes, lamp.pos[1]);
-        push_f32(&mut bytes, lamp.pos[2]);
-        push_f32(&mut bytes, if lamp.directional { 1.0 } else { 0.0 });
-        push_f32(&mut bytes, lamp.color[0]);
-        push_f32(&mut bytes, lamp.color[1]);
-        push_f32(&mut bytes, lamp.color[2]);
-        push_f32(&mut bytes, if lamp.directional { 0.0 } else { lamp.range });
-    }
-    for occ in &pack.occs[..occ_count] {
-        let (s, c) = occ.yaw.sin_cos();
-        push_f32(&mut bytes, occ.center[0]);
-        push_f32(&mut bytes, occ.center[1]);
-        push_f32(&mut bytes, occ.center[2]);
-        push_f32(&mut bytes, occ.shape);
-        push_f32(&mut bytes, occ.half_x);
-        push_f32(&mut bytes, occ.height);
-        push_f32(&mut bytes, occ.half_z);
-        push_f32(&mut bytes, occ.radius);
-        push_f32(&mut bytes, occ.albedo[0]);
-        push_f32(&mut bytes, occ.albedo[1]);
-        push_f32(&mut bytes, occ.albedo[2]);
-        push_f32(&mut bytes, occ.absorption);
-        push_f32(&mut bytes, occ.reflectance);
-        push_f32(&mut bytes, occ.color_mix);
-        push_f32(&mut bytes, c);
-        push_f32(&mut bytes, s);
-    }
-    for word in &grid.words {
-        push_u32(&mut bytes, *word);
-    }
-    while !bytes.len().is_multiple_of(16) {
-        push_u32(&mut bytes, 0);
-    }
-    for light in pack.projectors.iter().flatten().take(projectors) {
-        let p = light.origin;
-        let d = light.direction.normalize();
-        let [r, g, b] = light.color;
-        for value in [
-            p.x, p.y, p.z, light.range,
-            d.x, d.y, d.z, light.radius,
-            r, g, b, light.spread,
-        ] {
-            push_f32(&mut bytes, value);
-        }
-    }
-    debug_assert!(
-        bytes.len() <= SCENE_CAPACITY,
-        "scene block is {} bytes",
-        bytes.len()
-    );
-    bytes
-}
+pub const SCENE_TAIL: usize = 288 + 11 * 16;
 
 pub(crate) fn apply_view(pack: &mut Pack, camera: &genos_scene::Camera, aspect: f32) {
     let (right, up, forward) = camera.basis();
@@ -1463,44 +1451,6 @@ pub fn overlay_vertex(pos: [f32; 3], color: [f32; 3]) -> GpuVertex {
         joints: [0; 4],
         weights: [0; 4],
     }
-}
-
-fn lamps_of(world: &World) -> Vec<GpuLamp> {
-    let count = world.scene.light_len().min(MAX_LAMPS);
-    let mut lamps = Vec::with_capacity(count);
-    for index in 0..count {
-        let color = world.scene.light(index).color;
-        let direction = spin_y(
-            world.scene.light(index).direction,
-            world.scene.light_yaw(index),
-        );
-        let span =
-            direction.x * direction.x + direction.y * direction.y + direction.z * direction.z;
-        if span > 1.0e-8 {
-            let len = span.sqrt();
-            lamps.push(GpuLamp {
-                pos: [direction.x / len, direction.y / len, direction.z / len],
-                color,
-                directional: true,
-                range: 0.0,
-            });
-        } else {
-            let position = world.scene.light(index).position;
-            let place = world.scene.light_translation(index);
-            let pos = if same_point(place, position) {
-                [position.x, position.y, position.z]
-            } else {
-                [place.x, place.y, place.z]
-            };
-            lamps.push(GpuLamp {
-                pos,
-                color,
-                directional: false,
-                range: lamp_range(color),
-            });
-        }
-    }
-    lamps
 }
 
 fn occluder(world: &World, object: &crate::world::Object) -> Option<GpuOcc> {
@@ -2026,7 +1976,7 @@ fn push_skinned_mesh(
 }
 
 #[derive(Clone, Copy)]
-struct AtlasPlace {
+pub(crate) struct AtlasPlace {
     x: u32,
     y: u32,
     atlas_w: u32,
@@ -2290,96 +2240,6 @@ fn atlas_uv(card: &Card, index: usize, place: Option<AtlasPlace>) -> [f32; 2] {
     [px / place.atlas_w as f32, py / place.atlas_h as f32]
 }
 
-fn push_fog_billboard(out: &mut Vec<GpuVertex>, points: &[[f32; 3]], radius: f32, eye: [f32; 3]) {
-    if points.is_empty() {
-        return;
-    }
-    let mut center = [0.0; 3];
-    for point in points {
-        for axis in 0..3 {
-            center[axis] += point[axis];
-        }
-    }
-    let scale = 1.0 / points.len() as f32;
-    for value in &mut center {
-        *value *= scale;
-    }
-    let (right, up) = billboard_axes(eye, center);
-    // The card has to be nearer than the flames or the depth test hides the fog.
-    let mut toward = [eye[0] - center[0], eye[1] - center[1], eye[2] - center[2]];
-    let reach = length3(toward).max(0.001);
-    toward = scale3(toward, 1.2 / reach);
-    let place = [
-        center[0] + toward[0],
-        center[1] + toward[1],
-        center[2] + toward[2],
-    ];
-    let mut half_w = radius;
-    let mut half_h = radius;
-    for point in points {
-        let dx = point[0] - center[0];
-        let dy = point[1] - center[1];
-        let dz = point[2] - center[2];
-        let along_r = (dx * right[0] + dy * right[1] + dz * right[2]).abs() + radius;
-        let along_u = (dx * up[0] + dy * up[1] + dz * up[2]).abs() + radius;
-        half_w = half_w.max(along_r);
-        half_h = half_h.max(along_u);
-    }
-    let corner = |rx: f32, uy: f32| {
-        [
-            place[0] + right[0] * rx + up[0] * uy,
-            place[1] + right[1] * rx + up[1] * uy,
-            place[2] + right[2] * rx + up[2] * uy,
-        ]
-    };
-    let n = [eye[0] - place[0], eye[1] - place[1], eye[2] - place[2]];
-    push_tri_shade(
-        out,
-        corner(-half_w, -half_h),
-        corner(half_w, -half_h),
-        corner(half_w, half_h),
-        n,
-        [0.0; 3],
-        2.0,
-    );
-    push_tri_shade(
-        out,
-        corner(-half_w, -half_h),
-        corner(half_w, half_h),
-        corner(-half_w, half_h),
-        n,
-        [0.0; 3],
-        2.0,
-    );
-}
-
-fn billboard_axes(eye: [f32; 3], point: [f32; 3]) -> ([f32; 3], [f32; 3]) {
-    let mut forward = [point[0] - eye[0], point[1] - eye[1], point[2] - eye[2]];
-    let flen = length3(forward).max(1.0e-4);
-    forward = scale3(forward, 1.0 / flen);
-    let mut right = [-forward[2], 0.0, forward[0]];
-    let rlen = length3(right);
-    if rlen < 1.0e-4 {
-        right = [1.0, 0.0, 0.0];
-    } else {
-        right = scale3(right, 1.0 / rlen);
-    }
-    let up = [
-        forward[1] * right[2] - forward[2] * right[1],
-        forward[2] * right[0] - forward[0] * right[2],
-        forward[0] * right[1] - forward[1] * right[0],
-    ];
-    (right, up)
-}
-
-fn length3(v: [f32; 3]) -> f32 {
-    (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
-}
-
-fn scale3(v: [f32; 3], scale: f32) -> [f32; 3] {
-    [v[0] * scale, v[1] * scale, v[2] * scale]
-}
-
 fn push_height(out: &mut Vec<GpuVertex>, map: &crate::world::Displacement, color: [f32; 3]) {
     let width = map.width.max(2);
     let height = map.height.max(2);
@@ -2518,6 +2378,32 @@ pub(crate) fn shown_spans(offset: u32, count: u32, hidden: &[[u32; 2]]) -> Vec<(
     }
     out
 }
+pub(crate) fn rigid_vertices(
+    kind: &DrawKind,
+    shade: f32,
+    occlusion: Option<&crate::world::MeshOcclusion>,
+) -> Vec<GpuVertex> {
+    let DrawKind::Mesh { vertices, normals, texcoords, colors, .. } = kind else {
+        return Vec::new();
+    };
+    let mut verts = Vec::with_capacity(vertices.len());
+    push_mesh(
+        &mut verts, vertices, normals, texcoords, shade, [1.; 3], colors,
+        &crate::world::identity_pose(),
+    );
+    if let Some(map) = occlusion {
+        for (i, vertex) in verts.iter_mut().enumerate() {
+            let uv = map.texcoords.get(i).copied().unwrap_or(vertex.uv);
+            let [u, v] = uv.map(|x| {
+                let [a, b, c, d] = x.to_le_bytes();
+                [u16::from_le_bytes([a, b]), u16::from_le_bytes([c, d])]
+            });
+            vertex.joints = map.rect;
+            vertex.weights = [u[0], u[1], v[0], v[1]];
+        }
+    }
+    verts
+}
 
 #[cfg(test)]
 mod tests {
@@ -2633,6 +2519,7 @@ mod tests {
             assert_eq!(object.texture, 0, "an empty texture reference stays zero");
         }
         let bytes = scene_bytes(&pack);
+        assert_eq!(encode_scene(&pack, vec![0xff; bytes.len() + 1024]), bytes);
         let obj_count = u32::from_ne_bytes(bytes[8..12].try_into().unwrap());
         assert_eq!(obj_count, pack.objects.len() as u32);
         let solid = pack.draws.iter().find_map(|draw| match draw {

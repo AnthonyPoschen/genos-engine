@@ -2,7 +2,6 @@
 //! channel. A ramp of sub-percent steps has to add up. A dim channel on a
 //! bright pixel has to be able to go out.
 
-#![expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
 
 const EPS: f32 = 0.01;
 const FLOOR: f32 = 1.0e-4;

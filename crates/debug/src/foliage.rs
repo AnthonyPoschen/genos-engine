@@ -3,6 +3,9 @@ use genos_math::f32_from_f64;
 use genos_mcp::json::{array, bool, encode, float, int, object, string, Value};
 use genos_scene::{EngineSettings, Vec3};
 
+mod catalogue;
+pub use catalogue::catalogue;
+
 #[must_use]
 pub fn count(n: usize) -> Value {
     int(i64::try_from(n).unwrap_or(i64::MAX))

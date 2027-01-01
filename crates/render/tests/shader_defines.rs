@@ -1,11 +1,3 @@
-#![cfg_attr(
-    test,
-    expect(
-        clippy::panic,
-        reason = "a test aborts when a production shader define fails to compile"
-    )
-)]
-
 //! Every define combination `crates/render/build.rs` ships, plus
 //! `GENOS_COMPOSE_NO_WALK` on `texel_detail_prod.comp`.
 //!
@@ -28,6 +20,12 @@ struct ShaderCompile {
 /// `glslc` flags match `compile_args`. `glslangValidator` flags match
 /// `compile_defines` and `compile_restir_variant`.
 const PRODUCTION: &[ShaderCompile] = &[
+    ShaderCompile {
+        label: "water",
+        compiler: "glslc",
+        src: "shaders/reflections_water.frag",
+        flags: &[],
+    },
     ShaderCompile {
         label: "compose",
         compiler: "glslc",
@@ -117,6 +115,35 @@ fn production_shader_defines_compile() {
             variant.compiler,
             variant.src,
             String::from_utf8_lossy(&output.stderr)
+        );
+        let limit = match variant.label {
+            "compose hdr" => 2_000_000,
+            "water" => 4_000_000,
+            _ => continue,
+        };
+        // The driver can inline the weather traversal once per call site.
+        // Original module sizes hid 9.1 MB of HDR and 7.4 MB of water code.
+        let expanded = out_dir.join(format!("shader-inline-{index}.spv"));
+        let status = Command::new("spirv-opt")
+            .args([
+                "--merge-return",
+                "--inline-entry-points-exhaustive",
+                "--eliminate-dead-functions",
+            ])
+            .arg(&dest)
+            .arg("-o")
+            .arg(&expanded)
+            .status()
+            .unwrap_or_else(|err| panic!("failed to run spirv-opt on {}: {err}", variant.label));
+        assert!(status.success());
+        let bytes = expanded
+            .metadata()
+            .unwrap_or_else(|err| panic!("missing expanded {}: {err}", variant.label))
+            .len();
+        assert!(
+            bytes < limit,
+            "expanded {} is {bytes} bytes, check for repeated weather traversals",
+            variant.label
         );
     }
 }

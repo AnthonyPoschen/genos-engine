@@ -8,6 +8,65 @@ A scene can display several heightfields. The editor streams the ground near the
 
 A terrain cell contains 256 intervals on each horizontal axis. Each cell stores its own copy of the shared edge. The editor can read any cell with one seek. The scene controls the distance between samples. Height values stay in meters.
 
+## Curvature and gravity
+
+Terrain scenes use a radius of 6,371,000 m. The planet centre lies that
+far below the map origin. Heights measure radial altitude. Keep X and Z
+in map metres for asset placement, cell indices and terrain sampling.
+Packing, saved groups and collision samples use the original coordinates.
+
+Each stream slot caches a `CellFrame` with its map centre and inward unit
+vector in planet axes. `LiveScene::terrain_frame(position)` returns the
+finest resident frame for that point, including inset cells. Use
+`down_at(x,z)` for the direction at a particular point. Cell-centre
+directions differ across a boundary but the corrected directions agree.
+
+The terrain camera assigns this frame to its Genos physics world. A game
+with a separate `genos_physics::World` can assign its own `terrain_frame`
+from the stream. In map coordinates radial gravity acts along negative Y.
+The integrator accounts for the changing tangent when moving horizontally.
+Applying the planet-space gravity vector directly to map X/Z would make
+stationary objects slide. The configured gravity strength stays constant.
+Flat worlds retain the default `None`. When a physics world rebases,
+the integrator adds its origin before evaluating the terrain frame.
+
+For custom movement, pass absolute map position and velocity to
+`genos_math::curvature::acceleration`. For projectiles, use the same
+`genos_physics::projectile::Flight` for sight zeroing with `direction`
+and swept motion with `advance`. Supply a muzzle position and a relative
+target offset in map metres. An optical range along a camera ray converts
+to a map point with `Sightline::map_point`.
+
+For visibility, construct `genos_math::curvature::Sightline` from two map
+points. Use `direction` for the field of view, `at` to sample terrain and
+`segments` to trace obstacles. Values above 1 extend the ray past the
+target for skyline checks. Apply `above_horizon` where sea level blocks
+sight. Local scenes with floors below sea level can rely on geometry alone.
+
+Run `cargo test --locked -p genos-math --lib curvature` to check horizon
+and camera agreement. Run `cargo test --locked -p genos-physics --test terrain_frame`
+to catch origin-dependent acceleration and double-counted drop in flight.
+
+The perspective renderer approximates the local patch with a sphere
+tangent below the observer. It lowers each vertex by
+`d² / (R + sqrt(R² - d²))`, where d is horizontal distance from the eye.
+This avoids subtracting two large, nearly equal floats at short range.
+At 50 km the drop is 196.2 m. The same projection drives terrain, scenery,
+water, cell outlines and map picking. Zooming out never changes cell IDs.
+This local projection is intended for regional terrain, not global travel.
+
+The editor retains the distant mesh's regular height samples while its
+slot is resident. Near the camera it uses detailed heights. Over the ocean
+it uses mean sea level from above and the bed from below. Outside resident
+coverage it estimates the surface at sea level. The distant grid is an
+approximation near terrain seams. The sampling cache does not extend
+physics collision residency.
+
+Run `cargo test --locked -p genos-render --test gate_presented a_50_km_target`
+for the rendered drop, `cargo test --locked -p genos-editor-dock --test world_grid`
+for picking and `cargo test --locked -p genos-physics --test terrain_frame`
+for motion across a boundary.
+
 ## Game use
 
 ### Pack and inspect a grid
@@ -24,12 +83,15 @@ Use a raw grid of `(256 × NX + 1)` columns and `(256 × NZ + 1)` rows. X increa
 Run this example in an empty directory. It creates two adjacent cells with a level surface at 12 m.
 
 ```sh
-python3 - <<'PY'
-from pathlib import Path
-Path("grid.r16").write_bytes(bytes(2 * 513 * 257))
-row = bytes([165, 136, 89]) * 257 + bytes([111, 133, 79]) * 256
-Path("grid.rgb").write_bytes(row * 257)
-PY
+rustc -o make-grid - <<'RS'
+fn main() -> std::io::Result<()> {
+    std::fs::write("grid.r16", vec![0; 2 * 513 * 257])?;
+    let mut row = [165_u8, 136, 89].repeat(257);
+    row.extend([111, 133, 79].repeat(256));
+    std::fs::write("grid.rgb", row.repeat(257))
+}
+RS
+./make-grid
 genos-terrain-view pack grid.r16 plain.terrain --cells 2 1 --origin -1 0 \
   --height-m 12 120 --albedo grid.rgb
 genos-terrain-view metrics plain.terrain
@@ -68,7 +130,8 @@ Run `GENOS_SCENES="$PWD" genos-editor --scene terrain-example`. The first checkp
 | `terrain-inset PATH` | Replaces one patch in the preceding terrain source with a finer square. It inherits the source's floor and vertical offset. |
 | `terrain-spacing METERS` | Sets one positive horizontal spacing for the whole scene. The default is 1 m. |
 | `terrain-detail PATH [span-mm=N]` | Supplies one shared detail texture. The shader combines triplanar samples at several scales with world-space noise. |
-| `terrain-model PATH` | Adds a resident glTF model in world meters. Repeat for more models. Models stay visible across floor changes. |
+| `terrain-model PATH` | Adds a glTF model in world meters. Repeat for more models. Models stay visible across floor changes. |
+| `terrain-stream-cells N` | Stream dense scenery around the camera. N is the full-detail radius in 256 m world cells. Omit to keep all models resident. |
 | `terrain-vehicle CHECKPOINT JSON` | Park one editor vehicle at the checkpoint's position and yaw, independently of the opening camera. |
 | `terrain-grass PATH` | Loads a [grass brush history](#paint-grass-and-place-trees) relative to the scene. |
 | `terrain-tree X Z HEIGHT SEED` | Plants a tree at X and Z. Use meters, a height of at least 0.1 m and an unsigned 32-bit seed. Repeat for more trees. |
@@ -122,15 +185,85 @@ Save this brush history as `paint.json` beside the scene. Open the scene in the 
 
 The tree stands 4 m tall at (32, 12, 32). The grass varies from 25 to 65 cm.
 Each stroke replaces grass in a disc. The center uses world X and Z. Radius, length and width use meters.
-Density sets the number of candidates per square meter. A density of zero erases grass.
-Keep each center coordinate within ±32,768 m. Terrain brushes accept radii up to 32,768 m. The [camera grids](foliage.md#flight-over-a-painted-landscape) cap roots locally.
+Density sets the fraction of the [placement budget](foliage.md#flight-over-a-painted-landscape) in use. Zero erases grass.
+Keep landscape brush centers within ±131,072 m on both axes. Static grass fields retain the ±32,768 m limit. Terrain brushes accept radii up to 32,768 m. The [camera grids](foliage.md#flight-over-a-painted-landscape) cap roots locally.
 Choose a terrain level whose active height range covers the whole flight.
 The [foliage system](foliage.md) owns the brush format and simulation.
 
-Press **B** in the editor viewport to toggle the [grass brush](../../editor/src/grass_brush.rs), or start `genos-editor --scene terrain-example --grass-brush`.
-Aim at resident terrain within 256 m. Drag with the left button to paint and hold Shift to erase. The wheel changes radius. Ctrl+wheel changes maximum length. Ctrl+Z in brush mode undoes the last drag. Press B again to return to object selection.
+Open **Flora Studio** from the toolbar or start with `--flora-studio`.
+Select a terrain and add the plants you want. Set **Grass density** and
+**Shrubs/trees density** independently from 0% to 100%. For a meadow without
+shrubs or trees, set **Shrubs/trees density** to 0%. For a sparse understory
+beneath trees, lower **Grass density**. A type needs at least one entry
+in the mix. **Weight** sets a species’ share within its type.
+The preview’s **Density** sets the overall planting rate for both types.
 
-Releasing the button exports the current history to `<out>/foliage/grass.json`. The editor defaults to `./genos-debug/editor`. Each export replaces that copy. To keep the result, copy it beside the scene and point `terrain-grass` at it. Reopen the scene and compare both edges of the stroke. To exercise a click in the example above, add `--size 1024x660 --press 470,423 --frames 36` to the brush command.
+Drag **Time of day** to move the sun or moon in both the planted and ground
+views. The studio opens at 09:00. The slider leaves the map and planting
+unchanged. Scenes that follow a solar clock use their latitude and season.
+Other scenes use sunrise at 06:00, a 60° noon sun and sunset at 18:00.
+
+For repeatable captures, combine `--flora-studio` with `--flora-hour 16.5`
+for 16:30 and `--flora-clean` to hide the controls. Set the same viewpoint
+with `--flora-camera X,Y,Z,YAW,PITCH,TAN`. Angles use radians and TAN is
+the tangent of half the vertical field of view.
+
+Create a group, add terrains and tune their weights and clump sizes in metres.
+Click a number to type a value. Drag to orbit and scroll to zoom.
+The flat 32 × 32 m preview samples the world origin. Its proportions
+can differ from the target weights and from a stamp at another location.
+Renaming a terrain preserves links but changes its procedural seed.
+
+Choose **Edges** in a group to preview a [transition](foliage.md#link-terrain-and-plants).
+Hide the plants for a clearer view. Edit **Any neighbour** for the default
+or select a terrain to override that pairing. **Use terrain default** removes
+the override. The reverse direction has its own settings.
+
+**Save library** updates all linked zones without drawing a new one.
+**Save & place** saves and returns to the map to draw the group.
+Use **Back to map** to leave without saving your draft.
+
+To make a [linked terrain group](foliage.md#link-terrain-and-plants), select
+a saved zone with a local mix. **Make template** copies that mix into a
+numbered group. **+ Terrain** adds bare dirt. Use **Edit terrain** to choose
+its floor and weighted plants. Use **Flora Studio** for separate densities.
+These settings affect every group
+that shares the terrain. Click **Apply** to preview changes in the world.
+Choose **Template** on a new zone or brush. Cycle the group name and draw.
+Select a linked zone to change its density, seed or patch size locally.
+The shared weight and clump controls update every zone using that group
+when you choose **Apply**. Use **Bring to front** and **Apply** to give a
+zone priority over earlier paint. **Save scene** preserves the links.
+
+Press **B** or click **Flora** in the terrain viewport, including while Cells is open. Click painted terrain to edit the top zone. An eraser hides earlier paint from a normal click.
+
+* **Shift-click** a point to list overlapping zones, newest first. Pick a row to edit an underlying zone. Later strokes still take precedence on the ground. **All zones** clears the point filter.
+* Scroll the list or use **Prev** and **Next** to browse by distance to each zone centre. **Polygons** filters out circular brush strokes. Hover over a row to highlight its boundary. At altitude, the overview prioritises larger zones.
+* Click **Frame** to select a zone and look down at its footprint beside the controls. Framing needs terrain height data at the zone centre. Click **Back** to return to the list.
+
+* Choose **+ New zone**, click at least three corners on loaded terrain, then click **Create zone**. Drag a corner to move it or drag an edge to move both ends. Right-click an edge to insert a corner or remove its nearest endpoint. Existing circles stay round until you reshape their outlines. The editor then uses a 16-sided polygon as the starting shape.
+* Choose **Clear mix** to start empty, then **Browse** to add plants from mesh previews. Select a row to replace, duplicate or remove it. A weight of 3 next to a weight of 1 gives the first entry about three quarters of the placements. The density control affects the whole zone.
+* **Base** sets the upper end of the zone height range and adjusts the lower end proportionally. Each row multiplies sampled heights by its own random scale between **Min** and **Max**. The highlighted measurement shows the resulting height range. Hold Ctrl for larger steps. Duplicate a fern to mix mature and young plants without loading another mesh.
+* Select a saved or applied zone and choose **Delete zone**, then **Yes, delete zone**. This removes its outline and planting instructions. Any older paint underneath becomes visible. **Undo** restores the last deletion. Use **Save scene** to keep the change.
+* Switch the floor between grass and leaf litter independently of the plant mix. Click **Apply** to update the terrain. Use **+ New with this mix** to reuse the settings elsewhere. **Save scene** applies pending edits and writes the history to the scene's existing `terrain-grass` file. Undo cancels a pending draft or restores the last applied edit. Save again to persist an undo.
+
+Choose **Paint** for circular strokes. Drag to paint, Shift-drag to erase, scroll for radius or Ctrl-scroll for height. **B** toggles Flora. The editor also accepts `--grass-brush` to start in paint mode. Releasing a paint drag exports a working copy to `<out>/foliage/grass.json`.
+
+Add a file named after the scene, such as `plain.flora.json`, beside it in `GENOS_SCENES` to extend the eight built-in grass forms. Labels are optional.
+
+```json
+{"meshes":["plants/sword-fern.glb"],"labels":{"plants/sword-fern.glb":"Sword fern 01"}}
+```
+
+Supply rigid, untextured GLBs relative to the scene. One plant can include multiple rigid parts. Keep dense brushes on small, inexpensive bundles. The [foliage guide](foliage.md) covers mesh construction and distribution.
+
+List interactive species in the optional `trees` array in the same scene palette. Use the exact GLB path from `meshes`. For example, `{"meshes":["plants/almond.glb"],"trees":["plants/almond.glb"]}` enables trunk and branch physics for that mesh. The editor sets a tree-sized scale when adding it to a short brush. Check the height readout before applying.
+
+Trees use a jittered 7 m grid at full density. Each tree keeps the same root, yaw, height and species as the camera moves. Mix weights and density can leave small zones empty. The renderer instances standing trees within 1,024 m on resident ground. Walking in the editor checks wood and stumps while letting the camera push through leaf sprays. Within 128 m, the same tree simulation as `terrain-tree` handles wind, contact, swept vehicle impacts and breaks. The streaming centre updates after 16 m of travel. A damaged tree follows its own skeleton and keeps its damage across streaming. Snapshots capture this state. Saving the paint file writes planting instructions only. The scene palette must travel with that file.
+
+Use `foliage_stats` to inspect the current `painted_trees` count and the `canopy_patches` selected for [distant vegetation](foliage.md#how-painted-vegetation-reaches-the-horizon). The resident painted trees follow the authored tree indices. Query again after traveling or editing before targeting an index with `foliage_hit`. The regression test `cargo test -p genos-scene-program --lib painted_tree` checks wind, a swept vehicle strike, erasure, snapshots and a direct hit after reopening a scene.
+
+A stroke can include `"polygon":[[10,10],[20,10],[20,18],[10,18]]` in map XZ metres. Use 3–256 vertices without self-intersections or a repeated closing point. Each mix entry accepts an optional multiplier range, for example `{"mesh":"plants/sword-fern.glb","weight":3,"scale":[1.2,1.8]}`. The default is `[1,1]`.
 
 Use these MCP commands on the open terrain scene. The example hit breaks the trunk.
 
@@ -148,14 +281,146 @@ The [terrain stream](../../crates/scene-program/src/terrain/foliage.rs) places r
 When the ground leaves memory, the stream releases the draw geometry. Returning regenerates the roots from paint and preserves tree damage. Camera height changes guide density even inside one tile.
 The `resident` field refers to the selected tree. `trees` counts all placements. `step_us` covers the last foliage step and draw updates.
 
-`LiveScene` exposes `paint_grass`, `terrain_grass`, `restore_grass`, `plant_tree`, `terrain_tree`, `hit_tree` and `terrain_wind_mut`.
+`LiveScene` exposes `paint_grass`, `paint_flora`, `save_grass`, `terrain_grass`, `restore_grass`, `plant_tree`, `terrain_tree`, `hit_tree` and `terrain_wind_mut`.
+`terrain_wind()` returns the same wind parameters and time in seconds for GPU consumers.
 Use `advance_with_contacts` for one step or `advance_with_physics` for a sequence of timed contact samples. `advance` supplies no external contacts.
 For two-way contact, use `with_terrain_physics` to sweep the chassis against resident trees and apply the [tree response](foliage.md#intent-and-code) before advancing the car.
 Then call `advance_with_wheels` to step the wind and loose wood. Wheel samples bend the grass without striking the tree twice.
 Run `cargo test -p genos-scene-program terrain_foliage` to check paint replay, floor changes, tree damage, snapshots and scene edits.
 Run `cargo test -p genos-editor --bin genos-editor terrain_foliage` to check bumper impacts between the wheels, sliding and reversing.
 
+### Scenery residency
+
+Use `terrain-stream-cells 10` for a 2,560 m detail radius.
+The engine measures horizontal distance to the nearest point on each draw's bounds.
+It requests detail two world cells early and retains it for two more on departure.
+Terrain sample spacing does not change these distances.
+
+During import, the renderer splits large compatible primitives on the 256 m grid.
+It reuses matching texture tiles across models. Dense rigid draws get a distant
+mesh when welding to a half-metre grid removes at least half their triangles.
+Glass, mirrors, separate occlusion charts and transformed meshes can stay resident.
+Collision, damage state, texture atlases and shadow trees stay available at every distance.
+
+The loader builds a temporary file of full-detail corner arrays once per open scene.
+The host needs writable temporary storage and enough space for those arrays.
+All source models still pass through the loader at startup.
+The worker reads up to four requests ahead and releases evicted arrays.
+A camera update polls completed requests and keeps the previous mesh until a replacement arrives.
+Each direction has a 4 MiB target per update, with the last draw installed whole.
+For replay setup, `LiveScene::prepare_terrain` waits for the selected draws.
+
+Check the opening `scenery` log for total and unloaded detail bytes.
+After each pump, `LiveScene::scenery_stats` reports detail traffic, queue depth,
+unready draws inside the radius and time on the frame thread.
+A teleport can show distant meshes briefly. The camera determines detail for all views.
+Run `cargo test -p genos-scene-program crossing_back` to check eviction,
+stale reads, restoration of corner attributes and the retention band.
+
+### Texture residency
+
+On 64-bit Linux, `terrain-stream-cells` also controls the CPU copies of
+RGBA colour and normal atlases of at least 16 MiB. A worker writes a private
+temporary file per atlas after eight updates with unchanged material keys.
+Keep space for the full atlas bytes and allow for overlapping copies during
+a material change. If the filesystem lacks anonymous temporary files or the
+write fails, the renderer keeps the owned bytes. Other platforms keep them too.
+
+The worker prefetches rows two cells before the detail radius. It releases
+them four cells outside that radius. It groups rows in 64 KiB pages. Any
+nearby terrain draw can keep a shared page warm. Terrain detail stays warm.
+Extra game textures added after terrain import have no terrain bounds. The
+worker can release their CPU pages after upload. The original bytes remain
+readable on demand. Atlas edits can require a full copy, and a cold read can
+wait for storage. GPU mip selection and texture resolution stay unchanged.
+
+Check `texture_stream target` in the log for the requested CPU bytes and
+the changes in each direction. The target counts whole pages. The OS can
+reclaim or read additional pages. Compare process RSS at the same camera
+after upload and include mapped files. Heap totals alone omit mapped data.
+Run `cargo test -p genos-render shared_pages_follow_nearest_use` to check
+sharing, the retention band, eviction, byte recovery and edits.
+
+### Landscape shadow casters
+
+On 64-bit Linux, `terrain-stream-cells` also controls the CPU copies of
+landscape shadow triangles. The GPU retains the complete trees. A distant
+building can still cast a shadow into a nearby cell. Moving the camera
+does not change shadow geometry, rebuild the instance hierarchy or upload
+new triangle words.
+
+At load time, Genos writes each shared tree once to a temporary file.
+It groups trees by location and keeps their original word order within
+each tree. The worker uses the nearest placement of each tree and the
+same 64 KiB pages and margins as textures. With a ten-cell radius, it
+prefetches through twelve cells and releases beyond fourteen. The main
+thread submits camera positions without waiting for the worker.
+
+The cache needs temporary storage for the full set of unique trees.
+A full GPU reupload can read cold pages and wait for storage. The worker
+sweeps cold pages again every 240 updates. Trees below 16 MiB in total,
+unsupported platforms and failures to create the cache or worker keep
+the original arrays in memory.
+
+Inspect `shadow_stream` for file size, target bytes and prefetch and
+release requests. Measure actual residency in the process mappings.
+Run `cargo test -p genos-render distant_casters_reupload` to check the
+uploaded words and instance offsets after eviction. Run
+`cargo test -p genos-render shared_pages_follow_nearest_use` to check
+the shared page policy.
+
+### Collision residency
+
+The same `terrain-stream-cells` radius controls solid triangles and tyre
+surface patches on 64-bit Linux. After spatial sorting, each large index
+writes the original triangle IDs and all nine coordinates to an anonymous
+temporary file. Each 64 KiB page contains up to 1,638 triangles. Indices
+below 26,208 triangles, steps, decks, damage state and the bounding trees
+stay in memory. If the cache cannot be created, the index stays resident.
+Other platforms keep resident geometry.
+
+The worker prefetches pages whose horizontal bounds reach within two
+cells of the detail radius. It releases pages beyond four extra cells.
+A query keeps a page warm for three more worker ticks of about one second
+each. This includes distant actors and projectile paths. A cold query can
+wait for storage on first access. It reads the original coordinates and
+returns the same triangle ID. Damage stays attached to that ID.
+
+The terrain loader calls `Obstacles::stream_collision` after `build`.
+The frame loop submits the camera position through `prefetch_collision`.
+Adding a model or rebuilding restores the owned arrays and stops paging.
+Call `stream_collision` after the next build to resume.
+
+Inspect `collision_stream` in the editor log for initial page budgets and
+subsequent prefetch and release requests. These byte counts describe
+requests to the OS. Include file mappings when measuring process RSS.
+Run `cargo test -p genos-terrain cold_geometry` to check a distant gate,
+its road surface, destruction and an index rebuild.
+
 ### Static scenery
+
+The damage controller registers hidden fragments with
+`World::set_dormant_fragments` after import, stream moves and visibility
+changes. The render and shadow passes can skip those fragments until the
+next damage revision. Moving pieces and exposed fragments keep their live
+poses. Check a hide and restore with
+`cargo test -p genos-render --lib shadow_checks_skip_fixed` and the
+scene transition with `cargo test -p genos-scene-program --lib terrain_damage`.
+
+### Editable placements
+
+In a resident terrain model, give each movable prop its own named `.solid`
+mesh node with a distinct placement. Mesh nodes may share the same mesh.
+The loader composes the parent transforms first. The editor uses the resulting
+world transform and the mesh's local bounds. The rigid transform must have
+no shear. Use a distinct name or source transform for each placement.
+
+The editor skips identity transforms, skinned meshes, damage and loose parts,
+and collision proxies paired with a visual node of the same base name and pose.
+Scenes with `terrain-stream-cells` retain their fixed scenery index.
+See [Move a prop](editor/README.md#move-a-prop-in-a-terrain-model).
+
+### Collision nodes
 
 Give a mesh **node** in a `terrain-model` file a name ending in `.solid`
 to block Walk and the vehicle preview. Split solid and passable faces into
@@ -254,6 +519,24 @@ determine which cells detach. Successive impacts and sustained pressure
 accumulate per piece. Losing a third of a support by weight counts it
 once. At the game's threshold, the rest of that structure falls.
 
+To replay permanent openings, collect `Obstacles::broken_faces()`. Each
+entry identifies the first triangle of one disabled draw in scene order.
+Use the same assets, placements, cuts and support threshold on both sides.
+Call `apply_broken_face(face, collapse_after)` for each entry. Repeated
+entries have no effect. Support collapse releases the remaining structure.
+Replay panes separately if they have their own state. This restores
+collision and starts detached fragments at rest. It omits impact history,
+fatigue and moving debris transforms. Use `reset_damage` before restoring
+an older snapshot. Run `cargo test -p genos-terrain fracture::snapshot`.
+
+For gradual local loss, call `wear_cell(triangle, loss, strike)` on a
+prepared fracture cell. All triangles in one cell share a normalized
+`cell_wear` value. At 1 the cell releases along with any disconnected
+islands. The surrounding material receives no pressure impulse from this
+operation. Use `fracture` for a spreading load. Reset clears partial wear.
+Snapshots carry openings only. Verify with
+`cargo test -p genos-terrain local_wear`.
+
 A door made from one box detaches as a slab. Timber releases the original
 posts and rails separately. Use `loose.STRUCTURE.NAME.wood` for free
 furniture. Each assembly starts as a sleeping rigid body and separates
@@ -266,9 +549,30 @@ surface traces.
 `LiveScene::sync_terrain_damage` follows the rigid bodies. Older scenery
 without generated cells can still use `damage.STRUCTURE.PIECE.debris`
 and `damage.STRUCTURE.pile.rubble` for the visible change.
+
+Attach visual detail to a breakable solid with
+`damage.STRUCTURE.PIECE.intact`. Add one optional label such as
+`.handle-1` to distinguish several draws. Reserve the endings `.solid`,
+`.shard`, `.deck`, `.walk` and `.ground` for collision geometry.
+The detail shares the piece's visibility, fall and reset without adding
+solid triangles or replicated state. Inspect the grouped draws with
+`LiveScene::terrain_piece_draws`. Refresh the indices after a scene edit.
+Run `cargo test -p genos-scene-program cached_draws_follow` to check the
+packed draws and collision count before and after damage.
+
 `reset_damage` restores the local preview. Run
 `cargo test -p genos-terrain collision` for support loss, pressure,
 timber, furniture, rubble and reset checks.
+
+For **ordered surface contacts**, call `Obstacles::ray_faces(from, to)`.
+It returns distance in meters, triangle ID and winding normal for each
+enabled solid face along the segment. Equal distances sort by triangle ID.
+Adjacent triangles can both report a shared edge. The caller decides
+which contacts describe one surface. `solid_group(id)` identifies a
+placed primitive by its first triangle when its material has a name.
+A group alone does not guarantee a closed volume. Run
+`cargo test -p genos-terrain --test ray_faces` to check shared edges,
+instance identity, paging and destroyed pieces.
 
 For **non-structural hits**, `Obstacles::trace` accepts a finite segment
 and a game callback giving a `Passage` per piece. The read-only probe
@@ -296,7 +600,7 @@ passes through the same pieces, then remove a panel and query again.
 A fast wheel step could cross a thin rail with both endpoints clear.
 Run `cargo test -p genos-terrain --test collision` to check the crossing,
 the gap beside the rail and sliding into a corner. Run
-`cargo test -p genos-editor road_motion` to check stopping and reversing.
+`cargo test -p genos-vehicles road_motion` to check stopping and reversing.
 
 ## Code
 
@@ -331,7 +635,7 @@ file_bytes = 64 + nx * nz * stride
 
 The [scene program](../../crates/scene-program/src/terrain.rs) loads the first window synchronously. One background worker handles subsequent requests. The editor keeps the previous view until a matching batch arrives. It discards stale batches and reuses resident samples when detail changes. The log reports loaded, evicted and resident counts.
 
-The camera keeps up to 29 × 29 cells in view. Distance in the table counts cells along the longer horizontal axis from the camera cell. Each patch retains every sample on its border to prevent cracks between levels.
+The camera keeps up to 29 × 29 cells in view. Distance in the table counts cells along the longer horizontal axis from the camera cell. Adjacent distant cells at the same level share the interior stride along their common edge. Near patches and transitions between levels retain every border sample so both sides meet without cracks.
 
 | Distance in cells | Interior sample stride | Draws per cell |
 | --- | --- | --- |
@@ -343,6 +647,55 @@ The camera keeps up to 29 × 29 cells in view. Distance in the table counts cell
 For the regional grid, only the nearest 5 × 5 cells keep their source samples after meshing. The [renderer budget](../../crates/render/src/budget.rs) allows 384 MiB for nearby geometry and 384 KiB per distant slot, up to 690 MiB for that grid. The stream adds the placed model vertices and the current inset geometry to the frame allowance. The renderer allocates on demand.
 
 The far plane spans 3328 sample intervals. At 1 m spacing it reaches 3328 m. At 19.53125 m spacing it reaches 65 km. The full view fades into the sky over the last 40% of the [lighting range](lighting/README.md#terrain-range), which ends at the closer of the far plane and 64 km. This leaves room for the stream to advance one cell. A heightfield can end closer to the camera.
+
+### Grade local terrain
+
+Use **Terrain** next to Flora. Choose a row or click inside a polygon.
+At an overlap the highest priority wins. Use **Frame** to look down at the
+footprint, then drag corners to adjust it. **Save modifier** updates the
+scene's `.grades.json` file and replaces the nearby terrain in the open
+view. **Cancel** leaves the saved grade in place. **Delete** asks for
+confirmation. It restores the layers below, including the untouched
+packed terrain. **Refresh terrain** picks up [project bridge edits](project-server.md#edit-terrain-grades)
+without replacing the scene.
+
+- **Draw polygon** takes at least three map points. The first point
+  sets the starting elevation. Use **Plane** for a flat pad, a sloped
+  road or a drainage bed. Slopes are rise per metre along X and Z.
+  Click the mode to switch to **Offset**. A negative offset lowers the
+  existing terrain and a positive one raises it. Switching modes resets
+  the height. The height buttons step by 1 cm. Hold Ctrl for 10 cm.
+- **Model pad** takes a movable terrain child. Its initial rectangle
+  follows the world bounds. Check the height against the doorway because
+  the model may include a foundation below the floor. Saving a model
+  translation moves the grade and restores the old site. Rotation and
+  scale changes require manual footprint edits. **Detach** fixes the pad
+  in map coordinates.
+- **Falloff** sets the width of the smooth transition outside the polygon.
+  Put narrow transitions under solid kerbs. Set broad transitions in
+  open soil. Lower priorities apply first. Equal priorities follow file
+  order. **Tint ground** blends sRGB colour into the existing terrain.
+  **Grip** sets the contact surface on a plane. Explicit floors and road
+  surfaces take precedence. Use Flora to paint vegetation.
+- **Spacing** controls the smallest triangles along the boundary.
+  On a 20 m grid, successive halvings reach 1.25 m, 31.25 cm and
+  7.8125 cm. Flat interiors keep the regional triangles. A cell can
+  hold up to one million additional grade samples. Increase spacing on
+  long edges if the loader reports that limit.
+
+Grade in map metres. The stream bisects shared edges in the full-detail
+regional mesh and reuses the same midpoints for ground queries and
+foliage. Coarse distant draws and separately packed insets use their
+own heights. Keep large changes in the regional survey and avoid placing
+a local grade across an inset. Terrain levels sharing XZ also share
+the grade. The stream logs affected cells, layers and sample counts.
+
+Run `genos-terrain-view grade island.grades.json X Z BASE_Y` for the
+authored height at map coordinates given the original ground elevation.
+The result includes each contributing layer and its blend. It excludes
+model contact, current model translations and triangle interpolation.
+Check both sides of a road at walking height. A correct plane can still
+have a visible strip of bare ground if the Flora polygon ends too soon.
 
 ### Stream a detailed patch
 
@@ -361,7 +714,7 @@ A 2 × 2 inset starts at stride 4 and a single cell starts at stride 2. Both use
 
 Between 70% and 95% of a level's entry distance, the [renderer](renderer.md#terrain-transitions) blends height, normal and linear colour into the next surface. The outermost level blends into the regional triangles. Triangle fans retain every sample along internal cell edges. The outside edge uses the exact parent segments. Extra vertices along those segments can expose sky pixels when the rasteriser rounds projected coordinates. Parent shading fades into the inset over one regional interval. The worker reuses resident samples across level changes. A complete square replaces its parent in one frame and returns it the same way.
 
-Grade the regional grid from the detailed samples under buildings and roads. A mismatch can bury a building when the camera climbs. A model placed with `terrain-model` stays resident across these changes. Walk mode calls `LiveScene::terrain_height` on the finest installed source triangles at the eye's horizontal position. The eye's elevation selects the active floor. Outside the loaded ground the query returns `None`.
+Grade the regional grid from the detailed samples under buildings and roads. A mismatch can bury a building when the camera climbs. Placed models follow the separate [scenery policy](#scenery-residency). Walk mode calls `LiveScene::terrain_height` on the finest installed source triangles at the eye's horizontal position. The eye's elevation selects the active floor. Outside the loaded ground the query returns `None`.
 
 ### Check a descent
 
@@ -402,3 +755,55 @@ The current stream runs locally. The [networking plan](core-networking/plan.md) 
 - [ADR 0049](../adr/0049-world-cells-and-shared-ref-counted-residency.md) proposes shared world cells. The scene spacing affects terrain only.
 - [ADR 0050](../adr/0050-gpu-driven-rendering.md) proposes GPU culling.
 - [ADR 0012](../adr/0012-gi.md) keeps stored light independent of the camera.
+
+## Surface decals
+
+For permanent paint on a road, apron or other surface, bake the artwork into
+the receiving material. Run `genos-terrain-view decals plan.json tile.png`.
+Use `tile.rgb` for raw row-major RGB8. The command reports the output
+dimensions and the number of stamps. This example uses two local images.
+
+```json
+{
+  "base": "concrete.png",
+  "repeat": [4, 4],
+  "bounds": [-10, -5, 10, 5],
+  "size": [512, 256],
+  "decals": [
+    {"center": [0, 0], "size": [18, 0.25], "color": [245, 235, 180, 225]},
+    {"center": [3, 1], "size": [2, 1], "yaw": 0.3, "image": "arrow.png"}
+  ]
+}
+```
+
+Image paths resolve from the plan directory. Set the output size in pixels
+and distances in metres. Map the receiving mesh's XZ bounds to UV [0, 1],
+with +X to the right and +Z down. The base repeats from the world origin.
+Each stamp uses its centre, width and depth. Positive yaw turns +X toward
++Z in radians. Supply either RGBA bytes or an image with an alpha channel.
+
+The [baker](../../crates/terrain/src/decals.rs) clips each stamp to the
+tile and blends it over earlier stamps in sRGB byte space. It samples
+16 points per covered pixel. The result is opaque. Keep each image and
+the output at or below 16,777,216 pixels. For larger surfaces use adjacent
+tiles and the same plan coordinates. Allow a filtering border around
+each tile when its sampler wraps.
+
+The mesh owns depth, normals and collision. This bake adds no geometry.
+It does not change a moving surface at runtime. Use `cargo test -p
+genos-terrain --test decals` to check tile alignment, clipping, rotation
+and alpha.
+
+## Sample a climate pack
+
+Open a companion file with `genos_terrain::climate::ClimatePack::open`.
+Call `verify_terrain` with the terrain path before starting the simulation.
+The reader checks signed tile bounds and the SHA-256 digest of the terrain file.
+Version 1 stores 20 × 20 records of 64 bytes per regional tile. Each record spans 256 m.
+The index stores the offset, length and CRC of each tile. Opening the pack validates
+each tile and retains regional averages. The reader caches nine decoded tiles for local use.
+
+Use `cell` with signed detail indices for raw values. Use `sample` with absolute X and Z
+in meters for interpolation between cell centers. The outer half cell clamps to its edge sample.
+Positions beyond the pack return an error. Use `summary` for a regional average and
+`profiles` for the monthly rows. The game supplies the calendar and scenario overrides.

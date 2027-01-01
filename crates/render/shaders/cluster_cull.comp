@@ -1,0 +1,567 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// Phase 3 / Production Cutover: GPU Cluster DAG culling, whole-group residency check
+// with parent fallback + deduplicated page request feedback, unified multi-mesh
+// VisibleCluster indirection, and workgroup prefix-sum compaction for HW / SW raster queues.
+
+#include "nanite_common.glsl"
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform CullPush {
+    uint pass_mode; // 0 = single-pass, 1 = 2-pass Main (prev Hi-Z -> post_candidates), 2 = 2-pass Post (cur Hi-Z)
+} pc;
+
+const float PI = 3.14159265359;
+
+struct GpuPageRequest {
+    uint asset_id;
+    uint page_id;
+    float priority;
+    uint flags;
+};
+
+struct DrawIndexedIndirectCommand {
+    uint index_count;
+    uint instance_count;
+    uint first_index;
+    int vertex_offset;
+    uint first_instance;
+};
+
+layout(std140, binding = 0) uniform ClusterCullUniforms {
+    mat4 view_proj;
+    mat4 prev_view_proj;       // previous frame view_proj adjusted into current base_origin space
+    vec4 frustum_planes[6];    // pre-normalized on CPU; degenerate planes are (0,0,0,1)
+    vec4 cam_pos_and_near;     // xyz = camera pos, w = near plane
+    vec4 prev_cam_and_far;     // xyz = prev camera pos in current origin space, w = max_view_dist (0 = off)
+    vec4 viewport_and_lod;     // x = H, y = tan(fov/2), z = lod_error_px, w = sw_raster_tri_px
+    uvec4 counts_and_hiz;      // x = clusters_per_mesh (0 = read Candidates), y = hiz_w, z = hiz_h, w = max_requests
+    vec4 scale_and_capacities; // x = global_scale, y = scope_ppd, z = max_hw_draws, w = max_sw_clusters
+    uvec4 inst_and_residency;  // x = instance_count, y = total_work, z = group_residency_offset, w = flags (bit0=zoomed, bit1=ortho, bit2=curved)
+    uvec4 raster_size;
+    vec4 pixel_axes[2];        // projected AABB diameter per unit half extent, pivot allowance
+} u;
+
+layout(std430, binding = 1) readonly buffer Clusters {
+    GpuClusterRecord clusters[];
+};
+
+// [0..group_residency_offset): page_resident[page_id]
+// [group_residency_offset..):  group_resident[child_group_id]
+layout(std430, binding = 2) readonly buffer PageResidency {
+    uint page_resident[];
+};
+
+layout(std430, binding = 3) buffer PageRequestSeen {
+    uint page_requested[];
+};
+
+layout(std430, binding = 4) writeonly buffer PageRequests {
+    GpuPageRequest requests[];
+};
+
+layout(std430, binding = 5) buffer FeedbackCount {
+    uint request_count;
+};
+
+layout(std430, binding = 6) writeonly buffer HwIndirect {
+    DrawIndexedIndirectCommand hw_cmds[];
+};
+
+layout(std430, binding = 7) writeonly buffer SwQueue {
+    uint sw_cluster_ids[];
+};
+
+layout(std430, binding = 8) buffer QueueCounts {
+    uint sw_cluster_count;      // offset 0 -> VkDispatchIndirectCommand.x
+    uint sw_dispatch_y;         // offset 4 -> initialized to 1
+    uint sw_dispatch_z;         // offset 8 -> initialized to 1
+    uint hw_draw_count;         // offset 12
+    uint visible_count;         // offset 16
+    uint max_visible_clusters;  // offset 20
+    uint tracked_visible_count; // offset 24
+    uint pad2;                  // offset 28
+};
+
+layout(binding = 9) uniform sampler2D hiz_pyramid;
+
+layout(std430, binding = 10) readonly buffer InstanceTransforms {
+    GpuInstanceTransform instances[];
+};
+
+layout(std430, binding = 11) readonly buffer Candidates {
+    uvec2 candidates[];
+};
+
+layout(std430, binding = 12) writeonly buffer VisibleClusters {
+    uvec2 visible_clusters[];
+};
+
+layout(std430, binding = 13) readonly buffer DynSpheres {
+    vec4 dyn_spheres[];
+};
+
+layout(std430, binding = 14) buffer PostCandidates {
+    uvec2 post_candidates[];
+};
+
+layout(std430, binding = 15) buffer PostDispatch {
+    uint post_groups_x;
+    uint post_groups_y;
+    uint post_groups_z;
+    uint post_count;
+    uint pass1_hw_count;
+    uint pass1_sw_count;
+    uint pass2_post_count;
+    uint max_post_candidates;
+};
+
+shared uint s_vis_flag[64];
+shared uint s_hw_flag[64];
+shared uint s_sw_flag[64];
+shared uint s_post_flag[64];
+shared uint s_vis_base;
+shared uint s_hw_base;
+shared uint s_sw_base;
+shared uint s_post_base;
+
+// A single decision for the entire rigid placement, before LOD or page requests.
+// Match pack::PixelExtent. Four upward-rounded bfloat16 bounds occupy the
+// dynamic skin slots on these instances. Preserve the usual cluster frustum
+// and Hi-Z tests for every placement that survives.
+bool subpixel_terrain(GpuInstanceTransform inst) {
+    if (u.pixel_axes[0].w == 0.0 || (u.inst_and_residency.w & 3u) != 0u) {
+        return false;
+    }
+    vec4 bounds = uintBitsToFloat(uvec4(inst.meta.zw << 16u, inst.meta.zw & 0xffff0000u)).xzyw;
+    float depth = (u.view_proj * vec4(inst.col3.xyz, 1.0)).w;
+    return max(dot(bounds, u.pixel_axes[0]), dot(bounds, u.pixel_axes[1])) < depth;
+}
+
+// The largest height difference within the sphere is bounded by the
+// difference in drop between the centre and the farthest horizontal point.
+void project_sphere(inout vec3 center, inout float radius, vec3 eye) {
+    if ((u.inst_and_residency.w & 4u) != 0u) {
+        vec2 delta = center.xz - eye.xz;
+        float drop = curve_drop(delta);
+        radius += curve_drop(vec2(length(delta) + radius, 0.0)) - drop;
+        center.y -= drop;
+    }
+}
+
+// Only the software rasterizer samples a known 1/16 pixel grid. Expand
+// the projected cluster for wind, curvature and half a snap interval.
+bool misses_samples(GpuInstanceTransform inst, vec3 center, float radius, vec3 local_center) {
+    vec2 wind = uintBitsToFloat(inst.meta.zw);
+    radius += nanite_inst_scale(inst) * (wind.x * length(local_center - vec3(0.0, 0.5, 0.0)) + wind.y);
+    // Include rounding of wind, world translations and the view transform.
+    radius += 0.000002 * (1.0 + radius + length(center) + length(u.cam_pos_and_near.xyz));
+    project_sphere(center, radius, u.cam_pos_and_near.xyz);
+    vec4 clip = u.view_proj * vec4(center, 1.0);
+    mat4 rows = transpose(u.view_proj);
+    float depth = clip.w - radius * length(rows[3].xyz);
+    if (depth <= u.cam_pos_and_near.w) return false;
+    vec2 ndc = clip.xy / clip.w;
+    vec2 half_size = vec2(u.raster_size.xy) * 0.5;
+    // Bound each perspective divide by subtracting the centre's NDC
+    // first, then dividing by the nearest possible homogeneous depth.
+    vec2 extent = vec2(length(rows[0].xyz - ndc.x * rows[3].xyz),
+                       length(rows[1].xyz - ndc.y * rows[3].xyz)) * (radius / depth) * half_size;
+    vec2 delta = abs(fract((ndc + 1.0) * half_size) - 0.5);
+    return any(greaterThan(delta, extent + 0.04));
+}
+
+bool sphere_in_frustum(vec3 center, float radius) {
+    project_sphere(center, radius, u.cam_pos_and_near.xyz);
+    for (int i = 0; i < 6; ++i) {
+        vec4 p = u.frustum_planes[i];
+        if (dot(p.xyz, center) + p.w + radius < 0.0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool hiz_occluded_with(vec3 center, float radius, mat4 vp, vec3 cam_pos, bool require_in_screen) {
+    project_sphere(center, radius, cam_pos);
+    float near_plane = u.cam_pos_and_near.w;
+    vec3 to_center = center - cam_pos;
+    float dist = length(to_center);
+    if (dist - radius <= near_plane || u.counts_and_hiz.y == 0u || u.counts_and_hiz.z == 0u) {
+        return false;
+    }
+
+    vec3 fwd = to_center / max(dist, 1e-5);
+    const float vertical_alignment_limit = 0.99;
+    vec3 ref_up = (abs(fwd.y) < vertical_alignment_limit) ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+    vec3 right = normalize(cross(ref_up, fwd));
+    vec3 up = cross(fwd, right);
+    float sin_a = min(radius / max(dist, 1e-5), 0.9999);
+    float cos_a = sqrt(max(1.0 - sin_a * sin_a, 1e-6));
+    vec3 disc_center = center - fwd * (radius * sin_a);
+    float disc_r = radius * cos_a;
+
+    vec2 min_xy = vec2(1e9);
+    vec2 max_xy = vec2(-1e9);
+    for (int ix = 0; ix < 2; ++ix) {
+        for (int iy = 0; iy < 2; ++iy) {
+            vec3 corner = disc_center
+                + right * (ix == 0 ? -disc_r : disc_r)
+                + up * (iy == 0 ? -disc_r : disc_r);
+            vec4 clip = vp * vec4(corner, 1.0);
+            if (clip.w <= 1e-4) {
+                return false;
+            }
+            vec2 ndc = clip.xy / clip.w;
+            min_xy = min(min_xy, ndc);
+            max_xy = max(max_xy, ndc);
+        }
+    }
+    if (require_in_screen) {
+        if (min_xy.x < -1.0 || max_xy.x > 1.0 || min_xy.y < -1.0 || max_xy.y > 1.0) {
+            return false;
+        }
+    } else {
+        min_xy = clamp(min_xy, vec2(-1.0), vec2(1.0));
+        max_xy = clamp(max_xy, vec2(-1.0), vec2(1.0));
+    }
+
+    vec2 uv_min = clamp(min_xy * 0.5 + 0.5, vec2(0.0), vec2(1.0));
+    vec2 uv_max = clamp(max_xy * 0.5 + 0.5, vec2(0.0), vec2(1.0));
+    vec2 hiz_dim = vec2(float(u.counts_and_hiz.y), float(u.counts_and_hiz.z));
+    float span = max((uv_max.x - uv_min.x) * hiz_dim.x, (uv_max.y - uv_min.y) * hiz_dim.y);
+    int max_mip = max(textureQueryLevels(hiz_pyramid) - 1, 0);
+    int mip = clamp(int(ceil(log2(max(span, 1.0)))) - 3, 0, max_mip);
+
+    ivec2 mip_size = max(textureSize(hiz_pyramid, mip), ivec2(1));
+    ivec2 p_min = clamp(ivec2(floor(uv_min * vec2(mip_size))), ivec2(0), mip_size - ivec2(1));
+    ivec2 p_max = clamp(ivec2(floor(uv_max * vec2(mip_size))), ivec2(0), mip_size - ivec2(1));
+    while ((p_max.x - p_min.x >= 8 || p_max.y - p_min.y >= 8) && mip < max_mip) {
+        mip += 1;
+        mip_size = max(textureSize(hiz_pyramid, mip), ivec2(1));
+        p_min = clamp(ivec2(floor(uv_min * vec2(mip_size))), ivec2(0), mip_size - ivec2(1));
+        p_max = clamp(ivec2(floor(uv_max * vec2(mip_size))), ivec2(0), mip_size - ivec2(1));
+    }
+
+    float hiz_min = 1.0;
+    for (int ty = p_min.y; ty <= p_max.y; ++ty) {
+        for (int tx = p_min.x; tx <= p_max.x; ++tx) {
+            hiz_min = min(hiz_min, texelFetch(hiz_pyramid, ivec2(tx, ty), mip).r);
+        }
+    }
+
+    vec3 w_dir = vec3(vp[0][3], vp[1][3], vp[2][3]);
+    float w_len = length(w_dir);
+    vec3 z_axis = (w_len > 1e-5) ? (w_dir / w_len) : fwd;
+    vec4 near_clip = vp * vec4(center - z_axis * radius, 1.0);
+    if (near_clip.w <= near_plane) {
+        return false;
+    }
+    float z_near_sphere = near_clip.z / near_clip.w;
+    return z_near_sphere < hiz_min;
+}
+
+float projected_error_px(vec4 sphere, float err_m, GpuInstanceTransform inst) {
+    if (err_m <= 0.0) {
+        return 0.0;
+    }
+    if (err_m >= 1e30) {
+        return 1e30;
+    }
+    float scale = nanite_inst_scale(inst);
+    vec3 center = nanite_transform_point(inst, sphere.xyz);
+    float radius = sphere.w * scale;
+    float dist_center = length(center - u.cam_pos_and_near.xyz);
+    float d = max(dist_center - radius, u.cam_pos_and_near.w);
+    float denom = 2.0 * d * max(u.viewport_and_lod.y, 1e-5);
+    return (err_m * scale * u.viewport_and_lod.x * max(u.scale_and_capacities.y, 1e-4)) / denom;
+}
+
+void emit_page_request(uint asset_id, uint page_id, uint seen_slot, float priority, uint flags) {
+    if (atomicExchange(page_requested[seen_slot], 1u) == 0u) {
+        uint slot = atomicAdd(request_count, 1u);
+        if (slot < u.counts_and_hiz.w) {
+            requests[slot].asset_id = asset_id;
+            requests[slot].page_id = page_id;
+            requests[slot].priority = priority;
+            requests[slot].flags = flags;
+        }
+    }
+}
+
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    uint lane = gl_LocalInvocationIndex;
+    uint pass_mode = pc.pass_mode;
+    uint work_limit = (pass_mode == 2u) ? pass2_post_count : u.inst_and_residency.y;
+    bool alive = idx < work_limit;
+
+    uint inst_idx = 0u;
+    uint cluster_idx = 0u;
+    uint is_hw = 0u;
+    uint is_sw = 0u;
+    uint is_post = 0u;
+    uint is_tracked = 0u;
+    uint tri_count = 0u;
+    uint index_offset = 0u;
+    uint vertex_offset = 0u;
+
+    if (alive) {
+        if (pass_mode == 2u) {
+            uvec2 cand = post_candidates[idx];
+            inst_idx = cand.x;
+            cluster_idx = cand.y;
+        } else {
+            uint clusters_per_mesh = u.counts_and_hiz.x;
+            if (clusters_per_mesh > 0u) {
+                inst_idx = idx / clusters_per_mesh;
+                cluster_idx = idx % clusters_per_mesh;
+            } else {
+                uvec2 cand = candidates[idx];
+                inst_idx = cand.x;
+                cluster_idx = cand.y;
+            }
+        }
+
+        GpuClusterRecord rec = clusters[cluster_idx];
+        GpuInstanceTransform inst = instances[inst_idx];
+        uint inst_flags = nanite_inst_flags(inst);
+        if ((inst_flags & NANITE_INST_FLAG_SKIN_DQS) != 0u && inst.meta.z != NANITE_INVALID_ID) {
+            uint dyn_idx = inst.meta.z + (cluster_idx - inst.meta.w);
+            vec4 sp = dyn_spheres[dyn_idx];
+            rec.bounds_center_radius = sp;
+            rec.self_group_bounds_center_radius = sp;
+            rec.parent_bounds_center_radius = sp;
+        }
+        float global_scale = u.scale_and_capacities.x;
+        if (global_scale != 1.0) {
+            inst.col0.xyz *= global_scale;
+            inst.col1.xyz *= global_scale;
+            inst.col2.xyz *= global_scale;
+            inst.col3.w *= abs(global_scale);
+        }
+        float scale = nanite_inst_scale(inst);
+        bool draw_cluster = false;
+
+        if (pass_mode == 2u) {
+            // Pass 2 (Post Pass): candidate already passed LOD, residency, frustum, cone,
+            // and far-clip in Pass 1. Re-test against current frame's Hi-Z pyramid only.
+            vec3 center = nanite_transform_point(inst, rec.bounds_center_radius.xyz);
+            float radius = rec.bounds_center_radius.w * scale;
+            if (!hiz_occluded_with(center, radius, u.view_proj, u.cam_pos_and_near.xyz, false)) {
+                draw_cluster = true;
+            }
+        } else if ((inst_flags & NANITE_INST_FLAG_TERRAIN_BOUNDS) == 0u || !subpixel_terrain(inst)) {
+            bool skip_viewmodel = ((u.inst_and_residency.w & 1u) != 0u)
+                && ((inst_flags & NANITE_INST_FLAG_VIEWMODEL) != 0u);
+            float lod_error_px = u.viewport_and_lod.z;
+            uint asset_id = rec.asset_and_mip >> 16u;
+
+            // Karis 2021 crack-free DAG cut: evaluate self_error against the shared group
+            // bounding sphere (self_group_bounds_center_radius) so sibling clusters agree.
+            float self_px = projected_error_px(
+                rec.self_group_bounds_center_radius,
+                rec.cone_apex_self_error.w,
+                inst
+            );
+            float parent_px = projected_error_px(
+                rec.parent_bounds_center_radius,
+                rec.parent_error,
+                inst
+            );
+
+            bool in_cut = !skip_viewmodel && (self_px <= lod_error_px) && (lod_error_px < parent_px);
+            bool resident = page_resident[rec.page_id] != 0u;
+
+            if (in_cut) {
+                if (resident) {
+                    draw_cluster = true;
+                } else {
+                    emit_page_request(asset_id, rec.page_id, rec.page_id, max(parent_px, self_px), 0u);
+                }
+            } else if (!skip_viewmodel && self_px > lod_error_px && resident && rec.child_group_id != NANITE_INVALID_ID) {
+                // Whole-group residency check: fall back to resident parent if any page
+                // in the child group is not yet resident.
+                uint group_slot = u.inst_and_residency.z + rec.child_group_id;
+                if (page_resident[group_slot] == 0u) {
+                    emit_page_request(asset_id, rec.child_group_id, group_slot, self_px, 1u);
+                    draw_cluster = true;
+                }
+            }
+
+            if (draw_cluster) {
+                vec3 center = nanite_transform_point(inst, rec.bounds_center_radius.xyz);
+                float radius = rec.bounds_center_radius.w * scale;
+                if (!sphere_in_frustum(center, radius)) {
+                    draw_cluster = false;
+                }
+
+                if (draw_cluster && u.prev_cam_and_far.w > 0.0 && ((u.inst_and_residency.w & 2u) == 0u)) {
+                    vec3 far_center = center;
+                    float far_radius = radius;
+                    project_sphere(far_center, far_radius, u.cam_pos_and_near.xyz);
+                    float dist_far = length(far_center - u.cam_pos_and_near.xyz);
+                    if (dist_far - far_radius > u.prev_cam_and_far.w) {
+                        draw_cluster = false;
+                    }
+                }
+
+                if (draw_cluster) {
+                    // Backface cone culling (meshopt convention); skip two-sided or mirrored instances.
+                    bool skip_backface = ((inst_flags & 1u) != 0u)
+                        || (dot(inst.col0.xyz, cross(inst.col1.xyz, inst.col2.xyz)) < 0.0);
+                    if (!skip_backface) {
+                        vec3 to_apex = nanite_transform_point(inst, rec.cone_apex_self_error.xyz) - u.cam_pos_and_near.xyz;
+                        float apex_len = length(to_apex);
+                        const float cone_culling_limit = 0.9999;
+                        if (rec.cone_axis_cutoff.w < cone_culling_limit && apex_len > 1e-5
+                            && dot(rec.cone_axis_cutoff.xyz, rec.cone_axis_cutoff.xyz) > 1e-12) {
+                            vec3 world_axis = nanite_transform_normal(inst, rec.cone_axis_cutoff.xyz);
+                            // The flat normal cone needs angular slack for the changing tangent.
+                            float slack = (u.inst_and_residency.w & 4u) != 0u
+                                ? 2.0 * (apex_len + radius) / PLANET_RADIUS_M : 0.0;
+                            if (dot(to_apex / apex_len, world_axis) >= rec.cone_axis_cutoff.w + slack) {
+                                draw_cluster = false;
+                            }
+                        }
+                    }
+                }
+
+                if (draw_cluster) {
+                    if (pass_mode == 1u) {
+                        if (hiz_occluded_with(center, radius, u.prev_view_proj, u.prev_cam_and_far.xyz, true)) {
+                            is_post = 1u;
+                            draw_cluster = false;
+                        }
+                    } else if (hiz_occluded_with(center, radius, u.view_proj, u.cam_pos_and_near.xyz, false)) {
+                        draw_cluster = false;
+                    }
+                }
+            }
+        }
+
+        if (draw_cluster) {
+            vec3 center = nanite_transform_point(inst, rec.bounds_center_radius.xyz);
+            float radius = rec.bounds_center_radius.w * scale;
+            float dist_center = length(center - u.cam_pos_and_near.xyz);
+            // Split between HW raster queue (large triangles or near-plane clips)
+            // and SW raster queue.
+            tri_count = cluster_tri_count(rec);
+            float near_plane = u.cam_pos_and_near.w;
+            bool near_clip = (dist_center - radius) <= (near_plane * 1.5);
+            float d = max(dist_center - radius, near_plane);
+            float proj_r_px = (radius * u.viewport_and_lod.x) / (2.0 * d * max(u.viewport_and_lod.y, 1e-5));
+            float tri_area_px = (PI * proj_r_px * proj_r_px) / max(float(tri_count), 1.0);
+
+            if (!near_clip && tri_area_px <= u.viewport_and_lod.w) {
+                if ((inst_flags & NANITE_INST_FLAG_WIND_BOUNDS) == 0u ||
+                    !misses_samples(inst, center, radius, rec.bounds_center_radius.xyz)) {
+                    is_sw = 1u;
+                }
+            } else {
+                is_hw = 1u;
+                index_offset = rec.index_offset;
+                vertex_offset = rec.vertex_offset;
+            }
+            if ((inst_flags & NANITE_INST_FLAG_STAT_TRACKED) != 0u) {
+                is_tracked = 1u;
+            }
+        }
+    }
+
+    // Optional Pass-1 compaction of Hi-Z occluded candidates into post_candidates[].
+    if (pass_mode == 1u) {
+        s_post_flag[lane] = is_post;
+        barrier();
+        for (uint stride = 1u; stride < 64u; stride <<= 1u) {
+            uint post_add = (lane >= stride) ? s_post_flag[lane - stride] : 0u;
+            barrier();
+            s_post_flag[lane] += post_add;
+            barrier();
+        }
+        if (lane == 63u) {
+            uint total_post = s_post_flag[63];
+            s_post_base = (total_post > 0u) ? atomicAdd(post_count, total_post) : 0u;
+        }
+        barrier();
+        if (is_post != 0u) {
+            uint post_slot = s_post_base + (s_post_flag[lane] - 1u);
+            if (post_slot < max_post_candidates) {
+                post_candidates[post_slot] = uvec2(inst_idx, cluster_idx);
+            }
+        }
+    }
+
+    // Stage 1 prefix-sum: allocate vis_slot for every surviving cluster.
+    uint is_vis = (is_hw != 0u || is_sw != 0u) ? 1u : 0u;
+    s_vis_flag[lane] = is_vis;
+    barrier();
+
+    for (uint stride = 1u; stride < 64u; stride <<= 1u) {
+        uint vis_add = (lane >= stride) ? s_vis_flag[lane - stride] : 0u;
+        barrier();
+        s_vis_flag[lane] += vis_add;
+        barrier();
+    }
+
+    if (lane == 63u) {
+        uint total_vis = s_vis_flag[63];
+        s_vis_base = (total_vis > 0u) ? atomicAdd(visible_count, total_vis) : 0u;
+    }
+    barrier();
+
+    uint max_vis_cap = min(max(max_visible_clusters, 1u), 0x00FFFFFFu);
+    uint vis_slot = 0u;
+    if (is_vis != 0u) {
+        vis_slot = s_vis_base + (s_vis_flag[lane] - 1u);
+        if (vis_slot < max_vis_cap) {
+            visible_clusters[vis_slot] = uvec2(inst_idx, cluster_idx);
+            if (is_tracked != 0u) {
+                atomicAdd(tracked_visible_count, 1u);
+            }
+        } else {
+            is_hw = 0u;
+            is_sw = 0u;
+        }
+    }
+
+    // Stage 2 prefix-sum: compact valid surviving clusters into HW / SW queues.
+    s_hw_flag[lane] = is_hw;
+    s_sw_flag[lane] = is_sw;
+    barrier();
+
+    for (uint stride = 1u; stride < 64u; stride <<= 1u) {
+        uint hw_add = (lane >= stride) ? s_hw_flag[lane - stride] : 0u;
+        uint sw_add = (lane >= stride) ? s_sw_flag[lane - stride] : 0u;
+        barrier();
+        s_hw_flag[lane] += hw_add;
+        s_sw_flag[lane] += sw_add;
+        barrier();
+    }
+
+    if (lane == 63u) {
+        uint total_hw = s_hw_flag[63];
+        uint total_sw = s_sw_flag[63];
+        s_hw_base = (total_hw > 0u) ? atomicAdd(hw_draw_count, total_hw) : 0u;
+        s_sw_base = (total_sw > 0u) ? atomicAdd(sw_cluster_count, total_sw) : 0u;
+    }
+    barrier();
+
+    if (is_hw != 0u) {
+        uint hw_slot = s_hw_base + (s_hw_flag[lane] - 1u);
+        if (hw_slot < uint(u.scale_and_capacities.z)) {
+            hw_cmds[hw_slot].index_count = tri_count * 3u;
+            hw_cmds[hw_slot].instance_count = 1u;
+            hw_cmds[hw_slot].first_index = index_offset;
+            hw_cmds[hw_slot].vertex_offset = int(vertex_offset);
+            hw_cmds[hw_slot].first_instance = vis_slot;
+        }
+    } else if (is_sw != 0u) {
+        uint sw_slot = s_sw_base + (s_sw_flag[lane] - 1u);
+        if (sw_slot < uint(u.scale_and_capacities.w)) {
+            sw_cluster_ids[sw_slot] = vis_slot;
+        }
+    }
+}

@@ -3,7 +3,7 @@
 Master's `.github/workflows/lint-from-master.yml` is the lint job a
 repository ruleset should require for every pull request, including ones
 whose base is a stacked feature branch. GitHub runs that YAML from
-`refs/heads/master`, so a stale PR head cannot skip the semgrep venv or
+`refs/heads/master`, so a stale PR head cannot skip the Rust checks or
 the apt retries (the 10 Nov 2026 PEP 668 / #253 copy-paste loop).
 
 The in-tree `lint` job in `.github/workflows/lint.yml` stays. Its check

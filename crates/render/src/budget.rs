@@ -84,6 +84,69 @@ impl MeshFingerprint {
     }
 }
 
+pub(crate) const PACK_LANES: usize = 4;
+
+#[derive(Default)]
+pub(crate) struct MeshKeys {
+    mesh_keys: HashMap<usize, (MeshFingerprint, u64)>,
+}
+
+#[derive(Default)]
+pub(crate) struct PendingKeys(Vec<(usize, (MeshFingerprint, u64))>);
+
+impl PendingKeys {
+    pub(crate) fn clear(&mut self) { self.0.clear(); }
+}
+
+impl MeshKeys {
+    pub(crate) fn merge(&mut self, updates: &mut PendingKeys) {
+        self.mesh_keys.extend(updates.0.drain(..));
+    }
+}
+
+// Visible indices are unique. No batch needs another batch's writes.
+pub(crate) enum KeyAccess<'a> {
+    Direct(&'a mut MeshKeys),
+    Batch(&'a MeshKeys, &'a mut PendingKeys),
+}
+
+impl KeyAccess<'_> {
+    pub(crate) fn cached_mesh_key(
+        &mut self,
+        input: &MeshKeyInput<'_>,
+        compute: impl FnOnce() -> u64,
+    ) -> u64 {
+        if input.positions.len() < MESH_KEY_CACHE_MIN_VERTS {
+            return compute();
+        }
+        let fp = MeshFingerprint::of(
+            input.world_id,
+            input.positions,
+            input.uvs,
+            input.colors,
+            input.shade,
+            input.morph,
+        );
+        let known = match self {
+            Self::Direct(keys) => &keys.mesh_keys,
+            Self::Batch(keys, _) => &keys.mesh_keys,
+        };
+        if let Some(&(cached_fp, key)) = known.get(&input.object_index) {
+            if cached_fp == fp {
+                return key;
+            }
+        }
+        let key = compute();
+        match self {
+            Self::Direct(keys) => {
+                keys.mesh_keys.insert(input.object_index, (fp, key));
+            }
+            Self::Batch(_, pending) => pending.0.push((input.object_index, (fp, key))),
+        }
+        key
+    }
+}
+
 struct ShapeSlot {
     key: u64,
     bytes: u64,
@@ -103,8 +166,11 @@ pub struct ImageAdmit {
 
 /// Ledger the draw uses for shape blocks and the particle image.
 pub struct FrameMemory {
+    pub(crate) instance_limit: usize,
     limit: u64,
     shapes: Vec<ShapeSlot>,
+    by_key: HashMap<u64, usize>,
+    shape_total: u64,
     dropped: Vec<u64>,
     image_key: u64,
     image_width: u32,
@@ -116,8 +182,13 @@ pub struct FrameMemory {
     last_rebuilt: bool,
     last_uploaded: bool,
     frames: Vec<ParticleFrame>,
-    mesh_keys: HashMap<usize, (MeshFingerprint, u64)>,
+    pub(crate) relief_clearance: HashMap<usize, (u64, [f32; 3], f32)>,
+    pub(crate) packing: crate::pack::workers::Team,
+    pub(crate) mesh_keys: MeshKeys,
+    pub(crate) staging: crate::pack::DrawScratch,
     // Returned after the upload. Only the allocation survives a frame.
+    /// CPU-only Nanite placement records. Kept out of the legacy bone upload.
+    pub(crate) plant_scratch: Vec<crate::world::BoneDualQuat>,
     pub(crate) bone_scratch: Vec<crate::world::BoneDualQuat>,
 }
 
@@ -130,8 +201,11 @@ impl Default for FrameMemory {
 impl FrameMemory {
     pub fn with_limit(limit: u64) -> Self {
         Self {
+            instance_limit: usize::from(u16::MAX),
             limit,
             shapes: Vec::new(),
+            by_key: HashMap::new(),
+            shape_total: 0,
             dropped: Vec::new(),
             image_key: 0,
             image_width: 0,
@@ -143,35 +217,13 @@ impl FrameMemory {
             last_rebuilt: false,
             last_uploaded: false,
             frames: Vec::new(),
-            mesh_keys: HashMap::new(),
+            relief_clearance: HashMap::new(),
+            packing: crate::pack::workers::Team::default(),
+            mesh_keys: MeshKeys::default(),
+            staging: crate::pack::DrawScratch::default(),
+            plant_scratch: Vec::new(),
             bone_scratch: Vec::new(),
         }
-    }
-
-    pub(crate) fn cached_mesh_key(
-        &mut self,
-        input: &MeshKeyInput<'_>,
-        compute: impl FnOnce() -> u64,
-    ) -> u64 {
-        if input.positions.len() < MESH_KEY_CACHE_MIN_VERTS {
-            return compute();
-        }
-        let fp = MeshFingerprint::of(
-            input.world_id,
-            input.positions,
-            input.uvs,
-            input.colors,
-            input.shade,
-            input.morph,
-        );
-        if let Some(&(cached_fp, key)) = self.mesh_keys.get(&input.object_index) {
-            if cached_fp == fp {
-                return key;
-            }
-        }
-        let key = compute();
-        self.mesh_keys.insert(input.object_index, (fp, key));
-        key
     }
 
     pub fn set_limit(&mut self, limit: u64) {
@@ -184,8 +236,7 @@ impl FrameMemory {
 
     /// Accounted resident bytes. Unused blocks still count until they drop.
     pub fn accounted(&self) -> u64 {
-        let shapes = self.shapes.iter().map(|slot| slot.bytes).sum::<u64>();
-        shapes + self.image_resident_bytes()
+        self.shape_total + self.image_resident_bytes()
     }
 
     pub fn begin_frame(&mut self) {
@@ -200,31 +251,31 @@ impl FrameMemory {
     }
 
     pub fn shape_bytes(&self, key: u64) -> Option<u64> {
-        self.shapes
-            .iter()
-            .find(|slot| slot.key == key)
-            .map(|slot| slot.bytes)
+        self.by_key.get(&key).map(|&index| self.shapes[index].bytes)
     }
 
     pub fn contains_shape(&self, key: u64) -> bool {
-        self.shapes.iter().any(|slot| slot.key == key)
+        self.by_key.contains_key(&key)
     }
 
     /// Admit every shape for this frame. A key that is already resident stays.
     /// A new key drops lower-priority residents until it fits.
     pub fn admit_shapes(&mut self, needed: &[(u64, u64)]) {
         let mut fresh = Vec::new();
+        let mut seen = std::collections::HashSet::new();
         for &(key, bytes) in needed {
             if bytes == 0 {
                 continue;
             }
-            if let Some(slot) = self.shapes.iter_mut().find(|slot| slot.key == key) {
+            if let Some(&index) = self.by_key.get(&key) {
+                let slot = &mut self.shapes[index];
+                self.shape_total = self.shape_total - slot.bytes + bytes;
                 slot.used = true;
                 slot.bytes = bytes;
                 continue;
             }
             // One block per key. A second instance of the same shape is not a second bill.
-            if fresh.iter().any(|(have, _)| *have == key) {
+            if !seen.insert(key) {
                 continue;
             }
             fresh.push((key, bytes));
@@ -232,6 +283,8 @@ impl FrameMemory {
         for (key, bytes) in fresh {
             self.make_room(bytes);
             if self.accounted().saturating_add(bytes) <= self.limit {
+                self.by_key.insert(key, self.shapes.len());
+                self.shape_total += bytes;
                 self.shapes.push(ShapeSlot {
                     key,
                     bytes,
@@ -248,10 +301,15 @@ impl FrameMemory {
     /// Drop shapes this frame did not admit. Returns their keys.
     pub fn finish_frame(&mut self) -> Vec<u64> {
         let mut gone = Vec::new();
+        let mut next = 0;
         self.shapes.retain(|slot| {
             if slot.used {
+                if !gone.is_empty() { self.by_key.insert(slot.key, next); }
+                next += 1;
                 true
             } else {
+                self.shape_total -= slot.bytes;
+                self.by_key.remove(&slot.key);
                 gone.push(slot.key);
                 false
             }
@@ -356,9 +414,7 @@ impl FrameMemory {
     }
 
     fn make_room(&mut self, extra: u64) {
-        let mut guard = 0;
-        while self.accounted().saturating_add(extra) > self.limit && guard < 32 {
-            guard += 1;
+        while self.accounted().saturating_add(extra) > self.limit {
             if self.drop_one_unused_shape() {
                 continue;
             }
@@ -378,6 +434,11 @@ impl FrameMemory {
             return false;
         };
         let slot = self.shapes.swap_remove(index);
+        self.shape_total -= slot.bytes;
+        self.by_key.remove(&slot.key);
+        if let Some(moved) = self.shapes.get(index) {
+            self.by_key.insert(moved.key, index);
+        }
         self.dropped.push(slot.key);
         true
     }
@@ -437,4 +498,36 @@ fn downsample(src: &[u8], src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> Vec
         }
     }
     out
+}
+
+#[cfg(test)]
+mod mesh_key_tests {
+    use super::{KeyAccess, MeshKeyInput, MeshKeys, PendingKeys, MESH_KEY_CACHE_MIN_VERTS};
+
+    #[test]
+    fn mesh_keys_follow_objects_across_batches_and_serial_frames() {
+        let positions = [[1.; 3]; MESH_KEY_CACHE_MIN_VERTS];
+        let mut input = MeshKeyInput {
+            world_id: 1,
+            object_index: 42,
+            positions: &positions,
+            uvs: &[],
+            colors: &[],
+            shade: 1.,
+            morph: &[],
+        };
+        let mut known = MeshKeys::default();
+        let mut pending = PendingKeys::default();
+        let mut other = PendingKeys::default();
+        assert_eq!(KeyAccess::Batch(&known, &mut pending).cached_mesh_key(&input, || 11), 11);
+        known.merge(&mut pending);
+        assert_eq!(KeyAccess::Batch(&known, &mut other).cached_mesh_key(&input, || 22), 11);
+        input.shade = 1.2;
+        assert_eq!(KeyAccess::Batch(&known, &mut other).cached_mesh_key(&input, || 33), 33);
+        known.merge(&mut other);
+        assert_eq!(KeyAccess::Direct(&mut known).cached_mesh_key(&input, || 44), 33);
+        input.world_id = 2;
+        assert_eq!(KeyAccess::Direct(&mut known).cached_mesh_key(&input, || 55), 55);
+        assert_eq!(KeyAccess::Batch(&known, &mut pending).cached_mesh_key(&input, || 66), 55);
+    }
 }

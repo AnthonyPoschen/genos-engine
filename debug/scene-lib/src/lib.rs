@@ -4,7 +4,6 @@
 #![expect(clippy::missing_errors_doc, reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md")]
 #![expect(clippy::missing_panics_doc, reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md")]
 #![expect(clippy::must_use_candidate, reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md")]
-#![cfg_attr(test, expect(clippy::panic, reason = "a test aborts when a fixture fails"))]
 #![expect(clippy::struct_excessive_bools, reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md")]
 #![expect(clippy::too_many_lines, reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md")]
 #![expect(clippy::unwrap_used, reason = "TODO(lint-2026-10-14): pre-existing. docs/LINT_RULES.md")]
@@ -130,6 +129,7 @@ pub enum Kind {
         spacing_m: f32,
         detail: Option<TerrainDetail>,
         models: Vec<String>,
+        scenery_cells: Option<u16>,
         vehicle: Option<TerrainVehicle>,
         foliage: TerrainFoliage,
         sun: Option<Sun>,
@@ -166,6 +166,10 @@ pub struct Entry {
     /// a value `genos_scene::HdrSettings::set_key` takes. The program lays them
     /// over the lighting preset's HDR defaults.
     pub hdr: Vec<(String, String)>,
+    /// Horizontal extinction in inverse kilometres. Zero keeps legacy scenes unchanged.
+    pub atmosphere_per_km: f32,
+    pub clouds: [f32; 4],
+    pub climate: Option<String>,
     /// The file the scene was read from. `None` for text that was never a file.
     pub path: Option<PathBuf>,
     /// The objects the edit session saved into the file (`model`, `material`,
@@ -328,6 +332,7 @@ pub fn parse_str(text: &str) -> Result<Entry, String> {
     let mut gltf = None;
     let mut terrains = Vec::new();
     let mut terrain_spacing = None;
+    let mut scenery_cells = None;
     let mut detail = None;
     let mut terrain_models = Vec::new();
     let mut vehicle = None;
@@ -338,6 +343,9 @@ pub fn parse_str(text: &str) -> Result<Entry, String> {
     let mut lamps = Vec::new();
     let mut check = None;
     let mut hdr = Vec::new();
+    let mut atmosphere_per_km = 0.;
+    let mut clouds = [0., 0., 1200., 0.];
+    let mut climate = None;
     // Each pair is tried on a scratch value, so a bad key or a bad value is
     // refused here, with its line.
     let mut hdr_scratch = genos_scene::HdrSettings::legacy_bytes();
@@ -402,6 +410,13 @@ pub fn parse_str(text: &str) -> Result<Entry, String> {
                 })?;
                 source.insets.push(join(&rest));
             }
+            "terrain-stream-cells" => {
+                let cells = rest.first().and_then(|s| s.parse::<u16>().ok());
+                if scenery_cells.is_some() || rest.len() != 1 || cells.is_none_or(|n| n == 0) {
+                    return Err(format!("line {}: specify terrain-stream-cells once as a positive integer", number + 1));
+                }
+                scenery_cells = cells;
+            }
             "terrain-spacing" => {
                 let spacing = at(0)?;
                 if terrain_spacing.is_some() || rest.len() != 1 || !spacing.is_finite() || spacing <= 0.0 {
@@ -465,6 +480,25 @@ pub fn parse_str(text: &str) -> Result<Entry, String> {
                     color: [at(3)?, at(4)?, at(5)?],
                 });
             }
+            "climate" => {
+                if rest.len() != 1 || climate.is_some() {
+                    return Err(format!("line {}: expected one climate path", number + 1));
+                }
+                climate = Some(rest[0].to_owned());
+            }
+            "clouds" => {
+                clouds = [at(0)?, at(1)?, at(2)?, at(3)?];
+                if rest.len() != 4 || !clouds.iter().all(|v| v.is_finite())
+                    || !(0.0..=20000.0).contains(&clouds[2]) || !(0.0..=1.0).contains(&clouds[3]) {
+                    return Err(format!("line {}: expected clouds X Z BASE_M COVER", number + 1));
+                }
+            }
+            "atmosphere" => {
+                atmosphere_per_km = at(0)?;
+                if rest.len() != 1 || !(0.0..=100.0).contains(&atmosphere_per_km) {
+                    return Err(format!("line {}: expected atmosphere in 0..=100 /km", number + 1));
+                }
+            }
             "sky" => sky = Some([at(0)?, at(1)?, at(2)?]),
             "lamp" => lamps.push(Lamp {
                 position: [at(0)?, at(1)?, at(2)?],
@@ -488,7 +522,7 @@ pub fn parse_str(text: &str) -> Result<Entry, String> {
 
     let name = name.ok_or("scene has no name")?;
     if kind.as_deref() != Some("terrain")
-        && (!terrains.is_empty() || detail.is_some() || !terrain_models.is_empty() || terrain_spacing.is_some()
+        && (!terrains.is_empty() || detail.is_some() || !terrain_models.is_empty() || terrain_spacing.is_some() || scenery_cells.is_some()
             || vehicle.is_some() || foliage != TerrainFoliage::default())
     {
         return Err("terrain settings need kind terrain".into());
@@ -501,7 +535,7 @@ pub fn parse_str(text: &str) -> Result<Entry, String> {
     let kind = match kind.as_deref() {
         Some("terrain") if terrains.is_empty() => return Err("terrain scene needs a terrain path".into()),
         Some("terrain") => Kind::Terrain {
-            sources: terrains, spacing_m: terrain_spacing.unwrap_or(1.0), detail, models: terrain_models, vehicle, foliage, sun, sky, lamps,
+            sources: terrains, spacing_m: terrain_spacing.unwrap_or(1.0), detail, models: terrain_models, scenery_cells, vehicle, foliage, sun, sky, lamps,
         },
         Some("stress") => Kind::Stress(StressSpec {
             scale,
@@ -549,6 +583,9 @@ pub fn parse_str(text: &str) -> Result<Entry, String> {
         check,
         kind,
         hdr,
+        atmosphere_per_km,
+        clouds,
+        climate,
         path: None,
         saved,
         water,
@@ -1011,10 +1048,11 @@ mod tests {
 #[test]
 fn terrain_sources_are_repeatable_and_require_a_terrain_scene() -> Result<(), String> {
     let base = "name valley\ncheckpoint hill 0 8 0 yaw 0\ncheck hill mean 5\n";
-    let text = format!("{base}kind terrain\nterrain west.terrain\nterrain ../east.terrain\nterrain-inset road surface.terrain\nterrain-detail gravel.png");
-    let Kind::Terrain { sources, detail, .. } = parse_str(&text)?.kind else {
+    let text = format!("{base}kind terrain\nterrain west.terrain\nterrain ../east.terrain\nterrain-inset road surface.terrain\nterrain-detail gravel.png\nterrain-stream-cells 10");
+    let Kind::Terrain { sources, detail, scenery_cells, .. } = parse_str(&text)?.kind else {
         return Err("expected terrain".into());
     };
+    assert_eq!(scenery_cells, Some(10));
     assert_eq!(sources[0].path, "west.terrain");
     assert_eq!(sources[1].path, "../east.terrain");
     assert_eq!(sources[0].insets, Vec::<String>::new());
@@ -1023,6 +1061,9 @@ fn terrain_sources_are_repeatable_and_require_a_terrain_scene() -> Result<(), St
     assert_eq!(detail, Some(TerrainDetail { path: "gravel.png".into(), span_mm: 16 }));
     for invalid in [
         "kind terrain\nterrain-inset a\nterrain b",
+        "kind terrain\nterrain a\nterrain-stream-cells 0",
+        "kind terrain\nterrain a\nterrain-stream-cells 10\nterrain-stream-cells 12",
+        "kind gltf\ngltf a\nterrain-stream-cells 10",
         "kind terrain\nterrain a\nterrain-vehicle missing {}",
         "kind terrain\nterrain a\nterrain-vehicle hill {}\nterrain-vehicle hill {}",
         "kind gltf\ngltf a\nterrain-vehicle hill {}",

@@ -1,11 +1,21 @@
 # Environment names the engine reads.
-# A Rust string GENOS_* or OCC_* that is not listed here fails scripts/lint-env-mirrors.py.
+# A Rust string GENOS_* or OCC_* that is not listed here fails the lint-env-mirrors check.
 # kind = mirror: a CLI argument exists and wins when both are set.
 # kind = todo: read today, and still needs an argument. Do not add new todos.
 # kind = override: a documented secondary of a non-CLI mechanism.
 # kind = os / build: the operating system or Cargo, not an engine switch.
 # kind = test: a harness variable, not a shipping switch.
 # Date added: 2026-10-14.
+
+[[var]]
+name = "GENOS_BASELINE_GROWTH_LABEL"
+kind = "mirror"
+detail = "baseline-growth --label"
+
+[[var]]
+name = "GENOS_BASELINE_GROWTH_LIVE_STACK"
+kind = "test"
+detail = "Opt in to the historical PR 175 test."
 
 [[var]]
 name = "GENOS_EDITOR_OUT"
@@ -76,6 +86,11 @@ detail = "--materials"
 name = "GENOS_MESH_MAX_DISTANCE"
 kind = "mirror"
 detail = "--max-distance"
+
+[[var]]
+name = "GENOS_MESH_MODE"
+kind = "mirror"
+detail = "--mode"
 
 [[var]]
 name = "GENOS_MESH_NAME"
@@ -1841,3 +1856,93 @@ detail = "--out"
 name = "GENOS_UI_OUT"
 kind = "mirror"
 detail = "--out"
+
+[[var]]
+name = "GENOS_GPU_INTEGRITY_RELEASE"
+kind = "test"
+detail = "Use the release profile for the Vulkan validation gate on memory-limited CI runners."
+
+[[var]]
+name = "GENOS_VERDICT_OUT"
+kind = "mirror"
+detail = "genos-verdict --out"
+
+[[var]]
+name = "GENOS_VERDICT_DISPLAY"
+kind = "mirror"
+detail = "genos-verdict --display"
+
+[[var]]
+name = "GENOS_VERDICT_SHA"
+kind = "mirror"
+detail = "genos-verdict --sha"
+
+[[var]]
+name = "GENOS_VERDICT_CACHE_DIR"
+kind = "mirror"
+detail = "genos-verdict --cache-dir"
+
+[[var]]
+name = "GENOS_VERDICT_BASE"
+kind = "mirror"
+detail = "genos-verdict --base"
+
+[[var]]
+name = "GENOS_VERDICT_HEAD"
+kind = "mirror"
+detail = "genos-verdict --head"
+
+[[var]]
+name = "GENOS_VERDICT_SCENE"
+kind = "mirror"
+detail = "genos-verdict --scene"
+
+[[var]]
+name = "GENOS_VERDICT_CHECKPOINT"
+kind = "mirror"
+detail = "genos-verdict --checkpoint"
+
+[[var]]
+name = "GENOS_VERDICT_NOISE_FLOOR"
+kind = "mirror"
+detail = "genos-verdict --noise-floor"
+
+[[var]]
+name = "GENOS_VERDICT_GPU_BUSY_PERCENT"
+kind = "mirror"
+detail = "genos-verdict --gpu-busy-percent"
+
+[[var]]
+name = "GENOS_VERDICT_PR_STATE"
+kind = "mirror"
+detail = "genos-verdict --state"
+
+[[var]]
+name = "GENOS_VERDICT_4070_REFERENCE"
+kind = "mirror"
+detail = "genos-verdict --reference"
+
+[[var]]
+name = "GENOS_VERDICT_REPO"
+kind = "mirror"
+detail = "genos-verdict --repo"
+
+[[var]]
+name = "GENOS_VERDICT_SETTLE_FRAMES"
+kind = "mirror"
+detail = "genos-verdict --settle-frames"
+
+[[var]]
+name = "GENOS_CHECKPOINT"
+kind = "mirror"
+detail = "Older genos-lighting binaries mirror --checkpoint"
+
+[[var]]
+name = "GENOS_FULL_SKY"
+kind = "override"
+detail = "Bypass automatic sky grid selection to compare direct tracing of sky, sea and distant surfaces (docs/systems/weather.md)."
+
+[[var]]
+name = "GENOS_SLOPE_OUT"
+kind = "test"
+detail = "Existing directory for BGRA8 frames from the froxel_gpu pavement slope test."

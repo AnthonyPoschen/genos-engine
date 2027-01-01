@@ -4,13 +4,36 @@ Date of this catalog: 2026-10-14.
 
 Rules live in config, not in review comments. `./scripts/lint.sh` runs all of them. The `lint` job runs on every pull request. Which other CI jobs a pull request runs (an art-only change runs lint only) is in [docs/ci/affected.md](ci/affected.md). A new crate opts in with `[lints] workspace = true`, which every crate in this workspace already does.
 
-Counts below are unique source locations from `cargo clippy --workspace --all-targets` on 2026-10-14 (a lib and its unit tests are not counted twice). The tree still contains those sites. Each site sits under a `#[expect]` or `#[cfg_attr(test, expect)]` with a `reason`, so the check is on and new files are not covered by the old expects. Removing an expect is the cleanup. Do not add a new expect to silence a new site.
+Counts below are unique source locations from `cargo clippy --workspace --all-targets` on 2026-10-14 (a lib and its unit tests are not counted twice). Many of these sites have since changed. The original exceptions used a `#[expect]` or `#[cfg_attr(test, expect)]` with a `reason`, so the check is on and new files are not covered by the old expects. Removing an expect is the cleanup. Do not add a new expect to silence a new site.
 
 `crates/render/src/lighting_gpu.rs`, `lighting_dispatch.rs`, and `aa_gpu.rs` are `include!`d into `gpu.rs`. Their expects are on `gpu.rs`, because an inner attribute in an included file is not at the top of the module.
 
+## Repository tools
+
+Run `cargo test -p genos-tools --test toolchain`. The engine, build, asset pipeline and CI must run without Python.
+Only standalone authoring scripts in `tools/mesh/` may use Python sources and shell launchers.
+The check rejects Python bytecode and package manifests everywhere. It checks shell scripts,
+Makefiles and YAML for interpreter commands and references to those tools. It also checks literal
+Rust command launches. It cannot follow paths that a program constructs at runtime.
+
 ## Workspace clippy
 
-`Cargo.toml` sets `[workspace.lints.clippy]`. `pedantic` is `warn` at priority `-1`, so an explicit deny on one of its lints wins. `[workspace.lints.rust] warnings = "deny"` makes that warning fail `cargo clippy`. The lint script also passes `-- -D warnings`.
+`Cargo.toml` sets `[workspace.lints.clippy]`. `pedantic` is `warn` at priority `-1`, so an explicit deny on one of its lints wins. `[workspace.lints.rust] warnings = "deny"` makes that warning fail `cargo clippy`. The push check runs `cargo run -q -p genos-tools --bin lint-clippy --` with warnings denied.
+The wrapper reports the review suggestions listed in `ADVICE` in
+`scripts/rust-tools/src/bin/lint-clippy.rs` as counts by rule. Run `cargo clippy` on the package to see locations.
+Direct Clippy runs still apply the workspace severity. Compiler warnings, unsafe blocks without safety notes,
+disallowed calls, unchecked conversions and unhandled errors remain blocking in the push check.
+
+Review suggestions cover naming, default type inference, function and type size, signatures,
+statement placement, how to check for empty collections, chunks and exact float comparisons.
+For example, exact comparisons preserve sentinel values in weather and matrix data.
+A tolerance would change the result for nearby values. Check each comparison against the data it represents.
+
+`clippy.toml` lets a test fail immediately with `unwrap`, `expect` or `panic!`.
+Clippy still checks ordinary library code. Shared helpers outside test contexts must propagate
+errors or state the invariant they check. Run `cargo run -q -p genos-tools --bin lint-clippy-fixture --`
+to check both failing and passing fixture crates.
+
 
 | Rule | Level | Sites | Files | Added | Why |
 |---|---|---|---|---|---|
@@ -74,7 +97,7 @@ One real bug found while turning the lints on: `crates/ui/src/profile.rs` comput
 | `std::thread::sleep` | 2026-10-14 | A fixed sleep wastes time when the event is early and flakes when it is late. | `std::thread::sleep(Duration::from_millis(4000))` |
 | `ash::Entry`, `ash::Instance`, `ash::Device` | 2026-10-14 | ADR 0007. The renderer loads `libvulkan` itself. | `fn open() -> ash::Device { unimplemented!() }` |
 
-`lint/fail/` is not a workspace member, so those examples are not compiled with the workspace. `lint/fixture/fail` is its own package. `scripts/lint-clippy-fixture.py` expects clippy to reject `std::env::var`, `std::env::var_os`, and `std::thread::sleep` there, and expects `lint/fixture/pass` to stay clean. The 24 `set_var` sites are still the backlog for that method.
+`lint/fail/` is not a workspace member, so those examples are not compiled with the workspace. `lint/fixture/fail` is its own package. `scripts/rust-tools/src/bin/lint-clippy-fixture.rs` expects clippy to reject `std::env::var`, `std::env::var_os`, and `std::thread::sleep` there, and expects `lint/fixture/pass` to stay clean. The 24 `set_var` sites are still the backlog for that method.
 
 `std::env::var` and `std::env::var_os` are denied in every crate. Existing reads carry a function `#[allow(clippy::disallowed_methods, reason = "...")]`. A new read in a function that does not already have that allow fails. Build scripts are allowed at the file: Cargo passes `OUT_DIR` and the target triple. `GENOS_MCP_PORT` stays allowed on `listen_port` because the discovery directory is the primary path and that variable is the documented override. Keep reads of `HOME`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR` and `WAYLAND_DISPLAY` in the functions that discover OS paths and displays.
 
@@ -162,7 +185,7 @@ Other allowed sleeps, same rule, shorter: `crates/audio/src/device.rs` (5 ms at 
 
 `cast_possible_truncation`, `cast_possible_wrap`, and `cast_sign_loss` are `warn` (added 2026-10-14). `as_conversions` stays deny. A lossy `as` truncates, wraps, or drops the sign. Use `From` or `TryFrom`.
 
-`scripts/lint-clippy.py` runs `cargo clippy --workspace --all-targets -- -D warnings` and `--force-warn` on these three, so the existing `expect` lines do not hide them from the ceiling. `lint/lossy-cast-baseline.txt` is the per-file count of unique lines. A line that trips more than one of the three counts once. A file above its count fails. A file with no row starts at zero, so the first lossy cast there fails. `genos-math` is the crate already at zero.
+`scripts/rust-tools/src/bin/lint-clippy.rs` runs `cargo clippy --workspace --all-targets -- -D warnings` and `--force-warn` on these three, so the existing `expect` lines do not hide them from the ceiling. `lint/lossy-cast-baseline.txt` is the per-file count of unique lines. A line that trips more than one of the three counts once. A file above its count fails. A file with no row starts at zero, so the first lossy cast there fails. `genos-math` is the crate already at zero.
 
 Measured 2026-10-14: **560** unique lines. Per lint, before collapsing a line that trips two: truncation 443, sign loss 196, wrap 77.
 
@@ -206,48 +229,31 @@ Delete the casts, then lower that file's count in `lint/lossy-cast-baseline.txt`
 
 ## Shader constants
 
-`scripts/lint-shader-constants.py`, added 2026-10-14. In `*.glsl`, `*.comp`, `*.vert`, and `*.frag`, a fractional literal that is not exactly `0` or `1` must sit on a `const` or `#define` line. `0.0`, `1.0`, and `-1.0` stay allowed. Integers stay allowed. `lint/fail/shader_magic.comp` is the bad example. `lint/pass/shader_named.glsl` is the shape that stays clean.
+Run `cargo run -q -p genos-tools --bin lint-shader-constants --`. Name decimal thresholds on
+the right of ordered comparisons and paired coefficients in `x * scale + offset` or
+`x * scale - offset`. Use a GLSL `const` or `#define`. The rule skips the common magnitudes
+0, 0.5 and 1. It reads decimal literals with a point, including optional exponents.
+It leaves other arithmetic, colour vectors and unit conversions inline.
 
-`lint/shader-magic-baseline.txt` is the per-file count. A higher count fails. Measured 2026-10-14, after merging gi-v2: **891** literals, 26 files.
+The old count included ordinary coordinate transforms such as `uv * 0.5 + 0.5`.
+The passing and failing examples are `lint/pass/shader_named.glsl` and `lint/fail/shader_magic.comp`.
+The latter must report both the anonymous scale and offset pair and the contrast cutoff.
+The existing per-file ceilings in `lint/shader-magic-baseline.txt` now count these expressions.
+Reduce the ceiling when you name a parameter. New files start at zero.
 
-| File | Literals |
-|---|---:|
-| `crates/render/shaders/lighting_cache.glsl` | 338 |
-| `crates/render/shaders/lighting_cache.comp` | 89 |
-| `crates/render/shaders/lighting_common.glsl` | 46 |
-| `crates/render/shaders/scene_rays.glsl` | 46 |
-| `crates/render/shaders/lighting_direct.comp` | 42 |
-| `crates/render/shaders/lighting_compact.comp` | 41 |
-| `crates/render/shaders/lighting_compose.comp` | 48 |
-| `crates/render/shaders/lighting_sun_compose.comp` | 47 |
-| `crates/render/shaders/fxaa.comp` | 30 |
-| `crates/render/shaders/lighting_gather.comp` | 28 |
-| `crates/gpuref/shaders/path.comp` | 19 |
-| `crates/render/shaders/mesh_field.glsl` | 18 |
-| `crates/render/shaders/gbuffer.frag` | 14 |
-| `crates/render/shaders/lighting_trace.comp` | 12 |
-| `crates/render/shaders/lighting_filter.comp` | 11 |
-| `crates/render/shaders/material_atlas.glsl` | 10 |
-| `crates/render/shaders/overlay.frag` | 10 |
-| `crates/render/shaders/lighting_place.comp` | 8 |
-| `crates/render/shaders/lighting_pack.glsl` | 6 |
-| `crates/render/shaders/lighting_lamp_pick.glsl` | 5 |
-| `crates/render/shaders/dither.glsl` | 4 |
-| `crates/render/shaders/lighting_check.comp` | 4 |
-| `crates/render/shaders/wire.frag` | 3 |
-| `crates/render/shaders/transmit.comp` | 1 |
+For a naming change, compare the compiled SPIR-V files from the same render build before and after.
+An unused global constant can add an instruction even if the math stays the same.
+Use function-local constants when only one function needs the value.
 
-Bad shader (the check fails this):
+## Shader spatial hashes
 
-```glsl
-float shade(float x) {
-    return x * 0.25 + 0.1;
-}
-```
-
-### TODO: name the shader numbers
-
-Move each literal onto a `const` or `#define` and lower that file's count. A new shader with a bare fraction fails immediately. Start outside `lighting_cache.glsl`.
+Run `cargo run -q -p genos-tools --bin lint-shader-hashes --`. XOR of axis products can give
+different cells the same key. Use `hash_cell3` or chain `lighting_hash` for spatial keys.
+A local unsigned noise seed can repeat when it only controls appearance.
+Explain that use with `// visual noise: <reason>` on the declaration.
+The scanner accepts this form before nested blocks in functions with a single-line
+`float` or floating vector signature. Reviewers must verify how the shader uses the seed.
+The fixtures in `lint/fail/shader_noise_keys.glsl` and `lint/pass/shader_noise.glsl` check the distinction.
 
 ## File size
 
@@ -290,7 +296,7 @@ Raising `compose-spirv-ceiling`, or any other recorded size, is the baseline-gro
 
 The label `baseline-growth-approved` is on the repository. It is not a standing permission to raise a ceiling. This change does not edit `lint/lossy-cast-baseline.txt` or `lint/shader-magic-baseline.txt`.
 
-`scripts/lint-baseline-growth.py` compares those two files, `lint/max-file-size.txt`, and any other `lint/*baseline*.txt`, at the pull request head with the same paths at the merge-base of the event's `pull_request.base.sha` and `pull_request.head.sha`. The base SHA is the pull request's base, including a base that is not `master`. An added entry is a path whose last-wins count went up. That includes a new path that replaces a renamed one, and a git rename of the baseline file itself (`git diff -M20%`). A rewrite below that similarity is a new file, so every entry on it is an addition. A lower count, a deleted path, a reorder, or a duplicate line that does not change the last-wins count passes with no label. A new path whose count is `0` does not raise the ceiling the linters enforce (`missing` is already `0`), so it is not an addition.
+`scripts/ci-tools.sh baseline-growth` compares those two files, `lint/max-file-size.txt`, and any other `lint/*baseline*.txt`, at the pull request head with the same paths at the merge-base of the event's `pull_request.base.sha` and `pull_request.head.sha`. The base SHA is the pull request's base, including a base that is not `master`. An added entry is a path whose last-wins count went up. That includes a new path that replaces a renamed one, and a git rename of the baseline file itself (`git diff -M20%`). A rewrite below that similarity is a new file, so every entry on it is an addition. A lower count, a deleted path, a reorder, or a duplicate line that does not change the last-wins count passes with no label. A new path whose count is `0` does not raise the ceiling the linters enforce (`missing` is already `0`), so it is not an addition.
 
 When an entry is added, the gate requires all of these:
 
@@ -298,9 +304,21 @@ When an entry is added, the gate requires all of these:
 2. The line immediately above that entry is `# owner: <who> — <why>`. `<who>` and `<why>` are non-empty. The dash is U+2014 EM DASH. One comment covers the one entry on the next line. A blank line, a second entry, or a hyphen does not count. The check requires the why to be non-empty. It does not grade the sentence.
 3. Every commit in the pull request range that raises a ceiling touches only baseline files (`lint/*baseline*.txt` and `lint/max-file-size.txt`). A commit that lowers a count may change the code that removed the violation. `lint/max-file-size.txt` is named without `baseline` so a gate from before this pattern does not treat the introducing snapshot as growth. Once this script is on the default branch, a later raise of that file is growth.
 
-The workflow `.github/workflows/baseline-growth.yml` reads labels with `GET /repos/{owner}/{repo}/pulls/{n}` using `contents: read` and `pull-requests: read`. For `pull_request_target`, `github.sha` is the default-branch commit, and that is the checkout. A stacked base can predate the gate script, so the job does not check out `pull_request.base.sha`. It fetches that SHA, the base branch, and `refs/pull/<n>/head` from `origin` and reads baseline text with `git show`. The fetched head must match the event head. The worktree stays on `github.sha`. It does not check out the head, it does not fetch a URL from the event, and it does not run the pull request's code. A trusted checkout with no gate script fails closed; the job does not skip the gate. `opened`, `synchronize`, `reopened`, `labeled`, `unlabeled`, and `edited` run the job, so a label change or a body edit retriggers it. Re-running the job from the Actions tab is the manual trigger. The script does not read the pull request body as the why. An API error, a missing token, a bad SHA, a bad ref, or unrelated histories fail the job closed.
+The workflow `.github/workflows/baseline-growth.yml` reads labels with `GET /repos/{owner}/{repo}/pulls/{n}` using `contents: read` and `pull-requests: read`. For `pull_request_target`, `github.sha` is the default-branch commit, and that is the checkout. A stacked base can predate the gate script, so the job does not check out `pull_request.base.sha`. It fetches that SHA, the base branch, and `refs/pull/<n>/head` from `origin` and reads baseline text with `git cat-file blob`. The fetched head must match the event head. The worktree stays on `github.sha`. It does not check out the head, it does not fetch a URL from the event, and it does not run the pull request's code. A trusted checkout with no gate script fails closed; the job does not skip the gate. `opened`, `synchronize`, `reopened`, `labeled`, `unlabeled`, and `edited` run the job, so a label change or a body edit retriggers it. Re-running the job from the Actions tab is the manual trigger. The script does not read the pull request body as the why. An API error, a missing token, a bad SHA, a bad ref, or unrelated histories fail the job closed.
 
-`scripts/lint-clippy.py` and `scripts/lint-shader-constants.py` skip blank lines and lines that start with `#`, then take the last word as the count. The owner line is a `#` comment, so those ceilings stay the same. A note on the entry's own line breaks that parse. This gate rejects that shape.
+To compare two local commits, run
+`scripts/ci-tools.sh baseline-growth --base-sha BASE --head-sha HEAD --labels LIST`.
+Use full commit IDs. Set `--cwd DIR` to inspect a different repository.
+The comma-separated `--labels` list bypasses the API. Omit it and supply
+`--repo OWNER/NAME --pull N` to fetch labels with `curl`. The command uses
+`GITHUB_TOKEN` or `GH_TOKEN`. The repository defaults to `GITHUB_REPOSITORY`.
+Use `--api-base URL` to override `GITHUB_API_URL`, which defaults to
+`https://api.github.com`. Run `scripts/ci-tools.sh baseline-growth --self-test`
+for the local regression suite. Set `GENOS_BASELINE_GROWTH_LIVE_STACK=1` only
+to add the live check against pull request 175.
+
+
+`scripts/rust-tools/src/bin/lint-clippy.rs` and `scripts/rust-tools/src/bin/lint-shader-constants.rs` skip blank lines and lines that start with `#`, then take the last word as the count. The owner line is a `#` comment, so those ceilings stay the same. A note on the entry's own line breaks that parse. This gate rejects that shape.
 
 `./scripts/lint.sh` runs the growth gate's `--self-test` only. The label check and the baseline-only commit check run in the workflow, where the pull request metadata and the commit range exist. The file-size check itself runs in `lint.sh` on every push. The workflow file is active once it is on the default branch. This draft does not change branch protection, so GitHub will not require the check until that is a separate decision.
 
@@ -323,7 +341,7 @@ winit = "0.30"
 
 ## Environment registry
 
-`lint/env_mirrors.toml`, checked by `scripts/lint-env-mirrors.py`. Added 2026-10-14.
+`lint/env_mirrors.toml`, checked by `scripts/rust-tools/src/bin/lint-env-mirrors.rs`. Added 2026-10-14.
 
 A `GENOS_*` or `OCC_*` string in Rust must be listed. Kinds:
 
@@ -348,23 +366,23 @@ let _ = std::env::var("GENOS_NOT_A_MIRROR");
 
 The 82 `kind = "todo"` rows are the list. The cluster called out in `docs/lighting/RENAMES.md` item 14 is still env-only: `GENOS_LIGHTING_URGENT`, `GENOS_LIGHTING_BORROW`, `GENOS_LIGHTING_MOVED_DROP`. Young-only, cache picks, cache Hz, surface cache settle and world cap are now `LightingSettings.experiments` keys. Promote the live ones onto the settings value, the debug menu, and MCP, or delete them.
 
-## Semgrep
+## Rust and shader source rules
 
-`lint/semgrep/genos.yml`. `scripts/lint-semgrep.py` scans the repo (skipping `lint/fail`) and requires each rule to match its file in `lint/fail`. `lint/pass/output.rs` is the shape that should stay clean.
+`cargo run -q -p genos-tools --bin lint-source` reads `lint/source-rules.json`. It checks calls and streaming function bodies with the Rust syntax tree and runs text patterns against source, including comments. Each rule must match a fixture in `lint/fail`. The scan reports every match outside that directory, including matches in `lint/pass`.
 
 | Rule | Added | Why | Bad example | Backlog |
 |---|---|---|---|---|
 | `genos-no-home-path` | 2026-10-14 | Debug output stays in the working directory. Do not hard-code `/home`, `$HOME`, or `~/`, and do not read `HOME` to choose an output path. | `lint/fail/home_path.rs` | `crates/ui/src/omarchy.rs` reads `HOME` for XDG theme and UI configuration paths. Use `genos_ui::user_config_dir()` to locate user settings. `crates/scene/src/debug_settings.rs` uses a home-shaped string to prove `--out` wins. |
 | `genos-debug-output-dir` | 2026-10-14 | Screenshots, dumps, and logs default to `./genos-debug/<kind>/`. `--out` overrides that. | `lint/fail/debug_output.rs` (`"lighting-dump"`) | 3 sites: `crates/render/src/lighting_gpu.rs` (`lighting-dump`), `crates/debug/src/tools.rs` (`target/reference-cache`), `crates/debug/src/reference.rs` (`target/reference-known`). |
 | `genos-gpu-len-cast` | 2026-10-14 | `len() as u32` and `len() as u64` truncate a buffer length. Use `TryFrom`. This is the buffer case of `as_conversions`. | `lint/fail/gpu_len_cast.rs` | 82 sites in the 27 files on the rule's `paths.exclude`. New files are checked. |
-| `genos-no-gi-v1-term` | 2026-10-14 | GI v1 names stay in the glossary Historical section. Do not put radiance cascade, radiance field, lightmap, light probe, product "GI v2", `archive-v1.md`, ADR 0008, or `gi_v2_floor` back into Rust or shader code. | `lint/fail/gi_v1_term.rs` | 0. Extended 2026-10-14 for leftover product labels and deleted paths. |
+| `genos-no-gi-v1-term` | 2026-10-14 | Keep historical lighting names in the glossary. Match whole words so that “irradiance field” stays valid. | `lint/fail/gi_v1_term.rs`, `lint/pass/irradiance.glsl` | 0 |
 | `genos-no-hardcoded-display` | 2026-10-14 | HDMI-A-1 is the proof display and DP-1 is the main display. Only `--proof` selects a proof window, and it must not hard-code either connector. | `lint/fail/hardcoded_display.rs` | 0. |
 | `genos-no-hyprctl` | 2026-10-14 | A proof run does not resize or focus unrelated windows. Shipping code does not spawn `hyprctl`. | `lint/fail/hyprctl.rs` | 6 call sites, all in the pointer-lock test in `crates/window/src/lib.rs`. |
 | `genos-no-process-exit` | 2026-10-26 | The process leaves through `genos_window::exit`, after the app lifecycle has unmapped the window. That function flushes and terminates without driver detach (`_exit` on Unix, `TerminateProcess` on Windows). `std::process::exit` skips the lifecycle and runs the driver atexit handler. | `lint/fail/process_exit.rs` | 0. The one exit is `crates/window/src/lifecycle.rs`. |
 | `genos-no-device-teardown` | 2026-10-26 | Fence drain and device destruction stay on the app lifecycle. Do not call `vkDeviceWaitIdle` or abandon the device from a binary. A `drop` of the renderer is refused by `ShutdownPermit` and by `Gpu`'s `Drop`, which panics instead of waiting idle. | `lint/fail/device_teardown.rs` | The Vulkan load and the idle path stay in `crates/render/src/gpu.rs` and `crates/render/src/lighting_gpu.rs`. `crates/gpuref` is the offline reference. |
 | `genos-stream-no-wait` | 2026-10-26 | Streaming functions poll the transfer fence, including helpers such as `transfer_signaled`. They do not call `wait_for_fences`, `queue_wait_idle`, `vkWaitForFences`, `vkQueueWaitIdle`, `wait_fences`, `idle_device`, or `device_wait`. | `lint/fail/stream_wait.rs` | 0. |
 
-### TODO: semgrep excludes
+### TODO: source rule exclusions
 
 The excludes are the backlog. Delete a path from `paths.exclude` when that file is clean.
 
@@ -375,4 +393,4 @@ The excludes are the backlog. Delete a path from `paths.exclude` when that file 
 
 ## What this does not lint
 
-GI v1 prose in `docs/` and in the Historical section of `docs/lighting/GLOSSARY.md` is the record. The semgrep rule covers Rust and shaders only. Pending renames in `docs/lighting/RENAMES.md` are not banned; the names are still the ones in the tree.
+GI v1 prose in `docs/` and in the Historical section of `docs/lighting/GLOSSARY.md` is the record. The source rule covers Rust and shaders only. Pending renames in `docs/lighting/RENAMES.md` are not banned; the names are still the ones in the tree.

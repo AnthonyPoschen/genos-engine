@@ -57,4 +57,4 @@ if [[ $code -ne 0 ]]; then
   tail -40 "$out/run.log" >&2
   exit "$code"
 fi
-python3 "$root/scripts/lighting/shown_age.py" ages "$out/run.log"
+cargo run -q --manifest-path "$root/tools/lighting/Cargo.toml" --bin shown_age -- ages "$out/run.log"

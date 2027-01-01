@@ -1,5 +1,3 @@
-#![cfg_attr(test, expect(clippy::expect_used, reason = "a test aborts when a row is missing"))]
-
 //! A box with an action fires once. A miss releases UI focus.
 
 use genos_ui::{frame, Action, Node, Place, Pointer, Sizing, Space, State};

@@ -1,6 +1,5 @@
 #![expect(clippy::missing_errors_doc, reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md")]
 #![expect(clippy::must_use_candidate, reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md")]
-#![cfg_attr(test, expect(clippy::panic, reason = "a test aborts when a fixture fails"))]
 
 //! HDR output settings. The renderer calls the references in `hdr_output`.
 //!

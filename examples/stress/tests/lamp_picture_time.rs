@@ -15,7 +15,7 @@
 //! Report-only frames until a lamp change is accurate.
 //!
 //! Not a gate. A slow picture still passes. The metric is the oracle's
-//! `ref_err_near` (`scripts/lighting/oracle_metrics.py`): on 2×2 blocks of
+//! `ref_err_near` (`cargo run -q -p genos-lighting-tools --bin oracle_metrics --`): on 2×2 blocks of
 //! the whole frame, `sum(w |Ylive − Yref|) / sum(w Yref)` in scene-referred
 //! Rec.709 luminance, `w = 1 / max(eye distance, 0.5 m)`. Direct light and
 //! bounce are both in the picture. The reference is a CPU path trace of the

@@ -43,9 +43,13 @@ mod contact;
 mod destruction;
 pub mod differential;
 pub mod drivetrain;
+mod explosion;
+pub use explosion::{Explosion, ExplosionTarget};
 mod island;
 mod mesh;
 pub mod point;
+pub mod projectile;
+pub mod rotorcraft;
 mod solver;
 pub mod tyre;
 mod vehicle;
@@ -453,6 +457,8 @@ impl Body {
 pub struct World {
     pub bodies: Vec<Body>,
     pub gravity: Vec3,
+    /// Terrain bodies use map coordinates and radial altitude. None for flat or orbital worlds.
+    pub terrain_frame: Option<genos_math::curvature::CellFrame>,
     /// Cap on `min(speed * dt, margin)` for `MotionQuality::Speculative`. Default 0.25 m.
     pub speculative_margin: f32,
     /// Swept pairs past this count use the speculative margin for that step. Default 8.
@@ -495,6 +501,7 @@ impl PartialEq for World {
     fn eq(&self, other: &Self) -> bool {
         self.bodies == other.bodies
             && self.gravity == other.gravity
+            && self.terrain_frame == other.terrain_frame
             && self.water == other.water
             && self.water_seconds == other.water_seconds
             && self.buoyancy == other.buoyancy
@@ -508,6 +515,7 @@ impl World {
         Self {
             bodies: Vec::new(),
             gravity,
+            terrain_frame: None,
             speculative_margin: 0.25,
             swept_pair_cap: 8,
             breakables: Vec::new(),
@@ -659,6 +667,7 @@ fn apply_world_forces(world: &mut World, dt: f32) {
         buoyancy::apply(world, dt);
     }
     let gravity = world.gravity;
+    let origin = world.origin;
     let dynamic_count = world.broadphase.dynamic_count();
     for slot in 0..dynamic_count {
         let id = world.broadphase.dynamic_at(slot);
@@ -666,7 +675,16 @@ fn apply_world_forces(world: &mut World, dt: f32) {
             continue;
         };
         body.normal_impulse = 0.0;
-        apply_forces(body, gravity, dt);
+        let acceleration = world.terrain_frame.map_or(gravity, |frame| {
+            let absolute = Vec3::new(
+                genos_math::f32_from_f64(origin.x + f64::from(body.position.x)),
+                genos_math::f32_from_f64(origin.y + f64::from(body.position.y)),
+                genos_math::f32_from_f64(origin.z + f64::from(body.position.z)),
+            );
+            frame.acceleration(absolute, body.velocity, gravity.y)
+                + Vec3::new(gravity.x, 0., gravity.z)
+        });
+        apply_forces(body, acceleration, dt);
         if body.motor {
             body.velocity.x = body.wish.x;
             body.velocity.z = body.wish.z;

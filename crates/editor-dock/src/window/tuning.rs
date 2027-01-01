@@ -33,6 +33,9 @@ pub(crate) const DRAG_STEP: f64 = 0.02;
 fn row_label(field: &str) -> &str {
     match field {
         "elevation" => "Altitude",
+        "atmosphere_per_km" => "Haze /km",
+        "cloud_base_m" => "Base m",
+        "cloud_cover" => "Clouds",
         "time_of_day" => "Time",
         "azimuth" => "Azimuth",
         "latitude" => "Latitude",
@@ -52,6 +55,9 @@ fn short(text: &str) -> String {
 pub(crate) fn drag_step(field: &str) -> f64 {
     match field {
         "azimuth" | "elevation" | "latitude" | "day_of_year" => 0.5,
+        "atmosphere_per_km" => 0.002,
+        "cloud_base_m" => 10.,
+        "cloud_cover" => 0.005,
         "time_of_day" => 0.05,
         _ => DRAG_STEP,
     }

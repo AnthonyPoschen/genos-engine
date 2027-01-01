@@ -197,11 +197,23 @@ impl Library {
     /// Scan the project at `root`. A missing folder is an empty one.
     #[must_use]
     pub fn scan(root: &Path) -> Library {
+        Self::scan_folders(root, true)
+    }
+
+    /// Scan project assets and scenes without local debug output.
+    #[must_use]
+    pub fn scan_project(root: &Path) -> Library {
+        Self::scan_folders(root, false)
+    }
+
+    fn scan_folders(root: &Path, include_debug: bool) -> Library {
         let mut assets = Vec::new();
         for folder in FOLDERS {
             walk(root, &root.join(folder), &mut assets);
         }
-        walk_debug_meshes(root, &root.join("genos-debug"), 0, &mut assets);
+        if include_debug {
+            walk_debug_meshes(root, &root.join("genos-debug"), 0, &mut assets);
+        }
         assets.sort_by(|a, b| a.path.cmp(&b.path));
         Library {
             root: root.to_path_buf(),
@@ -309,8 +321,7 @@ impl Library {
     }
 }
 
-/// Whether a `.json` file is a saved native `genos-mesh-document` (not a
-/// `.history.json`), from the format its head names.
+/// Recognize native mesh documents and terrain grass paint histories.
 fn json_kind(path: &Path) -> Option<Kind> {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
     if name.to_ascii_lowercase().ends_with(".history.json") {
@@ -324,6 +335,9 @@ fn json_kind(path: &Path) -> Option<Kind> {
         return lfs_mesh_folder(path).then_some(Kind::Mesh);
     }
     let head: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    if head.starts_with(r#"{"strokes":["#) {
+        return Some(Kind::Terrain);
+    }
     head.contains("\"format\":\"genos-mesh-document\"").then_some(Kind::Mesh)
 }
 

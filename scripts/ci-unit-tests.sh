@@ -3,7 +3,7 @@
 # split into shards that run on separate runners.
 #
 # GE_AFFECTED_CRATES is "all" (or unset) for the full suite, or a
-# space-separated list of package names from scripts/ci-affected.py.
+# space-separated list of package names from scripts/ci-tools.sh affected.
 # GE_SHARD is "<index>/<total>" (default 1/1). Every test the suite selects
 # runs in exactly one shard: cargo-nextest's hash partition splits the
 # selected set, so a new test lands in a shard with no list to update. Only
@@ -69,8 +69,7 @@ if [[ "$affected" == all ]]; then
   done
 else
   # cargo test --doc fails on a package list that has no library at all.
-  libs=$(cargo metadata --locked --no-deps --format-version 1 --offline \
-    | python3 -c 'import json, sys; print(" ".join(p["name"] for p in json.load(sys.stdin)["packages"] if any("lib" in t["kind"] for t in p["targets"])))')
+  libs=$(scripts/ci-tools.sh libraries | paste -sd " " -)
   for name in $affected; do
     packages+=(-p "$name")
     case " ${gpu_excluded[*]} " in

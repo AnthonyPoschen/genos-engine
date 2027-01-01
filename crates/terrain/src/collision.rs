@@ -10,6 +10,8 @@ pub mod debris;
 mod shards;
 pub use shards::prepare_model;
 mod patch;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod paging;
 pub use patch::{Surface, SurfaceContact};
 mod query;
 mod trace;
@@ -213,13 +215,19 @@ struct Triangle {
 #[derive(Default, Debug)]
 struct Index {
     faces: Vec<Triangle>,
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    pages: Option<std::sync::Arc<paging::Pages>>,
     tree: Vec<Node>,
 }
 
 /// Resident scenery shared by the driving and walking controls.
 #[derive(Default, Debug)]
 pub struct Obstacles {
+    grades: RwLock<std::sync::Arc<crate::grade::Grades>>,
     solid: Index,
+    solid_materials: Vec<(Range<usize>, std::sync::Arc<str>)>,
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    stream: Option<paging::Stream>,
     ground: Index,
     deck: Index,
     patches: patch::Patches,
@@ -235,6 +243,11 @@ impl Obstacles {
     /// # Errors
     /// Reports invalid mesh or vertex references in collision geometry.
     pub fn add_model(&mut self, model: &genos_load::GltfScene) -> Result<(), String> {
+        #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+        self.stop_streaming();
+        let names: Vec<_> = model.materials.iter()
+            .map(|m| m.name.as_deref().map(std::sync::Arc::<str>::from))
+            .collect();
         let split = fracture::source_names(model);
         for instance in &model.instances {
             let name = instance.node_name.as_deref().unwrap_or_default();
@@ -276,8 +289,15 @@ impl Obstacles {
                 }
             };
             let first = index.faces.len();
+            let solid = name.ends_with(".solid") || name.ends_with(".shard");
             for part in &mesh.primitives {
+                let start = index.faces.len();
                 index.add_part(part, transform)?;
+                if solid && start < index.faces.len() {
+                    if let Some(Some(material)) = part.material.and_then(|i| names.get(i)) {
+                        self.solid_materials.push((start..index.faces.len(), material.clone()));
+                    }
+                }
             }
             let faces = &index.faces;
             if let Some(piece) =
@@ -292,8 +312,19 @@ impl Obstacles {
         Ok(())
     }
 
+    /// Authored material of the solid triangle returned by `Trace::stopped_by`.
+    /// Triangle IDs survive tree reordering and collision paging.
+    #[must_use]
+    pub fn solid_material(&self, triangle: usize) -> Option<&str> {
+        let i = self.solid_materials.partition_point(|(range, _)| range.end <= triangle);
+        let (range, name) = self.solid_materials.get(i)?;
+        range.contains(&triangle).then_some(name.as_ref())
+    }
+
     /// Construct the acceleration trees after adding the last model.
     pub fn build(&mut self) {
+        #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+        self.stop_streaming();
         self.solid.build();
         self.ground.build();
         self.deck.build();
@@ -303,6 +334,10 @@ impl Obstacles {
     /// Number of triangles that can block a sweep.
     #[must_use]
     pub fn triangles(&self) -> usize {
+        #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+        if let Some(pages) = &self.solid.pages {
+            return pages.len();
+        }
         self.solid.faces.len()
     }
 
@@ -421,6 +456,11 @@ impl Index {
             self.visit(left, bounds, test);
             self.visit(right, bounds, test);
         } else {
+            #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+            if let Some(pages) = &self.pages {
+                pages.visit(node.faces.clone(), test);
+                return;
+            }
             for face in &self.faces[node.faces.clone()] {
                 test(face);
             }
@@ -562,4 +602,10 @@ impl Sweep {
             }
         }
     }
+}
+
+#[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
+impl Obstacles {
+    pub fn stream_collision(&mut self, _eye: [f32; 3], _cells: u16) {}
+    pub fn prefetch_collision(&self, _eye: [f32; 3]) {}
 }

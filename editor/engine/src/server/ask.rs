@@ -150,6 +150,7 @@ impl Ask {
                 row.get("subjects")
                     .cloned()
                     .unwrap_or_else(|| array(vec![])),
+                row.get("marked_cells").cloned().unwrap_or(Value::Null),
             );
             targets.insert(
                 id,

@@ -5,8 +5,33 @@
 //! with `--features knockout` and `GENOS_KNOCKOUT` set to the guard they are
 //! removing. The gate must then go red.
 
+pub const PARTICLE_BOUNCE: &str = "particle_bounce";
+pub const PARTICLE_SORT: &str = "particle_sort";
+pub const PARTICLE_TRANSPORT: &str = "particle_transport";
+
+/// Allow the billowing density field in world-space emitters.
+pub(crate) fn billows() -> bool {
+    guard("billows")
+}
+
+/// Reset the temporal resolve when the atmospheric field changes.
+pub const WEATHER_HISTORY: &str = "weather_history";
+
+/// Keep transient meshes out of temporal colour history.
+pub const TRANSIENT_HISTORY: &str = "transient_history";
+pub const STREAKS: &str = "streaks";
+
+/// Reproject native-resolution colour across frames.
+pub const TEMPORAL_AA: &str = "temporal_aa";
+
 /// Per-frame scene defocus before the interface pass.
 pub const DEFOCUS: &str = "defocus";
+
+pub const WEATHER_SURFACE: &str = "weather_surface";
+pub const WEATHER_SHADOWS: &str = "weather_shadows";
+pub const WEATHER_GRID: &str = "weather_grid";
+pub const SKY_SCATTERING: &str = "sky_scattering";
+pub const FOG_DEPTH: &str = "fog_depth";
 
 /// The surface-cache value writes.
 ///
@@ -127,11 +152,8 @@ pub const SCOPE_LIGHTING: &str = "scope_lighting";
 /// Draw the selected branch range for each placement.
 pub const PLANT_FORKS: &str = "plant_forks";
 
-/// Supply the terrain skyline to the GPU plant cull pass.
-pub const GPU_PLANT_SKYLINE: &str = "gpu_plant_skyline";
-
-/// Reject plants hidden by opaque depth in the current frame.
-pub const GPU_PLANT_HIZ: &str = "gpu_plant_hiz";
+/// Project atlas panels with the same camera matrix as the surrounding mesh.
+pub const ATLAS_PANEL_VIEW: &str = "atlas_panel_view";
 
 /// A magnified optic is a screen-space lens: the frame is rendered once at
 /// 1x and the lens magnifies it (`scope::ScopeView::render_tan`, ADR 0052).
@@ -178,6 +200,9 @@ pub const ATLAS_FINEST_DRAW: &str = "atlas_finest_draw";
 pub const ATLAS_LINEAR_STRETCH: &str = "atlas_linear_stretch";
 /// Filter small opaque details from a pyramid of the published colour atlas.
 pub const ATLAS_MINIFY: &str = "atlas_minify";
+
+/// Write Nanite visibility-buffer shading directly into the live Lighting v3 G-buffer.
+pub const NANITE_VIS_GBUFFER: &str = "nanite_vis_gbuffer";
 
 /// Remap texture coordinates into the strips of an oversized atlas.
 pub const ATLAS_STRIPS: &str = "atlas_strips";
@@ -249,6 +274,8 @@ pub const WATER_WORKER: &str = "water_worker";
 /// Add wakes when a moving body cuts across the surface.
 pub const WATER_WAKE: &str = "water_wake";
 pub const STRAND_BEND: &str = "strand_bend";
+pub const LEAF_DETAIL: &str = "leaf_detail";
+pub const LEAF_LIGHT: &str = "leaf_light";
 pub const GRASS_COVER: &str = "grass_cover";
 pub const GRASS_CANOPY: &str = "grass_canopy";
 pub const GRASS_CLUMPS: &str = "grass_clumps";
@@ -300,6 +327,16 @@ mod tests {
     #[test]
     fn a_named_guard_stays_on_in_the_shipping_build() {
         assert!(super::guard(super::CACHE_FILL));
+        assert!(super::guard(super::WEATHER_SURFACE));
+        assert!(super::guard(super::WEATHER_GRID));
+        assert!(super::guard(super::SKY_SCATTERING));
+        assert!(super::guard(super::WEATHER_SHADOWS));
+        assert!(super::guard(super::FOG_DEPTH));
+        assert!(super::guard(super::TEMPORAL_AA));
+        assert!(super::guard(super::TRANSIENT_HISTORY));
+        assert!(super::guard(super::STREAKS));
+        assert!(super::billows());
+        assert!(super::guard(super::WEATHER_HISTORY));
         assert!(super::guard(super::DEFOCUS));
         assert!(super::guard(super::DIRECT_IN_COMPOSE));
         assert!(super::guard(super::BOUNCE_IN_COMPOSE));
@@ -323,6 +360,7 @@ mod tests {
         assert!(super::guard(super::CONE_WORLD_FADE));
         assert!(super::guard(super::CONE_SPECULAR));
         assert!(super::guard(super::CONE_CLIP_STABLE));
+        assert!(super::guard(super::ATLAS_PANEL_VIEW));
         assert!(super::guard(super::SCOPE_SCREEN_LENS));
         assert!(super::guard(super::SCOPE_EXIT_PUPIL));
         assert!(super::guard(super::SCOPE_LENS_ACCUMULATES));
@@ -357,10 +395,9 @@ mod tests {
         assert!(super::guard(super::GRASS_CANOPY));
         assert!(super::guard(super::GRASS_CLUMPS));
         assert!(super::guard(super::GRASS_LOD));
-        assert!(super::guard(super::GPU_PLANT_SKYLINE));
-        assert!(super::guard(super::GPU_PLANT_HIZ));
         assert!(super::guard(super::SHAPE_GROWTH));
         assert!(super::guard(super::ATLAS_MINIFY));
+        assert!(super::guard(super::NANITE_VIS_GBUFFER));
         assert!(super::guard("unknown_guard"));
     }
 }

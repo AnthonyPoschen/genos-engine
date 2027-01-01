@@ -18,7 +18,7 @@ Debug only; nothing here runs in the normal frame loop.
 - **Change counters** (`GENOS_LIGHTING_SC_TRACE=1`): `gstats.chg[32]` after `diag[64]`
   (stats buffer 480 bytes). The host sets the enable word `chg[31]` with a buffer
   fill; the counts come back through the existing asynchronous stats readback, one
-  `lightingchg frame N c [...]` line per frame. `perf/chg.py RUN_DIR` labels them
+  `lightingchg frame N c [...]` line per frame. `cargo run -q -p genos-lighting-tools --bin chg -- RUN_DIR` labels them
   (slots `CHG_*` in lighting_cache.glsl). They cover kept-hit light writes and
   changes, a histogram of the relative delta (<0.2 %, <1 %, <5 %, >5 %), the source
   of the hit's direct light (TDL reused / checked / lamps) and of its bounce (fine
@@ -28,7 +28,7 @@ Debug only; nothing here runs in the normal frame loop.
 - **Dump** (`GENOS_LIGHTING_DUMP=N`, `GENOS_LIGHTING_DUMP_DIR`): the cache, cache
   keys, work, G-buffer and output buffers are copied into readback buffers at
   the end of frames N and N + 1 and written to disk a few frames later
-  (`f{F}_{name}.bin` plus `f{F}_layout.json`). `perf/dump.py DIR N` splits them
+  (`f{F}_{name}.bin` plus `f{F}_layout.json`). `cargo run -q -p genos-lighting-tools --bin dump -- DIR N` splits them
   into one file per component and channel:
   - surface-cache fine and coarse CSVs plus slot atlases (value, sets, variance,
     TDL direct, last-use age, dirty-stamp age);

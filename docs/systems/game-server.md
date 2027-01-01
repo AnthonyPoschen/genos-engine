@@ -98,7 +98,7 @@ change the data or publish several effects.
 | `Object` | One event for peers with the actor in their interest set. |
 | `Configuration` | Replace the value for this actor and kind. Send to subscribers, including on entry, re-entry and periodic refresh. |
 
-Use configuration for an object's current fit and a transient event for a
+Use configuration for an object's current fit and a reliable event for a
 single interaction. Define an explicit empty or default value for resets.
 Read `client.configuration(actor, kind)` for the latest value in the verified
 view. A reliable event can arrive before its pose. Its tick identifies when
@@ -108,12 +108,28 @@ A crowded join can need more configuration values than the notice queue
 can hold. The server queues up to 64 configuration values per snapshot.
 It stops adding configuration when 128 notices await acknowledgement.
 Small live updates keep their publication order. In larger bursts the
-server queues transient events first, then retained values starting with
+server queues reliable events first, then retained values starting with
 the owned body. Each snapshot can send up to four extra datagrams for
 notices. Changes to a waiting key replace the unsent value. Use events
-if each transition matters. The replay still records every publication.
+if each transition matters. The replay records every reliable publication.
 The server skips periodic configuration refresh while keys await their
 first delivery to the queue.
+
+For cosmetic effects only, call `Server::publish_transient(owner, kind, data)`.
+Use `owners()` to enumerate connected recipients and `snapshot_due()` to
+batch before a snapshot. Each owner has room for 16 messages sharing 512
+application bytes per snapshot. Excess messages expire. A missing owner
+or a single message over 512 bytes returns an error. Clients receive an
+owner action via `take_actions()`. The action tick is the publication tick.
+
+Transient messages bypass retries, configuration and replay. Their prefix
+uses six bytes plus 21 bytes per message and its data. It fits after
+reliable notices in a snapshot datagram when possible. Otherwise a
+separate datagram carries the prefix once. Loss of that datagram does
+not delay a snapshot. Clients skip duplicates and visual messages from
+older snapshots. Use matching builds and keep authoritative changes on
+the reliable path. Run `cargo test --locked -p genos-net --test server transient`
+to check recipient isolation, overflow, loss, retries and fallback.
 
 Notices retry until acknowledged. They arrive in channel order. The
 client permits 256 pending requests. The server permits 1,024 queued

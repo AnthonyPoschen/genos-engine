@@ -1,0 +1,23 @@
+{
+ "front":{"centre_u":385,"eye_v":393,"px_per_mm":3.32},
+ "side":{"ear_u":1013.2,"eye_v":385,"px_per_mm":3.32,"facing":"right"},
+ "eye_height_mm":1684,"ear_depth_mm":10,
+ "landmarks":[
+  ["forehead",385,262,1406,254,"outline"],
+  ["brow",385,339,1431,331,"outline"],
+  ["root",385,367,1418,359,"outline"],
+  ["bridge",385,426,1447,418,"outline"],
+  ["nose tip",385,502,1489,494,"outline"],
+  ["subnasal",385,546,1446,538,"outline"],
+  ["mouth mass",385,597,1455,589,"outline"],
+  ["chin crease",385,687,1439,679,"outline"],
+  ["chin",385,738,1452,730,"outline"],
+  ["brow tail",516,343,1380,330,"estimate"],
+  ["eye centre",490,393,1345,385,"estimate"],
+  ["outer socket",541,400,1290,392,"estimate"],
+  ["alar wing",441,526,1387,520,"paired"],
+  ["mouth corner",469,632,1374,622,"paired"],
+  ["jaw angle",579,682,1084,666,"estimate"],
+  ["nape",385,707,853,699,"rear"]
+ ]
+}

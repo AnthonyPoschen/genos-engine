@@ -302,6 +302,8 @@ fn measure(
             summary(gpu.into_iter().map(|d| d.as_secs_f64() * 1000.).collect())?,
         ),
         ("device_bytes", int(renderer.device_bytes().cast_signed())),
+        ("shape_pages", count(renderer.shape_pages().0)),
+        ("shape_capacity_bytes", int(renderer.shape_pages().1.cast_signed())),
         (
             "shape_upload_bytes",
             int((renderer.shape_upload_bytes() - before).cast_signed()),
@@ -318,11 +320,12 @@ fn record_plants(trial: &Trial, fields: &mut Value) {
             .iter()
             .filter_map(|s| {
                 let i = s.variant?;
+                let recipe = genos_foliage::catalogue::RECIPES[i];
                 let n = s.instances();
                 Some(object([
                     ("id", count(i)),
-                    ("kind", string(super::flora::kind(i))),
-                    ("seed", int(i64::from(super::flora::recipe(i).seed))),
+                    ("kind", string(recipe.kind.name())),
+                    ("seed", int(i64::from(recipe.seed))),
                     ("instances", count(n)),
                     ("triangles", count(s.stored_triangles())),
                     ("alternate_triangles", array(s.extra.map(count).to_vec())),

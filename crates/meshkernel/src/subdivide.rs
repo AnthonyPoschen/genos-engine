@@ -72,25 +72,44 @@ impl Mesh {
     /// is negative or not a number, no faces, an edge with three or more faces, a result over
     /// the `max_faces` setting ([`crate::settings::MeshSettings`], 10 million by default), or a result the topology check names when the mesh was clean before.
     pub fn subdivide(&mut self, levels: usize, creases: &[([u64; 2], f64)]) -> Result<Change, String> {
+        self.subdivide_scope(levels, creases, &BTreeSet::new())
+    }
+
+    pub(crate) fn subdivide_scope(&mut self, levels: usize, creases: &[([u64; 2], f64)], scope: &BTreeSet<u64>) -> Result<Change, String> {
         if !(1..=4).contains(&levels) {
             return Err("levels is a whole number from 1 to 4".into());
         }
-        if self.model.faces.is_empty() {
+        let mut keep = BTreeSet::new();
+        if !scope.is_empty() {
+            for (&face, corners) in &self.model.faces {
+                let selected = corners.iter().filter(|v| scope.contains(*v)).count();
+                if selected == 0 {
+                    keep.insert(face);
+                } else if selected != corners.len() {
+                    return Err(format!("face {face} crosses the subdivision scope; include all parts sharing the seam"));
+                }
+            }
+        }
+        if self.model.faces.len() == keep.len() {
             return Err("there are no faces to subdivide".into());
         }
-        let corners: usize = self.model.faces.values().map(Vec::len).sum();
+        let selected = self.model.faces.iter().filter(|(id, _)| !keep.contains(*id)).map(|(_, corners)| corners);
+        let corners: usize = selected.clone().map(Vec::len).sum();
         let most = self.settings.max_faces;
-        let made = corners.saturating_mul(4_usize.pow(u32::try_from(levels - 1).unwrap_or(0)));
+        let made = corners.saturating_mul(4_usize.pow(u32::try_from(levels - 1).unwrap_or(0))).saturating_add(keep.len());
         if made > most {
             return Err(format!("{levels} levels would make {made} faces, more than the max_faces setting of {most}; raise it with set_mesh_settings or use fewer levels"));
         }
-        let edges: BTreeSet<Key> = self.model.faces.values().flat_map(|c| (0..c.len()).map(|i| key(c[i], c[(i + 1) % c.len()]))).collect();
+        let edges: BTreeSet<Key> = selected.flat_map(|c| (0..c.len()).map(|i| key(c[i], c[(i + 1) % c.len()]))).collect();
         let mut sharp: BTreeMap<Key, f64> = BTreeMap::new();
         for &([a, b], sharpness) in creases {
             if !(sharpness >= 0.0 && sharpness.is_finite()) {
                 return Err("a crease's sharpness is a number, 0 or more".into());
             }
             if !edges.contains(&key(a, b)) {
+                if !scope.is_empty() {
+                    return Err(format!("edge {a} to {b} is not in the selected parts"));
+                }
                 return Err(format!("edge {a} to {b} is not in the mesh"));
             }
             if sharpness > 0.0 {
@@ -99,7 +118,7 @@ impl Mesh {
         }
         let was_clean = topology::check(&self.model).failures().is_empty();
         let before = self.clone();
-        let result = (0..levels).try_for_each(|_| self.level(&mut sharp));
+        let result = (0..levels).try_for_each(|_| self.level(&mut sharp, &keep));
         let clean_now = result.is_ok() && topology::check(&self.model).failures().is_empty();
         if result.is_err() || (was_clean && !clean_now) {
             *self = before;
@@ -108,13 +127,13 @@ impl Mesh {
         Ok(Change {
             added_vertices: self.model.vertices.keys().filter(|id| !before.model.vertices.contains_key(id)).copied().collect(),
             removed_vertices: Vec::new(),
-            added_faces: self.model.faces.keys().copied().collect(),
-            removed_faces: before.model.faces.keys().copied().collect(),
+            added_faces: self.model.faces.keys().filter(|id| !keep.contains(*id)).copied().collect(),
+            removed_faces: before.model.faces.keys().filter(|id| !keep.contains(*id)).copied().collect(),
         })
     }
 
-    fn level(&mut self, sharp: &mut BTreeMap<Key, f64>) -> Result<(), String> {
-        let faces: Vec<(u64, Vec<u64>)> = self.model.faces.iter().map(|(id, c)| (*id, c.clone())).collect();
+    fn level(&mut self, sharp: &mut BTreeMap<Key, f64>, keep: &BTreeSet<u64>) -> Result<(), String> {
+        let faces: Vec<(u64, Vec<u64>)> = self.model.faces.iter().filter(|(id, _)| !keep.contains(*id)).map(|(id, c)| (*id, c.clone())).collect();
         let mut edge_faces: BTreeMap<Key, Vec<usize>> = BTreeMap::new();
         let mut vertex_faces: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
         for (at, (_, corners)) in faces.iter().enumerate() {
@@ -166,10 +185,10 @@ impl Mesh {
             let added: Vec<u64> = edge_ids.chain(face_ids).collect();
             part.vertices.extend(added);
         }
-        let old_uvs = std::mem::take(&mut self.model.uvs);
         for (at, (id, corners)) in faces.iter().enumerate() {
             self.model.faces.remove(id);
-            let uv = old_uvs.get(id).filter(|map| corners.iter().all(|c| map.contains_key(c)));
+            let previous = self.model.uvs.remove(id);
+            let uv = previous.as_ref().filter(|map| corners.iter().all(|c| map.contains_key(c)));
             let n = corners.len();
             let corner_uv = |i: usize| uv.and_then(|map| map.get(&corners[i % n]).copied());
             let face_uv = uv.map(|_| {

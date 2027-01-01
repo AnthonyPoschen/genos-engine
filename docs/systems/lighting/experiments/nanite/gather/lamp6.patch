@@ -1,0 +1,59 @@
+--- a/landscape_sun.glsl
++++ b/landscape_sun.glsl
+@@ -23,7 +23,7 @@
+ }
+
+ bool landscape_hit(uint at, vec3 eye, vec3 origin, vec3 dir, bool nearest, inout float limit, inout vec3 normal) {
+-    precise vec3 s = origin - (landscape_point(at) - eye);
++    precise vec3 s = eye - landscape_point(at);
+     vec3 e1 = landscape_point(at + 3u);
+     vec3 e2 = landscape_point(at + 6u);
+     vec3 p = cross(dir, e2);
+@@ -47,13 +47,16 @@
+     uint end = root + mesh_field.words[root + 3u];
+     uint at = root;
+     [[dont_unroll]] while (at < end) {
+-        uint next = at + mesh_field.words[at + 3u];
+-        if (!landscape_box(at, eye, origin, inv, limit)) {
+-            at = next;
+-            continue;
+-        }
+-        uint count = mesh_field.words[at + 7u];
+-        at += LANDSCAPE_NODE;
++        uint count;
++        do {
++            uint next = at + mesh_field.words[at + 3u];
++            count = mesh_field.words[at + 7u];
++            bool hit = landscape_box(at, eye, origin, inv, limit);
++            at = hit ? at + LANDSCAPE_NODE : next;
++            if (hit && count != 0u) break;
++            count = 0u;
++        } while (at < end);
++        if (count == 0u) return limit < before;
+         [[dont_unroll]] for (uint i = 0u; i < count; i++, at += LANDSCAPE_TRIANGLE) {
+             if (landscape_hit(at, eye, origin, dir, nearest, limit, normal) && !nearest) return true;
+         }
+@@ -73,13 +76,16 @@
+     uint end = root + mesh_field.words[root + (structural ? 0u : 1u)];
+     uint at = root + 2u;
+     [[dont_unroll]] while (at < end) {
+-        uint next = at + mesh_field.words[at + 3u];
+-        if (!landscape_box(at, eye, origin, inv, limit)) {
+-            at = next;
+-            continue;
+-        }
+-        uint count = mesh_field.words[at + 7u];
+-        at += LANDSCAPE_NODE;
++        uint count;
++        do {
++            uint next = at + mesh_field.words[at + 3u];
++            count = mesh_field.words[at + 7u];
++            bool hit = landscape_box(at, eye, origin, inv, limit);
++            at = hit ? at + LANDSCAPE_NODE : next;
++            if (hit && count != 0u) break;
++            count = 0u;
++        } while (at < end);
++        if (count == 0u) return limit < before;
+         [[dont_unroll]] for (uint i = 0u; i < count; i++, at += LANDSCAPE_INSTANCE) {
+             // A zero offset retires a static reference after its owner moves.
+             if (mesh_field.words[at] == 0u) continue;

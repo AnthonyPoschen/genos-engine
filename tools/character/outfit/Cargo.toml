@@ -1,0 +1,19 @@
+[package]
+name = "genos-character-outfit"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+serde_json = { version = "1", features = ["float_roundtrip"] }
+genos-load = { path = "../../../crates/load" }
+genos-character = { path = ".." }
+num-traits = "0.2"
+genos-meshkernel = { path = "../../../crates/meshkernel" }
+genos-json = { path = "../../../crates/json" }
+glam = { version = "0.30", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+png = "0.17"

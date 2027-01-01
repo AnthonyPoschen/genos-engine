@@ -21,6 +21,8 @@ use super::{
 };
 
 mod bindings;
+#[cfg(test)]
+mod grass_tests;
 
 /// Keep a released preview's trail moving with the editor clock.
 pub(super) fn advance_water(scene: &mut Scene, dt: f32) {
@@ -30,11 +32,17 @@ pub(super) fn advance_water(scene: &mut Scene, dt: f32) {
     }
 }
 
+/// The game scene directory selected by the launcher's `--scenes` option.
+#[must_use]
+pub fn game_scenes_dir() -> Option<std::ffi::OsString> {
+    std::env::var_os("GENOS_SCENES").filter(|dir| !dir.is_empty())
+}
+
 /// The scene catalog: the scene files, then a game's own (`GENOS_SCENES`).
 /// A name the list already has keeps its first file.
 pub(crate) fn scene_entries() -> Result<Vec<genos_scene_lib::Entry>, String> {
     let mut entries = genos_scene_lib::load_dir(&genos_scene_lib::scenes_dir())?;
-    if let Some(dir) = std::env::var_os("GENOS_SCENES").filter(|dir| !dir.is_empty()) {
+    if let Some(dir) = game_scenes_dir() {
         for entry in genos_scene_lib::load_dir(Path::new(&dir))? {
             if !entries.iter().any(|known| known.name == entry.name) {
                 entries.push(entry);
@@ -68,9 +76,55 @@ pub struct LiveScene {
     tracked_tab: Option<String>,
     load_world: World,
     pending_edits: Option<(usize, Overrides)>,
+    selected_models: ModelLayer,
+}
+
+/// Decoded models shared between a preview and its accepted spawn.
+#[derive(Default)]
+pub struct ModelLayer {
+    models: std::collections::BTreeMap<PathBuf, genos_load::GltfScene>,
+}
+
+impl ModelLayer {
+    /// Borrow a decoded source for one or more independent preview instances.
+    ///
+    /// # Errors
+    /// Returns an error if the path cannot be resolved or the model cannot be loaded.
+    pub fn load(&mut self, path: impl AsRef<Path>) -> Result<&genos_load::GltfScene, String> {
+        let key = genos_load::model_path(path.as_ref()).canonicalize().map_err(|e| format!("{}: {e}", path.as_ref().display()))?;
+        Ok(match self.models.entry(key) {
+            std::collections::btree_map::Entry::Occupied(slot) => slot.into_mut(),
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                let model = genos_load::load_gltf_file(slot.key()).map_err(|e| e.to_string())?;
+                slot.insert(model)
+            }
+        })
+    }
+
+    /// Consume the matching source for a mutable instance, or load a cache miss.
+    ///
+    /// # Errors
+    /// Returns an error if an uncached model cannot be loaded.
+    pub fn take(&mut self, path: &Path) -> Result<genos_load::GltfScene, String> {
+        if let Some(model) = genos_load::model_path(path).canonicalize().ok().and_then(|key| self.models.remove(&key)) {
+            return Ok(model);
+        }
+        genos_load::load_gltf_file(path).map_err(|e| e.to_string())
+    }
 }
 
 impl LiveScene {
+    /// The most recently accepted preview, bounded to one pending selection.
+    pub fn selected_models(&mut self) -> &mut ModelLayer {
+        &mut self.selected_models
+    }
+
+    /// Record a runtime diagnostic in the current scene session log.
+    pub fn log_session(&mut self, line: &str) {
+        use std::io::Write as _;
+        let _ = writeln!(self.app.log, "{line}");
+    }
+
     /// Read the scene catalog and open `scene`. `out` keeps the folds and the
     /// tab between runs. Mesh scenes are not listed: the mesh viewer is
     /// `genos-mesh`.
@@ -133,6 +187,7 @@ impl LiveScene {
             tracked_tab: None,
             load_world: loading_world(),
             pending_edits: None,
+            selected_models: ModelLayer::default(),
         }
     }
 
@@ -163,11 +218,18 @@ impl LiveScene {
         let mut overrides = disk.overrides;
         overrides.merge_changes(&pending.1, &self.app.authored);
         let next = overrides.merge_into(&text);
+        if let Some(stream) = &mut self.app.terrain {
+            stream.save_children(path.parent().ok_or("missing scene folder")?, entry, scene)?;
+        }
         if next != text {
             genos_scene_lib::replace_scene_text(path, &next)?;
         }
         entry.overrides = overrides;
         self.pending_edits = None;
+        if self.app.terrain.is_some() {
+            let (stream, world) = self.app.terrain_mut()?;
+            stream.move_grades(world, scene)?;
+        }
         Ok(())
     }
 
@@ -199,12 +261,16 @@ impl LiveScene {
             {
                 scene.sync_floor();
                 world.scene = scene;
+                if let Some(stream) = &self.app.terrain {
+                    stream.sync_children(world);
+                }
                 return;
             }
         }
         let mut next = World::from_scene(scene);
         if let (Some(stream), Show::Still(previous)) = (&mut self.app.terrain, &mut self.app.show) {
             stream.move_to(previous, &mut next);
+            stream.sync_children(&mut next);
         }
         self.app.show = Show::Still(next);
         // The placed meshes' rows came with the scene; their drawings did not.
@@ -287,6 +353,12 @@ impl LiveScene {
         }
     }
 
+    /// Detail residency after the latest terrain update, for opted-in scenes.
+    #[must_use]
+    pub fn scenery_stats(&self) -> Option<super::SceneryStats> {
+        self.app.terrain.as_ref()?.scenery_stats()
+    }
+
     /// Finish streaming the start of a fixed-tick replay before sampling its first wheel.
     ///
     /// # Errors
@@ -296,11 +368,41 @@ impl LiveScene {
         stream.prepare([eye.x, eye.y, eye.z], world)
     }
 
+    /// Cached planet frame for the finest streamed cell at this location.
+    #[must_use]
+    pub fn terrain_frame(&self, p: Vec3) -> Option<genos_math::curvature::CellFrame> {
+        self.app.terrain.as_ref()?.frame_at(p)
+    }
+
+    /// Map selection can use the coarser landscape beyond collision residency.
+    #[must_use]
+    pub fn survey_height(&self, p: Vec3) -> Option<f32> {
+        self.app.terrain.as_ref()?.ground.survey_height(p, self.world().scene.water.sea_level())
+    }
+
     /// Height of the resident terrain, step or deck at this position.
     /// The eye or vehicle height selects the active floor and reachable decks.
     #[must_use]
     pub fn terrain_height(&self, eye: genos_scene::Vec3) -> Option<f32> {
-        self.app.terrain.as_ref()?.ground.height([eye.x, eye.y, eye.z])
+        self.terrain_height_sampler()(eye)
+    }
+
+    /// Borrow only the resident ground for concurrent height queries.
+    /// Scoped workers finish before the scene can stream the next tiles.
+    pub fn terrain_height_sampler(&self) -> impl Fn(Vec3) -> Option<f32> + Sync + '_ {
+        let ground = self.app.terrain.as_ref().map(|terrain| &terrain.ground);
+        move |eye| ground?.height([eye.x, eye.y, eye.z])
+    }
+
+    /// Regional pack origins and sizes in cells, independent of streamed tiles.
+    pub fn terrain_bounds(&self) -> impl Iterator<Item = ([i32; 2], [u32; 2])> + '_ {
+        self.app.terrain.iter().flat_map(super::terrain::Stream::grid_bounds)
+    }
+
+    /// World width of one loaded terrain cell, or `None` without terrain.
+    #[must_use]
+    pub fn terrain_cell_m(&self) -> Option<f32> {
+        Some(self.app.terrain.as_ref()?.cell_m())
     }
 
     /// Resident patches and full brush history. Use `Grass::to_json` to save the paint.
@@ -314,8 +416,42 @@ impl LiveScene {
     /// # Errors
     /// The brush is invalid or its center has no resident terrain.
     pub fn paint_grass(&mut self, stroke: Stroke) -> Result<(), String> {
+        self.paint_grass_mix(stroke, Vec::new())
+    }
+
+    /// Paint a weighted selection of built-in tufts and scene-relative plant GLBs.
+    /// An empty list selects the default grass.
+    ///
+    /// # Errors
+    /// The brush, mesh, or ground is invalid. Previous paint stays intact.
+    pub fn paint_grass_mix(&mut self, stroke: Stroke, mix: Vec<(String, u32)>) -> Result<(), String> {
+        self.paint_flora(stroke, mix, false)
+    }
+
+    /// Paint foliage with an optional leaf-litter ground layer.
+    ///
+    /// # Errors
+    /// The brush, mesh, or ground is invalid. Previous paint stays intact.
+    pub fn paint_flora(&mut self, stroke: Stroke, mix: Vec<(String, u32)>, litter: bool) -> Result<(), String> {
         let (stream, world) = self.app.terrain_mut()?;
-        stream.foliage.paint(&stream.ground, world, stroke)
+        stream.foliage.paint(&stream.ground, world, stroke, mix, litter)
+    }
+
+    /// Append a Flora zone or brush stamp with per-entry scale ranges.
+    ///
+    /// # Errors
+    /// Reject invalid geometry, unavailable models and unloaded brush centers.
+    pub fn paint_flora_json(&mut self, value: &genos_json::Value) -> Result<(), String> {
+        let (stream, world) = self.app.terrain_mut()?;
+        stream.foliage.paint_json(&stream.ground, world, value)
+    }
+
+    /// Atomically replace the current scene's existing terrain-grass file.
+    ///
+    /// # Errors
+    /// No paint file is configured, the file is missing or it cannot be written.
+    pub fn save_grass(&self) -> Result<(), String> {
+        self.app.terrain.as_ref().ok_or("no terrain")?.foliage.save()
     }
 
     /// Replace the paint with a saved brush history, including strokes outside the current view.
@@ -345,6 +481,14 @@ impl LiveScene {
     /// The resident trees in scene order, including damaged trees and new plantings.
     pub fn terrain_trees(&self) -> impl Iterator<Item = &Tree> {
         self.app.terrain.iter().flat_map(|stream| stream.foliage.trees())
+    }
+
+    /// Wind parameters and clock for consumers that sample the field on the GPU.
+    #[must_use]
+    pub fn terrain_wind(&self) -> (Wind, f32) {
+        self.app.terrain.as_ref().map_or_else(Default::default, |stream| {
+            (stream.foliage.wind, stream.foliage.time_s)
+        })
     }
 
     /// Sample the wind at the current foliage time, or still air outside terrain scenes.
@@ -408,6 +552,26 @@ impl LiveScene {
             self.app.stream_terrain(camera)?;
         }
         Ok(false)
+    }
+
+    /// Fraction of a walk step clear of wood. Match the standing
+    /// hull used by terrain scenery and leave room to move away from contact.
+    #[must_use]
+    pub fn tree_walk_fraction(&self, start: Vec3, end: Vec3) -> f32 {
+        use genos_foliage::tree::SweepBox;
+        let hull = |eye| SweepBox::new(
+            genos_math::Mat4::from_translation(eye - Vec3::Y * genos_scene::CAMERA_HEIGHT),
+            Vec3::Y * 1.04,
+            Vec3::new(0.3, 0.8, 0.3),
+        );
+        let delta = end - start;
+        let a = hull(start);
+        let b = hull(end);
+        self.terrain_trees()
+            .filter_map(|tree| tree.sweep_walker(a, b))
+            .filter(|hit| delta.dot(hit.normal) < 0.)
+            .map(|hit| (hit.time - 0.01 / delta.length().max(0.01)).max(0.))
+            .fold(1., f32::min)
     }
 
     /// Resolve each swept chassis against the resident trees while sampling
@@ -687,6 +851,90 @@ mod terrain_tests {
     use std::fs;
     use std::time::{Duration, Instant};
 
+    #[test]
+    fn terrain_child_moves_one_draw_and_its_collision_across_boots() -> Result<(), Box<dyn std::error::Error>> {
+        use genos_scene::{saved::Overrides, Vec3};
+        use genos_terrain::collision::Hull;
+
+        let dir = std::env::temp_dir().join(format!("genos-terrain-child-{}", std::process::id()));
+        fs::create_dir_all(&dir)?;
+        let raw = dir.join("flat.r16");
+        fs::write(&raw, vec![0; 257 * 257 * 2])?;
+        let terrain = dir.join("flat.terrain");
+        if terrain.exists() {
+            fs::remove_file(&terrain)?;
+        }
+        genos_terrain::pack(&raw, &terrain, [0, 0], [1, 1], [0., 1.])?;
+        let vertices = [0_f32, 0., 0., 0., 4., 0., 4., 0., 0.];
+        fs::write(
+            dir.join("s.bin"),
+            vertices.into_iter().flat_map(f32::to_le_bytes).collect::<Vec<_>>(),
+        )?;
+        fs::write(
+            dir.join("hall.gltf"),
+            r#"{
+            "asset":{"version":"2.0"},
+            "buffers":[{"uri":"s.bin","byteLength":36}],
+            "bufferViews":[{"buffer":0,"byteLength":36}],
+            "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],
+            "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
+            "nodes":[
+                {"name":"Hall","translation":[100,0,100],"children":[1,2]},
+                {"mesh":0,"name":"Panel.solid","translation":[10,0,0]},
+                {"mesh":0,"name":"Panel.solid","translation":[20,0,0]}
+            ]
+        }"#,
+        )?;
+        let path = dir.join("hall.scene");
+        fs::write(&path, "name hall\nkind terrain\nterrain flat.terrain\nterrain-model hall.gltf\ncheckpoint start 100 2 95 yaw 0\ncheck start mean 1\n")?;
+        let open = || LiveScene::open_catalog(&dir, "hall", genos_scene_lib::load_dir(&dir)?);
+        let mut live = open()?;
+        let blocked = |live: &LiveScene, x| {
+            let at = |z| Hull::walker(Vec3::new(x, 0., z));
+            live.terrain_obstacles().unwrap().sweep(at(98.), at(102.)).is_some()
+        };
+        let drawn = |live: &LiveScene, x: f32| {
+            live.world().objects.iter().any(|o|
+            matches!(&o.kind, DrawKind::Mesh{pose,..} if (pose[12] - x).abs() < 0.001 && (o.bounds.center[0] - (x+2.)).abs() < 0.001))
+        };
+        assert!(blocked(&live, 111.) && !blocked(&live, 131.));
+        let mut edited = live.scene().clone();
+        let handle = edited.models().next().unwrap().0;
+        use genos_terrain::grade::{Grades, Modifier};
+        let grade_path = path.with_extension("grades.json");
+        let source = edited.models().next().unwrap().1.source.clone();
+        Grades {
+            modifiers: vec![Modifier {
+                id: "panel foundation".into(),
+                points: vec![[110., 99.], [114., 99.], [114., 101.], [110., 101.]],
+                follow: Some((source, [110., 0., 100.])),
+                height: 0.25,
+                ..Modifier::default()
+            }],
+        }
+        .save(&grade_path)?;
+        live.reload_grades()?;
+        let foundation = |scene: &LiveScene, x| scene.terrain_height(Vec3::new(x, 2., 100.));
+        assert_eq!(foundation(&live, 111.), Some(0.25));
+        edited.set_field(handle, "x", "130")?;
+        let mut edits = Overrides::default();
+        edits.update(live.scene(), &edited)?;
+        live.replace_scene(edited.clone());
+        assert!(drawn(&live, 130.) && !drawn(&live, 110.) && drawn(&live, 120.));
+        live.save_editor_edits("hall", &edited, &edits)?;
+        assert!(blocked(&live, 131.) && !blocked(&live, 111.));
+        assert_eq!(foundation(&live, 111.), Some(0.));
+        assert_eq!(foundation(&live, 131.), Some(0.25));
+        drop(live);
+        let reopened = open()?;
+        assert_eq!(foundation(&reopened, 131.), Some(0.25));
+        assert!(drawn(&reopened, 130.) && !drawn(&reopened, 110.) && drawn(&reopened, 120.));
+        assert!(blocked(&reopened, 131.) && !blocked(&reopened, 111.) && blocked(&reopened, 121.));
+        drop(reopened);
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
     fn bounds(live: &LiveScene) -> Option<[f32; 3]> {
         let mut bounds: Option<[f32; 3]> = None;
         for object in &live.world().objects {
@@ -741,7 +989,7 @@ mod terrain_tests {
         fs::write(&scene, text)?;
         let open = || LiveScene::open_catalog(&dir, "meadow", genos_scene_lib::load_dir(&dir)?);
         let visible = |live: &LiveScene| live.world().objects.iter().filter(|object| {
-            !object.hidden && matches!(object.kind, DrawKind::SkinnedMesh { .. })
+            !object.hidden && matches!(object.kind, DrawKind::Mesh { .. } | DrawKind::SkinnedMesh { .. })
         }).count();
         let brush = Stroke {
             center: [32., 32.], radius: 1., seed: 13, length: [0.25, 0.65], width: 0.025, density: 64,
@@ -787,6 +1035,13 @@ mod terrain_tests {
         let report = command(&mut live, "foliage_snapshot", r#"{"dump":true}"#)?;
         assert_eq!(report.get("paint"), Some(&saved));
         command(&mut live, "foliage_wind", r#"{"x":-3}"#)?;
+        let mut fern = brush.to_json();
+        if let genos_json::Value::Object(fields) = &mut fern {
+            fields.push(("ground".into(), genos_json::Value::String("litter".into())));
+        }
+        command(&mut live, "foliage_paint", &genos_json::encode(&fern))?;
+        let painted = live.terrain_grass().ok_or("missing brush")?;
+        assert!(painted.is_litter(painted.strokes().len() - 1));
         let erase = genos_json::encode(&Stroke { density: 0, ..brush }.to_json());
         let erased = command(&mut live, "foliage_paint", &erase)?;
         assert_eq!(erased.get("roots"), Some(&genos_json::int(0)));
@@ -867,12 +1122,16 @@ mod terrain_tests {
             live.poll_load(&mut camera)?;
             live.advance(1. / 60.);
             let grass = live.terrain_grass().ok_or("missing field")?;
-            assert_eq!(grass.guide_count(), live.world().skins.iter().map(Vec::len).sum::<usize>());
+            assert!(live.world().skins.is_empty(), "grass should share rigid tuft meshes");
+            assert!(grass.clumps().next().is_some());
+            let variants = grass.clumps().map(|c| c.variant).collect::<std::collections::BTreeSet<_>>();
+            assert_eq!(variants.len(), live.world().objects.iter().filter(|o| {
+                !o.hidden && matches!(o.kind, genos_render::DrawKind::Mesh { .. })
+            }).count());
             counts.push((grass.root_count(), grass.guide_count()));
         }
-        assert_eq!(counts[0], (0, 0));
-        assert!(counts[1].0 > 0 && counts[2].0 > counts[1].0);
-        assert_eq!(counts[2].1, 0);
+        // No distant CPU anchor grids. The mesh placements above remain resident.
+        assert_eq!(counts[..3], [(0, 0); 3]);
         assert!(counts[3].1 > 0 && counts[3].1 < counts[4].1);
         assert_eq!(counts[5..], [counts[3], counts[1], counts[0]]);
         fs::remove_dir_all(dir)?;
@@ -941,6 +1200,19 @@ mod terrain_tests {
             }
             std::thread::sleep(Duration::from_millis(2));
         }
+        drop(live);
+        // A reopened scene must see external buffer edits even if the glTF is unchanged.
+        let mut raised = vertices;
+        for corner in raised.chunks_exact_mut(3) {
+            corner[1] += 1.;
+        }
+        fs::write(dir.join("deck.bin"), raised.into_iter().flat_map(f32::to_le_bytes).collect::<Vec<_>>())?;
+        let updated = LiveScene::open_catalog(&dir, "deck", genos_scene_lib::load_dir(&dir)?)?;
+        assert_eq!(updated.terrain_height(Vec3::new(-131., 135.7, -127.)), Some(134.));
+        drop(updated);
+        fs::remove_file(dir.join("deck.bin"))?;
+        let missing = LiveScene::open_catalog(&dir, "deck", genos_scene_lib::load_dir(&dir)?);
+        assert!(matches!(missing, Err(error) if error.contains("deck.gltf")));
         fs::remove_dir_all(dir)?;
         Ok(())
     }
@@ -1045,6 +1317,11 @@ mod terrain_tests {
         let mut live = LiveScene::open_catalog(&dir, "hills", genos_scene_lib::load_dir(&dir)?)?;
         let mut camera = Camera::new(0.0, 0.0, 0.0);
         live.opening_view(&mut camera)?;
+        live.poll_load(&mut camera)?;
+        let frame = live.terrain_frame(camera.position).ok_or("missing resident frame")?;
+        assert_eq!(frame.center, [37500., -37500.]);
+        assert_eq!(Some(frame), camera.physics.terrain_frame);
+        assert!(frame.down.x < 0. && frame.down.z > 0. && frame.down.y < -0.99);
         assert!(camera.far > 60_000.0, "survey horizon clipped at {} m", camera.far);
         let mut points = 0;
         let mut first = [f32::MAX; 3];
@@ -1116,3 +1393,35 @@ mod terrain_tests {
         Ok(())
     }
 }
+
+impl LiveScene {
+    /// Refresh only the terrain sidecar, preserving unsaved objects and the camera.
+    ///
+    /// # Errors
+    /// Returns an error if the scene has no file or terrain, or if the engine
+    /// cannot read, validate, anchor or apply the grades.
+    pub fn reload_grades(&mut self) -> Result<(), String> {
+        let path = self
+            .entry()
+            .path
+            .as_ref()
+            .ok_or("no scene file")?
+            .with_extension("grades.json");
+        let mut grades = genos_terrain::grade::Grades::load(&path)?;
+        crate::terrain::grading::anchor(&mut grades, self.scene())?;
+        let (stream, world) = self.app.terrain_mut()?;
+        stream.replace_grades(world, grades)
+    }
+}
+
+impl LiveScene {
+    /// # Errors
+    /// Returns an error if a referenced terrain child is missing or the
+    /// adjusted grades fail validation.
+    pub fn anchor_grades(&self, grades: &mut genos_terrain::grade::Grades) -> Result<(), String> {
+        crate::terrain::grading::anchor(grades, self.scene())
+    }
+}
+
+#[cfg(test)]
+mod grades;

@@ -1,6 +1,5 @@
 //! `Scene::jobs` is the scheduler settings value.
 
-#![expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
 
 use genos_jobs::{JobSettings, Order};
 use genos_scene::{EngineSettings, Floor, Scene, Vec3};

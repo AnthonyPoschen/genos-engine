@@ -1,3 +1,5 @@
+mod biome;
+mod export;
 mod field;
 mod flight;
 mod view;
@@ -10,6 +12,9 @@ use genos_scene::EngineSettings;
 use std::{path::PathBuf, process::ExitCode};
 
 const HELP: &str = "genos-foliage-view   Step a tree and a painted field at 60 Hz.
+  --export-plant ID       Export unit-height triangles as JSON. Optional --seed N
+  --catalogue             Print species, model coverage and versioned recipes as JSON
+  --biome ID              Measure instancing for 10,000 sites and exit (see --catalogue)
   --flight                Cross a 16 km grassland at nine heights. --steps sets
                           ticks per leg, --play draws every tick, --screenshot
                           saves each waypoint and metrics to <out>/foliage.
@@ -23,7 +28,7 @@ const HELP: &str = "genos-foliage-view   Step a tree and a painted field at 60 H
   --sweep                 Roll a contact across the grass for the first 3 seconds
   --steps N               Ticks (default 90, continuous with --play)
   --replay                Check two identical fixed runs including every guide
-  --dump                  Print patch offsets and tree segments
+  --dump                  Print patch offsets and tree segments, or blade statistics on export
   --play                  Interactive. Click ground to paint. R resets, V changes
                           checkpoint, P pauses, 1/2 switch scenes, H hides the panel.
   --mcp-port PORT         Serve the command catalogue during play (0 selects a free port)
@@ -43,8 +48,19 @@ enum Mode {
 }
 
 #[derive(Default)]
+enum Workload {
+    #[default]
+    Field,
+    Flight,
+    Catalogue,
+    Export(usize),
+    Biome(String),
+}
+
+#[derive(Default)]
 struct Options {
-    flight: bool,
+    workload: Workload,
+    seed: Option<u32>,
     scene: String,
     view: String,
     load: Option<PathBuf>,
@@ -87,7 +103,22 @@ impl Options {
             };
             match arg.as_str() {
                 "-h" | "--help" => return Ok(None),
-                "--flight" => options.flight = true,
+                "--export-plant" | "--catalogue" | "--biome" | "--flight"
+                    if !matches!(options.workload, Workload::Field) =>
+                {
+                    return Err(
+                        "select only one of --export-plant, --catalogue, --biome or --flight"
+                            .into(),
+                    );
+                }
+                "--export-plant" => {
+                    options.workload =
+                        Workload::Export(value()?.parse().map_err(|_| "invalid recipe id")?);
+                }
+                "--seed" => options.seed = Some(value()?.parse().map_err(|_| "invalid seed")?),
+                "--catalogue" => options.workload = Workload::Catalogue,
+                "--biome" => options.workload = Workload::Biome(value()?),
+                "--flight" => options.workload = Workload::Flight,
                 "--scene" => options.scene = value()?,
                 "--view" => options.view = value()?,
                 "--load-paint" => options.load = Some(value()?.into()),
@@ -160,8 +191,21 @@ fn run() -> Result<(), String> {
         println!("{HELP}");
         return Ok(());
     };
-    if options.flight {
-        return flight::run(&options);
+    if options.seed.is_some() && !matches!(options.workload, Workload::Export(_)) {
+        return Err("--seed requires --export-plant".into());
+    }
+    match &options.workload {
+        Workload::Export(id) => return export::plant(*id, options.seed, options.output.dump),
+        Workload::Catalogue => {
+            println!("{}", encode(&genos_debug::foliage::catalogue()));
+            return Ok(());
+        }
+        Workload::Biome(id) => {
+            println!("{}", encode(&biome::measure(id, 10_000)?));
+            return Ok(());
+        }
+        Workload::Flight => return flight::run(&options),
+        Workload::Field => {}
     }
     let mut trial = Trial::new(&options)?;
     if options.mode != Mode::Play {

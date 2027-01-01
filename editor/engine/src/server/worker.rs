@@ -1,6 +1,8 @@
 //! A replaceable engine behind the supervisor's private socket pair.
 //! Only the active worker holds the writer lease or accepts scene commands.
+mod cell_plan;
 mod hold;
+mod terrain;
 use super::viewport::Views;
 use super::{artifact::Artifact, endpoint::Endpoint, nonce, CONTROL, PROTOCOL};
 use crate::{project::Project, wire};
@@ -268,12 +270,29 @@ impl Engine {
                     Err(error) => genos_mcp::tool_content(error, true),
                 },
             )
+        } else if method == "tools/call" && matches!(tool, "editor.cell_plan" | "editor.terrain") {
+            let call = if tool == "editor.terrain" {
+                terrain::call
+            } else {
+                cell_plan::call
+            };
+            Ok(match call(project, params) {
+                Ok(value) => genos_mcp::tool_content(json::encode(&value), false),
+                Err(error) => genos_mcp::tool_content(error, true),
+            })
         } else if method == "tools/call" && tool == "editor.context" {
             let mut result = Self::context(&mut self.views.ask, &token, session, params);
             if let Ok(Value::Object(fields)) = &mut result {
                 // Audio chunks and walkthrough pages are independent of the live inspector.
                 if fields.iter().any(|(key, _)| key == "requests") {
-                    fields.push(("author".into(), self.views.inspector_context()));
+                    let author = self.views.inspector_context();
+                    if let Some(marked) = author.get("marked_cells") {
+                        fields.push(("marked_cells".into(), marked.clone()));
+                    }
+                    fields.push(("author".into(), author));
+                    if let Some(view) = genos_mcp::terrain_view::read(&project.root) {
+                        fields.push(("terrain_view".into(), view));
+                    }
                 }
             }
             Ok(match result {

@@ -271,7 +271,7 @@ The full replay uses the original 12 forest cameras including the 150 m soldier 
 | needles, leaves, shrub, blades | Check individual sprays, leaf folds, layered shoots and grass seed heads. |
 | medium, distant, distant-scope, distant-detail | Follow the same pair from 22 m to 150 m and compare the production lens with a separate 8× projection. |
 
-The [source generator](../../debug/geometry/src/flora.rs) gives each variant a stable seed.
+The [engine catalogue](../../crates/foliage/src/catalogue.rs) gives each variant a stable seed.
 The valley keeps the original tree and shrub sites and replaces the two framing trees with a fir and a broadleaf.
 The existing landscape grass remains active. Six fixed clump meshes add a finer layer beside the trail from
 Z −15.6 m to 160 m. These clumps share the world-space planting in both scenes. They are separate from camera-following grass.

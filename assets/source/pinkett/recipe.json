@@ -1,0 +1,85 @@
+{
+  "skin_rgb": [
+    101,
+    66,
+    50
+  ],
+  "iris_rgb": [
+    54,
+    34,
+    24
+  ],
+  "hair_rgb": [
+    22,
+    17,
+    15
+  ],
+  "detail": 0.66,
+  "part_x_mm": null,
+  "hairline_mm": 74,
+  "sideburn_mm": 1,
+  "hair_length": 0.26,
+  "brow_density": 0.66,
+  "scalp_count": 15000,
+  "nose_drop_mm": 37,
+  "mouth_drop_mm": 59,
+  "chin_drop_mm": 110,
+  "nose_depth_mm": 1,
+  "mouth_depth_mm": 2,
+  "chin_depth_mm": 1,
+  "cheek_scale": 0.99,
+  "jaw_scale": 0.94,
+  "nose_scale": 1.36,
+  "mouth_scale": 1.13,
+  "lip_scale": 1.0,
+  "name": "FrontStudy",
+  "pupils": [
+    [
+      522,
+      743
+    ],
+    [
+      819,
+      746
+    ]
+  ],
+  "temple_inset_mm": 6,
+  "ear_tuck": 0.44,
+  "ear_drop_mm": 3,
+  "crown_drop_mm": 10,
+  "forehead_scale": 0.948,
+  "bridge_depth_mm": -7,
+  "lip_roll": 0.44,
+  "lip_close_mm": 1.95,
+  "upper_lip_mm": 5.5,
+  "lower_lip_mm": 5.7,
+  "seam_inset_mm": 3,
+  "chin_inset_mm": 4,
+  "ear_inset_mm": 4,
+  "tip_depth_mm": -3.5,
+  "tip_drop_mm": 2.6,
+  "bridge_relax": 11,
+  "lip_radius_mm": 12.7,
+  "lip_tint": [
+    1.17,
+    0.81,
+    0.98
+  ],
+  "lower_lip_tint": [
+    25,
+    16,
+    15
+  ],
+  "hairline_curve": [
+    83,
+    81,
+    78,
+    74,
+    69,
+    62,
+    43
+  ],
+  "brow_height_mm": 17,
+  "brow_arch_mm": 2,
+  "hair_scatter": 1.42
+}

@@ -190,7 +190,7 @@ impl Gpu {
                 (self.fns.cmd_dispatch)(self.cmd, *groups, 1, 1);
             }
         }
-        memory_barrier(self, COMPUTE_STAGE, VERTEX_STAGE, 0x40, 0x20);
+        memory_barrier(self, COMPUTE_STAGE, COMPUTE_STAGE | VERTEX_STAGE, 0x40, 0x20);
     }
 
     pub(super) fn destroy_skin_cache(&mut self) {

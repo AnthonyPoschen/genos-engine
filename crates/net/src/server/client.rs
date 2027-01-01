@@ -109,11 +109,39 @@ impl Client {
             }
             self.actions.push(action);
         }
-        if incoming.payload.is_empty() {
+        let mut payload = incoming.payload.as_slice();
+        if let [super::BLOCK_TRANSIENT, count, tail @ ..] = payload {
+            if usize::from(*count) > super::MAX_TRANSIENT {
+                return Err("invalid transient count".into());
+            }
+            payload = tail;
+            let snapshot_tick = read_word(&mut payload)?;
+            let mut remaining = MAX_ACTION_BYTES;
+            for _ in 0..*count {
+                let size = usize::from(u16::from_le_bytes(read_bytes(&mut payload)?));
+                let (record, rest) = payload
+                    .split_at_checked(size)
+                    .ok_or("short transient action")?;
+                payload = rest;
+                let action = decode_action(record)?;
+                if action.scope != Scope::Owner || action.data.len() > remaining {
+                    return Err("invalid transient action".into());
+                }
+                remaining -= action.data.len();
+                if !incoming.duplicate
+                    && self
+                        .view()
+                        .is_none_or(|(tick, _)| !newer(tick, snapshot_tick))
+                {
+                    self.actions.push(action);
+                }
+            }
+        }
+        if payload.is_empty() {
             return Ok(());
         }
         let Some((&[BLOCK_SNAPSHOT, a, b, c, d, part, count, lo, hi], body)) =
-            incoming.payload.split_first_chunk::<9>()
+            payload.split_first_chunk::<9>()
         else {
             return Err("invalid snapshot header".into());
         };

@@ -1,6 +1,5 @@
 //! Deterministic tests for P3.1 (DQS), P3.4 (3-loop joint check), and P3.5 (correctives).
 
-#![expect(clippy::expect_used, reason = "tests fail by panicking")]
 
 use std::collections::BTreeMap;
 

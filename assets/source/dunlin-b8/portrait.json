@@ -1,0 +1,15 @@
+{
+  "apertures": "../dunlin-b3/samples.json",
+  "aperture_count": 14,
+  "sections": "../dunlin-review/sections.json",
+  "section_count": 60,
+  "skin": "face",
+  "eyes": [
+    {"part":"eye_l","centre_mm":[31.5,1684,98.05],"radius_mm":12.3},
+    {"part":"eye_r","centre_mm":[-31.5,1684,98.05],"radius_mm":12.3}
+  ],
+  "columns_mm": [-6,6],
+  "step_mm": 0.2,
+  "radius_tolerance_mm": 0.01,
+  "max_change_mm": 0.2
+}

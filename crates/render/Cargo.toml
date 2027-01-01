@@ -23,6 +23,7 @@ genos-restir-ref = { path = "../restir-ref" }
 genos-window = { path = "../window" }
 
 [dev-dependencies]
+genos-json = { path = "../json" }
 genos-cook = { path = "../cook" }
 genos-fog-ref = { path = "../fog-ref" }
 genos-ui = { path = "../ui" }

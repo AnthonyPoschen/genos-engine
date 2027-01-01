@@ -32,6 +32,11 @@ fn main() {
             &out.join(format!("{name}.frag.spv")),
             &format!("KNOCKOUT_{name}"),
         );
+        compile_glslc_define(
+            "shaders/vis_shade.comp",
+            &out.join(format!("vis_shade_{name}.comp.spv")),
+            &format!("KNOCKOUT_{name}"),
+        );
     }
     compile("shaders/glass.frag", &out.join("glass.frag.spv"));
     let raster = compile_raster_modules(&out);
@@ -41,6 +46,8 @@ fn main() {
     let lighting = compile_lighting_modules(&out);
     write_shader_glue(&out, &raster, &media, &denoise, &lighting, &reflection_spv);
     rerun_shader_pieces();
+    println!("cargo:rerun-if-changed=shaders/blade.glsl");
+    println!("cargo:rerun-if-changed=shaders/leaf_light.glsl");
 }
 
 struct RasterModules {
@@ -51,6 +58,8 @@ struct RasterModules {
     wire: PathBuf,
     audio: PathBuf,
     fxaa: PathBuf,
+    taa: PathBuf,
+    native_aa: PathBuf,
 }
 
 fn compile_raster_modules(out: &std::path::Path) -> RasterModules {
@@ -61,6 +70,8 @@ fn compile_raster_modules(out: &std::path::Path) -> RasterModules {
         wire_vert: compile("shaders/wire.vert", &out.join("wire.vert.spv")),
         wire: compile("shaders/wire.frag", &out.join("wire.frag.spv")),
         audio: compile("shaders/transmit.comp", &out.join("transmit.comp.spv")),
+        taa: compile("shaders/taa.comp", &out.join("taa.comp.spv")),
+        native_aa: compile("shaders/native_aa.comp", &out.join("native_aa.comp.spv")),
         fxaa: compile("shaders/fxaa.comp", &out.join("fxaa.comp.spv")),
     }
 }
@@ -143,7 +154,7 @@ fn compile_lighting_modules(out: &std::path::Path) -> Vec<(&'static str, PathBuf
         ("CONE_WEIGHTS_SPV", "cone_weights.comp"),
         ("CONE_MERGE_SPV", "cone_merge.comp"),
         ("CONE_SHADE_SPV", "cone_shade.comp"),
-        ("CONE_LAMPS_SPV", "cone_lamps.comp"),
+        ("CONE_LAMP_STARTS_SPV", "cone_lamp_starts.comp"),
         ("CONE_SPREAD_SPV", "cone_spread.comp"),
         ("CONE_LIGHT_SPV", "cone_light.comp"),
         ("CONE_LANDSCAPE_SPV", "cone_landscape.comp"),
@@ -179,6 +190,32 @@ fn compile_lighting_modules(out: &std::path::Path) -> Vec<(&'static str, PathBuf
     .collect()
 }
 
+// Read the compiled std430 offset. A mismatched scene header made the first
+// landscape lighting dispatch interpret monitor data as lamps and grid indices.
+fn scene_tail_offset(path: &std::path::Path) -> u32 {
+    let bytes = std::fs::read(path).expect("compiled landscape shader");
+    let words: Vec<_> = bytes.as_chunks::<4>().0.iter().copied().map(u32::from_le_bytes).collect();
+    let mut module = &words[5..]; // SPIR-V header
+    let mut tail = None;
+    while let Some(&header) = module.first() {
+        let count = usize::try_from(header >> 16).unwrap();
+        assert!(count > 0, "empty SPIR-V instruction");
+        let (op, rest) = module.split_at(count);
+        module = rest;
+        match (header & 0xffff, op) {
+            // OpMemberName followed by OpMemberDecorate Offset.
+            (6, [_, block, member, name, 0]) if name.to_le_bytes() == *b"tail" => {
+                tail = Some((*block, *member));
+            }
+            (72, [_, block, member, 35, offset]) if tail == Some((*block, *member)) => {
+                return *offset;
+            }
+            _ => {}
+        }
+    }
+    panic!("missing SceneData.tail offset in cone_landscape.comp");
+}
+
 fn append_shader(text: &mut String, name: &str, path: &std::path::Path) {
     let file = path.file_name().unwrap().to_str().unwrap();
     writeln!(text, "pub static {name}: &[u8] = include_bytes!({file:?});").unwrap();
@@ -201,6 +238,8 @@ fn write_shader_glue(
         ("WIRE_VERT_SPV", &raster.wire_vert),
         ("WIRE_FRAG_SPV", &raster.wire),
         ("AUDIO_SPV", &raster.audio),
+        ("TAA_SPV", &raster.taa),
+        ("NATIVE_AA_SPV", &raster.native_aa),
         ("FXAA_SPV", &raster.fxaa),
         ("MEDIA_CHECK_SPV", &media.check),
         ("FROXEL_INJECT_SPV", &media.inject),
@@ -209,25 +248,14 @@ fn write_shader_glue(
     ] {
         append_shader(&mut glue_text, name, path);
     }
+    let tail = scene_tail_offset(&out.join("cone_landscape.comp.spv"));
+    writeln!(glue_text, "const _: () = assert!(crate::pack::SCENE_TAIL == {tail}, \"Rust scene header disagrees with SceneData.tail in cone_landscape.comp\");").unwrap();
     for (name, path) in lighting.iter().chain(reflection_spv) {
         append_shader(&mut glue_text, name, path);
     }
     append_hdr_compose(&mut glue_text, out);
     append_restir(&mut glue_text, out);
     append_particles(&mut glue_text, out);
-    for (name, source) in [
-        ("PLANT_DEPTH_VERT", "plant_depth.vert"),
-        ("PLANT_DEPTH_FRAG", "plant_depth.frag"),
-        ("PLANT_GBUFFER_VERT", "gbuffer.vert"),
-        ("PLANT_GBUFFER_FRAG", "gbuffer.frag"),
-    ] {
-        let spv = compile_glslc_define(
-            &format!("shaders/{source}"),
-            &out.join(format!("{name}.spv")),
-            "PLANT_DRAW",
-        );
-        append_shader(&mut glue_text, name, &spv);
-    }
     for (name, source) in [("MIRROR_VERT", "scene.vert"), ("MIRROR_FRAG", "reflections_albedo.frag")] {
         let spv = compile_glslc_define(
             &format!("shaders/{source}"),
@@ -236,18 +264,56 @@ fn write_shader_glue(
         );
         append_shader(&mut glue_text, name, &spv);
     }
-    let batches = compile("shaders/skin_draws.comp", &out.join("skin_draws.comp.spv"));
-    append_shader(&mut glue_text, "SKIN_DRAWS_SPV", &batches);
+    let shelter = compile("shaders/weather_shelter.comp", &out.join("weather_shelter.comp.spv"));
+    append_shader(&mut glue_text, "WEATHER_SHELTER_SPV", &shelter);
+    let shadow = compile("shaders/weather_shadow.comp", &out.join("weather_shadow.comp.spv"));
+    let air = compile("shaders/weather_air.comp", &out.join("weather_air.comp.spv"));
+    append_shader(&mut glue_text, "WEATHER_AIR_SPV", &air);
+    let sky = compile("shaders/weather_sky.comp", &out.join("weather_sky.comp.spv"));
+    append_shader(&mut glue_text, "WEATHER_SHADOW_SPV", &shadow);
+    append_shader(&mut glue_text, "WEATHER_SKY_SPV", &sky);
     let skin = compile("shaders/skin_cache.comp", &out.join("skin_cache.comp.spv"));
     append_shader(&mut glue_text, "SKIN_CACHE_SPV", &skin);
-    let plants = compile("shaders/plant_cull.comp", &out.join("plant_cull.comp.spv"));
-    append_shader(&mut glue_text, "PLANT_CULL_SPV", &plants);
-    let pyramid = compile("shaders/plant_hiz.comp", &out.join("plant_hiz.comp.spv"));
-    let occlusion = compile_glslc_define(
-        "shaders/plant_cull.comp", &out.join("plant_occlusion.spv"), "PLANT_HIZ",
-    );
-    for (name, spv) in [("PLANT_HIZ_SPV", pyramid), ("PLANT_OCCLUSION_SPV", occlusion)] {
-        append_shader(&mut glue_text, name, &spv);
+    let _scene_cull = compile("shaders/scene_cull.comp", &out.join("scene_cull.comp.spv"));
+    let _scene_hiz = compile("shaders/scene_hiz.comp", &out.join("scene_hiz.comp.spv"));
+    println!("cargo:rerun-if-changed=shaders/nanite_common.glsl");
+    println!("cargo:rerun-if-changed=shaders/nanite_skin_dqs.glsl");
+    for file in [
+        "cluster_cull.comp",
+        "vis_hw.vert",
+        "nanite_depth_resolve.vert",
+    ] {
+        println!("cargo:rerun-if-changed=shaders/{file}");
+        let _ = compile(&format!("shaders/{file}"), &out.join(format!("{file}.spv")));
+    }
+    for file in [
+        "vis_hw.frag",
+        "nanite_depth_resolve.frag",
+    ] {
+        println!("cargo:rerun-if-changed=shaders/{file}");
+        let _ = compile_args(
+            &format!("shaders/{file}"),
+            &out.join(format!("{file}.spv")),
+            &["--target-env=vulkan1.2"],
+        );
+    }
+    for file in [
+        "vis_classify.comp",
+        "nanite_shade_args.comp",
+        "nanite_post_args.comp",
+        "vis_shade.comp",
+        "cluster_sw_raster.comp",
+        "cluster_voxel_raster.comp",
+        "cluster_task.task",
+        "cluster_mesh.mesh",
+        "nanite_vis_to_hiz.comp",
+    ] {
+        println!("cargo:rerun-if-changed=shaders/{file}");
+        let _ = compile_args(
+            &format!("shaders/{file}"),
+            &out.join(format!("{file}.spv")),
+            &["--target-env=vulkan1.3"],
+        );
     }
     std::fs::write(&glue, glue_text).unwrap();
 }
@@ -263,6 +329,28 @@ fn append_restir(glue_text: &mut String, out: &std::path::Path) {
 }
 
 fn append_particles(glue_text: &mut String, out: &std::path::Path) {
+    for (name, key) in [
+        ("effects.comp", "EFFECTS_SPV"),
+        ("particles_volume.comp", "PARTICLES_VOLUME_SPV"),
+        ("particle_transport.comp", "PARTICLE_TRANSPORT_SPV"),
+        ("particles_cache.comp", "PARTICLES_CACHE_SPV"),
+    ] {
+        let bytes = compile(&format!("shaders/{name}"), &out.join(format!("{name}.spv")));
+        append_shader(glue_text, key, &bytes);
+        println!("cargo:rerun-if-changed=shaders/{name}");
+    }
+    for piece in [
+        "particles.comp",
+        "particles_touch_read.comp",
+        "particles.vert",
+        "particles.frag",
+        "particles_hdr.comp",
+        "particles_emit.comp",
+        "particles_light.glsl",
+        "particle_field.glsl",
+    ] {
+        println!("cargo:rerun-if-changed=shaders/{piece}");
+    }
     let comp = compile("shaders/particles.comp", &out.join("particles.comp.spv"));
     let emit = compile("shaders/particles_emit.comp", &out.join("particles_emit.comp.spv"));
     let touch_read = compile(
@@ -278,6 +366,9 @@ fn append_particles(glue_text: &mut String, out: &std::path::Path) {
     append_shader(glue_text, "PARTICLES_VERT_SPV", &vert);
     append_shader(glue_text, "PARTICLES_FRAG_SPV", &frag);
     append_shader(glue_text, "PARTICLES_HDR_SPV", &hdr);
+    let heat = compile("shaders/heat.comp", &out.join("heat.comp.spv"));
+    append_shader(glue_text, "HEAT_SPV", &heat);
+    println!("cargo:rerun-if-changed=shaders/heat.comp");
 }
 
 fn reflection_shaders(out: &std::path::Path) -> Vec<(&'static str, PathBuf)> {
@@ -299,6 +390,25 @@ fn reflection_shaders(out: &std::path::Path) -> Vec<(&'static str, PathBuf)> {
     .collect()
 }
 
+const ATMOSPHERE_SHADERS: [&str; 16] = [
+    "media.glsl",
+    "media_check.comp",
+    "froxel_common.glsl",
+    "froxel_inject.comp",
+    "froxel_integrate.comp",
+    "froxel_compose.glsl",
+    "clouds.glsl",
+    "night_sky.glsl",
+    "atmosphere.glsl",
+    "atmosphere_compose.glsl",
+    "weather_grid.glsl",
+    "weather_shadow.comp",
+    "weather_sky.comp",
+    "weather_air.comp",
+    "weather_shelter.comp",
+    "weather_surface.glsl",
+];
+
 fn rerun_shader_pieces() {
     for piece in [
         "cone_common.glsl",
@@ -311,10 +421,16 @@ fn rerun_shader_pieces() {
         "strands.glsl",
         "grass_tuft.glsl",
         "grass_cover.glsl",
+        "grass_mask.glsl",
+        "turf.glsl",
         "grass_palette.glsl",
         "terrain_morph.glsl",
+        "curvature.glsl",
         "detail_height.glsl",
         "cone_gather.glsl",
+        "cone_gather_layout.glsl",
+        "cone_lamp_word.glsl",
+        "cone_landscape_lamps.glsl",
         "cone_landscape.glsl",
         "cone_specular.glsl",
         "lighting_common.glsl",
@@ -325,12 +441,10 @@ fn rerun_shader_pieces() {
         "lighting_cache_slots.glsl",
         "lighting_lamp_pick.glsl",
         "lighting_sun_compose.comp",
-        "media.glsl",
-        "media_check.comp",
-        "froxel_common.glsl",
-        "froxel_inject.comp",
-        "froxel_integrate.comp",
-        "froxel_compose.glsl",
+    ]
+    .into_iter()
+    .chain(ATMOSPHERE_SHADERS)
+    .chain([
         "lighting_check.comp",
         "lighting_sh_drain.comp",
         "lighting_cascade_pub.comp",
@@ -347,12 +461,14 @@ fn rerun_shader_pieces() {
         "glass.frag",
         "depth_mask.frag",
         "material_atlas.glsl",
+        "nanite_atlas.glsl",
         "gbuffer_layout.glsl",
         "wire.vert",
         "wire.frag",
         "scene_rays.glsl",
         "restir_reach.glsl",
         "mesh_field.glsl",
+        "landscape_query.glsl",
         "landscape_sun.glsl",
         "reflections.glsl",
         "reflections_frame.comp",
@@ -375,6 +491,7 @@ fn rerun_shader_pieces() {
         "scene_projection.glsl",
         "dither.glsl",
         "hdr_shoulder.glsl",
+        "hdr_intensifier.glsl",
         "hdr_meter.comp",
         "hdr_display.glsl",
         "hdr_agx.comp",
@@ -382,21 +499,15 @@ fn rerun_shader_pieces() {
         "scope_portal.glsl",
         "transmit.comp",
         "fxaa.comp",
-        "skin_draws.comp",
+        "taa.comp",
+        "native_aa.comp",
         "skin_cache.comp",
-        "plant_cull.comp",
-        "plant_hiz.comp",
         "plant_occlusion.glsl",
         "skin_occlusion.glsl",
-        "plant_depth.vert",
-        "plant_depth.frag",
         "plant_skyline.glsl",
-        "particles.comp",
-        "particles_touch_read.comp",
-        "particles.vert",
-        "particles.frag",
-        "particles_hdr.comp",
-    ] {
+        "scene_cull.comp",
+        "scene_hiz.comp",
+    ]) {
         println!("cargo:rerun-if-changed=shaders/{piece}");
     }
 }

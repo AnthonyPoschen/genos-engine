@@ -20,6 +20,13 @@ const uint MAT_VIEWMODEL = 32u;
 const float SCOPE_PORTAL_EPS = 1.0e-5;
 
 bool scope_portal_cuts(vec3 p, uint mat) {
+    float side = scope_portal.raster.w;
+    if (abs(side) > 1.) {
+        vec2 uv;
+        int panel = monitor_panel(gl_FragCoord.xy * scope_portal.raster.xy - 1., uv);
+        if (side > 0.) return panel >= 0;
+        return panel != int(-side) - 2 || (mat & MAT_VIEWMODEL) != 0u;
+    }
     if (scope_portal.raster.w != 0.0) {
         vec2 offset = gl_FragCoord.xy - scope_portal.raster.xy;
         bool inside = dot(offset, offset) < scope_portal.raster.z;

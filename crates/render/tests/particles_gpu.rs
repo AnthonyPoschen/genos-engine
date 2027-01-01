@@ -277,7 +277,7 @@ fn gpu_matches_the_cpu_mirror_and_the_cap_holds() {
     draw(&mut life, &world(depth_settings.clone()), &camera);
     assert_eq!(life.device.particle_stats().alive, 1);
     depth_settings.rate = 0.0;
-    life.device.set_particle_depth(1, 1, &[0.0]);
+    life.device.set_particle_depth(1, 1, &[1.0]);
     let mut depth_cpu = CpuParticles::new();
     step_cpu(
         &mut depth_cpu,
@@ -308,7 +308,7 @@ fn gpu_matches_the_cpu_mirror_and_the_cap_holds() {
         &camera,
         1,
         1,
-        vec![0.0],
+        vec![1.0],
     );
     draw(&mut life, &world(depth_settings), &camera);
     let gpu = life.device.particle_positions().expect("depth");
@@ -316,7 +316,7 @@ fn gpu_matches_the_cpu_mirror_and_the_cap_holds() {
     assert!(peak <= POS_ABS, "depth step drifted {peak}");
     assert_eq!(
         life.device.particle_stats().alive, 0,
-        "a particle in front of the camera is behind depth 0"
+        "a particle in front of the camera is behind reversed-Z depth 1"
     );
     let depth_bytes = u64::from(width).saturating_mul(u64::from(height)) * 8;
     let vram = life.device.particle_stats().vram_bytes;
@@ -516,7 +516,7 @@ fn an_out_of_date_acquire_does_not_wait_the_reset_fence() {
     drawn.scene.fog.grid_height = 1;
     drawn.scene.fog.grid_slices = 1;
     life.device.set_keep_pictures(true);
-    draw(&mut life, &drawn, &camera);
+    let retained = draw(&mut life, &drawn, &camera);
     life.device.fail_next_acquire();
     let err = life
         .device
@@ -530,6 +530,8 @@ fn an_out_of_date_acquire_does_not_wait_the_reset_fence() {
     let earlier = life.device.read_earlier_frame().expect("earlier frame");
     let pixels = usize::try_from(width).unwrap_or(0) * usize::try_from(height).unwrap_or(0) * 4;
     assert_eq!(earlier.len(), pixels);
+    assert!(earlier == retained, "readback lost the last submitted picture");
+    assert!(life.device.read_earlier_frame().is_err(), "picture already consumed");
     let columns = life.device.frame_fog_columns().expect("frame columns");
     assert!(
         !columns.is_empty(),
@@ -1172,4 +1174,42 @@ fn cpu_frame_ms(
     }
     life.device.finish_particles().expect("finish");
     start.elapsed().as_secs_f64() * 1.0e3 / f64::from(frames)
+}
+
+#[test]
+fn a_dust_cloud_occludes_the_floor_but_cannot_show_through_it() {
+    use genos_render::effects::{present, Particle};
+    let (width, height, mut life) = open();
+    let mut camera = Camera::new(0.0, 2.0, 0.0);
+    camera.set_pose(Vec3::new(0.0, 1.7, 2.0), 0.0, -1.55);
+    let mut drawn = world(emitter(64, 0));
+    drawn.scene.lighting = LightingSettings::preset(LightingPreset::Low);
+    drawn.scene.lighting.compose_reuse = false;
+    drawn.scene.hdr = HdrSettings::for_preset(LightingPreset::Low);
+    drawn.scene.hdr.exposure_mode = ExposureMode::Fixed;
+    drawn.scene.hdr.ev100 = 0.;
+    drawn.scene.hdr.bloom = false;
+    drawn.scene.hdr.legacy_bytes = false;
+    let mut dust = Particle {
+        center: [0., 0.6, 2.],
+        radius: 0.3,
+        density: 2.,
+        color: [1., 0.4, 0.1],
+        opacity: 1.,
+        rotation: 0.,
+        seed: 414,
+        emission: 3.,
+    };
+    let clear = draw(&mut life, &drawn, &camera);
+    present(&mut drawn, &[dust]);
+    let visible = draw(&mut life, &drawn, &camera);
+    assert_eq!(life.device.particle_stats().draw_instances, 1);
+    dust.center[1] = -0.6;
+    present(&mut drawn, &[dust]);
+    let buried = draw(&mut life, &drawn, &camera);
+    present(&mut drawn, &[]);
+    let after = draw(&mut life, &drawn, &camera);
+    assert!(changed_pixels(&visible, &clear, width, height, 5).0 > 40);
+    assert_eq!(changed_pixels(&buried, &clear, width, height, 5).0, 0);
+    assert_eq!(changed_pixels(&after, &clear, width, height, 5).0, 0);
 }

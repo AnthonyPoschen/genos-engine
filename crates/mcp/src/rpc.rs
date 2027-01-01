@@ -35,7 +35,7 @@ pub fn project_initialize(params: &Value) -> Value {
         params,
         false,
         true,
-        "Select a checkout with worktree.select before editing. Check editor.context and read_scene for saved solids. Scripts and assets stay unloaded. Pass selection_id on writes. Include expected_revision from read_scene on edits, undo and save. Supply scene to address a background document.",
+        "Select a checkout with worktree.select before editing. Check editor.context and read_scene for saved solids. Pass selection_id on writes. Include expected_revision from read_scene on scene edits, undo and save. Supply scene to address a background document. In the project bridge prefer mesh.doc_open and mesh.doc_command for mesh editing. Pass selection_id on every mesh tool and expect_revision from the mesh. Start with mesh.native_help without a query for the full command index and example batch. Search by task or command name with query.",
     )
 }
 
@@ -180,10 +180,105 @@ fn project_tool(
     tool(name, description, schema(&required, fields))
 }
 
+fn terrain_tool() -> Value {
+    let pair = || {
+        json::object([
+            ("type", json::string("array")),
+            ("minItems", json::int(2)),
+            ("maxItems", json::int(2)),
+            ("items", number_schema()),
+        ])
+    };
+    let points = json::object([
+        ("type", json::string("array")),
+        ("minItems", json::int(3)),
+        ("maxItems", json::int(4096)),
+        ("items", pair()),
+    ]);
+    let color = json::object([
+        (
+            "type",
+            json::array(vec![json::string("array"), json::string("null")]),
+        ),
+        ("minItems", json::int(3)),
+        ("maxItems", json::int(3)),
+        ("items", integer_range(0, 255)),
+    ]);
+    let modifier = schema(
+        &["id", "points", "height"],
+        vec![
+            ("id", string_schema()),
+            ("points", points),
+            ("height", number_schema()),
+            ("slope", pair()),
+            ("relative", json::object([("type", json::string("boolean"))])),
+            ("spacing", number_schema()),
+            ("priority", integer_range(i32::MIN.into(), i32::MAX.into())),
+            ("falloff", number_schema()),
+            ("color", color),
+            ("surface", string_schema()),
+            (
+                "follow",
+                schema(
+                    &["source", "anchor"],
+                    vec![("source", string_schema()), ("anchor", vec3_schema())],
+                ),
+            ),
+        ],
+    );
+    project_tool(
+        "editor.terrain",
+        "Read saved terrain modifiers for a project-relative .scene path, optionally filtered by id. To save, pass the returned revision string as expected_revision and upsert a complete modifier or delete by id. Use map [X,Z] metres, height at first point, slope [dY/dX,dY/dZ], spacing >= 0.078125 m, nonnegative falloff in metres, priority (higher last) and optional RGB bytes. Use Terrain > Refresh terrain after changes.",
+        vec!["scene", "action"],
+        vec![
+            ("action", enum_schema(&["read", "upsert", "delete"])),
+            ("modifier", modifier),
+            ("id", string_schema()),
+            ("expected_revision", string_schema()),
+        ],
+    )
+}
+
+fn cell_plan_tool() -> Value {
+    let list = |items| json::object([("type", json::string("array")), ("items", items)]);
+    let pair = || {
+        json::object([
+            ("type", json::string("array")),
+            ("items", integer_range(i32::MIN.into(), i32::MAX.into())),
+            ("minItems", json::int(2)),
+            ("maxItems", json::int(2)),
+        ])
+    };
+    let note = schema(
+        &["cell_m", "cell", "text"],
+        vec![
+            ("cell_m", integer_range(16, 256)),
+            ("cell", pair()),
+            ("text", string_schema()),
+        ],
+    );
+    let change = schema(
+        &["name"],
+        vec![
+            ("name", string_schema()),
+            ("parent", string_schema()),
+            ("description", string_schema()),
+            ("cell_m", number_schema()),
+            ("cells", list(pair())),
+            ("elevation_m", pair()),
+            ("detail_cells", list(pair())),
+            ("notes", list(note)),
+        ],
+    );
+    project_tool("editor.cell_plan",
+        "Read saved groups by scene name, or preview then apply an additive batch. New subgroups need name, parent, cell_m and cells (global [x,z] indices). Regional groups can include detail_cells at 256 m outside their full cells. Set optional elevation_m to [low, high] in whole metres on new groups. Put parents first. Existing groups accept only name and new notes. Use the regional width, 256, 128, 64, 32 or 16 m. Notes use 256 m or finer. To apply repeat changes with the preview token. Does not build terrain or change selection.",
+        vec!["scene","action"],vec![("action",enum_schema(&["read","preview","apply"])),("changes",list(change)),("preview",string_schema())])
+}
+
 fn project_context_tool() -> Value {
     project_tool(
             "editor.context",
-            "Read this view and the project's Ask queue. Include selection_id to register a listener or change a request. Use the returned agent for claim, release or ack. With selection_id, read a WAV chunk with audio or a walkthrough page with events (request id and optional offset).",
+            "Read this view, marked_cells and the project's Ask queue. For standalone terrain windows check terrain_view.marked_cells. Read view.in_view, view.overlays and view.center for what is shown, layers for selected cell instructions. Include selection_id to register a listener or change a request. Use the returned agent for claim, release or ack. With selection_id, read a WAV chunk with audio or a walkthrough page with events (request id and optional offset).",
             vec![],
             vec![
                 ("selection_id", string_schema()),
@@ -287,6 +382,8 @@ pub fn project_tools() -> Vec<Value> {
     };
     let mut tools = vec![
         project_context_tool(),
+        cell_plan_tool(),
+        terrain_tool(),
         project_history_tool(),
         project_tool(
             "read_scene",
@@ -296,9 +393,13 @@ pub fn project_tools() -> Vec<Value> {
         ),
         project_tool(
             "screenshot",
-            "Render this client's scene, preview and camera to a private PNG without a window.",
+            "Render this client's scene, preview and camera to a private PNG without a window. AA defaults to taa (8x). Temporal modes warm up for 16 frames.",
             vec![],
-            vec![("width", pixels(1920)), ("height", pixels(1080))],
+            vec![
+                ("width", pixels(1920)),
+                ("height", pixels(1080)),
+                ("aa", enum_schema(&["off", "fxaa", "taa", "taa2x", "taa4x", "taa8x", "fsr", "dlaa"])),
+            ],
         ),
         project_tool(
             "scene.open",

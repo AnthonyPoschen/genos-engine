@@ -1,4 +1,5 @@
 use super::{check, pass_sync, Gpu, Handle};
+use crate::material_stream::{Chain, MipLevel};
 use std::ffi::c_void;
 
 const MODE_BYTES: usize = 48;
@@ -292,8 +293,8 @@ impl Layout {
     pub fn prepare(
         atlas: &crate::world::MaterialAtlas,
         limit: u32,
-    ) -> Result<Option<(Self, crate::material_stream::Chain)>, String> {
-        use crate::material_stream::{downsample, rgba_chain, Chain, MipLevel};
+    ) -> Result<Option<(Self, UploadChain)>, String> {
+        use crate::material_stream::downsample;
         let (w, h) = (atlas.width, atlas.height);
         if limit == 0 {
             return Err("invalid Vulkan maxImageDimension2D".into());
@@ -320,7 +321,7 @@ impl Layout {
                     base,
                     ..Self::DIRECT
                 },
-                chain,
+                chain.into(),
             )));
         }
         let texels = w as usize * h as usize;
@@ -337,19 +338,15 @@ impl Layout {
                     (m.width, m.height, m.rgba.as_slice())
                 });
             if width.max(height) <= limit {
-                let chain = match reduced {
-                    Some(m) => rgba_chain(width, height, m.rgba),
-                    None if atlas.rgba.len() == texels * 4 => rgba_chain(w, h, atlas.rgba.clone()),
-                    None => crate::material_stream::mip_chain(w, h, &atlas.rgba)
-                        .ok_or("invalid RGBA atlas")?,
-                };
-                return Ok(Some((
-                    Self {
-                        base,
-                        ..Self::DIRECT
+                let source = reduced.unwrap_or_else(|| MipLevel {
+                    width, height,
+                    rgba: if atlas.rgba.len() == texels * 4 {
+                        atlas.rgba.clone()
+                    } else {
+                        atlas.rgba[..texels * 4].to_vec().into()
                     },
-                    chain,
-                )));
+                });
+                return Ok(Some((Self { base, ..Self::DIRECT }, UploadChain::rgba(source, [1, 1]))));
             }
             let columns = height.div_ceil(limit);
             let rows = width.div_ceil(limit);
@@ -363,29 +360,158 @@ impl Layout {
                 continue;
             };
             let layout = Self { grid, base };
-            return Ok(Some((layout, layout.fold(width, height, pixels))));
+            let source = reduced.unwrap_or_else(|| MipLevel { width, height, rgba: atlas.rgba.clone() });
+            return Ok(Some((layout, UploadChain::rgba(source, grid))));
+        }
+    }
+}
+
+pub(super) struct UploadChain {
+    pub width: u32,
+    pub height: u32,
+    pub format: i32,
+    pub levels: Vec<UploadLevel>,
+}
+
+impl UploadChain {
+    pub(super) fn refresh_source(&mut self, atlas: &crate::MaterialAtlas) {
+        if self.format != 37 || atlas.block_format != 0 { return; }
+        for level in &mut self.levels {
+            let source = &mut level.source;
+            if source.width != atlas.width || source.height != atlas.height || source.rgba.len() != atlas.rgba.len()
+                || source.rgba.as_ptr() == atlas.rgba.as_ptr() { break; }
+            source.rgba = atlas.rgba.clone();
         }
     }
 
-    // Fold before generating mips so upload pages and sampled images agree.
-    fn fold(self, w: u32, h: u32, source: &[u8]) -> crate::material_stream::Chain {
-        let [columns, rows] = self.grid;
-        let strip_w = w.div_ceil(rows);
-        let strip_h = h.div_ceil(columns);
-        let width = strip_w * columns;
-        let height = strip_h * rows;
-        let mut pixels = vec![0; width as usize * height as usize * 4];
-        for y in 0..h {
-            for x in (0..w).step_by(strip_w as usize) {
-                let dx = (y / strip_h) * strip_w;
-                let dy = y % strip_h + (x / strip_w) * strip_h;
-                let from = (y as usize * w as usize + x as usize) * 4;
-                let to = (dy as usize * width as usize + dx as usize) * 4;
-                let len = (w - x).min(strip_w) as usize * 4;
-                pixels[to..to + len].copy_from_slice(&source[from..from + len]);
-            }
+    fn rgba(source: MipLevel, grid: [u32; 2]) -> Self {
+        let width = source.width.div_ceil(grid[1]) * grid[0];
+        let height = source.height.div_ceil(grid[0]) * grid[1];
+        let mut level = UploadLevel { width, height, source, grid, parents: Vec::new() };
+        let mut levels = Vec::new();
+        // Keep only the small tail. Generate larger levels from the original
+        // rows, including all intermediate rounding, whenever a page is due.
+        while level.bytes() > 4 << 20 || (grid != [1, 1] && levels.is_empty()) {
+            let mut parents = level.parents.clone();
+            parents.push([level.width, level.height]);
+            let next = UploadLevel {
+                width: (level.width / 2).max(1),
+                height: (level.height / 2).max(1),
+                source: level.source.clone(),
+                grid,
+                parents,
+            };
+            levels.push(level);
+            level = next;
         }
-        crate::material_stream::rgba_chain(width, height, pixels.into())
+        let pixels = if level.parents.is_empty() && grid == [1, 1] {
+            level.source.rgba
+        } else {
+            level.filtered().into()
+        };
+        let tail = Self::from(crate::material_stream::rgba_chain(level.width, level.height, pixels));
+        levels.extend(tail.levels);
+        Self { width, height, format: 37, levels }
+    }
+}
+
+impl From<Chain> for UploadChain {
+    fn from(chain: Chain) -> Self {
+        Self {
+            width: chain.width,
+            height: chain.height,
+            format: chain.format,
+            levels: chain.levels.into_iter().map(|source| UploadLevel {
+                width: source.width,
+                height: source.height,
+                source,
+                parents: Vec::new(),
+                grid: [1, 1],
+            }).collect(),
+        }
+    }
+}
+
+pub(super) struct UploadLevel {
+    pub width: u32,
+    pub height: u32,
+    source: MipLevel,
+    parents: Vec<[u32; 2]>,
+    grid: [u32; 2],
+}
+
+impl UploadLevel {
+    pub fn bytes(&self) -> u64 {
+        if self.grid == [1, 1] && self.parents.is_empty() {
+            u64::try_from(self.source.rgba.len()).unwrap_or(u64::MAX)
+        } else {
+            u64::from(self.width) * u64::from(self.height) * 4
+        }
+    }
+
+    fn fold_rows(&self, first: usize, dst: &mut [u8]) {
+        let columns = self.grid[0] as usize;
+        let strip = self.source.width.div_ceil(self.grid[1]) as usize * 4;
+        let rows = self.source.height.div_ceil(self.grid[0]) as usize;
+        let pitch = self.source.width as usize * 4;
+        for (i, out) in dst.chunks_exact_mut(strip).enumerate() {
+            let y = first + i / columns;
+            let sy = (i % columns) * rows + y % rows;
+            let x = y / rows * strip;
+            let len = if sy < self.source.height as usize { strip.min(pitch.saturating_sub(x)) } else { 0 };
+            if len > 0 {
+                let start = sy * pitch + x;
+                out[..len].copy_from_slice(&self.source.rgba[start..start + len]);
+            }
+            out[len..].fill(0);
+        }
+    }
+
+    fn rows(&self, parents: &[[u32; 2]], first: usize, dst: &mut [u8], scratch: &mut [u8]) {
+        let Some((&[w, h], rest)) = parents.split_last() else {
+            self.fold_rows(first, dst);
+            return;
+        };
+        let pitch = (w / 2).max(1) as usize * 4;
+        let (pair, scratch) = scratch.split_at_mut(w as usize * 4 * h.min(2) as usize);
+        for (i, out) in dst.chunks_exact_mut(pitch).enumerate() {
+            self.rows(rest, (first + i) * 2, pair, scratch);
+            crate::material_stream::filter_rows(w, pitch, pair, out);
+        }
+    }
+
+    fn scratch(&self) -> Vec<u8> {
+        vec![0; self.parents.iter().map(|[w, _]| *w as usize * 8).sum()]
+    }
+
+    fn filtered(&self) -> Vec<u8> {
+        let pitch = self.width as usize * 4;
+        let mut pixels = vec![0; pitch * self.height as usize];
+        let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
+        let rows = (self.height as usize).div_ceil(workers);
+        std::thread::scope(|scope| {
+            for (i, chunk) in pixels.chunks_mut(rows * pitch).enumerate() {
+                scope.spawn(move || self.rows(&self.parents, i * rows, chunk, &mut self.scratch()));
+            }
+        });
+        pixels
+    }
+
+    pub fn upload(&self, mut write: impl FnMut(&[u8]) -> Result<(), String>) -> Result<(), String> {
+        if self.grid == [1, 1] && self.parents.is_empty() {
+            return write(&self.source.rgba);
+        }
+        let pitch = self.width as usize * 4;
+        let height = self.height as usize;
+        let rows = ((4 << 20) / pitch).clamp(1, height);
+        let mut buffer = vec![0; pitch * rows];
+        let mut scratch = self.scratch();
+        for first in (0..height).step_by(rows) {
+            let chunk = &mut buffer[..pitch * rows.min(height - first)];
+            self.rows(&self.parents, first, chunk, &mut scratch);
+            write(chunk)?;
+        }
+        Ok(())
     }
 }
 
@@ -396,6 +522,35 @@ mod tests {
     use crate::world::MaterialAtlas;
 
     #[test]
+    fn large_mips_reupload_the_same_bytes_without_retaining_the_filtered_images() {
+        for (w,h,limit) in [(2051, 2053, 4096), (1024, 4101, 4096), (4101, 1024, 4096)] {
+            let pixels = (0..w*h*4).map(|i| (i % 239) as u8).collect();
+            let atlas = MaterialAtlas::from_rgba(w, h, pixels);
+            let (_, chain) = Layout::prepare(&atlas, limit).unwrap().unwrap();
+            let base = uploaded(&chain.levels[0]);
+            let reference = crate::material_stream::mip_chain(chain.width, chain.height, &base).unwrap();
+            assert_eq!(chain.levels.len(), reference.levels.len());
+            for (level, expected) in chain.levels.iter().zip(reference.levels) {
+                assert_eq!(uploaded(level), *expected.rgba);
+                if level.bytes() > 4 << 20 {
+                    assert!(std::ptr::eq(level.source.rgba.as_slice(), atlas.rgba.as_slice()));
+                    assert_eq!(uploaded(level), *expected.rgba);
+                }
+            }
+        }
+    }
+
+    fn uploaded(level: &super::UploadLevel) -> Vec<u8> {
+        let mut pixels = Vec::new();
+        level.upload(|chunk| {
+            pixels.extend_from_slice(chunk);
+            Ok(())
+        }).unwrap();
+        assert_eq!(u64::try_from(pixels.len()), Ok(level.bytes()));
+        pixels
+    }
+
+    #[test]
     fn strips_preserve_every_texel_including_partial_edges() {
         for (w, h, expected) in [
             (2, 5, [1, 2, 7, 8, 3, 4, 9, 10, 5, 6, 0, 0]),
@@ -404,9 +559,26 @@ mod tests {
             let pixels = (1..=10).flat_map(|v| [v; 4]).collect();
             let atlas = MaterialAtlas::from_rgba(w, h, pixels);
             let (_, chain) = Layout::prepare(&atlas, 4).unwrap().unwrap();
-            assert_eq!(*chain.levels[0].rgba, expected.map(|v| [v; 4]).concat());
+            let expected = expected.map(|v| [v; 4]).concat();
+            let reference = crate::material_stream::mip_chain(chain.width, chain.height, &expected).unwrap();
+            assert_eq!(chain.levels.len(), reference.levels.len());
+            for (level, expected) in chain.levels.iter().zip(reference.levels) {
+                assert_eq!(uploaded(level), *expected.rgba);
+            }
             assert!(chain.levels.iter().all(|m| m.width.max(m.height) <= 4));
         }
+    }
+
+    #[test]
+    fn tall_atlas_upload_preserves_the_last_partial_row_without_a_second_base_image() {
+        let mut pixels = vec![23; 512 * 2049 * 4];
+        pixels[1024 * 512 * 4..1025 * 512 * 4].fill(87);
+        let atlas = MaterialAtlas::from_rgba(512, 2049, pixels);
+        let (_, chain) = Layout::prepare(&atlas, 2048).unwrap().unwrap();
+        let base = &chain.levels[0];
+        assert!(std::ptr::eq(base.source.rgba.as_slice(), atlas.rgba.as_slice()));
+        let staged = uploaded(base);
+        assert_eq!(&staged[1024 * 4096..], [vec![87; 2048], vec![0; 2048]].concat());
     }
 
     #[test]
@@ -415,7 +587,7 @@ mod tests {
         let (layout, chain) = Layout::prepare(&atlas, 4).unwrap().unwrap();
         assert_eq!(layout.base, 1);
         assert_eq!((chain.width, chain.height), (4, 4));
-        assert_eq!(*chain.levels[0].rgba, vec![171; 4 * 4 * 4]);
+        assert_eq!(uploaded(&chain.levels[0]), vec![171; 4 * 4 * 4]);
     }
 
     #[test]
@@ -436,7 +608,7 @@ mod tests {
         let (layout, chain) = Layout::prepare(&atlas, 8).unwrap().unwrap();
         assert_eq!(layout.base, 1);
         assert_eq!((chain.width, chain.height), (8, 4));
-        assert_eq!(chain.levels[0].rgba, atlas.block_mips[1].rgba);
+        assert_eq!(uploaded(&chain.levels[0]), *atlas.block_mips[1].rgba);
         assert!(Layout::prepare(&atlas, 3).is_err());
     }
 }

@@ -37,7 +37,7 @@ The meshes are Git LFS like other mesh documents. A test that reads one skips wh
 
 `assets/source/<name>/` is the archive or the files as the author published them. Do not edit those bytes. An agent-editable source directory (`gsrc`, [ADR 0044](../adr/0044-agent-source-assets.md)) is a working copy and does not live in this tree. Put a `CREDITS.md` next to them with the source URL, the checksum, the licence, and who to name.
 
-`assets/built/<name>/` is what the engine loads. Sponza is stored here as a glTF in metres (positions from the OBJ centimetres, times 0.01), with PNG textures. Parsing the 22 MB OBJ and decoding the TGA pack is not cheap enough to repeat on every build, so the built files are in LFS. `scripts/fetch-sponza.py` is the way to pull the originals again, check the checksums, and rewrite the built files.
+`assets/built/<name>/` is what the engine loads. Sponza is stored here as a glTF in metres (positions from the OBJ centimetres, times 0.01), with PNG textures. Parsing the 22 MB OBJ and decoding the TGA pack is not cheap enough to repeat on every build, so the built files are in LFS. `cargo run -q -p genos-tools --bin fetch-sponza -- --out assets/built/sponza` is the way to pull the originals again, check the checksums, and rewrite the built files.
 
 A conversion that is one small decode with no third-party archive tool can run at build time instead of landing in `assets/built/`. Say which choice a new asset uses in its `CREDITS.md`.
 
@@ -110,4 +110,19 @@ git lfs pull --include="assets/built/sponza/**,assets/source/sponza/**"
 
 Do not commit `lfs.fetchexclude`. Git LFS 3.8 applies that list to `git lfs push` as well as fetch, so a committed exclude would stop the objects from uploading. A normal `git push` uploads them. `GIT_LFS_SKIP_SMUDGE=1` does not.
 
+The pre-push hook runs `genos-assets check` over `assets/` and `debug/scenes/`.
+A working copy in `genos-debug/` can share its source key. The browser lists it,
+and `genos-assets check PATH` inspects it explicitly. Project-wide checks and
+repairs leave these local copies alone. Run `cargo test -p genos-assets --test references project_check_distinguishes` to verify that a duplicate in `assets/` still fails.
+
 Do not point a checkout at `$HOME` to store these files. The lighting debug binary writes its own screenshots under `./genos-debug/`, which is gitignored and is not an LFS path.
+
+### Rebuild Sponza
+
+Run `cargo run -q -p genos-tools --bin fetch-sponza -- --force` to test conversion in
+`./genos-debug/sponza`. Use `--out assets/built/sponza` to update the tracked
+copy. Without `--force` a matching source stamp and existing glTF and buffer
+skip conversion. The tool verifies both archives with `sha256sum`, uses `curl`
+only for missing or mismatched inputs, and extracts them with `bsdtar`.
+Compare the binary buffer directly and the decoded PNG pixels with
+`magick compare -metric AE`. Compression and glTF generator metadata can differ.

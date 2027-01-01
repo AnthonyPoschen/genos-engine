@@ -26,14 +26,6 @@
     clippy::disallowed_methods,
     reason = "TODO(lint-2026-10-14): publish intent with the CLI argument, not set_var. docs/LINT_RULES.md"
 )]
-#![cfg_attr(
-    test,
-    expect(clippy::expect_used, reason = "a test aborts when a fixture fails")
-)]
-#![cfg_attr(
-    test,
-    expect(clippy::panic, reason = "a test aborts when a fixture fails")
-)]
 #![expect(
     clippy::large_enum_variant,
     reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
@@ -422,8 +414,12 @@ pub use mesh_snapshot::{
 #[cfg(feature = "mesh")]
 mod placed;
 mod terrain;
-pub use terrain::ProjectTerrain;
+pub use terrain::{brush_mesh, ProjectTerrain, SceneryStats};
 mod menu_layout;
+mod menu_storage;
+use menu_storage::{
+    load_menu_folds, load_menu_tab, save_menu_folds, save_menu_tab, write_fold_names,
+};
 #[cfg(test)]
 mod editor_menu;
 mod panel_actions;
@@ -434,7 +430,9 @@ mod mesh_view;
 #[cfg(feature = "mesh")]
 pub use mesh_view::{read_catalogue, set_out_dir as set_mesh_out_dir, CommandDoc, MeshView};
 
-pub use live_scene::{LiveScene, PanelModel};
+pub use live_scene::{game_scenes_dir, LiveScene, ModelLayer, PanelModel};
+#[cfg(feature = "mesh")]
+pub use mesh_documents::tools::ProjectMeshes;
 pub use mesh_documents::{JournalEntry, MeshDocuments, OpenMeshDocuments};
 use panel_actions::{apply_actions, PanelCtx};
 use rows::{net_row, net_slider, number_row};
@@ -469,6 +467,7 @@ const SLIDER_KNOBS: &[&str] = &[
     "limit_twist_lo",
     "limit_twist_hi",
     "lighting_cone_landscape_cache_mib",
+    "lighting_particle_quality",
 ];
 /// Unordered choices. A long list of scenes uses the same dropdown.
 const DROP_KNOBS: &[&str] = &[
@@ -1135,7 +1134,7 @@ fn run() -> Result<i32, String> {
         }));
         let loading = app.loading();
         if !loading {
-            app.stream_terrain(&camera)?;
+            app.stream_terrain(&mut camera)?;
             app.advance(dt, [(dt, &[][..])]);
         }
         // A mesh scene is looked at, not walked through: the pointer orbits
@@ -1459,7 +1458,7 @@ fn check_all(app: &mut App, opts: &Options, log: &mut std::fs::File) -> Result<(
         let mut pixels = None;
         for frame in 0..4 {
             let _ = window.pump();
-            app.stream_terrain(&camera)?;
+            app.stream_terrain(&mut camera)?;
             app.advance(STEP, [(STEP, &[][..])]);
             let read = frame == 3;
             renderer.set_particle_dt(STEP);
@@ -1686,11 +1685,11 @@ fn mesh_world(dir: &Path, sun: Option<&Sun>, sky: Option<[f32; 3]>, lamps: &[Lam
                 ],
             },
             kind: DrawKind::Mesh {
-                vertices: part.positions,
-                normals: part.normals,
-                texcoords: Vec::new(),
+                vertices: part.positions.into(),
+                normals: part.normals.into(),
+                texcoords: Default::default(),
                 color: mesh_view::MESH_COLOR,
-                colors: Vec::new(),
+                colors: Default::default(),
                 pose,
                 emission: [0.0; 3],
                 surface: None,
@@ -1743,8 +1742,6 @@ impl App {
         })
     }
 
-    /// Arguments win. An omitted argument keeps the scene value, or the mirror
-    /// when that variable was set.
     fn overlay_fog(&mut self) {
         let cli = self.fog_cli.clone();
         let env = self.fog_env;
@@ -1752,8 +1749,6 @@ impl App {
         scene.fog = scene.fog.resolve(&cli, &env);
     }
 
-    /// Arguments win. An omitted argument keeps the scene value, or the mirror
-    /// when that variable was set.
     fn overlay_particles(&mut self) {
         let cli = self.particle_cli.clone();
         let env = self.particle_env;
@@ -1966,20 +1961,20 @@ impl App {
             if let DrawKind::Mesh { color, colors, vertices, normals, texcoords, surface, .. } = &mut object.kind {
                 // The normals follow the pose, and go back with it.
                 match (posed_normals.get(index).cloned().flatten(), rest_normals.get(index)) {
-                    (Some(at), _) => *normals = at,
-                    (None, Some(at)) if at.len() == normals.len() => normals.clone_from(at),
+                    (Some(at), _) => *normals = at.into(),
+                    (None, Some(at)) if at.len() == normals.len() => std::sync::Arc::make_mut(normals).clone_from(at),
                     _ => {}
                 }
                 *color = shade;
-                *colors = per_vertex;
+                *colors = per_vertex.into();
                 // The surfaces are the ones `mesh_world` made.
                 let (drawn_with, uvs) = uvs.map_or((None, Vec::new()), |(at, uvs)| (Some(at), uvs));
                 *surface = drawn_with;
-                *texcoords = uvs;
+                *texcoords = uvs.into();
                 // The pose, or back to the rest positions.
                 match (posed.get(index).cloned().flatten(), rest.get(index)) {
-                    (Some(at), _) => *vertices = at,
-                    (None, Some(at)) if at.len() == vertices.len() => vertices.clone_from(at),
+                    (Some(at), _) => *vertices = at.into(),
+                    (None, Some(at)) if at.len() == vertices.len() => std::sync::Arc::make_mut(vertices).clone_from(at),
                     _ => {}
                 }
             }
@@ -2015,11 +2010,11 @@ impl App {
                     ],
                 },
                 kind: DrawKind::Mesh {
-                    vertices: positions,
-                    normals,
-                    texcoords,
+                    vertices: positions.into(),
+                    normals: normals.into(),
+                    texcoords: texcoords.into(),
                     color,
-                    colors,
+                    colors: colors.into(),
                     pose,
                     emission,
                     surface,
@@ -2204,6 +2199,8 @@ fn world_mut(show: &mut Show) -> &mut World {
 fn adopt_show(show: &mut Show, entry: &Entry) {
     let scene = &mut world_mut(show).scene;
     adopt_hdr_preset(scene);
+    scene.lighting.atmosphere_per_km = entry.atmosphere_per_km;
+    scene.lighting.clouds = entry.clouds;
     apply_entry_hdr(&mut scene.hdr, entry);
 }
 
@@ -2211,6 +2208,9 @@ impl Host for App {
     fn projectors(&mut self) -> Option<&mut Vec<genos_render::Projector>> {
         Some(&mut world_mut(&mut self.show).projectors)
     }
+
+    fn heat_sources(&mut self) -> Vec<genos_render::HeatSource> { world_mut(&mut self.show).heat.clone() }
+    fn set_heat_sources(&mut self, sources: Vec<genos_render::HeatSource>) -> Result<(), String> { world_mut(&mut self.show).heat = sources; Ok(()) }
 
     fn scene(&mut self) -> &mut Scene {
         &mut world_mut(&mut self.show).scene
@@ -2225,7 +2225,7 @@ impl Host for App {
             Show::Stress(stage) => Host::knobs(stage),
             Show::Still(world) => {
                 let mut knobs = lighting_knobs(&world.scene.lighting);
-                knobs.extend(setting_knobs::knobs(&world.scene.scope));
+                knobs.extend(setting_knobs::scene(&world.scene));
                 knobs.extend(fog_knobs(&world.scene.fog));
                 knobs.extend(particle_knobs(&world.scene.particles));
                 #[cfg(feature = "mesh")]
@@ -2514,9 +2514,7 @@ impl Host for App {
     }
 
     fn set_knob(&mut self, name: &str, value: f64) -> Result<(), String> {
-        if let Some(key) = name.strip_prefix("scope_") {
-            return Host::scene(self).scope.set_key(key, &setting_knobs::value_text(key, value));
-        }
+        if let Some(done) = setting_knobs::set_scene_knob(Host::scene(self), name, value) { return done; }
         #[cfg(feature = "mesh")]
         if name == "limit_clamp" {
             self.scene().animation.set_key("limits", if value >= 0.5 { "on" } else { "off" })?;
@@ -2847,11 +2845,11 @@ fn build_entry(root: &Path, entry: &Entry) -> Result<Loaded, String> {
     let mut show = build_defaults(root, entry)?;
     let scene = &mut world_mut(&mut show).scene;
     scene.water.clone_from(&entry.water);
-    let authored = Box::new(scene.clone());
+    let mut authored = Box::new(scene.clone());
     entry.overrides.apply(scene).map_err(|err| format!("scene {}: {err}", entry.name))?;
     scene.sync_floor();
     let terrain = match &mut show {
-        Show::Still(world) => terrain::Stream::open(root, entry, world)
+        Show::Still(world) => terrain::Stream::open(root, entry, world, &mut authored)
             .map_err(|err| format!("scene {}: {err}", entry.name))?,
         Show::Stress(_) => None,
     };
@@ -4018,52 +4016,11 @@ fn setting_piece(
     }
 }
 
-fn menu_fold_path(out: &Path) -> PathBuf {
-    out.join("menu").join("collapsed.txt")
-}
-
-fn menu_tab_path(out: &Path) -> PathBuf {
-    out.join("menu").join("tab.txt")
-}
-
 fn tab_title(lines: &[MenuLine], id: u32) -> Option<&str> {
     lines.iter().find_map(|line| {
         let name = line.tab.as_deref()?;
         (tab_id(name) == id).then_some(name)
     })
-}
-
-fn load_menu_folds(out: &Path) -> Option<Vec<String>> {
-    let text = std::fs::read_to_string(menu_fold_path(out)).ok()?;
-    Some(
-        text.lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty() && !line.starts_with('#'))
-            .map(str::to_string)
-            .collect(),
-    )
-}
-
-fn save_menu_folds(out: &Path, ui: &State, folds: &[MenuFold]) -> Result<(), String> {
-    let names = folds
-        .iter()
-        .filter(|fold| ui.section_collapsed(fold.id))
-        .map(|fold| fold.key.clone())
-        .collect::<Vec<_>>();
-    write_fold_names(out, &names)
-}
-
-fn write_fold_names(out: &Path, names: &[String]) -> Result<(), String> {
-    let path = menu_fold_path(out);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
-    }
-    let mut body = String::from("# collapsed menu sections\n");
-    for name in names {
-        body.push_str(name);
-        body.push('\n');
-    }
-    std::fs::write(path, body).map_err(|err| err.to_string())
 }
 
 fn apply_collapsed(ui: &mut State, folds: &[MenuFold], names: &[String]) {
@@ -4163,22 +4120,6 @@ fn push_menu(
     Ok(())
 }
 
-fn load_menu_tab(out: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(menu_tab_path(out)).ok()?;
-    text.lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty() && !line.starts_with('#'))
-        .map(str::to_string)
-}
-
-fn save_menu_tab(out: &Path, name: &str) -> Result<(), String> {
-    let path = menu_tab_path(out);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
-    }
-    std::fs::write(path, format!("# selected menu tab\n{name}\n")).map_err(|err| err.to_string())
-}
-
 fn drop_knob_row(app: &App, index: usize, name: &str) -> Option<PanelRow> {
     let knob = app.knobs().into_iter().find(|knob| knob.name == name)?;
     if knob.choices.is_empty() || knob.choices == ["off", "on"] {
@@ -4225,6 +4166,7 @@ fn fog_counter_row(app: &App, setting: &str) -> PanelRow {
 fn menu_label(name: &str, fallback: &str) -> String {
     match name {
         "lighting_preset" => "Preset",
+        "lighting_particle_quality" => "Particle lighting",
         "lighting_cone_cascades" => "Cone-traced cascades",
         "lighting_cone_direct_lamps" => "Direct lamps",
         "lighting_cone_sun" => "Sun light",

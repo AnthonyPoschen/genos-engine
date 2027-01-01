@@ -17,6 +17,10 @@ Literature columns: GIBS (EA SEED 2021 surfels), DDGI (Majercik 2019 probes), Lu
 Role: OUT · Literature: GIBS direct + shadow rays; Lumen direct lighting; DDGI —
 More detail: [`crates/render/shaders/lighting_direct.comp`](../../crates/render/shaders/lighting_direct.comp), `DirectSettings` in [`crates/scene/src/lighting.rs`](../../crates/scene/src/lighting.rs)
 
+**Spotlight** limits a point lamp to a cone with a world-space axis and a finite range.
+Role: LIGHTS · Literature: spot light
+More detail: [Moving spotlights](../systems/lighting/README.md#moving-spotlights)
+
 **Projector** casts a soft cone onto visible opaque surfaces. Its origin and direction can change each frame.
 Role: LIGHTS · Literature: spotlight, projected light
 More detail: [Moving projectors](../systems/lighting/README.md#moving-projectors)
@@ -442,6 +446,15 @@ Role: SAMPLE · Literature: GIBS 6×6 guiding (§1.13); Müller path guiding · 
 Role: SCHED · Literature: — · More detail: S63–S65, SUN-small-sun-step; [`lighting_gpu.rs`](../../crates/render/src/lighting_gpu.rs) ~L3025
 
 ### Participating media
+**Particle lighting quality** controls the grade of volumetric light transport for world-space effects.
+Role: TOOL · Literature: volumetric lighting · More detail: [particle lighting](../systems/particles.md#particle-lighting-quality)
+
+**Self-shadowing** occurs when a cloud blocks sunlight that would otherwise reach particles inside it.
+Role: VIS · Literature: volumetric self-shadowing · More detail: [particle lighting](../systems/particles.md#particle-lighting-quality)
+
+**Multiple scattering** occurs when light scatters more than once in the medium. Ultra approximates it with an extra radiance gather.
+Role: SAMPLE · Literature: second-order scattering · More detail: [particle lighting](../systems/particles.md#particle-lighting-quality)
+
 **Participating medium**: a volume that absorbs and scatters light along a ray.
 Role: OUT · Literature: Hillaire, Frostbite, SIGGRAPH 2015; Novák et al., SIGGRAPH 2018 course · More detail: [fog design](../systems/fog-and-volumetric-lighting-design.md)
 
@@ -734,7 +747,7 @@ Radiance cascade, radiance field, v1 world probe, tier, notice band, prominence 
 
 ### Retired terms
 
-`scripts/check-terms.py` fails a diff that adds one of these outside the glossary, RENAMES.md, an alias shim (a line saying deprecated or alias), or a history note (retired, removed, gone). When a RENAMES.md entry lands, add its old name here.
+`scripts/rust-tools/src/bin/check-terms.rs` fails a diff that adds one of these outside the glossary, RENAMES.md, an alias shim (a line saying deprecated or alias), or a history note (retired, removed, gone). When a RENAMES.md entry lands, add its old name here.
 
 - `residency_mb`
 - `material-residency-mb`
@@ -786,3 +799,9 @@ Radiance cascade, radiance field, v1 world probe, tier, notice band, prominence 
 | Wakes, verification | — | smart wake, verification | ours only |
 
 MSME reference code: [Ray Tracing Gems ch. 25](https://link.springer.com/chapter/10.1007/978-1-4842-4427-2_25). Papers: DDGI (Majercik et al. 2019, JCGT), ReSTIR (Bitterli et al. 2020), Stochastic Lightcuts (Yuksel 2019), SVGF (Schied et al. 2017). The full GIBS reference list is in [research/GIBS.md §6](research/GIBS.md).
+
+**Background extinction** measures the loss of visible light per kilometer at sea level. The setting is `atmosphere_per_km`.
+Role: INPUT · Literature: extinction coefficient · More detail: [Outdoor lighting](../systems/atmosphere.md).
+
+**Cloud cover** controls the density threshold in the common field for clouds and sunlight.
+Role: INPUT · Literature: fractional cloud cover · More detail: [Outdoor lighting](../systems/atmosphere.md).

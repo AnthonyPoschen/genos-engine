@@ -1,4 +1,6 @@
 mod aa;
+mod atlas_pixels;
+pub use atlas_pixels::{AtlasPixels, TextureStream};
 mod budget;
 mod cache_probe;
 mod cascade;
@@ -10,9 +12,11 @@ mod fog;
 mod fog_budget;
 mod fog_pass;
 mod gate;
+mod heat;
 mod gltf_draw;
 mod gltf_surface;
 mod gpu;
+pub mod gpu_scene;
 mod hdr_output;
 #[cfg(test)]
 mod lamp_pick;
@@ -20,11 +24,22 @@ pub mod lighting_sh;
 mod material_stream;
 mod mesh;
 mod mesh_field;
+pub mod nanite_raster;
+mod nanite_pool;
+pub mod nanite_scene;
+pub mod nanite_skin;
+mod nanite_stream;
+pub mod nanite_vis;
+mod nanite_worker;
+mod nanite_world;
 mod landscape;
+pub use landscape::ShadowStream;
 mod occ_grid;
 mod correctives;
 pub use correctives::CorrectiveTable;
 mod pack;
+mod effect_draw;
+pub mod effects;
 mod particle_sim;
 mod particles;
 mod pool;
@@ -32,7 +47,9 @@ mod mesh_mirror;
 mod reflections;
 mod reflections_grade;
 mod restir_live;
+pub mod reversed_z;
 mod scene_mesh;
+pub mod monitor;
 pub mod scope;
 mod shown_age;
 mod terrain;
@@ -45,7 +62,7 @@ mod wire;
 mod world;
 
 pub use aa::Antialias;
-pub use gltf_draw::SurfaceBatch;
+pub use gltf_draw::{PreparedSurfaces, SurfaceBatch};
 pub use budget::{FrameMemory, ImageAdmit};
 pub use cache_probe::{offer_origin, CacheQuery, StoredCell};
 pub use cascade::{CascadeTimes, Level0Voxel};
@@ -75,11 +92,14 @@ pub use fog_pass::{
 pub use finish::FinishTexel;
 pub use terrain::{TerrainPatch, TerrainSample, TerrainVertex};
 pub use gate::{
+    PARTICLE_BOUNCE, PARTICLE_SORT, PARTICLE_TRANSPORT,
+    FOG_DEPTH, WEATHER_GRID, WEATHER_SHADOWS, WEATHER_SURFACE,
     GRASS_CANOPY, GRASS_CLUMPS, GRASS_COVER, GRASS_LOD, STRAND_BEND,
     DETAIL_HEIGHT,
     guard as gate_guard, ATLAS_FINEST_DRAW, ATLAS_LINEAR_STRETCH, ATLAS_MINIFY, BOUNCE_IN_COMPOSE, CACHE_FILL, CONE_CLIP_STABLE, CONE_CONTACT_SHADOW, CONE_CORNER_BOUNCE, CONE_DRAG_SHADOW, CONE_FACE_SIGHT, CONE_FIELD_SEAT, CONE_FIRST_FRAME, CONE_FOLD_SHADOW, CONE_GRAZING_LAMP, CONE_LAMP_CORNER, CONE_LAMP_EDGE, CONE_LAMP_FOLLOW, CONE_LAMP_OUTLINE, CONE_MOVING_OCCLUDERS, CONE_SPECULAR, CONE_TABLE_CAP, CONE_WALL_VISIBILITY, CONE_WORLD_FADE, CONE_WORLD_LAMP_DETAIL, DIRECT_IN_COMPOSE, GLTF_OCCLUSION, LAMP_DISC, LANDSCAPE_FACES, LANDSCAPE_SUN, LANDSCAPE_VISIBILITY,
-    MOVING_LAMP_WALL, NORMAL_DISTANCE, NORMAL_ORIENTATION, PROJECTORS, RETICLE_AT_INFINITY, RUNTIME_FINISH, SCOPE_EXIT_PUPIL, SCOPE_LENS_ACCUMULATES, SCOPE_ONE_VIEW, SCOPE_SCREEN_LENS, SHAPE_GROWTH, TERRAIN_DEPTH, TERRAIN_MORPH, TERRAIN_BOUNCE, TERRAIN_OVERHANG, TERRAIN_SKY, CREST_FOAM, OCEAN_WAVES, WATER_CLOCK, WATER_APPEARANCE, WATER_REFLECTIONS, WATER_CAUSTICS, WATERLINE, PREPARED_WATER, WATER_WORKER, WATER_LIGHT, WATER_WAKE,
+    MOVING_LAMP_WALL, NANITE_VIS_GBUFFER, NORMAL_DISTANCE, NORMAL_ORIENTATION, PROJECTORS, RETICLE_AT_INFINITY, RUNTIME_FINISH, SCOPE_EXIT_PUPIL, SCOPE_LENS_ACCUMULATES, SCOPE_ONE_VIEW, SCOPE_SCREEN_LENS, SHAPE_GROWTH, TERRAIN_DEPTH, TERRAIN_MORPH, TERRAIN_BOUNCE, TERRAIN_OVERHANG, TERRAIN_SKY, CREST_FOAM, OCEAN_WAVES, WATER_CLOCK, WATER_APPEARANCE, WATER_REFLECTIONS, WATER_CAUSTICS, WATERLINE, PREPARED_WATER, WATER_WORKER, WATER_LIGHT, WATER_WAKE,
 };
+pub use heat::{coverage, pack, ray_heat, HeatSource, HeatStats, MAX_SOURCES, SOURCE_FLOATS};
 pub use genos_bake as bake;
 pub use genos_scene::{EngineSettings, LightingPreset, LightingSettings};
 pub use gltf_surface::GltfSurface;
@@ -88,7 +108,9 @@ pub use gpu::{
     gpu_times_flag_needs_value, lighting_change_head, lighting_sun_flag_needs_value, CacheRound,
     DebugView, DirectSample, DrawProfile, GiSample, GpuKind, LampPickCounts, LampReport,
     LampShadeGate, LightingAtrousStats,
-    LightingChangeHead, LightingSunStats, MaterialStats, OverlayAtlas, Renderer, ScreenLine,
+    LightingChangeHead, LightingSunStats, MaterialStats, NaniteClusterVertex,
+    NaniteFullFrameInput, NaniteFullFrameReport, NaniteGpuFrameInput, NaniteGpuFrameReport,
+    OverlayAtlas, Renderer, ScreenLine,
     ScreenQuad, ScreenRect,
     SettleStats, StreamPartProbe, StreamProbe, StreamTextureProbe, UnfilledControl, UnfilledStats,
     SkinDrawStats, ViewMode, VkTraffic,
@@ -116,6 +138,7 @@ pub use hdr_output::{
 };
 pub use mesh::tone;
 pub use mesh_field::{field_words, instance_distance, FieldInstance, FIELD_STEPS};
+pub use nanite_scene::{build_runtime_clusters, GpuVoxelBrick, NaniteScenePack, NaniteStreamBridge};
 pub use occ_grid::{analytic_hit, walk_grid, GridHit};
 pub use pack::{build_grid, lamp_range, pack_frame, Pack, PackedDraw, SceneGrid, LAMP_CUTOFF};
 pub use particle_sim::{
@@ -148,7 +171,7 @@ pub use water_worker::WaterWorkerStats;
 pub use world::{
     fixed_bounds, identity_pose, in_view, solid_reach, BoneDualQuat, Bounds, Displacement,
     DrawKind, FixedPart,
-    MaterialAtlas, MovingOccluder, Object, ParticleFrame, ParticleImage, Projector, Reflector, ReflectorKind, ShadePlane,
+    MaterialAtlas, MovingOccluder, NaniteBatch, Object, ParticleFrame, ParticleImage, Projector, Reflector, ReflectorKind, ShadePlane,
     Glass, ShaderSpace, StreamedTexture, Surface, SurfaceMark, World, MAT_ALPHA_METAL, MAT_BASE, MAT_FLAT_NORMAL,
     MAT_DETAIL_HEIGHT, MAT_NORMAL_ROUGH, MAT_PBR, MAT_TERRAIN, MAT_VIEWMODEL,
 };

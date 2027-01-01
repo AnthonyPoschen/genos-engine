@@ -25,7 +25,7 @@ EOF
 )
 
 is_text() {
-  python3 -c 'import sys; data=open(sys.argv[1],"rb").read(); raise SystemExit(0 if b"\0" not in data else 1)' "$1"
+  cmp -s "$1" <(LC_ALL=C tr -d "\000" <"$1")
 }
 
 install_block() {
@@ -90,7 +90,7 @@ first_symlink() {
 real_hook=$root/scripts/hooks/pre-push
 
 canonical_path() {
-  python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$1"
+  realpath -m -- "$1"
 }
 
 is_self_hook() {

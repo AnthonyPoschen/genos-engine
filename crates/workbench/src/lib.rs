@@ -741,7 +741,6 @@ fn narrow(v: [f64; 3]) -> [f32; 3] {
 }
 
 #[cfg(test)]
-#[expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
 mod tests {
     use super::{parse_project, triangulate};
 

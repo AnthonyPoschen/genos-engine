@@ -1,12 +1,11 @@
-//! World-locked patch grids. The last grid extends across valleys at low altitude.
-//! A patch enters before the first strand grows and leaves after the last fades.
+//! World-locked simulation grids and optional distant samples for diagnostics.
 use super::{Batch, Grass, Stroke};
 use genos_json::Value;
 use genos_math::{f32_from_f64, Vec3};
 use std::collections::BTreeMap;
 
 // Side in metres and maximum roots per patch. Larger patches use broader tufts.
-// The outer edge is six patch widths in grass_tuft.glsl.
+// The terrain runtime needs only the first two grids for contact response.
 const GRIDS: [(u16, u16); 9] = [
     (1, 248),
     (4, 104),
@@ -19,6 +18,7 @@ const GRIDS: [(u16, u16); 9] = [
     (512, 16),
 ];
 const REACH: f32 = 6.0;
+const RING: i16 = 8;
 const PAD: f32 = 1.4;
 const MAX_VERTICAL_SPACING: f32 = 256.;
 
@@ -28,6 +28,14 @@ fn crown_radius(size: f32) -> f32 {
 }
 
 impl Grass {
+    pub(super) fn reindex(&mut self) {
+        self.paint = super::index::Paint::default();
+        self.rebuild_canopy();
+        for (id, stroke) in self.strokes.iter().copied().enumerate() {
+            self.paint.insert(id, stroke);
+        }
+    }
+
     /// Start a camera-driven field. Painting records discs at any distance.
     #[must_use]
     pub fn landscape(eye: Vec3) -> Self {
@@ -46,16 +54,83 @@ impl Grass {
         eye: Vec3,
         ground: impl Fn(f32, f32) -> Option<f32>,
     ) -> Result<Self, String> {
-        let mut grass = Self::landscape(eye);
-        grass.strokes = value
+        Self::landscape(eye).read_paint(value, ground)
+    }
+
+    /// Terrain scenes use shared clumps at every range. Keep only the
+    /// interactive CPU guides and skip distant diagnostic patches.
+    #[must_use]
+    pub fn terrain(eye: Vec3) -> Self {
+        Self {
+            guides_only: true,
+            ..Self::landscape(eye)
+        }
+    }
+
+    /// Restore the same brush format with local guide simulation.
+    ///
+    /// # Errors
+    /// Refuses invalid paint or ground data.
+    pub fn terrain_from_json(
+        value: &Value,
+        eye: Vec3,
+        ground: impl Fn(f32, f32) -> Option<f32>,
+    ) -> Result<Self, String> {
+        Self::terrain(eye).read_paint(value, ground)
+    }
+
+    /// Load a terrain brush history and route designated meshes to tree physics.
+    ///
+    /// # Errors
+    /// Refuses invalid paint or ground data.
+    pub fn terrain_from_json_with_trees(
+        value: &Value,
+        eye: Vec3,
+        ids: Vec<String>,
+        ground: impl Fn(f32, f32) -> Option<f32>,
+    ) -> Result<Self, String> {
+        let mut field = Self::terrain(eye);
+        field.set_tree_meshes(ids);
+        field.read_paint(value, ground)
+    }
+
+    fn read_paint(
+        mut self,
+        value: &Value,
+        ground: impl Fn(f32, f32) -> Option<f32>,
+    ) -> Result<Self, String> {
+        let strokes = value
             .get("strokes")
             .and_then(Value::as_array)
-            .ok_or("expected grass strokes")?
-            .iter()
-            .map(Stroke::from_json)
-            .collect::<Result<_, _>>()?;
-        grass.reproject(ground)?;
-        Ok(grass)
+            .ok_or("expected grass strokes")?;
+        self.exclusions = super::exclusion::Exclusions::read(value)?;
+        self.library = super::terrain::Library::read(value)?;
+        for (id, value) in strokes.iter().enumerate() {
+            let stroke = Stroke::from_json(value)?;
+            self.bind(id, value, stroke)?;
+            self.strokes.push(stroke);
+            let points = super::zone::parse(value)?;
+            if !points.is_empty() {
+                self.polygons.insert(id, points);
+            }
+            if super::parse_litter(value)? {
+                self.litter.insert(id);
+            }
+            let mix = super::parse_mix(value)?;
+            if !mix.is_empty() {
+                self.mixes.insert(
+                    id,
+                    super::palette::Palette::new(
+                        mix,
+                        super::palette::scales(value)?,
+                        self.strokes[id].length[1],
+                    )?,
+                );
+            }
+        }
+        self.reindex();
+        self.reproject(ground)?;
+        Ok(self)
     }
 
     #[must_use]
@@ -72,7 +147,25 @@ impl Grass {
         eye: Vec3,
         ground: impl Fn(f32, f32) -> Option<f32>,
     ) -> Result<bool, String> {
-        self.refresh(eye, &ground, None, false)
+        self.refresh(eye, &ground, None, None)
+    }
+
+    /// Refresh only patches whose height samples overlap changed terrain.
+    /// The two bounds include the sample reach of the widest tuft in a patch.
+    ///
+    /// # Errors
+    /// Propagates a failure to regenerate grass on the new ground.
+    pub fn reproject_changed(
+        &mut self,
+        ground: impl Fn(f32, f32) -> Option<f32>,
+        overlaps: impl Fn([f32; 2], [f32; 2]) -> bool,
+    ) -> Result<bool, String> {
+        if let Some(eye) = self.focus {
+            self.refresh(eye, &ground, None, Some(&overlaps))
+        } else {
+            self.reproject(ground)?;
+            Ok(true)
+        }
     }
 
     pub(super) fn refresh(
@@ -80,7 +173,7 @@ impl Grass {
         eye: Vec3,
         ground: &impl Fn(f32, f32) -> Option<f32>,
         edit: Option<Stroke>,
-        force: bool,
+        dirty: Option<&dyn Fn([f32; 2], [f32; 2]) -> bool>,
     ) -> Result<bool, String> {
         let Some(old) = self.focus else {
             return Ok(false);
@@ -92,8 +185,13 @@ impl Grass {
             self.focus = Some(eye);
             return Ok(false);
         }
-        let mut changed = false;
+        let mut changed = self.refresh_clumps(eye, ground, edit, dirty);
+        let mut ids = Vec::new();
+        let mut paint = Vec::new();
         for (side, cap) in GRIDS {
+            if self.guides_only && side > 4 {
+                break;
+            }
             let size = f32::from(side);
             let snap = |v: Vec3| {
                 // Keep snap intervals half-open on both sides of the origin.
@@ -101,7 +199,7 @@ impl Grass {
                 Vec3::new(axis(v.x), axis(v.y), axis(v.z))
             };
             let center = snap(eye);
-            if !force && edit.is_none() && center == snap(old) {
+            if dirty.is_none() && edit.is_none() && center == snap(old) {
                 continue;
             }
             let mut next = BTreeMap::new();
@@ -116,8 +214,15 @@ impl Grass {
             // of camera movement on each axis before the next snap.
             let gap = |d: f32| (d.abs() - 0.75 * size).max(0.);
             let tier = u32::from(side);
-            for i in -8_i16..=8 {
-                for j in -8_i16..=8 {
+            let low = base.map(|v| v - f32::from(RING) * size);
+            let high = base.map(|v| v + f32::from(RING) * size + size);
+            if dirty.is_some_and(|overlaps| {
+                !overlaps(low.map(|v| v - spread), high.map(|v| v + spread))
+            }) {
+                continue;
+            }
+            for i in -RING..=RING {
+                for j in -RING..=RING {
                     let x = base[0] + f32::from(i) * size;
                     let z = base[1] + f32::from(j) * size;
                     let dx = gap(x + size * 0.5 - center.x);
@@ -134,12 +239,40 @@ impl Grass {
                         dx * dx + dz * dz <= (s.radius + spread).powi(2)
                     };
                     let prev = self.batches.get(&key);
+                    if dirty.is_some_and(|overlaps| {
+                        !overlaps(
+                            [x - spread, z - spread],
+                            [x + size + spread, z + size + spread],
+                        )
+                    }) {
+                        if let Some(batch) = prev {
+                            next.insert(key, batch.clone());
+                        }
+                        continue;
+                    }
                     let mut batch = if let Some(b) =
-                        prev.filter(|_| !force && !edit.as_ref().is_some_and(touches))
+                        prev.filter(|_| dirty.is_none() && !edit.as_ref().is_some_and(touches))
                     {
                         b.clone()
                     } else {
-                        let paint: Vec<_> = self.strokes.iter().filter(|s| touches(s)).collect();
+                        ids.clear();
+                        let overlaps = self.paint.candidates(
+                            [x - spread, z - spread],
+                            [x + size + spread, z + size + spread],
+                        );
+                        ids.extend(overlaps.filter(|&id| touches(&self.strokes[id])));
+                        // Restore brush order across grid levels before applying erasers.
+                        ids.sort_unstable();
+                        paint.clear();
+                        let polygons = &self.polygons;
+                        let exclusions = self.exclusions.as_deref();
+                        let stamps = &self.stamps;
+                        paint.extend(ids.iter().map(|&id| super::zone::Area {
+                            exclusions,
+                            stroke: self.ground_cover(id),
+                            polygon: polygons.get(&id).map(Vec::as_slice),
+                            layers: stamps.get(&id).map_or(&[], |s| &s.layers),
+                        }));
                         if paint.is_empty() {
                             continue;
                         }
@@ -188,7 +321,7 @@ fn scatter(
     [x, z]: [f32; 2],
     width_m: u16,
     cap: u16,
-    paint: &[&Stroke],
+    paint: &[super::zone::Area<'_>],
     ground: &impl Fn(f32, f32) -> Option<f32>,
     altitude: f32,
     reach: f32,
@@ -209,7 +342,8 @@ fn scatter(
     let mut footprints = Vec::new();
     // Last stroke wins, including erasures. For each seed the candidate prefix
     // is stable as density changes. Avoid visiting paint hidden by later discs.
-    for (index, stroke) in paint.iter().enumerate().rev() {
+    for (index, area_ref) in paint.iter().enumerate().rev() {
+        let stroke = area_ref.stroke;
         let candidates = stroke
             .density
             .saturating_mul(u32::from(width_m).pow(2))
@@ -218,7 +352,8 @@ fn scatter(
         let width_scale = (area / f32::from(cap)).sqrt().clamp(1., size.min(64.));
         for mut root in stroke.candidates([x, z], size, candidates) {
             let (px, pz) = (root.position.x, root.position.z);
-            if !stroke.contains(px, pz)
+            if !area_ref.contains(px, pz)
+                || !area_ref.grows(px, pz)
                 || paint[index + 1..]
                     .iter()
                     .any(|later| later.contains(px, pz))
@@ -234,7 +369,7 @@ fn scatter(
                 footprints.push(footprint(
                     root.position,
                     size,
-                    stroke,
+                    area_ref,
                     &paint[index + 1..],
                     heights,
                     ground,
@@ -246,7 +381,7 @@ fn scatter(
             }
         }
         if roots.len() == usize::from(cap)
-            || corners.iter().all(|&[cx, cz]| stroke.contains(cx, cz))
+            || area_ref.polygon.is_none() && corners.iter().all(|&[cx, cz]| stroke.contains(cx, cz))
         {
             break;
         }
@@ -273,15 +408,14 @@ fn scatter(
 fn footprint(
     point: Vec3,
     size: f32,
-    stroke: &Stroke,
-    later: &[&Stroke],
+    stroke: &super::zone::Area<'_>,
+    later: &[super::zone::Area<'_>],
     heights: [Option<f32>; 4],
     ground: &impl Fn(f32, f32) -> Option<f32>,
 ) -> crate::strand::Footprint {
-    let distance = |s: &Stroke| (point.x - s.center[0]).hypot(point.z - s.center[1]);
-    let mut radius = crown_radius(size).min(stroke.radius - distance(stroke));
+    let mut radius = crown_radius(size).min(stroke.distance(point.x, point.z));
     for s in later {
-        radius = radius.min(distance(s) - s.radius);
+        radius = radius.min(s.distance(point.x, point.z));
     }
     let slope = if size >= 32. && radius > 0.1 {
         let sample = |dx, dz| ground(point.x + dx, point.z + dz).filter(|v| v.is_finite());

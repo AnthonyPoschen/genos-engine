@@ -85,9 +85,10 @@ pub fn two_bone(skeleton: &Skeleton, pose: &mut [JointTransform], chain: [usize;
     two_bone_toward(skeleton, pose, chain, target, weight, Vec3::new(0.0, 0.0, 0.0), frames)
 }
 
-/// [`two_bone`] with a bend hint (a world direction, or zero for none): the
-/// middle joint's offset from the root-to-target line sets the bend plane,
-/// and a nearly straight limb has almost no offset, so its direction swings
+/// [`two_bone`] with a bend hint (a world direction, or zero for none).
+/// Project the current bend onto the target plane when hinted. With no
+/// hint, use the middle joint relative to the root-to-target line. A
+/// nearly straight limb has almost no offset, so its direction swings
 /// with small pose changes (a carry's straight support arm turned the IK
 /// elbow 10 degrees in a tick). Under [`BEND_SOFT`] the offset leans toward
 /// the hint, continuously; an arm passes down.
@@ -113,8 +114,11 @@ pub fn two_bone_toward(skeleton: &Skeleton, pose: &mut [JointTransform], chain: 
     let reach = if len(hint) > 0.0 && wanted > soft_from && span > 1e-6 { soft_from + span * (1.0 - (-(wanted - soft_from) / span).exp()) } else { wanted };
     let reach = reach.clamp(1e-4, full);
     let toward = to_target * (1.0 / len(to_target).max(1e-9));
-    // The bend plane: the elbow's current offset from the root-to-target line, leaning to the hint when it is small.
-    let off = (pb - pa) - toward * dot(pb - pa, toward);
+    // Strip the along-arm component before projecting. Otherwise the wrist
+    // moving across a grip can spin the elbow even at a steady bend.
+    let current = (pc - pa) * (1.0 / len(pc - pa).max(1e-9));
+    let arm = if len(hint) > 0.0 { (pb - pa) - current * dot(pb - pa, current) } else { pb - pa };
+    let off = arm - toward * dot(arm, toward);
     let lean = hint - toward * dot(hint, toward);
     let lean = if len(lean) > 1e-6 { lean * (1.0 / len(lean)) } else { lean };
     let off = off + lean * (BEND_SOFT - len(off)).max(0.0);

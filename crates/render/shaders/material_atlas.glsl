@@ -41,34 +41,57 @@ ivec2 atlas_texel(ivec2 p, ivec2 tile, ivec2 grid) {
     return p;
 }
 
-// A bilinear sample of the material's own rect at mip `lod`: the four texels
-// round the point, each held inside the rect (scaled to that level), so a
-// neighbour in the atlas never bleeds in at full size.
-vec4 material_bilinear(sampler2D atlas, ivec2 grid, uint last_lod, vec4 rect, vec2 uv, int lod) {
+// Every anisotropic tap at a mip shares the same atlas layout and clamp.
+struct MaterialLevel {
+    int lod;
+    ivec2 tile;
+    ivec2 limit;
+    vec2 scale;
+    vec2 lo;
+    vec2 hi;
+};
+
+MaterialLevel material_level(sampler2D atlas, ivec2 grid, uint last_lod, vec4 rect, int lod) {
     ivec2 physical = textureSize(atlas, lod);
     ivec2 tile = max(physical / grid, ivec2(1));
     ivec2 size = tile * grid.yx;
-    float s = exp2(float(lod));
-    vec2 lo = floor(rect.xy / s);
-    vec2 hi = max(lo, ceil((rect.xy + rect.zw) / s) - kTexelStep);
-    vec2 p = (rect.xy + fract(uv) * rect.zw) / s - kTexelCentre;
+    vec2 scale = vec2(exp2(-float(lod)));
+    vec2 lo = floor(rect.xy * scale);
+    vec2 hi = max(lo, ceil((rect.xy + rect.zw) * scale) - kTexelStep);
     if (lod > 0 && last_lod > 0u) {
-        // A chain can have odd dimensions. Only use whole texels inside
-        // the scaled material rectangle, even next to a bright neighbour.
-        vec2 scale = vec2(size) / vec2(textureSize(atlas, 0) / grid * grid.yx);
+        // Odd dimensions require whole texels inside the scaled rectangle.
+        scale = vec2(size) / vec2(textureSize(atlas, 0) / grid * grid.yx);
         lo = ceil(rect.xy * scale);
         hi = max(lo, floor((rect.xy + rect.zw) * scale) - kTexelStep);
-        p = (rect.xy + fract(uv) * rect.zw) * scale - kTexelCentre;
     }
+    vec2 edge = vec2(size - 1);
+    return MaterialLevel(lod, tile, physical - 1, scale, clamp(lo, vec2(0), edge), clamp(hi, vec2(0), edge));
+}
+
+vec4 material_tap(sampler2D atlas, ivec2 grid, vec4 rect, vec2 uv, MaterialLevel mip) {
+    vec2 p = (rect.xy + fract(uv) * rect.zw) * mip.scale - kTexelCentre;
     vec2 f = fract(p);
     vec2 b = floor(p);
-    ivec2 c00 = clamp(ivec2(clamp(b, lo, hi)), ivec2(0), size - 1);
-    ivec2 c11 = clamp(ivec2(clamp(b + kTexelStep, lo, hi)), ivec2(0), size - 1);
-    vec4 t00 = texelFetch(atlas, min(atlas_texel(c00, tile, grid), physical - 1), lod);
-    vec4 t10 = texelFetch(atlas, min(atlas_texel(ivec2(c11.x, c00.y), tile, grid), physical - 1), lod);
-    vec4 t01 = texelFetch(atlas, min(atlas_texel(ivec2(c00.x, c11.y), tile, grid), physical - 1), lod);
-    vec4 t11 = texelFetch(atlas, min(atlas_texel(c11, tile, grid), physical - 1), lod);
+    ivec2 c00 = ivec2(clamp(b, mip.lo, mip.hi));
+    ivec2 c11 = ivec2(clamp(b + kTexelStep, mip.lo, mip.hi));
+    // A folded strip preserves steps along its unwrapped axis. Map both
+    // rows (or columns) independently in case the sample crosses a fold.
+    ivec2 a = atlas_texel(c00, mip.tile, grid);
+    ivec2 d = atlas_texel(c11, mip.tile, grid);
+    ivec2 step_x = ivec2(c11.x - c00.x, 0);
+    ivec2 step_y = ivec2(0, c11.y - c00.y);
+    bool vertical = grid.x <= 1 && grid.y > 1;
+    ivec2 right = vertical ? d - step_y : a + step_x;
+    ivec2 down = vertical ? a + step_y : d - step_x;
+    vec4 t00 = texelFetch(atlas, min(a, mip.limit), mip.lod);
+    vec4 t10 = texelFetch(atlas, min(right, mip.limit), mip.lod);
+    vec4 t01 = texelFetch(atlas, min(down, mip.limit), mip.lod);
+    vec4 t11 = texelFetch(atlas, min(d, mip.limit), mip.lod);
     return mix(mix(t00, t10, f.x), mix(t01, t11, f.x), f.y);
+}
+
+vec4 material_bilinear(sampler2D atlas, ivec2 grid, uint last_lod, vec4 rect, vec2 uv, int lod) {
+    return material_tap(atlas, grid, rect, uv, material_level(atlas, grid, last_lod, rect, lod));
 }
 
 vec4 material_fetch(vec4 rect, vec2 uv) {

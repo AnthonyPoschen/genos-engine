@@ -1,35 +1,10 @@
-//! Placement and the stable variant palette used for the valley benchmark.
+//! Placement for the valley benchmark.
 use super::forest::Seed;
-use genos_foliage::procedural::{PlantKind, PlantRecipe};
-use genos_math::Vec3;
-use std::f32::consts::TAU;
-
-pub(super) fn recipe(variant: usize) -> PlantRecipe {
-    let kind = match variant {
-        0..12 => PlantKind::Fir,
-        12..20 => PlantKind::Broadleaf,
-        20..50 => PlantKind::Shrub,
-        _ => PlantKind::Grass,
-    };
-    // Independent of which slots are visible and of the placement RNG.
-    let mut rng = Seed(0xba5e_2026);
-    for _ in 0..=variant {
-        rng.next();
-    }
-    PlantRecipe::new(kind, rng.0)
-}
-
-pub(super) fn kind(variant: usize) -> &'static str {
-    match recipe(variant).kind {
-        PlantKind::Fir => "fir",
-        PlantKind::Broadleaf => "broadleaf",
-        PlantKind::Shrub => "shrub",
-        PlantKind::Grass => "grass",
-    }
-}
-
 use super::ridge::ground;
+use genos_foliage::catalogue::{BROADLEAVES, FIRS, GRASSES, RECIPES, SHRUBS};
+use genos_math::Vec3;
 use genos_render::foliage::Plant;
+use std::f32::consts::TAU;
 
 pub(super) fn specimens(batches: &mut Vec<Vec<Plant>>, density: u8, nursery: bool) {
     let site = |x, z, height, yaw| Plant {
@@ -38,16 +13,16 @@ pub(super) fn specimens(batches: &mut Vec<Vec<Plant>>, density: u8, nursery: boo
         yaw,
     };
     // Reuse the two original framing sites, including at zero optional density.
-    batches[0].push(site(-3.8, -2.6, 7.7, 0.));
-    batches[12].push(site(5., -4.1, 8.8, 0.));
+    batches[FIRS.start].push(site(-3.8, -2.6, 7.7, 0.));
+    batches[BROADLEAVES.start].push(site(5., -4.1, 8.8, 0.));
     if density == 0 {
         return;
     }
     if nursery {
-        batches[20].push(site(2.45, 0.75, 1.45, 0.));
-        batches[21].push(site(-2.6, -0.2, 1.15, 1.));
+        batches[SHRUBS.start].push(site(2.45, 0.75, 1.45, 0.));
+        batches[SHRUBS.start + 1].push(site(-2.6, -0.2, 1.15, 1.));
     }
-    batches.resize_with(56, Vec::new);
+    batches.resize_with(RECIPES.len(), Vec::new);
     let mut rng = Seed(0xc1a0_9423);
     // Denser meadow around the observation sites. The grass stays at its
     // original world position through every camera cut.
@@ -57,7 +32,7 @@ pub(super) fn specimens(batches: &mut Vec<Vec<Plant>>, density: u8, nursery: boo
             let z = (f32::from(i) + rng.next()) * 0.20;
             let height = (0.24 + 0.37 * rng.next()) * (0.82 + 0.25 * (x + z).sin());
             let yaw = rng.next() * TAU;
-            let id = 50 + usize::from(rng.0.to_le_bytes()[0]) % 6;
+            let id = GRASSES.start + usize::from(rng.0.to_le_bytes()[0]) % GRASSES.len();
             let chance = rng.next();
             let bank = ((10.8 - x.abs() + 1.1 * (z * 0.37).sin()) / 5.).clamp(0., 1.);
             let meadow =
@@ -102,12 +77,16 @@ pub(super) fn mountain(batches: &mut [Vec<Plant>], density: u8) {
                 let size = scatter.next();
                 let (batch, height, weight) = if shrub {
                     (
-                        20 + id % 30,
+                        SHRUBS.start + id % SHRUBS.len(),
                         1.3 + size * 3.1,
                         if brush { 0.96 } else { 0.04 },
                     )
                 } else {
-                    (50 + id % 6, 0.61 + size * 0.94, 0.91 - 0.32 * thicket)
+                    (
+                        GRASSES.start + id % GRASSES.len(),
+                        0.61 + size * 0.94,
+                        0.91 - 0.32 * thicket,
+                    )
                 };
                 if scatter.next() < fraction * fringe * weight {
                     batches[batch].push(Plant {
@@ -140,8 +119,8 @@ mod tests {
         assert_eq!(vertices.len(), colors.len());
         assert!(vertices
             .iter()
-            .chain(normals)
-            .chain(colors)
+            .chain(normals.iter())
+            .chain(colors.iter())
             .flatten()
             .all(|v| v.is_finite()));
         Ok(vertices)

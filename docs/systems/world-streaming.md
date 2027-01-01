@@ -2,7 +2,7 @@
 
 Shared world streaming remains planned for [phase W2](world/plan.md). [ADR 0049](../adr/0049-world-cells-and-shared-ref-counted-residency.md) proposes the residency model. Anthony accepted the 256 m world cell on 11 Dec 2026.
 
-[Terrain](terrain.md#camera-residency) already streams heightfields through a separate camera window. Scene spacing changes only the terrain grid. Placed models stay resident.
+[Terrain](terrain.md#camera-residency) already streams heightfields through a separate camera window. Scene spacing changes only the terrain grid. For placed models, [scenery residency](terrain.md#scenery-residency) streams dense draw arrays independently of the ground.
 
 ## Goal
 
@@ -20,7 +20,7 @@ A game can ship a 16 km × 16 km world that loads and unloads in world cells as 
 
 ## Code
 
-Not built. Planned: the residency table and `AssetHandle` in `crates/load`, the cell cook (`.cell` source, `.gcell` output) in `crates/cook`, the world type in `crates/scene`, and `debug/world` (`genos-world-view`).
+The terrain stream implements distance-based scenery residency in `crates/scene-program/src/terrain/scenery.rs`. Still planned: the residency table and `AssetHandle` in `crates/load`, the cell cook (`.cell` source, `.gcell` output) in `crates/cook`, the world type in `crates/scene`, and `debug/world` (`genos-world-view`).
 
 ## Game use
 
@@ -28,7 +28,7 @@ Planned: `World::open(path)`, `World::set_viewpoints(&[WorldPos])`, `World::pin_
 
 ## Limits
 
-Everything. The cell file format and the archive layout are open. A teleport shows a loading state until the cells inside the render radius are ready (accepted by Anthony 2026-12-11). Texture pages (#77) and cluster pages stream inside a resident asset by the camera; they are not replaced.
+The current stream builds a temporary cache during import. The persistent cell file format and the archive layout are open. A teleport shows a loading state until the cells inside the render radius are ready (accepted by Anthony 2026-12-11). Texture pages (#77) and cluster pages stream inside a resident asset by the camera; they are not replaced.
 
 ## Networking
 

@@ -10,3 +10,4 @@ workspace = true
 [dependencies]
 genos-json = { path = "../json" }
 genos-math = { path = "../math" }
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }

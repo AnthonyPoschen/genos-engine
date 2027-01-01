@@ -805,7 +805,11 @@ pub fn medium(world: &World, eye: [f32; 3]) -> (FireLight, Vec<Puff>) {
     let mut sum_color = [0.0; 3];
     let mut weight = 0.0;
     let mut puffs = Vec::new();
-    for object in &world.objects {
+    for index in world.loose_objects(true) {
+        let object = &world.objects[index];
+        if world.terrain_prototypes.get(index).is_some_and(|&id| id != usize::MAX) {
+            continue;
+        }
         let DrawKind::Particles {
             points,
             emission,

@@ -1,5 +1,3 @@
-#![expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
-
 //! `media_check.comp` on lavapipe against `genos_math::media`.
 //!
 //! The tolerance is 1e-5. A broken candidate is the analytic harness's wrong

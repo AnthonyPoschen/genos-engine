@@ -39,7 +39,8 @@ usage:
       The findings for PATH, or for the project. Exits 1 when there is an
       error. --notes adds notes. --fix writes moved paths into JSON referrers,
       gives a new key to each copy of a duplicated document key, and syncs the
-      registry, then checks again.
+      registry, then checks again. Without PATH, check and repair cover
+      assets/ and debug/scenes/. Pass a PATH to inspect a genos-debug/ mesh.
   genos-assets actions PATH [--slot SLOT=OPTION]... [--json]
       The actions mesh document PATH can play, with each variant's source.
       --slot picks an option (none clears an optional slot).
@@ -194,7 +195,14 @@ fn run() -> Result<ExitCode, String> {
         Some(root) => root.clone(),
         None => std::env::current_dir().map_err(|err| err.to_string())?,
     };
-    let index = Index::build(&root);
+    let build_index = || {
+        if args.command == "check" && args.paths.is_empty() {
+            Index::from_library(&genos_assets::Library::scan_project(&root))
+        } else {
+            Index::build(&root)
+        }
+    };
+    let index = build_index();
     match args.command.as_str() {
         "refs" => {
             let path = one(&args)?;
@@ -226,7 +234,7 @@ fn run() -> Result<ExitCode, String> {
                 for change in index.fix(&registry::now())? {
                     println!("fixed {change}");
                 }
-                Index::build(&root)
+                build_index()
             } else {
                 index
             };

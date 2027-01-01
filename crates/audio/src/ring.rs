@@ -13,6 +13,31 @@ use crate::bus::{Bus, BusGain};
 /// Commands the frame thread may enqueue. Every variant is `Copy`.
 #[derive(Clone, Copy, Debug)]
 pub enum Command {
+    /// Publish immediately after Play in the same batch.
+    Route {
+        voice: u8,
+        group: u8,
+        event: u64,
+        layer: u8,
+        effects: crate::dsp::Effects,
+        pitch: f32,
+    },
+    /// Absolute device frame. Zero starts immediately.
+    Spatial {
+        voice: u8,
+        start_frame: u64,
+        headphones: bool,
+        transmission_hz: f32,
+    },
+    /// Send to a shared stereo return.
+    Reverb {
+        voice: u8,
+        impulse: u8,
+        gain: f32,
+    },
+    #[doc(hidden)]
+    Configure(crate::dsp::Update),
+    Monitor(crate::dsp::Monitor),
     /// Start `voice` on `clip`. `voice` is an index into the 32-voice pool.
     ///
     /// `Bus::for_positional` is the default bus: World when `positional` is
@@ -91,10 +116,17 @@ impl CommandRing {
 
     /// Push `command`. Returns false when the ring is full; the command is dropped.
     pub fn push(&self, command: &Command) -> bool {
-        if self.try_publish(std::slice::from_ref(command)) {
+        self.push_batch(std::slice::from_ref(command))
+    }
+
+    pub(crate) fn push_batch(&self, commands: &[Command]) -> bool {
+        if self.try_publish(commands) {
             return true;
         }
-        self.dropped.fetch_add(1, Ordering::Relaxed);
+        self.dropped.fetch_add(
+            u64::try_from(commands.len()).unwrap_or(u64::MAX),
+            Ordering::Relaxed,
+        );
         false
     }
 

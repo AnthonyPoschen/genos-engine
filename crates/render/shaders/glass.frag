@@ -1,6 +1,8 @@
 #version 450
+#extension GL_EXT_control_flow_attributes : require
 #extension GL_GOOGLE_include_directive : require
 #include "scene_data.glsl"
+#include "atmosphere.glsl"
 #include "reflections.glsl"
 #include "scope_portal.glsl"
 layout(location = 0) in vec3 v_pos;
@@ -27,12 +29,32 @@ void main() {
     float blur = clamp(optics.y, 0.0, 1.0);
     float sky = smoothstep(HORIZON_LOW - blur, HORIZON_HIGH + blur, reflected.y);
     vec3 environment = mix(scene.floor_data.yzw, scene.sky, sky);
+    bool weather = scene.view_up.w <= 0.0 && (scene.weather_at != 0u || scene.fire_color.w > 0.0);
+    vec3 point = scene_world(v_pos);
+    float transmission = 1.0;
+    if (weather) {
+        float range = length(scene.relative_z != 0.0 ? v_pos : point - scene.eye.xyz);
+        transmission = air_transmission(scene.eye.xyz, ray, range, scene.fire_color.w);
+    }
     for (uint i = 0u; i < scene.tail_at.w; ++i) {
         Lamp lamp = scene_lamp(grid_word(scene.grid_at.z + i));
+        if (weather && i == 0u) {
+            vec3 sun = -normalize(lamp.pos.xyz);
+            vec3 light = reflected_air(point, reflected, sun, lamp.color.rgb, scene.sky,
+                                       scene.fire_color.w, scene.clouds, 1.0-blur);
+            environment = mix(scene.floor_data.yzw, light, sky);
+            float cloud_trans;
+            cloud_integral(scene.clouds, scene.eye.xyz, ray, distance(point,scene.eye.xyz),
+                           vec3(0.0), vec3(0.0), vec3(0.0), sun, cloud_trans);
+            transmission *= cloud_trans;
+            continue;
+        }
         float spread = max(MIN_SUN_SPREAD, blur * blur);
         float alignment = max(dot(reflected, -normalize(lamp.pos.xyz)), 0.0);
         environment += lamp.color.rgb * pow(alignment, SUN_EXPONENT / spread) * (1.0 - blur);
     }
     float absorption = (1.0 - fresnel) * clamp(opacity, 0.0, 1.0);
-    out_color = vec4(fresnel * environment + absorption * tint, fresnel + absorption);
+    // Premultiplied pane over a background that already contains the air.
+    // Fade the pane contribution and its opacity together.
+    out_color = transmission * vec4(fresnel * environment + absorption * tint, fresnel + absorption);
 }

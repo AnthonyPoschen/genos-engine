@@ -17,16 +17,21 @@ use genos_render::{Antialias, GpuKind, Renderer, ScreenLine, ScreenRect};
 use genos_scene::Camera;
 use genos_scene_program::{LiveScene, Program};
 
+#[cfg(feature = "autocook")]
+mod autocook;
 mod docs;
 mod documents;
 mod game;
 mod materials;
-pub use game::launch_game;
+mod resume;
+pub use game::{launch_game, launch_game_with_output};
 pub mod preview;
-pub use road_motion::VehicleLoadPoint;
+pub mod audio_workstation;
+pub use genos_vehicles::{RoadVehicle, VehicleLoadPoint};
 pub use vehicle::{PreviewModel, PreviewVehicle};
 mod grass_brush;
-mod road_motion;
+mod grades;
+mod group_refresh;
 #[cfg(unix)]
 mod session_log;
 mod sound;
@@ -46,8 +51,13 @@ genos-editor: the scene editor
   --mcp-port PORT   loopback MCP port (default 8765; GENOS_MCP_PORT applies
                     only when this is omitted)
   --frames N        draw N frames, write a screenshot, and quit
+  --capture-ms LIST with --frames N, capture at increasing preview times in ms, then quit
   --capture-frames  with --frames N, also save frame-000001.png through frame N
-  --scene NAME      the scene to open (default room). Settings lists the rest
+  --scene NAME      open a specific scene at its starting camera
+  --default-scene NAME   fallback when no last scene is available (room)
+  --fresh           ignore saved views and leave them unchanged
+  --resume          restore the usual session for a capture without a requested setup
+  --fps-counter [on|off]  override the FPS display for this run
   --drive JSON      an editor command run once the scene is open (repeatable)
                     {\"do\":\"command\",\"id\":\"play\"} starts Play where supported.
                     {\"do\":\"vehicle\",...} starts a terrain drive preview.
@@ -57,12 +67,18 @@ genos-editor: the scene editor
   --ui-project FILE project UI file (default .genos/editor.json in the working directory)
   --press X,Y       a left click at that window pixel, one per ten frames after the
                     first thirty (repeatable). Pointer edits save to the scene file.
+  --flora-studio    open the terrain template library with a live 32 m preview
+  --flora-hour H    local solar hour in Flora Studio (0 to below 24)
+  --flora-camera X,Y,Z,YAW,PITCH,TAN  studio eye, radians and half-FOV tangent
+  --flora-clean     hide the studio controls for captures
   --grass-brush     start with terrain painting active (B toggles). Wheel sets radius,
                     Ctrl+wheel sets length, Shift erases. Drags save <out>/foliage/grass.json.
-  --headless        open the proof window (no focus, for checks)
+  --headless        open the proof window without focus or background model cooking
+  --performance-profile  stream renderer and lighting pass samples to stdout
   --viewer-gpu      draw the mesh viewer with the full GPU path (lit maps, ambient
                     specular) on a software device too (lavapipe review renders);
                     by default only a hardware GPU draws it
+  --aa MODE         off, fxaa, taa2x, taa4x, taa8x (taa, default), fsr or dlaa at native resolution. Overrides project AA in Play.
   --material-anisotropy N  texture filtering at 4, 8 (default) or 16. Overrides
                     the project materials.txt
   --scope K=V[,K=V] weapon optic settings at launch (repeatable): enabled, quality,
@@ -80,23 +96,36 @@ enum Capture {
     Sequence,
 }
 
+#[derive(Clone, Default)]
+struct FloraPreview {
+    enabled: bool,
+    camera: Option<Camera>,
+    hour: Option<f32>,
+    clean: bool,
+}
+
 struct Options {
     size: (u32, u32),
     mcp_port: Option<u16>,
     frames: Option<u32>,
     capture: Capture,
+    capture_ms: Vec<u32>,
     headless: bool,
     grass_brush: bool,
+    flora_studio: FloraPreview,
     viewer_gpu: bool,
     out: PathBuf,
     audio_bank: Option<PathBuf>,
     scene: String,
+    explicit_scene: bool,
+    resume: Option<bool>,
     drive: Vec<String>,
     ui_system: Option<PathBuf>,
     ui_project: PathBuf,
     /// `--scope` key=value pairs, applied to the scene's `ScopeSettings`.
     scope: Vec<(String, String)>,
     anisotropy: Option<String>,
+    aa: Option<Antialias>,
     presses: Vec<[f32; 2]>,
 }
 
@@ -106,20 +135,25 @@ fn options() -> Result<Option<Options>, String> {
         mcp_port: None,
         frames: None,
         capture: Capture::Last,
+        capture_ms: Vec::new(),
         headless: false,
         grass_brush: false,
+        flora_studio: FloraPreview::default(),
         viewer_gpu: false,
         audio_bank: None,
         out: PathBuf::from("genos-debug").join("editor"),
         scene: DEFAULT_SCENE.to_string(),
+        explicit_scene: false,
+        resume: None,
         drive: Vec::new(),
         ui_system: genos_ui::user_config_dir().map(|dir| dir.join("genos/editor.json")),
         ui_project: PathBuf::from(".genos/editor.json"),
         scope: Vec::new(),
         anisotropy: None,
+        aa: None,
         presses: Vec::new(),
     };
-    let mut args = std::env::args().skip(1);
+    let mut args = std::env::args().skip(1).peekable();
     while let Some(arg) = args.next() {
         let mut value = |flag: &str| args.next().ok_or_else(|| format!("{flag} needs a value"));
         match arg.as_str() {
@@ -141,11 +175,37 @@ fn options() -> Result<Option<Options>, String> {
             "--frames" => {
                 opts.frames = Some(value("--frames")?.parse().map_err(|_| "--frames is not a count")?);
             }
-            "--scene" => opts.scene = value("--scene")?,
+            "--scene" => {
+                opts.explicit_scene = true;
+                opts.scene = value("--scene")?;
+            }
+            "--default-scene" => {
+                let fallback = value("--default-scene")?;
+                if !opts.explicit_scene { opts.scene = fallback; }
+            }
+            "--fresh" => opts.resume = Some(false),
+            "--resume" => opts.resume = Some(true),
+            "--fps-counter" => {
+                args.next_if(|s| !s.starts_with('-'));
+                genos_scene::FpsCounterSettings::cli()?;
+            }
+            flag if flag.starts_with("--fps-counter=") => {
+                genos_scene::FpsCounterSettings::cli()?;
+            }
+            "--capture-ms" => {
+                for item in value("--capture-ms")?.split(',') {
+                    let ms = item.parse::<u32>().map_err(|_| "--capture-ms expects milliseconds")?;
+                    if opts.capture_ms.last().is_some_and(|&last| last >= ms) {
+                        return Err("--capture-ms times must increase".into());
+                    }
+                    opts.capture_ms.push(ms);
+                }
+            }
             "--capture-frames" => opts.capture = Capture::Sequence,
             "--drive" => opts.drive.push(value("--drive")?),
             "--ui-system" => opts.ui_system = Some(value("--ui-system")?.into()),
             "--ui-project" => opts.ui_project = value("--ui-project")?.into(),
+            "--aa" => opts.aa = Some(Antialias::parse(&value("--aa")?)?),
             "--material-anisotropy" => opts.anisotropy = Some(value("--material-anisotropy")?),
             "--scope" => {
                 for pair in value("--scope")?.split(',').filter(|p| !p.trim().is_empty()) {
@@ -162,8 +222,38 @@ fn options() -> Result<Option<Options>, String> {
                     y.parse().map_err(|_| "--press y is not a number")?,
                 ]);
             }
+            "--flora-studio" => opts.flora_studio.enabled = true,
+            "--flora-clean" => opts.flora_studio.clean = true,
+            "--flora-hour" => {
+                let hour = value("--flora-hour")?
+                    .parse::<f32>()
+                    .map_err(|_| "Invalid hour")?;
+                if !(0.0..24.0).contains(&hour) {
+                    return Err("--flora-hour must be in [0, 24)".into());
+                }
+                opts.flora_studio.hour = Some(hour);
+            }
+            "--flora-camera" => {
+                let pose = value("--flora-camera")?
+                    .split(',')
+                    .map(str::parse::<f32>)
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|_| "Invalid camera coordinate")?;
+                let [x, y, z, yaw, pitch, tan] = pose[..] else {
+                    return Err("--flora-camera expects X,Y,Z,YAW,PITCH,TAN".into());
+                };
+                if tan <= 0. || !pose.iter().all(|x| x.is_finite()) {
+                    return Err("Camera needs finite coordinates and positive TAN".into());
+                }
+                let mut camera = Camera::opening();
+                camera.set_pose(genos_scene::Vec3::new(x, y, z), yaw, pitch);
+                camera.view_tan = tan;
+                opts.flora_studio.camera = Some(camera);
+            }
             "--grass-brush" => opts.grass_brush = true,
             "--headless" => opts.headless = true,
+            // Renderer reads this switch directly, as in the game launcher.
+            "--performance-profile" => {}
             "--viewer-gpu" => opts.viewer_gpu = true,
             "--audio-bank" => opts.audio_bank = Some(value("--audio-bank")?.into()),
             "--out" => opts.out = PathBuf::from(value("--out")?),
@@ -172,6 +262,13 @@ fn options() -> Result<Option<Options>, String> {
     }
     if opts.capture == Capture::Sequence && opts.frames.unwrap_or_default() == 0 {
         return Err("--capture-frames requires a positive --frames count".into());
+    }
+    if !opts.capture_ms.is_empty() && (opts.frames.unwrap_or_default() == 0 || opts.capture == Capture::Sequence) {
+        return Err("--capture-ms requires positive --frames and excludes --capture-frames".into());
+    }
+    let preview = &opts.flora_studio;
+    if !preview.enabled && (preview.camera.is_some() || preview.hour.is_some() || preview.clean) {
+        return Err("Flora preview options require --flora-studio".into());
     }
     Ok(Some(opts))
 }
@@ -183,7 +280,16 @@ pub fn launch(open: Option<preview::OpenPreview>) -> ! {
 
 /// Offer Play in each supported scene. Each press starts a new project preview.
 pub fn launch_play(available: fn(&preview::LiveScene) -> bool, open: preview::OpenPreview) -> ! {
-    launch_editor(Some(preview::Launch::OnPlay(preview::Play { available, open })))
+    launch_play_with_settings(available, open, None)
+}
+
+/// Register a project Settings page for each editable scene that supports it.
+pub fn launch_play_with_settings(
+    available: fn(&preview::LiveScene) -> bool,
+    open: preview::OpenPreview,
+    settings: Option<preview::OpenSettings>,
+) -> ! {
+    launch_editor(Some(preview::Launch::OnPlay(preview::Play { available, open, settings })))
 }
 
 fn launch_editor(project: Option<preview::Launch>) -> ! {
@@ -197,9 +303,10 @@ fn launch_editor(project: Option<preview::Launch>) -> ! {
             genos_window::exit(1)
         }
     };
+    let history = resume::History::open(&opts);
     #[cfg(unix)]
-    let log = session_log::start(&opts.out, &opts.scene);
-    let code = match run(&opts, project) {
+    let log = session_log::start(&opts.out, history.as_ref().and_then(|h| h.last.as_ref()).map_or(&opts.scene, |v| &v.scene));
+    let code = match run(&opts, project, history) {
         Ok(code) => code,
         Err(err) => {
             eprintln!("genos-editor: {err}");
@@ -259,12 +366,18 @@ fn follow(editor: &mut Editor, camera: &Camera) {
 /// The editor, the scene it edits, and the debug pages around it.
 struct Rig {
     brush: grass_brush::Brush,
+    open_flora: FloraPreview,
+    grades: grades::Panel,
+    groups: group_refresh::Watch,
     editor: Editor,
     vehicle: Option<vehicle::Preview>,
     play: Option<preview::Play>,
     preview: Option<Box<dyn preview::Preview>>,
     preview_ms: u64,
+    settings: Option<Box<dyn preview::EditorSettings>>,
+    settings_ready: bool,
     launch_filter: genos_load::Anisotropy,
+    aa: Option<Antialias>,
     live: LiveScene,
     tools: genos_debug::Tools,
     camera: Camera,
@@ -281,13 +394,21 @@ struct Rig {
 }
 
 impl Rig {
+    fn editing(&self) -> bool {
+        self.preview.is_none() && !self.editor.playing()
+            && !self.live.loading() && self.editor.viewer_document().is_none()
+    }
+
     /// A scene finished loading: the editor opens it as a new document.
     fn follow_epoch(&mut self) {
         if self.live.epoch() != self.epoch {
             self.epoch = self.live.epoch();
             self.preview = None;
+            self.settings = None;
+            self.settings_ready = false;
             self.editor.show_preview(None);
             self.brush.close();
+            self.grades.close();
             self.vehicle = vehicle::Preview::parked(&mut self.live).unwrap_or_else(|err| {
                 eprintln!("genos-editor: cannot park vehicle: {err}");
                 None
@@ -298,6 +419,8 @@ impl Rig {
             self.documents.loaded(&self.editor);
             follow(&mut self.editor, &self.camera);
         }
+        self.editor.set_terrain_cells(self.live.terrain_cell_m());
+        self.editor.set_terrain_bounds(self.live.terrain_bounds());
     }
 }
 
@@ -316,13 +439,16 @@ const MESH_SOURCE: genos_editor_dock::MeshSource = genos_editor_dock::MeshSource
     weapon: genos_scene_program::mesh_view_weapon,
 };
 
-fn run(opts: &Options, project: Option<preview::Launch>) -> Result<i32, String> {
+fn run(opts: &Options, project: Option<preview::Launch>, mut history: Option<resume::History>) -> Result<i32, String> {
+    #[cfg(feature = "autocook")]
+    let _cooking = if opts.headless { None } else { autocook::start() };
     let (open, play) = match project {
         Some(preview::Launch::OnPlay(play)) => (None, Some(play)),
         Some(preview::Launch::Immediate(open)) => (Some(open), None),
         None => (None, None),
     };
-    let Some(mut session) = start(opts, play)? else {
+    let saved = history.as_ref().and_then(|h| h.last.as_ref());
+    let Some(mut session) = start(opts, play, saved)? else {
         return Ok(0);
     };
     if (open.is_some() || session.rig.editor.playing()) && session.rig.vehicle.as_ref().is_some_and(vehicle::Preview::active) {
@@ -332,7 +458,11 @@ fn run(opts: &Options, project: Option<preview::Launch>) -> Result<i32, String> 
         session.rig.preview = Some(open(&mut session.rig.live)?);
     }
     loop {
-        if let Some(code) = pump(opts, &mut session)? {
+        let result = pump(opts, &mut session)?;
+        if let Some(history) = &mut history {
+            history.checkpoint(&session.rig, result.is_some());
+        }
+        if let Some(code) = result {
             return Ok(code);
         }
     }
@@ -346,6 +476,8 @@ fn drive_opening(
     tools: &mut genos_debug::Tools,
     renderer: &mut Renderer,
 ) -> Result<Option<vehicle::Preview>, String> {
+    editor.set_terrain_cells(live.terrain_cell_m());
+    editor.set_terrain_bounds(live.terrain_bounds());
     let mut vehicle = None;
     for text in &opts.drive {
         let command = genos_json::parse(text)?;
@@ -356,7 +488,7 @@ fn drive_opening(
             vehicle = Some(vehicle::Preview::open(&command, editor, live)?);
             continue;
         }
-        editor.drive_on_terrain(text, &|eye| live.terrain_height(eye))?;
+        editor.drive_on_terrain(text, &|eye| live.survey_height(eye))?;
         save_edits(editor, live);
         let actions = editor.take_ui_actions();
         if !actions.is_empty() {
@@ -374,10 +506,16 @@ fn drive_opening(
 
 /// The window, the editor, and the debug pages, or `None` if the window closed
 /// before the first frame.
-fn start(opts: &Options, play: Option<preview::Play>) -> Result<Option<Session>, String> {
+fn start(opts: &Options, play: Option<preview::Play>, saved: Option<&resume::View>) -> Result<Option<Session>, String> {
     let launch = Instant::now();
     let materials = materials::load(opts.anisotropy.as_deref())?;
-    let mut live = LiveScene::open(&opts.out, &opts.scene)?;
+    let mut live = match saved {
+        Some(view) if view.scene != opts.scene => LiveScene::open(&opts.out, &view.scene).or_else(|err| {
+            eprintln!("genos-editor: could not restore {}: {err}", view.scene);
+            LiveScene::open(&opts.out, &opts.scene)
+        })?,
+        _ => LiveScene::open(&opts.out, &opts.scene)?,
+    };
     let (width, height) = opts.size;
     let mut window = if opts.headless {
         Window::open_proof_on(width, height, None)?
@@ -396,12 +534,23 @@ fn start(opts: &Options, play: Option<preview::Play>) -> Result<Option<Session>,
         genos_debug::Host::scene(live.host()).scope.set_key(key, val)?;
     }
     let mut editor = Editor::workspace();
+    if let Some(view) = saved {
+        let scene = genos_debug::Host::scene(live.host());
+        scene.fps_counter.enabled = view.fps;
+        scene.debug.light_gizmos = view.wireframes;
+        editor.set_light_gizmos(view.lights);
+        if let Err(err) = editor.set_antialias(&view.antialias) {
+            eprintln!("genos-editor: ignoring saved anti-aliasing preference: {err}");
+        }
+    }
+    editor.force_antialias(opts.aa.map(Antialias::name));
     startup::desktop_font(&mut editor);
     editor.open_scene_with_overrides(live.scene().clone(), live.editor_overrides());
     editor.set_viewport([f32_of(first.width), f32_of(first.height)]);
     let mut tools = genos_debug::Tools::new();
     tools.set_out_dir(opts.out.join("shots"));
     editor.set_scene_name(live.scene_name());
+    let groups = group_refresh::Watch::new(&editor);
     editor.set_ui_catalog(live.ui_bindings(&tools, None), live.ui_unavailable(&tools));
     if let Err(error) = editor.load_ui(opts.ui_system.clone(), Some(opts.ui_project.clone())) {
         eprintln!("genos-editor: using default UI: {error}");
@@ -430,9 +579,25 @@ fn start(opts: &Options, play: Option<preview::Play>) -> Result<Option<Session>,
     }
     editor.set_viewport([f32_of(renderer.width()), f32_of(renderer.height())]);
     follow(&mut editor, &camera);
+    if let Some(view) = saved.filter(|view| view.scene == live.scene_name()) {
+        let c = view.camera;
+        editor.set_camera(c.target, c.yaw, c.pitch, c.distance);
+    }
     place(&mut camera, &editor);
     editor.set_play_available(play.is_some_and(|project| (project.available)(&live)));
     let vehicle = drive_opening(opts, &mut editor, &mut live, &mut camera, &mut tools, renderer)?;
+    // A scripted camera can open beyond the scene's initial terrain window.
+    // Start the capture clock with that window resident, even on slow disks.
+    // Play opens its own camera. Loading the parked editor view first
+    // can seed the indirect lighting with terrain the player never sees.
+    if opts.headless && !opts.drive.is_empty() && !editor.playing()
+        && live.terrain_cell_m().is_some() && !live.loading()
+    {
+        let eye = editor.camera().eye();
+        if live.terrain_height(eye).is_none() {
+            live.prepare_terrain(eye)?;
+        }
+    }
     // The runtime still has the unedited opening scene. Put the driven
     // scene there before the first reconcile, or that step would take
     // the runtime copy as a change and wipe the drives.
@@ -444,14 +609,20 @@ fn start(opts: &Options, play: Option<preview::Play>) -> Result<Option<Session>,
     let size = (renderer.width(), renderer.height());
     let initial_pipelines = renderer.pipeline_times().len();
     let mut rig = Rig {
+        groups,
         documents: documents::Documents::new(&editor),
-        brush: grass_brush::Brush::new(opts.grass_brush && live.terrain_grass().is_some(), &opts.out),
+        grades: grades::Panel::new(),
+        open_flora: opts.flora_studio.clone(),
+        brush: grass_brush::Brush::new(opts.grass_brush && live.terrain_grass().is_some(), &opts.out, &live)?,
         editor,
         vehicle,
         play,
         preview: None,
         preview_ms: 0,
+        settings: None,
+        settings_ready: false,
         launch_filter: materials.anisotropy,
+        aa: opts.aa,
         live,
         tools,
         camera,
@@ -467,10 +638,12 @@ fn start(opts: &Options, play: Option<preview::Play>) -> Result<Option<Session>,
         rig,
         sound: sound::Sound::for_session(opts),
         server: Some(server),
+        terrain_view: genos_mcp::terrain_view::Publisher::open(),
         input: InputSystem::new(),
         focus: FocusGate::default(),
         size,
         drawn: 0,
+        captured: 0,
         initial_pipelines,
         clock: Instant::now(),
         born: launch,
@@ -485,10 +658,12 @@ struct Session {
     rig: Rig,
     sound: Option<sound::Sound>,
     server: Option<genos_mcp::Server>,
+    terrain_view: Option<genos_mcp::terrain_view::Publisher>,
     input: InputSystem,
     focus: FocusGate,
     size: (u32, u32),
     drawn: u32,
+    captured: usize,
     initial_pipelines: usize,
     clock: Instant,
     /// When the window opened. A double click is measured against it.
@@ -579,6 +754,13 @@ fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
     }
     let rig = &mut session.rig;
     rig.documents.serve_live(&mut rig.editor, &mut rig.live, &rig.camera);
+    if rig.live.terrain_cell_m().is_some() {
+        rig.groups.poll(&mut rig.editor, Instant::now());
+    }
+    if let Some(view) = &session.terrain_view {
+        let scene = rig.live.terrain_cell_m().and_then(|_| rig.live.entry().path.as_deref());
+        view.poll(scene, || rig.editor.agent_context(&genos_json::object([])).ok());
+    }
     if frame.minimized {
         apply_context_calls(&mut session.rig);
         wait_deadline(std::time::Duration::from_millis(16));
@@ -589,6 +771,12 @@ fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
         session.size = (renderer.width(), renderer.height());
     }
     session.rig.editor.set_viewport([f32_of(session.size.0), f32_of(session.size.1)]);
+    if let Some(world) = session.rig.live.terrain_world_mut() {
+        // Both views share the plant batches. Keep the finer detail when
+        // the previous frame had a magnified optic.
+        let zoom = renderer.scope().map_or(1., genos_render::scope::ScopeView::magnification);
+        world.vegetation_focal_px = zoom * 0.5 * f32_of(session.size.1) / session.rig.camera.view_tan.max(0.001);
+    }
     apply_ui_calls(&mut session.rig, renderer);
     apply_context_calls(&mut session.rig);
     let gated = session.focus.gate(&frame);
@@ -627,7 +815,11 @@ fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
         frame_seconds,
     };
     let viewport = [f32_of(renderer.width()), f32_of(renderer.height())];
-    let overlay = if session.rig.preview.as_ref().and_then(|p| p.screen()).is_some() {
+    let overlay = if let Some(rects) = session.rig.brush.studio_overlay(viewport) {
+        renderer.set_overlay_lines(&[]);
+        renderer.set_overlay_quads(&[]);
+        rects
+    } else if session.rig.preview.as_ref().and_then(|p| p.screen()).is_some() {
         renderer.set_overlay_lines(&[]);
         renderer.set_overlay_quads(&[]);
         Vec::new()
@@ -641,8 +833,10 @@ fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
             Vec::new()
         }
     } else {
-        preview::draw_quads(renderer, session.rig.preview.as_deref(), viewport)?;
-        paint_frame(&mut session.rig.editor, &session.rig.tools, &session.rig.brush, renderer, plate)
+        let rig = &session.rig;
+        let map = rig.settings.as_ref().filter(|_| rig.editing()).and_then(|s| s.climate_map());
+        preview::draw_layers(renderer, rig.preview.as_deref(), viewport, map)?;
+        paint_frame(&mut session.rig.editor, &session.rig.live, &session.rig.tools, &mut session.rig.brush, &mut session.rig.grades, renderer, plate)
     };
     finish_frame(opts, session, &overlay, read)
 }
@@ -655,10 +849,33 @@ fn finish_frame(
 ) -> Result<Option<i32>, String> {
     let renderer = &mut *session.owner.device;
     session.drawn = session.drawn.saturating_add(1);
-    let last = opts.frames.is_some_and(|limit| session.drawn >= limit);
+    let limit = opts.frames.is_some_and(|limit| session.drawn >= limit);
+    let times = &opts.capture_ms;
+    let mut due = None;
+    if let Some(&target) = times.get(session.captured) {
+        if let Some(now) = session.rig.preview.as_ref().and_then(|p| p.capture_time_ms()) {
+            eprintln!("preview_frame frame={} time_ms={now} elapsed_us={}", session.drawn, session.born.elapsed().as_micros());
+            if now >= target {
+                if times.get(session.captured + 1).is_some_and(|&next| now >= next) {
+                    return Err(format!("Multiple preview times crossed at {now} ms, first requested {target} ms"));
+                }
+                due = Some((target, now));
+                session.captured += 1;
+            }
+        }
+        if limit && session.captured < times.len() {
+            return Err(format!("Frame limit reached before preview capture at {} ms", times[session.captured]));
+        }
+    }
+    let last = limit || (!times.is_empty() && session.captured == times.len());
     let shot = genos_mcp::take_shot_request();
-    let read_back = read || shot || last || opts.capture == Capture::Sequence;
+    let read_back = read || shot || last || due.is_some() || opts.capture == Capture::Sequence;
     let pixels = draw_frame(&mut session.rig, renderer, overlay, read_back, shot, &mut session.clock)?;
+    if let Some(samples) = renderer.take_performance_samples() {
+        use std::io::Write;
+        std::io::stdout().lock().write_all(samples.as_bytes())
+            .map_err(|e| format!("editor performance profile: {e}"))?;
+    }
     if session.drawn == 1 {
         for (name, elapsed) in renderer.pipeline_times().into_iter().skip(session.initial_pipelines) {
             eprintln!("genos-startup first scene pipeline {name}: {:.1} ms", elapsed.as_secs_f64() * 1000.0);
@@ -669,6 +886,11 @@ fn finish_frame(
         session.rig.live.advance_with_wheels(1.0 / 60.0, car.foliage_steps());
     } else {
         session.rig.live.advance(1.0 / 60.0);
+    }
+    if let Some((target, now)) = due {
+        let name = format!("preview-{target:06}.png");
+        write_shot(&opts.out, &name, renderer, pixels.as_deref())?;
+        eprintln!("preview_capture frame={} target_ms={target} time_ms={now}", session.drawn);
     }
     if opts.capture == Capture::Sequence {
         let name = format!("frame-{:06}.png", session.drawn);
@@ -708,10 +930,16 @@ fn draw_frame(
     }
     let preview = rig.preview.as_deref().filter(|_| rig.editor.viewer_document().is_none());
     let studio = preview.and_then(preview::Preview::world);
-    let default_aa = if studio.is_some() || rig.vehicle.is_some() { Antialias::Fxaa } else { Antialias::Off };
     rig.camera.roll = preview.map_or(0.0, preview::Preview::camera_roll);
-    preview::apply_graphics(renderer, preview, rig.launch_filter, default_aa);
-    let pixels = if let Some(screen) = rig.preview.as_ref().and_then(|p| p.screen()) {
+    let aa = match (rig.aa, preview) {
+        (None, None) => Some(Antialias::parse(rig.editor.antialias())?),
+        (forced, _) => forced,
+    };
+    preview::apply_graphics(renderer, preview, rig.launch_filter, aa);
+    let pixels = if let Some((world, camera)) = rig.brush.studio_view() {
+        renderer.set_scope(None);
+        renderer.draw_with_overlay(world, camera, overlay, want, false)?
+    } else if let Some(screen) = rig.preview.as_ref().and_then(|p| p.screen()) {
         renderer.present_pixels(renderer.width(), renderer.height(), screen)?;
         want.then(|| screen.to_vec())
     } else if let Some(state) = rig.editor.viewer_state() {
@@ -726,7 +954,6 @@ fn draw_frame(
                     rig.ads_report = Some(line);
                 }
             }
-            renderer.set_antialias(Antialias::Fxaa);
             renderer.draw_with_overlay(
                 rig.viewer_world.world(),
                 rig.viewer_world.camera(),
@@ -795,7 +1022,20 @@ fn step(
     let mut pointer = editor_input(at, left, gated, input, now_ms);
     pointer.motion = rig.motion;
     refresh_components(rig);
-    let preview_input = frame.focused && rig.editor.viewport_keys() && !pointer.ctrl;
+    if rig.open_flora.enabled && !rig.live.loading() {
+        let preview = std::mem::take(&mut rig.open_flora);
+        rig.brush.open_studio(&rig.live)?;
+        rig.brush.studio_preview(preview.camera, preview.hour, preview.clean)?;
+    }
+    if rig.brush.in_studio() {
+        if input.keyboard.pressed(InputCode::key_period) {
+            pointer.keys.push(EditorKey::Char('.'));
+        }
+        rig.brush.studio_input(&mut rig.live, &pointer, frame.focused || scripted.is_some());
+        return Ok(());
+    }
+    let in_settings = rig.editor.debug_rect().is_some();
+    let preview_input = !in_settings && frame.focused && rig.editor.viewport_keys() && !pointer.ctrl;
     if preview_input && rig.play.is_some() && !rig.editor.playing()
         && !rig.vehicle.as_ref().is_some_and(vehicle::Preview::active)
         && input.gamepads.iter().any(|pad| pad.view.connected && pad.pressed(InputCode::gamepad_start))
@@ -826,21 +1066,44 @@ fn step(
         rig.vehicle.as_ref().and_then(vehicle::Preview::parked_hull),
         rig.vehicle.as_ref().and_then(vehicle::Preview::driving_hit),
     );
-    let can_paint = !previewing && rig.live.terrain_grass().is_some() && rig.editor.viewport_keys()
+    let can_grade = !previewing && rig.live.terrain_cell_m().is_some() && rig.live.entry().path.is_some()
+        && !rig.live.loading() && rig.editor.viewport_keys()
         && !rig.vehicle.as_ref().is_some_and(vehicle::Preview::active)
         && rig.motion.is_none() && (frame.focused || scripted.is_some());
+    let can_paint = can_grade && rig.live.terrain_grass().is_some();
+    if rig.editor.cells_open() {
+        rig.grades.active = false;
+    }
+    if rig.editor.cells_open() && rig.brush.active {
+        rig.brush.toggle();
+    }
     if can_paint && input.keyboard.pressed(InputCode::key_b) && !pointer.ctrl {
-        rig.brush.active ^= true;
+        rig.grades.active = false;
+        rig.brush.toggle();
         pointer.keys.retain(|k| !matches!(k, EditorKey::Char('b' | 'B')));
     }
     if let Some(play) = rig.play {
-        rig.editor.set_play_available(!rig.brush.active && !rig.live.loading() && (play.available)(&rig.live));
+        rig.editor.set_play_available(!rig.brush.active && !rig.grades.active && !rig.live.loading() && (play.available)(&rig.live));
     }
     let picture = rig.editor.camera().picture(f32_of(renderer.width()), f32_of(renderer.height()));
+    rig.grades.update(&mut rig.live, &mut pointer, picture, can_grade);
+    if rig.grades.active && rig.brush.active {
+        rig.brush.toggle();
+    }
     rig.brush.update(&mut rig.live, &mut pointer, picture, can_paint);
-    let height = |eye| rig.live.terrain_height(eye);
+    if rig.brush.active {
+        rig.grades.active = false;
+    }
+    if can_grade && (rig.grades.active || rig.brush.active) && rig.editor.cells_open() {
+        rig.editor.drive(r#"{"do":"command","id":"viewport"}"#)?;
+    }
+    if let Some(eye) = rig.grades.eye.take().or_else(|| rig.brush.take_frame(&rig.live, picture)) {
+        rig.editor.look_from(eye, 0., -genos_scene::PITCH_LIMIT);
+    }
+    let height = |eye| rig.live.survey_height(eye);
     let takeover = rig.captures_mouse()
         || rig.preview.as_ref().is_some_and(|p| p.screen().is_some() || p.has_overlay());
+    let before_walk = rig.editor.camera().eye();
     let result = if takeover {
         Ok(())
     } else if (scripted.is_none() || rig.motion.is_some()) && frame.focused {
@@ -851,6 +1114,9 @@ fn step(
     if let Err(err) = result {
         eprintln!("genos-editor: {err}");
     }
+    if !takeover {
+        rig.editor.constrain_walk(before_walk, |a, b| rig.live.tree_walk_fraction(a, b));
+    }
     let active = if takeover { frame.focused } else { preview_input && rig.editor.viewport_keys() };
     let screen = preview::ScreenInput {
         size: [renderer.width(), renderer.height()],
@@ -859,7 +1125,7 @@ fn step(
         right_down: frame.focused && input.mouse.down(InputCode::mouse_right),
         wheel: gated.wheel_y,
     };
-    if let Err(error) = rig.step_preview(now_ms, screen, active.then_some(input)) {
+    if let Err(error) = rig.step_preview(renderer, now_ms, screen, active.then_some(input)) {
         if rig.play.is_none() {
             return Err(error);
         }
@@ -872,10 +1138,55 @@ fn step(
         eprintln!("genos-editor: no {} view opens from the editor ({})", open.kind.name(), open.asset);
     }
     place(&mut rig.camera, &rig.editor);
+    let editing = rig.editing();
+    if editing && !rig.settings_ready {
+        if let Some(open) = rig.play.and_then(|play| play.settings) {
+            rig.settings = open(&rig.live)?;
+        }
+        rig.settings_ready = true;
+    }
     apply_debug(rig, renderer)?;
+    if editing {
+        if let Some(settings) = &mut rig.settings {
+            let seconds = preview::frame_seconds(&mut rig.preview_ms, now_ms);
+            settings.update(&mut rig.live, preview::View {
+                eye: rig.camera.position,
+                yaw: rig.camera.yaw,
+                pitch: rig.camera.pitch,
+                hint: String::new(),
+            }, seconds)?;
+        }
+    }
     refresh_components(rig);
-    let model = rig.live.panel(&rig.tools);
+    let mut model = rig.live.panel(&rig.tools);
+    let mut open = None;
+    if let Some(project) = rig.preview.as_mut() {
+        if let Some(page) = project.settings_page() {
+            if project.take_settings_request() {
+                open = Some(page.id);
+            }
+            model.blocks.push(genos_ui::PanelBlock::Tabs(genos_ui::PanelTabs {
+                id: page.id,
+                tabs: vec![page],
+            }));
+        }
+    }
+    if editing {
+        if let Some(settings) = &mut rig.settings {
+            let page = settings.page();
+            if settings.take_request() {
+                open = Some(page.id);
+            }
+            model.blocks.push(genos_ui::PanelBlock::Tabs(genos_ui::PanelTabs {
+                id: page.id,
+                tabs: vec![page],
+            }));
+        }
+    }
     rig.editor.show_debug(model.blocks, model.tab, model.folds);
+    if let Some(id) = open {
+        rig.editor.open_settings_page(id)?;
+    }
     follow(&mut rig.editor, &rig.camera);
     place(&mut rig.camera, &rig.editor);
     rig.follow_epoch();
@@ -902,7 +1213,15 @@ fn apply_debug(rig: &mut Rig, renderer: &mut Renderer) -> Result<(), String> {
     let mut actions = rig.editor.take_ui_actions();
     for event in rig.editor.take_debug_events() {
         match event {
-            DebugEvent::Act(action) => actions.push(action),
+            DebugEvent::Act(action) => {
+                let handled = match &mut rig.preview {
+                    Some(project) => project.apply_setting(&action),
+                    None => rig.settings.as_mut().is_some_and(|s| s.apply(&action)),
+                };
+                if !handled {
+                    actions.push(action);
+                }
+            }
             DebugEvent::Tab(id) => rig.live.set_tab(id)?,
             DebugEvent::Fold { id, collapsed } => rig.live.set_fold(id, collapsed)?,
         }
@@ -989,12 +1308,16 @@ struct FpsPlate<'a> {
 /// the gizmo strokes handed to the renderer.
 fn paint_frame(
     editor: &mut Editor,
+    live: &LiveScene,
     tools: &genos_debug::Tools,
-    brush: &grass_brush::Brush,
+    brush: &mut grass_brush::Brush,
+    grades: &mut grades::Panel,
     renderer: &mut Renderer,
     plate: FpsPlate<'_>,
 ) -> Vec<ScreenRect> {
-    let paint = editor.paint();
+    editor.set_terrain_cells(live.terrain_cell_m());
+    editor.set_terrain_bounds(live.terrain_bounds());
+    let paint = editor.paint_on_terrain(&|eye| live.survey_height(eye));
     let mut overlay: Vec<ScreenRect> = paint
         .rects
         .iter()
@@ -1020,6 +1343,7 @@ fn paint_frame(
         .map(|s| ScreenLine { a: s.a, b: s.b, width: s.width, color: s.color })
         .collect();
     brush.overlay(&mut overlay, &mut lines, [view.w, view.h]);
+    grades.overlay(&mut overlay, &mut lines);
     renderer.set_overlay_lines(&lines);
     overlay
 }

@@ -1,11 +1,19 @@
 //! Camera residency for height fields. Keep the object indices of placed
 //! meshes stable when a row of terrain leaves the view.
+mod children;
+mod child_collision;
 mod damage;
 mod foliage;
+mod imported_plants;
+pub use imported_plants::brush_mesh;
+pub(crate) mod grading;
 mod inset;
 mod project;
 pub use project::ProjectTerrain;
 mod refinement;
+mod scenery;
+mod survey;
+pub use scenery::SceneryStats;
 mod tessellation;
 use super::Show;
 use damage::Damage;
@@ -26,8 +34,27 @@ struct Key {
     source: usize,
     cell: Cell,
     step: u16,
+    rim: [u16; 4],
 }
 impl Key {
+    fn regional(source: usize, cell: Cell, camera: Cell) -> Self {
+        let level = |[x, z]: Cell| match x.abs_diff(camera[0]).max(z.abs_diff(camera[1])) {
+            0 | 1 => 1,
+            NEAR_RADIUS => 4,
+            3..=5 => 8,
+            _ => 16,
+        };
+        let step = level(cell);
+        // Both neighbours choose the same segments, even across source files.
+        // Keep full edges where levels meet and on the sixteen-patch near cells.
+        let [x, z] = cell;
+        let rim = [[-1, 0], [0, 1], [1, 0], [0, -1]].map(|[dx, dz]| {
+            let neighbour = [x.saturating_add(dx), z.saturating_add(dz)];
+            if step > 4 && level(neighbour) == step { step } else { 1 }
+        });
+        Self { source, cell, step, rim }
+    }
+
     fn nearby(self, sources: &[Source]) -> bool {
         self.step <= 4 || sources[self.source].inset.is_some()
     }
@@ -41,6 +68,7 @@ type Tiles = BTreeMap<(usize, Cell), Arc<Grid>>;
 #[derive(Default)]
 struct Batch {
     tiles: Tiles,
+    survey: BTreeMap<(usize, Cell), survey::Survey>,
     draws: Vec<(Key, Vec<Object>)>,
 }
 const PATCH: u16 = 64;
@@ -75,18 +103,26 @@ struct TerrainSurface {
 pub(super) struct Ground {
     pub(super) obstacles: Arc<Obstacles>,
     sources: Arc<Vec<Source>>,
+    grades: Arc<genos_terrain::grade::Grades>,
     spacing_m: f32,
     tiles: Tiles,
+    survey: BTreeMap<(usize, Cell), survey::Survey>,
 }
 
 pub(super) struct Stream {
     pub(super) ground: Ground,
     pub(super) foliage: Foliage,
+    children: children::Children,
     damage: Damage,
+    scenery: Option<scenery::Residency>,
+    textures: Option<genos_render::TextureStream>,
+    shadows: Option<genos_render::ShadowStream>,
     base: usize,
     models: usize,
     surface: TerrainSurface,
     slots: Vec<Option<Key>>,
+    // The corresponding slot owns this frame until the streamed cell is replaced.
+    frames: Vec<genos_math::curvature::CellFrame>,
     near_slots: usize,
     eye: [f32; 3],
     pending: Option<Job>,
@@ -96,8 +132,7 @@ pub(super) struct Stream {
 }
 
 fn cell_at(eye: [f32; 2], spacing_m: f32) -> Cell {
-    // A point just west of 0 belongs to cell -1.
-    eye.map(|m| genos_math::floor_i32(f64::from(m / (f32::from(CELL_M) * spacing_m))))
+    genos_terrain::cell_at(eye[0], eye[1], spacing_m)
 }
 
 #[test]
@@ -192,10 +227,10 @@ fn vacant() -> Object {
             half: [0.0; 3],
         },
         kind: DrawKind::Mesh {
-            vertices: Vec::new(),
-            normals: Vec::new(),
-            texcoords: Vec::new(),
-            colors: Vec::new(),
+            vertices: Default::default(),
+            normals: Default::default(),
+            texcoords: Default::default(),
+            colors: Default::default(),
             color: [1.0; 3],
             pose: identity_pose(),
             emission: [0.0; 3],
@@ -205,12 +240,13 @@ fn vacant() -> Object {
 }
 
 impl super::App {
-    pub(super) fn stream_terrain(&mut self, camera: &genos_scene::Camera) -> Result<(), String> {
+    pub(super) fn stream_terrain(&mut self, camera: &mut genos_scene::Camera) -> Result<(), String> {
         if let (Some(stream), Show::Still(world)) = (&mut self.terrain, &mut self.show) {
             stream.update(
                 [camera.position.x, camera.position.y, camera.position.z],
                 world,
             )?;
+            camera.physics.terrain_frame = stream.frame_at(camera.position);
         }
         Ok(())
     }
@@ -226,21 +262,70 @@ impl super::App {
     }
 }
 
+fn load_model(dir: &Path, path: &str) -> Result<(genos_load::GltfScene, genos_load::SidecarLease), String> {
+    let (mut model, lease) = genos_load::load_gltf_file_scoped(dir.join(path))
+        .map_err(|e| format!("terrain model {path}: {e}"))?;
+    genos_terrain::collision::prepare_model(&mut model)?;
+    Ok((model, lease))
+}
+
 impl Stream {
+    pub(super) fn frame_at(&self, p: genos_scene::Vec3) -> Option<genos_math::curvature::CellFrame> {
+        for (source, s) in self.ground.sources.iter().enumerate().rev() {
+            if !s.spec.active_y.contains(&p.y) { continue; }
+            let cell = cell_at([p.x, p.z], s.spacing(self.ground.spacing_m));
+            if let Some(i) = self.slots.iter().position(|k| k.is_some_and(|k| k.source == source && k.cell == cell)) {
+                return Some(self.frames[i]);
+            }
+        }
+        None
+    }
+
+    pub(super) fn scenery_stats(&self) -> Option<SceneryStats> {
+        self.scenery.as_ref().map(|stream| stream.stats)
+    }
+
+    pub(super) fn sync_children(&self, world: &mut World) {
+        self.children.sync(&world.scene, &mut world.objects[self.base - self.models..self.base]);
+    }
+
+    pub(super) fn save_children(&mut self, dir: &Path, entry: &Entry, scene: &genos_scene::Scene) -> Result<(), String> {
+        if let Kind::Terrain { models, .. } = &entry.kind {
+            if self.children.changed(scene) {
+                self.ground.obstacles = Arc::new(child_collision::rebuild(dir, models, scene)?);
+                self.ground.obstacles.set_grades(self.ground.grades.clone());
+                self.children.committed(scene);
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn view_m(&self) -> f32 {
         VIEW_SAMPLES * self.ground.spacing_m
+    }
+
+    pub(super) fn grid_bounds(&self) -> impl Iterator<Item = ([i32; 2], [u32; 2])> + '_ {
+        self.ground.sources.iter()
+            .filter(|source| source.inset.is_none())
+            .map(|source| (source.data.origin(), source.data.cells()))
+    }
+
+    pub(super) fn cell_m(&self) -> f32 {
+        genos_terrain::cell_m(self.ground.spacing_m)
     }
 
     pub(super) fn open(
         root: &Path,
         entry: &Entry,
         world: &mut World,
+        defaults: &mut genos_scene::Scene,
     ) -> Result<Option<Self>, String> {
         let Kind::Terrain {
             sources: specs,
             spacing_m,
             detail,
             models,
+            scenery_cells,
             foliage,
             ..
         } = &entry.kind
@@ -308,16 +393,59 @@ impl Stream {
         let fixed = world.objects.len();
         let mut obstacles = Obstacles::default();
         let mut damage = Damage::default();
-        for path in models {
-            let mut model = genos_load::load_gltf_file(dir.join(path))
-                .map_err(|e| format!("terrain model {path}: {e}"))?;
-            genos_terrain::collision::prepare_model(&mut model)?;
-            obstacles
-                .add_model(&model)
-                .map_err(|err| format!("terrain model {path}: {err}"))?;
-            damage.add_model(world, &model, fixed, &obstacles);
-        }
+        let mut children = children::Children::default();
+        // Decode at most one model ahead. Keep collision IDs, draw order and
+        // errors in scene order, even when the consumer stops on a bad model.
+        std::thread::scope(|scope| {
+            if models.is_empty() {
+                return Ok(());
+            }
+            let (sender, ready) = mpsc::sync_channel(0);
+            scope.spawn(move || {
+                for path in models {
+                    let model = load_model(dir, path);
+                    let failed = model.is_err();
+                    if sender.send((path, model)).is_err() || failed {
+                        break;
+                    }
+                }
+            });
+            for (path, model) in ready {
+                let (mut model, lease) = model?;
+                let mut slots = if scenery_cells.is_none() {
+                    children.attach(path, &mut model, &mut world.scene, defaults, &entry.overrides)?
+                } else {
+                    std::collections::HashMap::new()
+                };
+                obstacles
+                    .add_model(&model)
+                    .map_err(|err| format!("terrain model {path}: {err}"))?;
+                imported_plants::extract(world, &mut model, &mut slots)?;
+                lease.with_dags(|| damage.add_model(world, &model, fixed, &obstacles, scenery_cells.is_some(), |instance, draw| {
+                    if let Some(&slot) = slots.get(&instance) {
+                        children.bind(slot, draw);
+                        true
+                    } else {
+                        false
+                    }
+                }));
+            }
+            Ok::<_, String>(())
+        })?;
+        let mut grades = entry
+            .path
+            .as_ref()
+            .map(|p| genos_terrain::grade::Grades::load(&p.with_extension("grades.json")))
+            .transpose()?
+            .unwrap_or_default();
+        grading::anchor(&mut grades, &world.scene)?;
+        let grades = Arc::new(grades);
+        obstacles.set_grades(grades.clone());
         obstacles.build();
+        if let Some(cells) = scenery_cells {
+            obstacles.stream_collision(eye, *cells);
+        }
+        damage.cache_fragments(world, fixed);
         let id = if let Some(detail) = detail {
             let path = &detail.path;
             let bytes = std::fs::read(dir.join(path)).map_err(|e| format!("{path}: {e}"))?;
@@ -342,15 +470,22 @@ impl Stream {
             ground: Ground {
                 obstacles: Arc::new(obstacles),
                 sources: Arc::new(sources),
+                grades,
                 spacing_m,
                 tiles: Tiles::new(),
+                survey: BTreeMap::new(),
             },
             foliage: Foliage::default(),
             damage,
+            children,
+            scenery: scenery_cells.map(|cells| scenery::Residency::open(world, fixed, eye, cells)).transpose()?,
+            shadows: scenery_cells.and_then(|cells| genos_render::ShadowStream::open(world, fixed, cells)),
+            textures: scenery_cells.and_then(|cells| genos_render::TextureStream::open(world, fixed, cells)),
             base: world.objects.len(),
             models: world.objects.len() - fixed,
             surface,
             slots: vec![None; slots],
+            frames: vec![genos_math::curvature::CellFrame::new([0., 0.]); slots],
             near_slots,
             eye,
             pending: None,
@@ -364,6 +499,7 @@ impl Stream {
         let wanted = stream.wanted(eye);
         let initial = load(
             &stream.ground.sources,
+            &stream.ground.grades,
             &stream.missing(&wanted),
             spacing_m,
             surface,
@@ -376,14 +512,16 @@ impl Stream {
         stream.install(&wanted, initial, world)?;
         stream
             .foliage
-            .load(dir, foliage, eye, &stream.ground, world)?;
+            .load(dir, &entry.name, foliage, eye, &stream.ground, world)?;
         stream.blend(eye, world);
         Ok(Some(stream))
     }
 
     pub(super) fn sync_damage(&mut self, world: &mut World, dt: f32) {
         let scenery = &mut world.objects[self.base - self.models..self.base];
-        self.damage.sync(&self.ground.obstacles, scenery, dt);
+        if self.damage.sync(&self.ground.obstacles, scenery, dt) {
+            self.damage.cache_fragments(world, self.base - self.models);
+        }
     }
 
     /// A topology edit rebuilds the fixed scene, changing the starting
@@ -397,11 +535,13 @@ impl Stream {
         }
         new.frame_budget_bytes = old.frame_budget_bytes;
         new.terrain_horizon_m = old.terrain_horizon_m;
+        new.vegetation_focal_px = old.vegetation_focal_px;
         let start = self.base;
         self.base = new.objects.len() + self.models;
         let end = start + slot_start(self.slots.len(), self.near_slots);
         new.move_landscape_from(old, start - self.models..end);
-        self.foliage.rebind(new);
+        self.damage.cache_fragments(new, self.base - self.models);
+        self.foliage.rebind(new, &self.ground);
     }
 
     fn wanted(&self, [x, y, z]: [f32; 3]) -> Wanted {
@@ -417,13 +557,7 @@ impl Stream {
                     .take_while(|s| s.inset.is_none())
                     .position(|s| s.spec.active_y.contains(&y) && s.data.contains(cell))
                 {
-                    let step = match x.abs_diff(cx).max(z.abs_diff(cz)) {
-                        0 | 1 => 1,
-                        NEAR_RADIUS => 4,
-                        3..=5 => 8,
-                        _ => 16,
-                    };
-                    wanted.insert(Key { source, cell, step });
+                    wanted.insert(Key::regional(source, cell, [cx, cz]));
                 }
             }
         }
@@ -446,6 +580,9 @@ impl Stream {
                 let start = self.base + slot_start(i, self.near_slots);
                 world.objects[start..self.base + slot_start(i + 1, self.near_slots)]
                     .fill_with(vacant);
+                if let Some(old) = *slot {
+                    self.ground.survey.remove(&(old.source, old.cell));
+                }
                 evicted += 1;
                 *slot = None;
             }
@@ -467,6 +604,11 @@ impl Stream {
                 unreachable!("each cell in the terrain window has a slot")
             };
             self.slots[i] = Some(key);
+            let spacing = self.ground.sources[key.source].spacing(self.ground.spacing_m);
+            let origin = genos_terrain::cell_origin_m(key.cell, spacing);
+            self.frames[i] = genos_math::curvature::CellFrame::new(
+                origin.map(|v| v + genos_terrain::cell_m(spacing) * 0.5),
+            );
             let start = self.base + slot_start(i, self.near_slots);
             for (target, patch) in world.objects
                 [start..self.base + slot_start(i + 1, self.near_slots)]
@@ -476,17 +618,21 @@ impl Stream {
                 *target = patch;
             }
         }
-        let added = !batch.tiles.is_empty();
-        let previous = self.ground.tiles.len();
+        let mut changed: Vec<_> = batch.tiles.keys().copied().collect();
+        self.ground.survey.extend(batch.survey);
         self.ground.tiles.extend(batch.tiles);
         self.ground.tiles.retain(|&(source, cell), _| {
-            self.slots[..self.near_slots]
+            let keep = self.slots[..self.near_slots]
                 .iter()
                 .flatten()
-                .any(|k| k.source == source && k.cell == cell)
+                .any(|k| k.source == source && k.cell == cell);
+            if !keep {
+                changed.push((source, cell));
+            }
+            keep
         });
-        if added || previous != self.ground.tiles.len() {
-            self.foliage.reproject(&self.ground, world)?;
+        if !changed.is_empty() {
+            self.foliage.reproject(&self.ground, world, &changed)?;
         }
         // Switch the parent and all of its children in the same frame.
         let mut refined = 0;
@@ -548,6 +694,12 @@ impl Stream {
     }
 
     pub(super) fn update(&mut self, eye: [f32; 3], world: &mut World) -> Result<(), String> {
+        self.ground.obstacles.prefetch_collision(eye);
+        if let Some(shadows) = &mut self.shadows { shadows.update(eye); }
+        if let Some(textures) = &mut self.textures { textures.update(world, eye); }
+        if let Some(scenery) = &mut self.scenery {
+            scenery.update(eye, &mut world.objects[self.base - self.models..self.base])?;
+        }
         self.advance(eye, world)?;
         self.foliage.follow(eye, &self.ground, world)?;
         self.blend(eye, world);
@@ -555,6 +707,9 @@ impl Stream {
     }
 
     pub(super) fn prepare(&mut self, eye: [f32; 3], world: &mut World) -> Result<(), String> {
+        if let Some(scenery) = &mut self.scenery {
+            scenery.prepare(eye, &mut world.objects[self.base - self.models..self.base])?;
+        }
         loop {
             self.update(eye, world)?;
             let Some(job) = self.pending.take() else { return Ok(()) };
@@ -607,6 +762,7 @@ impl Stream {
                 self.install(&wanted, Batch::default(), world)?;
             } else {
                 let sources = Arc::clone(&self.ground.sources);
+                let grades = Arc::clone(&self.ground.grades);
                 let retained = self.ground.tiles.clone();
                 let surface = self.surface;
                 let spacing_m = self.ground.spacing_m;
@@ -614,7 +770,7 @@ impl Stream {
                 std::thread::Builder::new()
                     .name("terrain".into())
                     .spawn(move || {
-                        let _ = tx.send(load(&sources, &missing, spacing_m, surface, retained));
+                        let _ = tx.send(load(&sources, &grades, &missing, spacing_m, surface, retained));
                     })
                     .map_err(|e| format!("terrain worker: {e}"))?;
                 self.pending = Some(Job { wanted, rx });
@@ -640,6 +796,7 @@ fn neighbours(tiles: &Tiles, source: usize, [x, z]: Cell) -> [Option<&Grid>; 4] 
 
 fn load(
     sources: &[Source],
+    grades: &genos_terrain::grade::Grades,
     missing: &[Key],
     spacing_m: f32,
     surface: TerrainSurface,
@@ -648,7 +805,7 @@ fn load(
     let mut batch = Batch::default();
     for &Key { source, cell, .. } in missing.iter().filter(|k| k.nearby(sources)) {
         if !retained.contains_key(&(source, cell)) {
-            let tile = Grid::load(&sources[source], cell, &retained)
+            let tile = Grid::load(&sources[source], cell, &retained, spacing_m, grades)
                 .map_err(|e| format!("cell {cell:?}: {e}"))?;
             let grid = Arc::new(tile);
             batch.tiles.insert((source, cell), Arc::clone(&grid));
@@ -663,7 +820,8 @@ fn load(
         let tile = if key.nearby(sources) {
             retained[&(key.source, key.cell)].as_ref()
         } else {
-            distant = Grid::load(&sources[key.source], key.cell, &retained)?;
+            distant = Grid::load(&sources[key.source], key.cell, &retained, spacing_m, &Default::default())?;
+            batch.survey.insert((key.source, key.cell), survey::Survey::sample(&distant, key.step));
             &distant
         };
         let sides = neighbours(&retained, key.source, key.cell);
@@ -770,7 +928,14 @@ fn mesh(
     let count = 6 * usize::from(width / key.step).pow(2) + 12 * usize::from(width);
     let mut vertices = Vec::new();
     let mut indices = Vec::with_capacity(count);
-    triangles(row, usize::from(key.step), [1; 4], |triangle| {
+    triangles(row, usize::from(key.step), key.rim.map(usize::from), |triangle| {
+        if key.step == 1 && !tile.grading.is_empty() {
+            let [x, z] = [triangle.map(|i| i % row), triangle.map(|i| i / row)]
+                .map(|a| u16::try_from(a[0].min(a[1]).min(a[2])).unwrap_or_default());
+            if tile.grading.covers(sx + x, sz + z) {
+                return;
+            }
+        }
         for index in triangle {
             let id = *samples[index].get_or_insert_with(|| {
                 let x = sx + u16::try_from(index % row).unwrap_or(0);
@@ -796,6 +961,19 @@ fn mesh(
             indices.push(id);
         }
     });
+    if key.step == 1 {
+        tile.grading.append(
+            [sx, sz],
+            width,
+            [ox, oy, oz],
+            spacing_m,
+            surface.textured,
+            &mut vertices,
+            &mut indices,
+            &mut low,
+            &mut high,
+        );
+    }
     let patch = TerrainPatch::regional(vertices, &indices)
         .ok_or_else(|| format!("invalid terrain indices at {:?}", key.cell))?;
     let r = f32::from(width) * spacing_m * 0.5;

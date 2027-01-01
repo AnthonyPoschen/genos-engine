@@ -120,6 +120,12 @@ fn the_sun_tuning_writes_angles_and_the_time_of_day_and_locks_in_as_one_step() {
             .drive(&format!(r#"{{"do":"tune_set","name":"{session}","object":"{name}","field":"{field}","value":"{value}"}}"#))
             .expect(field);
     };
+    set(&mut editor, "atmosphere_per_km", "0.3");
+    set(&mut editor, "cloud_cover", "0.42");
+    set(&mut editor, "cloud_base_m", "850");
+    assert!((editor.scene().lighting.atmosphere_per_km - 0.3).abs() < 1e-6);
+    assert!((editor.scene().lighting.clouds[3] - 0.42).abs() < 1e-6);
+    assert!((editor.scene().lighting.clouds[2] - 850.).abs() < 1e-6);
     // Angles set by hand detach the sun from the clock.
     set(&mut editor, "azimuth", "90");
     set(&mut editor, "elevation", "30");
@@ -146,6 +152,8 @@ fn the_sun_tuning_writes_angles_and_the_time_of_day_and_locks_in_as_one_step() {
     assert!(azimuth.abs() < 1.0e-2 && (elevation - 45.0).abs() < 1.0e-2, "{azimuth} {elevation}");
     assert!((editor.scene().lighting.time_of_day - 12.0).abs() < 1.0e-6);
     assert!(!editor.scene().sun_clock.follow);
+    assert!(editor.scene().lighting.atmosphere_per_km.abs() < 1e-6);
+    assert!(editor.scene().lighting.clouds[3].abs() < 1e-6);
     assert!((editor.scene().sun_clock.latitude - -33.9).abs() < 1.0e-4);
 }
 
@@ -330,5 +338,29 @@ fn frame_key_and_a_single_click_leave_free_look_enabled() -> Result<(), String> 
     editor.input(&drag)?;
     assert!(editor.camera().yaw > before.yaw);
     assert!((editor.camera().eye() - before.eye()).length() < 1e-5);
+    Ok(())
+}
+
+#[test]
+fn settings_hide_lamp_picks_and_sun_icons_without_changing_lighting() -> Result<(), String> {
+    let mut editor = editor();
+    let lamp = editor.scene().light_handle(0).ok_or("lamp")?;
+    let sun = editor.scene().light_handle(1).ok_or("sun")?;
+    let before = editor.scene().light(0).clone();
+    let at = editor.icon_pixel(lamp).ok_or("visible lamp")?;
+    editor.drive(r#"{"do":"workspace","panel":"settings"}"#)?;
+    let toggle = editor.debug_widgets().into_iter()
+        .find(|widget| widget.text == "Light gizmos").ok_or("light gizmo setting")?;
+    click(&mut editor, toggle.centre(), 0);
+    assert!(!editor.light_gizmos());
+    editor.drive(r#"{"do":"command","id":"viewport"}"#)?;
+    assert!(editor.icon_pixel(sun).is_none());
+    assert!(editor.icon_pixel(lamp).is_none());
+    click(&mut editor, at, 500);
+    assert!(!editor.selection().contains(&lamp));
+    assert_eq!(editor.scene().light(0), &before);
+    editor.drive(r#"{"do":"light_gizmos","enabled":true}"#)?;
+    click(&mut editor, at, 1000);
+    assert_eq!(editor.selection(), vec![lamp]);
     Ok(())
 }

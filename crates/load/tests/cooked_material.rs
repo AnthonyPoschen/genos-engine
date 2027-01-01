@@ -1,8 +1,3 @@
-#![cfg_attr(
-    test,
-    expect(clippy::unwrap_used, reason = "a test aborts when a fixture fails")
-)]
-
 //! GMT1 round-trips the materials a glTF import produced. A bad magic, version,
 //! trailer, or image index does not decode.
 

@@ -74,6 +74,7 @@ const float FMT_A2B10 = 64.0;
 const float FMT_A2R10 = 58.0;
 const float FMT_R16F = 97.0;
 #include "hdr_shoulder.glsl"
+#include "hdr_intensifier.glsl"
 
 float pq_st2084(float nits) {
     float c1 = PQ_C1_NUM / PQ_C1_DEN;
@@ -241,6 +242,12 @@ void main() {
     float exposure = hdr.v.x;
     if (exposure == 0.0) {
         exposure = 1.0;
+    }
+    // Amplify only light that reached the eye. Fog and the scope already
+    // attenuated it, and the HUD has its own display pass.
+    uint gain_stops = (pc.s1.w >> 13u) & 7u;
+    if (gain_stops != 0u && !as_is) {
+        c = intensify(c, float(gain_stops));
     }
     c *= exposure;
     c += lens_post;

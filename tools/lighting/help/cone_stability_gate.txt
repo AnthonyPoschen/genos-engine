@@ -1,0 +1,57 @@
+Cone-traced cascades stability gate (plan section 18, step 3).
+
+Starts genos-lighting headless under a memory cap at one view, with scene time
+paused so nothing moves but the camera, and grades cone mode
+(cone_cascades=on):
+
+  A  still camera: the share of pixels that pop frame to frame over 60 frames
+     is at most the old path's at the same view (--flicker-margin added)
+  B  nothing dropped: every cascade's dropped_compact and dropped_insert is 0
+     (lighting.cone_stats)
+  C  stable seats: after a 5 degree yaw, and after a 10 cm step, every probe of
+     cascade 0 that has the same world cell (lod and cell) at both poses keeps
+     its seat within 1 mm (lighting.cone_probes)
+  D  return to pose: turn 30 degrees away and back, with exposure held fixed,
+     and let the bounce's short history settle (1.5 s each way); no pixel
+     differs by more than two display codes, and at most one in 10,000 by
+     two (the bounce is stored in halves: after a history its light can rest
+     a half's step from where it would have). The old path's
+     count is printed for reference only: its caches carry the turn.
+  E  a lamp follows in one frame: move a point lamp 0.5 m; the frame drawn
+     right after holds at least half of the change (summed luminance) the
+     picture shows a second later (its direct light does not wait; its
+     bounce, a short history, settles over a few tenths of a second), and the
+     lamp hash dropped no point (lighting.cone_stats lamp_dropped)
+  F  moving camera: step the camera sideways 1 cm a frame for --steps steps,
+     exposure held fixed and the suns off (a sun's hard pixel-ray shadow edge
+     aliases as it slides; that is the picture's edge, not the light popping); count pixels whose second difference over three
+     steps, |f(i+1) - 2 f(i) + f(i-1)|, is over 6 codes where neither depth,
+     albedo nor normal changed (a slide over a gradient is near 0, a pop is
+     not; the normal view sees a metal's edges, which its black diffuse
+     albedo does not).
+     The mean over the walk is at most --pop-ratio times the old path's on
+     the same walk. Before section 18 step 4b: 5 to 7 times in the hall
+  G  a clip rebuild does not blink: walk 4 m forward in 10 cm steps, a frame
+     each, past the 2 m at which the fine levels are built again about the
+     eye; the field is rebuilt (cone_stats field changes) and no frame's
+     mean luminance falls under 80% of the mean of the frames either side
+
+Views: --view hall (lighting-stress, the hall checkpoint) or --view sponza
+(the arcade pose of section 18). Each gate prints PASS or FAIL; the exit code
+is 0 only when all pass. Evidence (pictures, stats, probe dumps, a summary)
+goes to --out.
+
+  --view hall|sponza   the view (default hall)
+  --size WxH           window size (default 1280x720)
+  --bin PATH           genos-lighting binary (default target/release/genos-lighting)
+  --port N             command port (default 18797)
+  --out DIR            evidence directory (default genos-debug/cone-stability/<view>-<size>)
+  --only A,B,C,D,E,F,G run these gates only
+  --steps N            gate F's 1 cm steps (default 30)
+  --pop-ratio F        gate F's limit against the old path (default 2.5)
+  --flicker-margin F   added to the old path's popped share in gate A (default 0.002)
+  --reflections on|off screen reflections during the gates (default on)
+  --fog on|off         froxel fog during the gates (default off). Fog keeps its own
+                       history and in Sponza moves a few pixels by one code from
+                       frame to frame; the gates grade the cone lighting
+  -h, --help           this text

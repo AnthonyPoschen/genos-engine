@@ -5,13 +5,29 @@ use super::controls::Act;
 use super::draw::{rect, Frame, BG, DARK, LINE, MINT, MUTED, SOFT, TEXT};
 use super::paint::{GAP, TOP};
 use super::{Editor, Rect, Surface};
-use crate::debug_panel::{DebugEvent, DebugWidget, Setting};
+use crate::debug_panel::{DebugEvent, DebugWidget, Setting, SettingList};
 use crate::widgets::px;
 use genos_ui::{Action, PanelBlock, PanelDropdown, PanelRow, PanelSlider};
 
 const STEP: f32 = 39.;
 const HEADER: f32 = 50.;
 const FOOT: f32 = 8.;
+const AA: [(&str, &str); 5] = [
+    ("off", "Off"),
+    ("fxaa", "FXAA"),
+    ("taa2x", "TAA 2x"),
+    ("taa4x", "TAA 4x"),
+    ("taa8x", "TAA 8x"),
+];
+
+fn aa_label(code: &str) -> &'static str {
+    match code {
+        "taa" => "TAA 8x",
+        "fsr" => "FSR",
+        "dlaa" => "DLAA",
+        _ => AA.iter().find(|(key, _)| *key == code).map_or("Unknown", |(_, name)| *name),
+    }
+}
 
 struct Menu {
     title: String,
@@ -26,12 +42,13 @@ struct Item {
 
 enum Kind {
     Link(Act),
-    Check(bool),
+    Check(bool, Act),
     Button(bool),
     Fold(bool),
     Slider(PanelSlider),
     List(PanelDropdown),
-    Choice(f64, bool),
+    Antialias,
+    Choice(Act, bool),
     Note,
     Component(usize, Binding),
 }
@@ -54,11 +71,12 @@ impl Menu {
             for check in &row.checks {
                 let label = match (row.label.as_str(), check.text.as_str()) {
                     ("FPS", "Show") => "FPS counter",
-                    ("FPS", "Lights") => "Light icons",
+                    ("FPS", "Lights") => "Light wireframes",
                     (_, "") => &row.label,
                     (_, text) => text,
                 };
-                self.push(label, check.id, Kind::Check(check.on));
+                let event = DebugEvent::Act(Action::Toggle { id: check.id, on: !check.on });
+                self.push(label, check.id, Kind::Check(check.on, Act::Setting(Setting::Event(event))));
             }
             if let Some(drop) = &row.dropdown {
                 self.push(&row.label, drop.id, Kind::List(drop.clone()));
@@ -114,11 +132,46 @@ fn title(name: &str) -> &str {
 }
 
 impl Editor {
+    /// Saved viewport preference, independent of the launch override.
+    #[must_use]
+    pub fn antialias(&self) -> &'static str {
+        self.antialias
+    }
+
+    /// Restore the viewport preference.
+    ///
+    /// # Errors
+    /// Returns an error if the mode is unavailable in the menu.
+    pub fn set_antialias(&mut self, mode: &str) -> Result<(), String> {
+        let key = if mode == "taa" { "taa8x" } else { mode };
+        self.antialias = AA.into_iter().find(|(code, _)| *code == key)
+            .ok_or_else(|| format!("unknown editor anti-aliasing mode {mode}"))?.0;
+        Ok(())
+    }
+
+    /// Show the command-line override without changing the saved preference.
+    pub fn force_antialias(&mut self, mode: Option<&'static str>) {
+        self.forced_antialias = mode;
+    }
+
     /// The Settings controls as laid out now, in window pixels, with the
     /// choices of an open list. For a click test.
     #[must_use]
     pub fn debug_widgets(&self) -> Vec<DebugWidget> {
         self.workspace_frame().settings
+    }
+
+    /// Open a registered Settings page and reset its scroll and list state.
+    ///
+    /// # Errors
+    /// Returns an error for an absent page or a blocked workspace.
+    pub fn open_settings_page(&mut self, id: u32) -> Result<(), String> {
+        if self.panel.tab_title(id).is_none() {
+            return Err("Unknown Settings page".into());
+        }
+        self.show_surface("settings")?;
+        self.panel.activate(Setting::Page(id), 0.);
+        Ok(())
     }
 
     // Without a skeleton the engine supplies just the scene-wide clamp.
@@ -157,6 +210,16 @@ impl Editor {
             }
         } else if let Some(tab) = self.panel.tabs().find(|t| Some(t.id) == self.panel.page) {
             menu.title = title(&tab.title).into();
+            if menu.title == "Rendering" {
+                if matches!(self.panel.list, Some(SettingList::Antialias)) && self.forced_antialias.is_none() {
+                    menu.title = "Anti-aliasing".into();
+                    for (code, name) in AA {
+                        menu.push(name, 0, Kind::Choice(Act::Antialias(code), code == self.antialias));
+                    }
+                    return menu;
+                }
+                menu.push("Anti-aliasing", 0, Kind::Antialias);
+            }
             menu.collect(self, &tab.blocks);
             if tab.title == "Scene" {
                 let limits = self.limits_menu();
@@ -164,7 +227,8 @@ impl Editor {
                     menu.items.extend(limits.items);
                 }
             }
-            if let Some(id) = self.panel.list {
+            if let Some(SettingList::Panel(id)) = &self.panel.list {
+                let id = *id;
                 for item in &menu.items {
                     if let Kind::List(list) = &item.kind {
                         if id == list.id {
@@ -177,7 +241,9 @@ impl Editor {
                                 choices.push(
                                     &choice.name,
                                     id,
-                                    Kind::Choice(choice.value, i == selected),
+                                    Kind::Choice(Act::Setting(Setting::Event(DebugEvent::Act(
+                                        Action::Select { id, value: choice.value },
+                                    ))), i == selected),
                                 );
                             }
                             return choices;
@@ -186,6 +252,7 @@ impl Editor {
                 }
             }
         } else {
+            menu.push("Light gizmos", 0, Kind::Check(self.light_gizmos, Act::LightGizmos(!self.light_gizmos)));
             for tab in self.panel.tabs() {
                 if tab.title == "Limits" && self.limits_menu().items.len() <= 1 {
                     continue;
@@ -356,7 +423,7 @@ fn draw_item(editor: &Editor, ui: &mut Frame, r: Rect, item: Item) {
             }
             action
         }
-        Kind::Check(on) => {
+        Kind::Check(on, toggle) => {
             let track = rect(right - 34., cy - 10., 36., 20.);
             ui.round(track, 10., if on { MINT } else { LINE });
             ui.round(
@@ -365,7 +432,7 @@ fn draw_item(editor: &Editor, ui: &mut Frame, r: Rect, item: Item) {
                 if on { DARK } else { TEXT },
             );
             text.w -= 10.;
-            event(Action::Toggle { id, on: !on })
+            toggle
         }
         Kind::Slider(slider) => {
             let track = rect(r.x + r.w * 0.40, r.y, r.w * 0.33, r.h);
@@ -391,6 +458,19 @@ fn draw_item(editor: &Editor, ui: &mut Frame, r: Rect, item: Item) {
                 .push((track, Act::Setting(Setting::Slider(slider, track))));
             return;
         }
+        Kind::Antialias => {
+            text.w = r.w * 0.43;
+            let value = rect(text.x + text.w, r.y, r.w - text.w - 36., r.h);
+            let (name, action) = if let Some(mode) = editor.forced_antialias {
+                (format!("{} (--aa)", aa_label(mode)), Act::Block)
+            } else {
+                arrow(ui, right, cy, 1.);
+                (aa_label(editor.antialias).to_owned(), Act::Setting(Setting::List(SettingList::Antialias)))
+            };
+            ui.text(value, &name, MINT, bg);
+            widget(ui, value, id, &name);
+            action
+        }
         Kind::List(list) => {
             text.w = r.w * 0.36;
             let value = rect(text.x + text.w, r.y, r.w - text.w - 40., r.h);
@@ -398,7 +478,7 @@ fn draw_item(editor: &Editor, ui: &mut Frame, r: Rect, item: Item) {
             ui.text(value, &name, MINT, bg);
             widget(ui, value, id, &name);
             arrow(ui, right, cy, 1.);
-            Act::Setting(Setting::List(id))
+            Act::Setting(Setting::List(SettingList::Panel(id)))
         }
         Kind::Fold(collapsed) => {
             ui.centered(
@@ -416,8 +496,8 @@ fn draw_item(editor: &Editor, ui: &mut Frame, r: Rect, item: Item) {
             if on {
                 ui.round(rect(right - 7., cy - 4., 8., 8.), 4., MINT);
             }
-            if let Kind::Choice(value, _) = kind {
-                event(Action::Select { id, value })
+            if let Kind::Choice(action, _) = kind {
+                action
             } else {
                 event(Action::Press(id))
             }

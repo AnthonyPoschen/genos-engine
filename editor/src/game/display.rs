@@ -11,9 +11,13 @@ pub(super) struct Display {
 }
 
 impl Display {
+    pub(super) fn opening() -> Self {
+        Self { size: [1280, 720], fullscreen: false, sync: None, limit: None }
+    }
+
     pub(super) fn read(project: &dyn Preview) -> Self {
         Self {
-            size: project.window_size().unwrap_or([1280, 720]),
+            size: project.window_size().unwrap_or(Self::opening().size),
             fullscreen: project.fullscreen(),
             sync: project.vsync(),
             limit: project.fps_limit().filter(|fps| *fps != 0),
@@ -55,7 +59,7 @@ impl Output {
             }
             if next.fullscreen {
                 self.pending = None;
-            } else if was_full || self.current.is_some_and(|s| s.size != next.size) {
+            } else if was_full || self.current.unwrap_or_else(Display::opening).size != next.size {
                 self.pending = Some(next.size);
             }
             let present = renderer.set_vsync(next.sync)?;

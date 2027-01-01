@@ -1,0 +1,72 @@
+#version 450
+
+// Computes exclusive prefix-sum offsets into the compact `bin_pixels` worklist,
+// initializes `bin_cursors` for the scatter pass, and emits 12-byte
+// VkDispatchIndirectCommand entries for vis_shade.comp. Dispatched as 1 workgroup.
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform ShadeArgsPush {
+    uint material_count;
+    uint bin_capacity;
+} pc;
+
+layout(std430, binding = 0) readonly buffer BinCounts {
+    uint bin_counts[];
+};
+
+layout(std430, binding = 1) writeonly buffer ShadeIndirect {
+    uint args[];
+};
+
+layout(std430, binding = 2) writeonly buffer BinOffsets {
+    uint bin_offsets[];
+};
+
+layout(std430, binding = 3) writeonly buffer BinCursors {
+    uint bin_cursors[];
+};
+
+shared uint s_scan[64];
+shared uint s_running_total;
+
+void main() {
+    uint lane = gl_LocalInvocationIndex;
+    if (lane == 0u) {
+        s_running_total = 0u;
+    }
+    barrier();
+
+    for (uint chunk = 0u; chunk < pc.material_count; chunk += 64u) {
+        uint mat_id = chunk + lane;
+        uint count = (mat_id < pc.material_count) ? min(bin_counts[mat_id], pc.bin_capacity) : 0u;
+        s_scan[lane] = count;
+        barrier();
+
+        if (lane == 0u) {
+            uint acc = s_running_total;
+            for (uint i = 0u; i < 64u; ++i) {
+                uint c = s_scan[i];
+                s_scan[i] = acc;
+                acc += c;
+            }
+            s_running_total = acc;
+        }
+        barrier();
+
+        if (mat_id < pc.material_count) {
+            uint offset = s_scan[lane];
+            bin_offsets[mat_id] = offset;
+            bin_cursors[mat_id] = offset;
+        }
+        barrier();
+    }
+
+    if (lane == 0u) {
+        uint total = min(s_running_total, pc.bin_capacity);
+        bin_offsets[pc.material_count] = total;
+        args[0u] = (total + 63u) / 64u;
+        args[1u] = 1u;
+        args[2u] = 1u;
+    }
+}

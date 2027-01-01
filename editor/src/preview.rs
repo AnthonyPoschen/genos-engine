@@ -2,10 +2,15 @@
 use genos_input::{InputCode, InputSystem};
 use genos_scene::Vec3;
 
+mod climate_map;
+pub use climate_map::ClimateMap;
+
+pub use genos_mcp::audio as audio_controls;
 pub use genos_audio::environment::{Drive, Motorboat};
 pub use genos_editor_dock::{ExposedObject, ObjectExposure, PlayMenu};
 pub use genos_render::{OverlayAtlas, ScreenLine, ScreenQuad, ScreenRect};
 pub use genos_scene_program::LiveScene;
+pub use genos_ui::{Action, PanelBlock, PanelButton, PanelDropdown, PanelRow, PanelSlider, PanelTab, SliderStep};
 pub use genos_ui::{desktop_face_at, AtlasGlyph, OutlineFont, Rect, WorkspaceFont};
 
 pub type OpenPreview = fn(&mut LiveScene) -> Result<Box<dyn Preview>, String>;
@@ -20,6 +25,26 @@ pub(super) enum Launch {
 pub(super) struct Play {
     pub available: fn(&LiveScene) -> bool,
     pub open: OpenPreview,
+    pub settings: Option<OpenSettings>,
+}
+
+pub type OpenSettings = fn(&LiveScene) -> Result<Option<Box<dyn EditorSettings>>, String>;
+
+/// Per-document project controls for the free editor camera. The project
+/// can pass a snapshot to local Play without owning editor navigation.
+pub trait EditorSettings {
+    fn page(&self) -> PanelTab;
+    /// Optional survey layer for the free camera.
+    fn climate_map(&self) -> Option<&ClimateMap> { None }
+    fn apply(&mut self, action: &Action) -> bool;
+    fn take_request(&mut self) -> bool { false }
+    /// # Errors
+    /// Returns the project error if it cannot update the open scene.
+    fn update(&mut self, live: &mut LiveScene, view: View, seconds: f32) -> Result<(), String>;
+    /// # Errors
+    /// Returns the project error if it cannot start a preview of the open scene.
+    fn play(&mut self, live: &mut LiveScene) -> Result<Box<dyn Preview>, String>;
+
 }
 
 /// Pointer in window pixels, relative to the top left.
@@ -44,6 +69,8 @@ pub fn key_label(key: InputCode) -> String {
         "right_bracket" => "]".into(),
         "semicolon" => ";".into(),
         "space" => "Space".into(),
+        "page_up" => "PgUp".into(),
+        "page_down" => "PgDn".into(),
         "comma" => ",".into(),
         "period" => ".".into(),
         "slash" => "/".into(),
@@ -66,64 +93,22 @@ pub fn key_label(key: InputCode) -> String {
         "gamepad_left_trigger" => "LT".into(),
         "gamepad_right_trigger" => "RT".into(),
         "gamepad_dpad_left" => "D-pad left".into(),
+        "gamepad_right_stick_left" => "RS left".into(),
         "gamepad_left_stick_left" => "LS left".into(),
         "gamepad_dpad_right" => "D-pad right".into(),
+        "gamepad_right_stick_right" => "RS right".into(),
         "gamepad_left_stick_right" => "LS right".into(),
         "gamepad_dpad_up" => "D-pad up".into(),
+        "gamepad_right_stick_up" => "RS up".into(),
         "gamepad_left_stick_up" => "LS up".into(),
         "gamepad_dpad_down" => "D-pad down".into(),
+        "gamepad_right_stick_down" => "RS down".into(),
         "gamepad_left_stick_down" => "LS down".into(),
         name => name.to_ascii_uppercase(),
     }
 }
 
-/// Raw steering and pedal targets for one frame. Sample the pedals per physics tick.
-#[derive(Clone, Copy, Default)]
-pub struct DriveInput {
-    pub steer: f32,
-    keyboard: [f32; 2],
-    triggers: [f32; 2],
-    enabled: bool,
-}
-
-/// Keyboard pedal positions belong to one driver. Drop them on dismount.
-#[derive(Clone, Copy, Default)]
-pub struct Pedals {
-    gas: f32,
-    brake: f32,
-}
-
-impl Pedals {
-    const TRAVEL_SECONDS: f32 = 0.2;
-
-    /// A keyboard pedal travels from rest to full pressure in 200 ms.
-    /// Triggers already report physical travel.
-    pub fn advance(&mut self, input: DriveInput, seconds: f32) -> (f32, f32) {
-        let step = seconds.max(0.) / Self::TRAVEL_SECONDS;
-        let approach = |from: f32, to: f32| {
-            if (to - from).abs() <= step + 1e-6 {
-                to
-            } else {
-                from + step.copysign(to - from)
-            }
-        };
-        let [gas, brake] = input.keyboard;
-        let [rt, lt] = input.triggers;
-        self.brake = approach(self.brake, brake);
-        let pressure = self.brake.max(lt);
-        self.gas = if !input.enabled || pressure > 0. || rt != 0. {
-            0.
-        } else {
-            approach(self.gas, gas)
-        };
-        let throttle = if !input.enabled || pressure > 0. {
-            0.
-        } else {
-            self.gas + rt
-        };
-        (throttle, pressure)
-    }
-}
+pub use genos_vehicles::{DriveInput, Pedals};
 
 #[derive(Clone)]
 pub struct Controls<'a> {
@@ -145,9 +130,25 @@ pub struct Controls<'a> {
     pad: Option<usize>,
 }
 
+const MAX_STEP_MS: u64 = 100;
+
+/// Keep at most one update in reserve after a slow frame. A pause or a
+/// long load starts a fresh interval instead of replaying stale controls.
+pub(super) fn frame_seconds(cursor: &mut u64, now: u64) -> f32 {
+    let elapsed = now.saturating_sub(*cursor);
+    let step = elapsed.min(MAX_STEP_MS);
+    *cursor = if elapsed <= 2 * MAX_STEP_MS && now >= *cursor {
+        *cursor + step
+    } else {
+        now
+    };
+    std::time::Duration::from_millis(step).as_secs_f32()
+}
+
 impl<'a> Controls<'a> {
+    #[cfg(test)]
     fn new(elapsed_ms: u64, input: Option<&'a InputSystem>, look: [f32; 2]) -> Self {
-        let seconds = std::time::Duration::from_millis(elapsed_ms.min(100)).as_secs_f32();
+        let seconds = frame_seconds(&mut 0, elapsed_ms);
         Self::sample(seconds, input, look)
     }
 
@@ -329,14 +330,39 @@ impl<'a> Controls<'a> {
             return 0.;
         };
         let pad = &input.gamepads[slot];
-        let stick = self.stick(K::gamepad_left_stick);
-        if code == K::gamepad_left_stick_right { return stick.x.max(0.); }
-        if code == K::gamepad_left_stick_left { return (-stick.x).max(0.); }
-        if code == K::gamepad_left_stick_up { return stick.y.max(0.); }
-        if code == K::gamepad_left_stick_down { return (-stick.y).max(0.); }
-        if code == K::gamepad_left_trigger && pad.left_trigger > 0.01 { return pad.left_trigger; }
-        if code == K::gamepad_right_trigger && pad.right_trigger > 0.01 { return pad.right_trigger; }
-        f32::from(u8::from(pad.down(code)))
+        for (stick, right, left, up, down) in [
+            (K::gamepad_left_stick, K::gamepad_left_stick_right, K::gamepad_left_stick_left,
+             K::gamepad_left_stick_up, K::gamepad_left_stick_down),
+            (K::gamepad_right_stick, K::gamepad_right_stick_right, K::gamepad_right_stick_left,
+             K::gamepad_right_stick_up, K::gamepad_right_stick_down),
+        ] {
+            if code == right {
+                return self.stick(stick).x.max(0.);
+            }
+            if code == left {
+                return (-self.stick(stick).x).max(0.);
+            }
+            if code == up {
+                return self.stick(stick).y.max(0.);
+            }
+            if code == down {
+                return (-self.stick(stick).y).max(0.);
+            }
+        }
+        if code == K::gamepad_left_trigger && pad.left_trigger > 0.01 {
+            pad.left_trigger
+        } else if code == K::gamepad_right_trigger && pad.right_trigger > 0.01 {
+            pad.right_trigger
+        } else {
+            f32::from(u8::from(pad.down(code)))
+        }
+    }
+
+    /// A held key or mouse button gives full strength. Otherwise use the
+    /// controller binding's directional or trigger pressure after deadzones.
+    #[must_use]
+    pub fn strength(&self, logical: InputCode) -> f32 {
+        if self.held_key(logical) { 1. } else { self.pressure(logical) }
     }
 
     #[must_use]
@@ -462,7 +488,7 @@ fn stop_captured_play(project: &dyn Preview, input: Option<&InputSystem>) -> boo
 
 impl super::Rig {
     pub(super) fn captures_mouse(&self) -> bool {
-        self.preview.as_ref().is_some_and(|p| {
+        self.editor.debug_rect().is_none() && self.preview.as_ref().is_some_and(|p| {
             p.capture_mouse() && p.screen().is_none() && !p.has_overlay() && p.menu().is_none()
         })
     }
@@ -476,6 +502,7 @@ impl super::Rig {
 
     pub(super) fn step_preview(
         &mut self,
+        renderer: &genos_render::Renderer,
         now_ms: u64,
         screen: ScreenInput,
         input: Option<&InputSystem>,
@@ -486,7 +513,10 @@ impl super::Rig {
                 return Ok(());
             }
             if self.preview.is_none() {
-                self.preview = Some((play.open)(&mut self.live)?);
+                self.preview = Some(match self.settings.as_mut() {
+                    Some(settings) => settings.play(&mut self.live)?,
+                    None => (play.open)(&mut self.live)?,
+                });
                 self.preview_ms = now_ms;
             }
         }
@@ -501,8 +531,8 @@ impl super::Rig {
         let Some(project) = &mut self.preview else {
             return Ok(());
         };
-        let elapsed = now_ms.saturating_sub(self.preview_ms);
-        self.preview_ms = now_ms;
+        project.graphics_capabilities(renderer);
+        let seconds = frame_seconds(&mut self.preview_ms, now_ms);
         let look = if captured {
             mouse_look(self.motion.unwrap_or_default())
         } else if project.menu().is_some() {
@@ -511,7 +541,7 @@ impl super::Rig {
         } else {
             self.editor.play_look()
         };
-        let mut controls = Controls::new(elapsed, input, look);
+        let mut controls = Controls::sample(seconds, input, look);
         controls.screen = screen;
         controls.menu_choice = self.editor.take_play_choice();
         if self.play.is_none()
@@ -555,9 +585,25 @@ impl View {
 }
 
 pub trait Preview {
+    /// Elapsed project time for scripted captures. Return None until the
+    /// route starts, so loading and staging frames cannot consume a shot.
+    fn capture_time_ms(&self) -> Option<u32> {
+        None
+    }
+
     /// Local camera tilt in radians after update. Positive tilts the head left.
     fn camera_roll(&self) -> f32 {
         0.0
+    }
+
+    /// A live feed on world-space displays.
+    fn monitor(&self) -> Option<genos_render::monitor::MonitorView> {
+        None
+    }
+
+    /// A physical display for the current atlas, independent of the camera feed.
+    fn atlas_panels(&self) -> [Option<genos_render::monitor::AtlasPanel>; 2] {
+        [None; 2]
     }
 
     /// The optic for this frame of the live scene. Return None to lower it.
@@ -617,6 +663,27 @@ pub trait Preview {
         None
     }
 
+    /// Number of suspended parent views below the currently displayed world.
+    fn world_layer_depth(&self) -> usize {
+        usize::from(self.world().is_some())
+    }
+
+    /// Optional project page in the editor Settings tree during Play.
+    /// Use project-specific ids for the page and its controls.
+    fn settings_page(&self) -> Option<PanelTab> {
+        None
+    }
+
+    /// Consume a project control. Return false for unrelated editor actions.
+    fn apply_setting(&mut self, _action: &Action) -> bool {
+        false
+    }
+
+    /// Request navigation to the project page, for example from captured Play.
+    fn take_settings_request(&mut self) -> bool {
+        false
+    }
+
     fn menu(&self) -> Option<PlayMenu> {
         None
     }
@@ -657,7 +724,17 @@ pub trait Preview {
         None
     }
 
-    /// Override the current view's default edge filter.
+    /// Refresh device-dependent graphics choices before the project handles input.
+    fn graphics_capabilities(&mut self, _renderer: &genos_render::Renderer) {}
+
+    /// Return the project's preferred AA mode. The host honours an explicit
+    /// `--aa` first. Older projects can keep implementing `fxaa`.
+    fn antialias(&self) -> Option<genos_render::Antialias> {
+        use genos_render::Antialias;
+        self.fxaa().map(|enabled| if enabled { Antialias::Fxaa } else { Antialias::Off })
+    }
+
+    /// Legacy on/off preference for FXAA.
     fn fxaa(&self) -> Option<bool> {
         None
     }
@@ -720,10 +797,9 @@ pub(super) fn apply_graphics(
     renderer: &mut genos_render::Renderer,
     preview: Option<&dyn Preview>,
     launch_filter: genos_load::Anisotropy,
-    default_aa: genos_render::Antialias,
+    forced_aa: Option<genos_render::Antialias>,
 ) {
-    use genos_render::Antialias;
-    renderer.set_preview_world(preview.and_then(Preview::world).is_some());
+    renderer.set_world_layer_depth(preview.map_or(0, Preview::world_layer_depth));
     renderer.set_view_quality(
         preview.and_then(Preview::draw_distance).map(super::f32_of),
         preview.and_then(Preview::shadow_quality),
@@ -737,11 +813,7 @@ pub(super) fn apply_graphics(
         settings.anisotropy = filter;
         renderer.set_material_settings(settings);
     }
-    renderer.set_antialias(match preview.and_then(Preview::fxaa) {
-        None => default_aa,
-        Some(true) => Antialias::Fxaa,
-        Some(false) => Antialias::Off,
-    });
+    renderer.set_antialias(forced_aa.or_else(|| preview.and_then(Preview::antialias)).unwrap_or(genos_render::Antialias::Taa));
     let scope = preview.and_then(|project| {
         let scope = project.scope()?;
         if project.world().is_some() || project.screen().is_some() || project.has_overlay() || project.menu().is_some() {
@@ -749,6 +821,7 @@ pub(super) fn apply_graphics(
         }
         Some(scope)
     });
+    renderer.set_monitor(preview.filter(|p| p.world().is_none()).and_then(Preview::monitor));
     renderer.set_native_scope(scope.is_some());
     renderer.set_scope(scope);
 }
@@ -758,9 +831,20 @@ pub(super) fn draw_quads(
     preview: Option<&dyn Preview>,
     viewport: [f32; 2],
 ) -> Result<(), String> {
+    draw_layers(renderer, preview, viewport, None)
+}
+
+pub(super) fn draw_layers(
+    renderer: &mut genos_render::Renderer,
+    preview: Option<&dyn Preview>,
+    viewport: [f32; 2],
+    map: Option<&ClimateMap>,
+) -> Result<(), String> {
     renderer.set_defocus(preview.map_or(0.0, Preview::defocus));
+    renderer.set_atlas_panels(preview.map_or([None; 2], Preview::atlas_panels));
     renderer.set_overlay_atlas(preview.and_then(Preview::overlay_atlas))?;
-    let quads = preview.and_then(|p| p.overlay_quads(viewport));
+    // Quads are drawn after gizmo strokes so that they cannot obscure the survey.
+    let quads = map.map(|m| m.quads(viewport)).or_else(|| preview.and_then(|p| p.overlay_quads(viewport)));
     renderer.set_overlay_quads(quads.as_deref().unwrap_or_default());
     Ok(())
 }
@@ -773,6 +857,53 @@ mod scope_fixture;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn isolated_slow_frames_do_not_accumulate_clock_drift() {
+        let mut cursor = 0;
+        let mut wall = 0;
+        let mut simulated = 0.;
+        for _ in 0..60 {
+            for dt in [148, 16, 16, 16] {
+                wall += dt;
+                let seconds = frame_seconds(&mut cursor, wall);
+                assert!(seconds <= 0.1);
+                simulated += f64::from(seconds);
+            }
+            assert!((simulated - f64::from(u32::try_from(wall).unwrap()) / 1000.).abs() < 0.001);
+        }
+        assert_eq!(frame_seconds(&mut cursor, wall + 5000), 0.1);
+        assert_eq!(frame_seconds(&mut cursor, wall + 5016), 0.016);
+        assert_eq!(frame_seconds(&mut cursor, 1), 0.);
+        assert_eq!(frame_seconds(&mut cursor, 17), 0.016);
+    }
+
+    #[test]
+    fn right_stick_bindings_keep_pressure_and_respect_the_right_deadzone() {
+        use genos_input::{Axis2d, InputCode as K};
+        let mut input = InputSystem::new();
+        input.connect_gamepad(0, true, "Xbox Wireless Controller");
+        let pad = [
+            (K::key_w, Some(K::gamepad_right_stick_up)),
+            (K::key_s, Some(K::gamepad_right_stick_down)),
+            (K::key_a, Some(K::gamepad_right_stick_left)),
+            (K::key_d, Some(K::gamepad_right_stick_right)),
+        ];
+        let keys = [(K::key_w, K::key_u)];
+        for (x, y, expected) in [(-0.25, 0.5, [0., 0.5]), (0.75, -0.375, [0.75, -0.375])] {
+            input.set_gamepad_stick(0, K::gamepad_right_stick, Axis2d { x, y });
+            let frame = Controls::sample(0.01, Some(&input), [0.; 2])
+                .configured_with_sticks(&keys, [1.; 2], [0.05, 0.3], 0.)
+                .with_controller(&pad);
+            assert_eq!(frame.movement, [expected[0], expected[1], 0.]);
+            assert_eq!(frame.strength(K::key_w) - frame.strength(K::key_s), expected[1]);
+            assert_eq!(frame.prompt(K::key_w), "RS up");
+        }
+        input.set_key(K::key_u, true);
+        let frame = Controls::sample(0.01, Some(&input), [0.; 2])
+            .configured(&keys, [1.; 2]).with_controller(&pad);
+        assert_eq!(frame.strength(K::key_w), 1.);
+    }
 
     #[test]
     #[ignore = "requires a Vulkan renderer"]
@@ -800,20 +931,22 @@ mod tests {
         renderer.set_material_settings(launch);
         for (taps, fxaa, expected) in [(8, true, 8), (16, false, 16), (6, true, 4)] {
             let game = Game(taps, fxaa);
-            apply_graphics(&mut renderer, Some(&game), launch.anisotropy, Antialias::Off);
+            apply_graphics(&mut renderer, Some(&game), launch.anisotropy, None);
             assert_eq!(renderer.material_settings().anisotropy.taps(), expected);
-            assert_eq!(renderer.antialias() == Antialias::Fxaa, fxaa);
+            assert_eq!(renderer.antialias(), if fxaa { Antialias::Fxaa } else { Antialias::Off });
         }
-        apply_graphics(&mut renderer, None, launch.anisotropy, Antialias::Off);
+        apply_graphics(&mut renderer, Some(&Game(4, false)), launch.anisotropy, Some(Antialias::Fxaa));
+        assert_eq!(renderer.antialias(), Antialias::Fxaa);
+        apply_graphics(&mut renderer, None, launch.anisotropy, None);
         assert_eq!(renderer.material_settings(), launch);
-        assert_eq!(renderer.antialias(), Antialias::Off);
+        assert_eq!(renderer.antialias(), Antialias::Taa);
         Ok(())
     }
 
     #[test]
     #[ignore = "requires a Vulkan renderer"]
     fn project_scope_follows_aim_and_leaves_the_menu_and_editor_clear() -> Result<(), String> {
-        use genos_render::{scope::ScopeView, Antialias, Renderer};
+        use genos_render::{scope::ScopeView, Renderer};
 
         #[derive(Default)]
         struct Game {
@@ -841,7 +974,7 @@ mod tests {
         let camera = genos_scene::Camera::new(0., 0., 0.);
         let chart = scope_fixture::wall_world(&camera);
         let mut applied_scope = |preview: Option<&dyn Preview>| {
-            apply_graphics(&mut renderer, preview, filter, Antialias::Off);
+            apply_graphics(&mut renderer, preview, filter, None);
             renderer.draw(&chart, &camera, false)?;
             Ok::<_, String>((renderer.scope().copied(), renderer.native_scope_active()))
         };

@@ -7,6 +7,6 @@ publish = false
 [lints]
 workspace = true
 
-[dependencies]
-genos-audio = { path = "../audio" }
+[dev-dependencies]
 genos-load = { path = "../load" }
+genos-audio = { path = "../audio" }

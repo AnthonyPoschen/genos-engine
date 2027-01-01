@@ -28,7 +28,7 @@ Both without giving back what the gates hold: no flicker on a still camera (A), 
 - Time steps by real frame dt, not frame counts.
 - Headless only: no windows or pointer on his desktop. Run renderers under `systemd-run --user --scope -p MemoryMax=12G -p MemorySwapMax=0`. Write evidence under `./genos-debug/`, never `/tmp` (it is RAM). Do not poll with `pgrep` loops.
 - Anthony's editor listens on port 8765. You may read from it (`camera`, `capture`, `timing`, `cone_stats`). Do not change its settings without asking. Headless timing is worthless while it runs (it holds the GPU).
-- Run `scripts/lint.sh`, `tools/lighting/cone_stability_gate.py` (all four views) and `scripts/vk-validation-gate.py` (on lavapipe with `GENOS_MCP_PORT` set away from 8765) before pushing.
+- Run `scripts/lint.sh`, `cargo run -q -p genos-lighting-tools --bin cone_stability_gate --` (all four views) and `cargo run -q -p genos-lighting-tools --bin vk-validation-gate --` (on lavapipe with `GENOS_MCP_PORT` set away from 8765) before pushing.
 
 ## How the system runs (one frame)
 
@@ -53,8 +53,8 @@ GPU passes (`crates/render/src/cone_gpu.rs`, `CONE_PIPES` = 11; shaders in `crat
 | Where | Cone mode | Old path | Source |
 |---|---|---|---|
 | Anthony's editor, Sponza, 2526x1376 (pose 11.35, 1.8, -0.98, yaw -1.435) | 39.3 ms (25 fps), worst 61 ms | not measured at that pose | `timing` on port 8765 |
-| Headless hall, 1920x1080 | 18.0 ms | 9.1 ms | `tools/lighting/cone_cost.py --view hall` |
-| Headless Sponza, 1920x1080 | 29.6 ms | 22.1 ms | `cone_cost.py --view sponza` |
+| Headless hall, 1920x1080 | 18.0 ms | 9.1 ms | `cargo run -q -p genos-lighting-tools --bin cone_cost -- --view hall` |
+| Headless Sponza, 1920x1080 | 29.6 ms | 22.1 ms | `cargo run -q -p genos-lighting-tools --bin cone_cost -- --view sponza` |
 
 The headless rows predate the last four fixes (coarse cover, movers, seat preference), which were not timed. Editor `cone_stats` at that pose: cascade-0 probes 16,436; cascades 1-4 have 8,182, 3,355, 922 and 268 probes. Cones traced are 131k, 159k, 220k, 55k and 54k. The field is 17.1 M points, 377,827 voxels and 215 MiB, built in 1.05 s.
 
@@ -141,9 +141,9 @@ Report each change's ms in the plan's section 18, as earlier steps did.
 
 | Tool | Use |
 |---|---|
-| `tools/lighting/cone_stability_gate.py --view hall\|sponza --size WxH [--only A,...]` | Gates A-G |
-| `tools/lighting/cone_cost.py --view ... --size ... [--pose X,Y,Z,YAW,PITCH] [--set k=v]` | Cone mode against the old path, ms |
-| `tools/lighting/cone_grade.py` | Against a CPU path-traced reference (slow: `--width 64 --block 4`) |
+| `cargo run -q -p genos-lighting-tools --bin cone_stability_gate -- --view hall\|sponza --size WxH [--only A,...]` | Gates A-G |
+| `cargo run -q -p genos-lighting-tools --bin cone_cost -- --view ... --size ... [--pose X,Y,Z,YAW,PITCH] [--set k=v]` | Cone mode against the old path, ms |
+| `cargo run -q -p genos-lighting-tools --bin cone_grade --` | Against a CPU path-traced reference (slow: `--width 64 --block 4`) |
 | `crates/render/tests/cone_energy.rs` (`-- --ignored --nocapture`) | Lamp, bounce, sky and ceiling energy against the old path |
 | `genos-single-frame-cascade --scene S --sun-check --eye X,Y,Z` | The field's sun march against the exact ray, with a map in scenes without triangles |
 | `genos-single-frame-cascade --renderer-field --eye X,Y,Z` | Field clip volumes, build times and world faces |

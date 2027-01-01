@@ -233,7 +233,7 @@ bool cone_face_hidden(uint t, ivec3 cell, float size, int face) {
 const uint CONE_MOVING_OCCLUDERS = 1364u;
 const uint CONE_MOVING_STRIDE = 13u;
 
-float cone_moving_visibility(vec3 pos, vec3 n, vec3 toward, bool sun) {
+float cone_moving_visibility(vec3 pos, vec3 n, vec3 toward, bool sun, float reach) {
     const float sun_limit_r2 = 1.5;
     const float sun_min_width = 0.035;
     const float sun_spread = 0.045;
@@ -255,7 +255,7 @@ float cone_moving_visibility(vec3 pos, vec3 n, vec3 toward, bool sun) {
         float r2 = dot(half_size, half_size);
         float d2 = dot(delta, delta);
         float along = dot(delta, toward);
-        if (sun ? (along <= 0.0 || d2 - along * along > sun_limit_r2 * r2)
+        if (sun ? (along <= 0.0 || along >= reach || d2 - along * along > sun_limit_r2 * r2)
                 : d2 > fade_end_r2 * r2) {
             continue;
         }
@@ -274,6 +274,7 @@ float cone_moving_visibility(vec3 pos, vec3 n, vec3 toward, bool sun) {
             float width = clamp(sun_min_width + sun_spread * along,
                                 sun_min_width, sun_max_width);
             visibility = min(visibility, cone_shape_visibility(occ, vec3(0.0), cylinder ? ray.yxz : ray, width));
+            if (visibility == 0.0) return 0.0;
         } else {
             // Approximate the projected solid angle of the nearest face.
             // Use radial distance for a wheel so spin cannot change coverage.
@@ -288,4 +289,8 @@ float cone_moving_visibility(vec3 pos, vec3 n, vec3 toward, bool sun) {
         }
     }
     return visibility;
+}
+
+float cone_moving_visibility(vec3 pos, vec3 n, vec3 toward, bool sun) {
+    return cone_moving_visibility(pos, n, toward, sun, 1e30);
 }

@@ -35,7 +35,10 @@ fn intersect(start: Vec3, ray: Vec3, [a, b, c]: Face) -> Option<(f32, Vec3)> {
     let edge = offset.cross(ab);
     let other_weight = ray.dot(edge) / determinant;
     let distance = ac.dot(edge) / determinant;
-    (first_weight >= 0. && other_weight >= 0. && first_weight + other_weight <= 1. && distance >= 0.)
+    (first_weight >= 0.
+        && other_weight >= 0.
+        && first_weight + other_weight <= 1.
+        && distance >= 0.)
         .then(|| (distance, ab.cross(ac).normalize()))
 }
 
@@ -99,5 +102,48 @@ impl Obstacles {
             result.direction = (ray - normal * (ray.dot(normal) * effect.deflection)).normalize();
         }
         result
+    }
+}
+
+impl Obstacles {
+    /// First triangle of this placed primitive, if its material has a name.
+    /// Instances that share the same mesh still have distinct groups.
+    #[must_use]
+    pub fn solid_group(&self, triangle: usize) -> Option<usize> {
+        let i = self
+            .solid_materials
+            .partition_point(|(range, _)| range.end <= triangle);
+        let (range, _) = self.solid_materials.get(i)?;
+        range.contains(&triangle).then_some(range.start)
+    }
+
+    /// Return each enabled solid face on a finite segment, ordered by
+    /// distance in metres, then triangle ID. Normals follow mesh winding.
+    /// A ray along a shared edge can report both triangles at one distance.
+    #[must_use]
+    pub fn ray_faces(&self, from: Vec3, to: Vec3) -> Vec<(f32, usize, Vec3)> {
+        let mut hits = Vec::new();
+        let delta = to - from;
+        let length = delta.length();
+        if !length.is_finite() || length <= 0. {
+            return hits;
+        }
+        let direction = delta / length;
+        let mut bounds = Bounds::point(from);
+        bounds.include(to);
+        let state = self.read_damage();
+        self.solid.visit(0, bounds, &mut |face| {
+            if state.disabled(face.id) {
+                return;
+            }
+            if let Some((distance, normal)) = intersect(from, direction, face.points) {
+                if distance <= length {
+                    hits.push((distance, face.id, normal));
+                }
+            }
+        });
+        drop(state);
+        hits.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        hits
     }
 }

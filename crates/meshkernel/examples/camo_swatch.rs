@@ -1,5 +1,5 @@
 //! Draw a recipe's camouflage print on a flat, upright piece of cloth, to
-//! measure it against reference photographs (`tools/character/soldier_tex/camo_check.py`).
+//! measure it against reference photographs (`soldier-tex-camo-check`).
 //!
 //! `cargo run --release -p genos-meshkernel --example camo_swatch -- --help`
 

@@ -33,9 +33,11 @@ impl ProjectTerrain {
         let mut world = outdoor_world(sun.as_ref(), *sky, lamps);
         world.scene.water.clone_from(&entry.water);
         crate::adopt_hdr_preset(&mut world.scene);
+        world.scene.lighting.clouds = entry.clouds;
+        world.scene.lighting.atmosphere_per_km = entry.atmosphere_per_km;
         crate::apply_entry_hdr(&mut world.scene.hdr, entry);
-        let environment = world.scene.clone();
-        let stream = Stream::open(dir, entry, &mut world)?.ok_or("Missing terrain stream")?;
+        let mut environment = world.scene.clone();
+        let stream = Stream::open(dir, entry, &mut world, &mut environment)?.ok_or("Missing terrain stream")?;
         Ok(Self {
             stream,
             world,
@@ -50,6 +52,8 @@ impl ProjectTerrain {
         scene.set_lights(old.lights_cloned());
         scene.sky.clone_from(&old.sky);
         scene.water.clone_from(&old.water);
+        scene.lighting.clouds = old.lighting.clouds;
+        scene.lighting.atmosphere_per_km = old.lighting.atmosphere_per_km;
         scene.hdr.clone_from(&old.hdr);
         scene.floor.clone_from(&old.floor);
         scene.sync_floor();
@@ -72,6 +76,24 @@ impl ProjectTerrain {
         camera.far = self.stream.view_m();
         let p = camera.position;
         self.stream.update([p.x, p.y, p.z], &mut self.world)?;
+        camera.physics.terrain_frame = self.stream.frame_at(p);
         Ok(&mut self.world)
+    }
+
+    /// Height of the resident terrain at this position.
+    #[must_use]
+    pub fn height(&self, eye: genos_scene::Vec3) -> Option<f32> {
+        self.stream.ground.survey_height(eye, self.world.scene.water.sea_level())
+    }
+
+    /// Regional pack origins and sizes in cells, independent of streamed tiles.
+    pub fn grid_bounds(&self) -> impl Iterator<Item = ([i32; 2], [u32; 2])> + '_ {
+        self.stream.grid_bounds()
+    }
+
+    /// World width of one loaded terrain cell.
+    #[must_use]
+    pub fn cell_m(&self) -> f32 {
+        self.stream.cell_m()
     }
 }

@@ -49,10 +49,6 @@
     clippy::too_many_lines,
     reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
 )]
-#![cfg_attr(
-    test,
-    expect(clippy::unwrap_used, reason = "a test aborts when a fixture fails")
-)]
 
 //! Lighting settings: the reference [`crate::EngineSettings`] value.
 //!
@@ -70,6 +66,9 @@
 //! the picture wavelet. The other presets keep the hash-slot launch.
 //! `--denoise-launch` and `GENOS_LIGHTING_DENOISE_LAUNCH` override the preset.
 
+mod air;
+mod env_aliases;
+use env_aliases::{warn_gi2_alias, GI2_ENV_ALIASES};
 use std::fmt::Write as _;
 
 /// Bounce count meaning the cache may feed itself without a cap (today's GI).
@@ -907,6 +906,7 @@ pub fn parse_lighting_toggles(text: &str) -> Result<u32, String> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct LightingSettings {
     pub preset: LightingPreset,
+    pub particle_quality: crate::ParticleQuality,
     pub direct: DirectSettings,
     pub shadows: ShadowSettings,
     pub gi: GiSettings,
@@ -952,6 +952,10 @@ pub struct LightingSettings {
     /// Clock hours in `[0, 24)`. Drives [`AmbientMode::Curve`] and the sky scale.
     /// `0` is midnight, `6` dawn, `12` noon, `18` dusk.
     pub time_of_day: f32,
+    /// Background extinction per horizontal kilometre. Zero selects the legacy sky.
+    pub atmosphere_per_km: f32,
+    /// World XZ displacement in metres, base altitude in metres and fractional cover.
+    pub clouds: [f32; 4],
 }
 
 /// High and Medium keep the directional product. Low and the presets with no
@@ -1049,6 +1053,7 @@ impl LightingSettings {
         clear_sh_product(&mut cache);
         Self {
             preset: LightingPreset::High,
+            particle_quality: crate::ParticleQuality::Low,
             direct: DirectSettings {
                 enabled: false,
                 max_lights: 0,
@@ -1124,6 +1129,8 @@ impl LightingSettings {
             restir_split_passes: RESTIR_SPLIT_PASSES,
             experiments: LightingExperimentSettings::default(),
             time_of_day: 12.0,
+            atmosphere_per_km: 0.0,
+            clouds: [0., 0., 1200., 0.],
         }
     }
 
@@ -1408,8 +1415,25 @@ impl LightingSettings {
         scale
     }
 
-    /// A named preset, or `custom` when the knobs are not
-    /// exactly one of those presets. A manual edit clears the named label.
+    /// Attenuate the authored overhead irradiance along the extra path to a low sun.
+    /// The finite horizon path avoids the plane-parallel singularity at sunset.
+    pub fn solar_irradiance(&self, source: [f32; 3], elevation_sine: f32) -> [f32; 3] {
+        if self.atmosphere_per_km <= 0.0 {
+            return source;
+        }
+        let beam = air::lookup(elevation_sine, self.atmosphere_per_km).direct;
+        std::array::from_fn(|i| source[i] * beam[i])
+    }
+
+    /// Relative hemispheric irradiance for sky fill and reflections.
+    pub fn diffuse_sky_scale(&self, elevation_sine: f32) -> [f32; 3] {
+        if self.atmosphere_per_km <= 0.0 {
+            return self.sky_ambient_scale();
+        }
+        air::lookup(elevation_sine, self.atmosphere_per_km).diffuse
+    }
+
+    /// The matching preset or `custom`.
     pub fn preset_label(&self) -> &'static str {
         for preset in LightingPreset::all() {
             if self.same_knobs(&Self::preset(*preset)) {
@@ -1420,15 +1444,14 @@ impl LightingSettings {
     }
 
     fn same_knobs(&self, other: &Self) -> bool {
-        self.cone == other.cone
+        self.particle_quality == other.particle_quality
+            && self.cone == other.cone
             && self.sky == other.sky
             && self.emissive == other.emissive
             && self.ambient == other.ambient
     }
 
-    /// If the knobs are exactly a named preset, store that name. A manual edit
-    /// that no longer matches leaves the last name in the field; [`Self::preset_label`]
-    /// is what the text form prints.
+    /// Keep the last preset when [`Self::preset_label`] reports a custom edit.
     fn sync_preset_field(&mut self) {
         if let Some(preset) = LightingPreset::all()
             .iter()
@@ -1443,6 +1466,7 @@ impl LightingSettings {
     pub fn to_text(&self) -> String {
         let mut out = String::new();
         let _ = writeln!(out, "preset={}", self.preset_label());
+        let _ = writeln!(out, "particle_quality={}", self.particle_quality.name());
         let _ = writeln!(out, "cone_cascades={}", bit(self.cone.enabled));
         let _ = writeln!(out, "cone_cascades.probe_px={}", self.cone.probe_px);
         let _ = writeln!(out, "cone_cascades.theta={}", self.cone.theta);
@@ -1478,6 +1502,10 @@ impl LightingSettings {
         let _ = writeln!(out, "noon_intensity={}", num_text(self.ambient.noon_intensity));
         let _ = writeln!(out, "dusk_color={}", rgb(self.ambient.dusk_color));
         let _ = writeln!(out, "dusk_intensity={}", num_text(self.ambient.dusk_intensity));
+        for (key, value) in ["cloud_x", "cloud_z", "cloud_base_m", "cloud_cover"].into_iter().zip(self.clouds) {
+            let _ = writeln!(out, "{key}={}", num_text(value));
+        }
+        let _ = writeln!(out, "atmosphere_per_km={}", num_text(self.atmosphere_per_km));
         let _ = writeln!(out, "time_of_day={}", num_text(self.time_of_day));
         out
     }
@@ -1532,6 +1560,7 @@ impl LightingSettings {
                     *self = Self::preset(preset);
                 }
             }
+            "particle_quality" => self.particle_quality = crate::ParticleQuality::parse(value)?,
             "direct" => self.direct.enabled = on(value)?,
             "direct_lights" => self.direct.max_lights = num_u32(value)?,
             "direct_refresh" => self.direct.refresh_frames = num_u32(value)?.max(1),
@@ -1718,6 +1747,26 @@ impl LightingSettings {
             "noon_intensity" => self.ambient.noon_intensity = num_f32(value)?,
             "dusk_color" => self.ambient.dusk_color = parse_rgb(value)?,
             "dusk_intensity" => self.ambient.dusk_intensity = num_f32(value)?,
+            "cloud_x" | "cloud_z" | "cloud_base_m" | "cloud_cover" => {
+                let v = num_f32(value)?;
+                let (index, limits) = match key {
+                    "cloud_x" => (0, -1.0e7..=1.0e7),
+                    "cloud_z" => (1, -1.0e7..=1.0e7),
+                    "cloud_base_m" => (2, 0.0..=20000.0),
+                    _ => (3, 0.0..=1.0),
+                };
+                if !limits.contains(&v) {
+                    return Err(format!("invalid {key}"));
+                }
+                self.clouds[index] = v;
+            }
+            "atmosphere_per_km" => {
+                let extinction = num_f32(value)?;
+                if !(0.0..=100.0).contains(&extinction) {
+                    return Err("atmosphere_per_km must be between 0 and 100".into());
+                }
+                self.atmosphere_per_km = extinction;
+            }
             "time_of_day" => self.time_of_day = num_f32(value)?,
             "lamp_pick" => {
                 if value.trim().eq_ignore_ascii_case("reuse (experimental)") {
@@ -1947,7 +1996,11 @@ impl LightingSettings {
         let bounce = self.cone.bounce;
         let sight_test = self.cone.sight_test;
         if let Some(preset) = launch.preset {
+            let clouds = self.clouds;
+            let air = self.atmosphere_per_km;
             *self = Self::preset(preset);
+            self.clouds = clouds;
+            self.atmosphere_per_km = air;
             self.cone.view = view;
             self.cone.direct_lamps = direct_lamps;
             self.cone.sun = sun;
@@ -2307,150 +2360,6 @@ fn bit(v: bool) -> u32 {
     u32::from(v)
 }
 
-/// Deprecated `GENOS_GI2_*` (and historical `GENOS_GI_DEBUG`) aliases.
-///
-/// Canonical names are `GENOS_LIGHTING_*`. Old names still apply for one release
-/// and print one warning each the first time they are used in a process.
-const GI2_ENV_ALIASES: &[(&str, &str)] = &[
-    ("GENOS_GI2_AMBIENT", "GENOS_LIGHTING_AMBIENT"),
-    ("GENOS_GI2_AMBIENT_COLOR", "GENOS_LIGHTING_AMBIENT_COLOR"),
-    ("GENOS_GI2_AMBIENT_GROUND", "GENOS_LIGHTING_AMBIENT_GROUND"),
-    (
-        "GENOS_GI2_AMBIENT_INTENSITY",
-        "GENOS_LIGHTING_AMBIENT_INTENSITY",
-    ),
-    ("GENOS_GI2_ASYNC", "GENOS_LIGHTING_ASYNC"),
-    ("GENOS_GI2_ATROUS_DIRTY", "GENOS_LIGHTING_ATROUS_DIRTY"),
-    ("GENOS_GI2_BORROW", "GENOS_LIGHTING_BORROW"),
-    ("GENOS_GI2_BOUNCES", "GENOS_LIGHTING_BOUNCES"),
-    ("GENOS_GI2_CACHE_HZ", "GENOS_LIGHTING_CACHE_HZ"),
-    ("GENOS_GI2_CACHE_PICKS", "GENOS_LIGHTING_CACHE_PICKS"),
-    ("GENOS_GI2_CATCH_UP", "GENOS_LIGHTING_CATCH_UP"),
-    ("GENOS_GI2_COMPOSE_ALL", "GENOS_LIGHTING_COMPOSE_ALL"),
-    ("GENOS_GI2_COMPOSE_REUSE", "GENOS_LIGHTING_COMPOSE_REUSE"),
-    ("GENOS_GI2_DAWN_COLOR", "GENOS_LIGHTING_DAWN_COLOR"),
-    ("GENOS_GI2_DAWN_INTENSITY", "GENOS_LIGHTING_DAWN_INTENSITY"),
-    ("GENOS_GI2_DAY_COLOR", "GENOS_LIGHTING_DAY_COLOR"),
-    ("GENOS_GI2_DAY_INTENSITY", "GENOS_LIGHTING_DAY_INTENSITY"),
-    ("GENOS_GI2_DEBUG", "GENOS_LIGHTING_DEBUG"),
-    ("GENOS_GI2_DENOISE", "GENOS_LIGHTING_DENOISE"),
-    (
-        "GENOS_GI2_DENOISE_ADAPTIVE",
-        "GENOS_LIGHTING_DENOISE_ADAPTIVE",
-    ),
-    ("GENOS_GI2_DENOISE_ITERS", "GENOS_LIGHTING_DENOISE_ITERS"),
-    ("GENOS_GI2_DENOISE_LAUNCH", "GENOS_LIGHTING_DENOISE_LAUNCH"),
-    ("GENOS_GI2_DENOISE_SCREEN", "GENOS_LIGHTING_DENOISE_SCREEN"),
-    (
-        "GENOS_GI2_DENOISE_VARIANCE",
-        "GENOS_LIGHTING_DENOISE_VARIANCE",
-    ),
-    ("GENOS_GI2_DIRECT", "GENOS_LIGHTING_DIRECT"),
-    ("GENOS_GI2_DIRECT_LIGHTS", "GENOS_LIGHTING_DIRECT_LIGHTS"),
-    ("GENOS_GI2_DIRECT_REFRESH", "GENOS_LIGHTING_DIRECT_REFRESH"),
-    ("GENOS_GI2_DIRECT_SCALE", "GENOS_LIGHTING_DIRECT_SCALE"),
-    ("GENOS_GI2_DUMP", "GENOS_LIGHTING_DUMP"),
-    ("GENOS_GI2_DUMP_DIR", "GENOS_LIGHTING_DUMP_DIR"),
-    ("GENOS_GI2_DUSK_COLOR", "GENOS_LIGHTING_DUSK_COLOR"),
-    ("GENOS_GI2_DUSK_INTENSITY", "GENOS_LIGHTING_DUSK_INTENSITY"),
-    ("GENOS_GI2_EMISSIVE", "GENOS_LIGHTING_EMISSIVE"),
-    ("GENOS_GI2_FILL", "GENOS_LIGHTING_FILL"),
-    ("GENOS_GI2_FULL_EFFORT", "GENOS_LIGHTING_FULL_EFFORT"),
-    ("GENOS_GI2_GI", "GENOS_LIGHTING_GI"),
-    ("GENOS_GI2_GI_REFRESH", "GENOS_LIGHTING_GI_REFRESH"),
-    ("GENOS_GI2_LAMP_PICK", "GENOS_LIGHTING_LAMP_PICK"),
-    (
-        "GENOS_GI2_LAMP_PICK_CANDIDATES",
-        "GENOS_LIGHTING_LAMP_PICK_CANDIDATES",
-    ),
-    ("GENOS_GI2_LAMP_PICK_DIAG", "GENOS_LIGHTING_LAMP_PICK_DIAG"),
-    (
-        "GENOS_GI2_LAMP_PICK_HISTORY",
-        "GENOS_LIGHTING_LAMP_PICK_HISTORY",
-    ),
-    (
-        "GENOS_GI2_LAMP_PICK_RADIUS",
-        "GENOS_LIGHTING_LAMP_PICK_RADIUS",
-    ),
-    ("GENOS_GI2_LAMP_PICK_RAYS", "GENOS_LIGHTING_LAMP_PICK_RAYS"),
-    (
-        "GENOS_GI2_LAMP_PICK_REUSE",
-        "GENOS_LIGHTING_LAMP_PICK_REUSE",
-    ),
-    (
-        "GENOS_GI2_LAMP_PICK_SAMPLES",
-        "GENOS_LIGHTING_LAMP_PICK_SAMPLES",
-    ),
-    (
-        "GENOS_GI2_LAMP_PICK_UNBIASED",
-        "GENOS_LIGHTING_LAMP_PICK_UNBIASED",
-    ),
-    ("GENOS_GI2_MOVED_DROP", "GENOS_LIGHTING_MOVED_DROP"),
-    ("GENOS_GI2_NIGHT_COLOR", "GENOS_LIGHTING_NIGHT_COLOR"),
-    (
-        "GENOS_GI2_NIGHT_INTENSITY",
-        "GENOS_LIGHTING_NIGHT_INTENSITY",
-    ),
-    ("GENOS_GI2_NOON_COLOR", "GENOS_LIGHTING_NOON_COLOR"),
-    ("GENOS_GI2_NOON_INTENSITY", "GENOS_LIGHTING_NOON_INTENSITY"),
-    ("GENOS_GI2_PREFILL", "GENOS_LIGHTING_PREFILL"),
-    ("GENOS_GI2_PRESET", "GENOS_LIGHTING_PRESET"),
-    ("GENOS_GI2_PROBE_RAYS", "GENOS_LIGHTING_PROBE_RAYS"),
-    ("GENOS_GI2_PROBE_REFRESH", "GENOS_LIGHTING_PROBE_REFRESH"),
-    ("GENOS_GI2_PROBES", "GENOS_LIGHTING_PROBES"),
-    ("GENOS_GI2_PROBE_STALE", "GENOS_LIGHTING_PROBE_STALE"),
-    (
-        "GENOS_GI2_SC_BUDGET_SHIFT",
-        "GENOS_LIGHTING_SC_BUDGET_SHIFT",
-    ),
-    ("GENOS_GI2_SC_FLAGS", "GENOS_LIGHTING_SC_FLAGS"),
-    ("GENOS_GI2_SC_LOCAL", "GENOS_LIGHTING_SC_LOCAL"),
-    ("GENOS_GI2_SC_SETTLE", "GENOS_LIGHTING_SC_SETTLE"),
-    ("GENOS_GI2_SC_TRACE", "GENOS_LIGHTING_SC_TRACE"),
-    ("GENOS_GI2_SHADOW_CELL", "GENOS_LIGHTING_SHADOW_CELL"),
-    ("GENOS_GI2_SHADOW_FILTER", "GENOS_LIGHTING_SHADOW_FILTER"),
-    ("GENOS_GI2_SHADOW_REFRESH", "GENOS_LIGHTING_SHADOW_REFRESH"),
-    ("GENOS_GI2_SHADOWS", "GENOS_LIGHTING_SHADOWS"),
-    ("GENOS_GI2_SKY", "GENOS_LIGHTING_SKY"),
-    ("GENOS_GI2_SUN", "GENOS_LIGHTING_SUN"),
-    ("GENOS_GI2_SUN_BANDS", "GENOS_LIGHTING_SUN_BANDS"),
-    (
-        "GENOS_GI2_SURFACE_CACHE_ATTACH_MOVERS",
-        "GENOS_LIGHTING_SURFACE_CACHE_ATTACH_MOVERS",
-    ),
-    (
-        "GENOS_GI2_SURFACE_CACHE_BLEND",
-        "GENOS_LIGHTING_SURFACE_CACHE_BLEND",
-    ),
-    (
-        "GENOS_GI2_SURFACE_CACHE_DORMANT_RAYS",
-        "GENOS_LIGHTING_SURFACE_CACHE_DORMANT_RAYS",
-    ),
-    (
-        "GENOS_GI2_SURFACE_CACHE_FIREFLY_SIGMA",
-        "GENOS_LIGHTING_SURFACE_CACHE_FIREFLY_SIGMA",
-    ),
-    (
-        "GENOS_GI2_SURFACE_CACHE_RAY_BUDGET",
-        "GENOS_LIGHTING_SURFACE_CACHE_RAY_BUDGET",
-    ),
-    ("GENOS_GI2_TILE", "GENOS_LIGHTING_TILE"),
-    ("GENOS_GI2_TIME", "GENOS_LIGHTING_TIME"),
-    ("GENOS_GI2_TOGGLES", "GENOS_LIGHTING_TOGGLES"),
-    ("GENOS_GI2_UNFILLED", "GENOS_LIGHTING_UNFILLED"),
-    ("GENOS_GI2_UNFILLED_DUMP", "GENOS_LIGHTING_UNFILLED_DUMP"),
-    ("GENOS_GI2_UNFILLED_TINT", "GENOS_LIGHTING_UNFILLED_TINT"),
-    ("GENOS_GI2_URGENT", "GENOS_LIGHTING_URGENT"),
-    ("GENOS_GI2_WORLD", "GENOS_LIGHTING_WORLD"),
-    ("GENOS_GI2_WORLD_CACHE", "GENOS_LIGHTING_WORLD_CACHE"),
-    ("GENOS_GI2_WORLD_CAP", "GENOS_LIGHTING_WORLD_CAP"),
-    ("GENOS_GI2_WORLD_CELL", "GENOS_LIGHTING_WORLD_CELL"),
-    ("GENOS_GI2_WORLD_REFRESH", "GENOS_LIGHTING_WORLD_REFRESH"),
-    ("GENOS_GI2_WORLD_STALE", "GENOS_LIGHTING_WORLD_STALE"),
-    ("GENOS_GI2_YOUNG_ONLY", "GENOS_LIGHTING_YOUNG_ONLY"),
-    ("GENOS_GI_DEBUG", "GENOS_LIGHTING_DEBUG"),
-];
-
 fn warn_fine_rank_removed(key: &str) {
     use std::collections::HashSet;
     use std::sync::{Mutex, OnceLock};
@@ -2504,19 +2413,6 @@ fn warn_restir_pass_retired(key: &'static str) {
             "warning: {key} is deprecated; it no longer dispatches a pass \
              (alias kept for one release)"
         );
-    }
-}
-
-fn warn_gi2_alias(old: &'static str, neu: &'static str) {
-    use std::collections::HashSet;
-    use std::sync::{Mutex, OnceLock};
-    static WARNED: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
-    let warned = WARNED.get_or_init(|| Mutex::new(HashSet::new()));
-    let mut guard = warned
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if guard.insert(old) {
-        eprintln!("warning: {old} is deprecated; use {neu} (alias kept for one release)");
     }
 }
 

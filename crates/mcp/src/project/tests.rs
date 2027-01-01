@@ -1,5 +1,3 @@
-#![expect(clippy::unwrap_used, reason = "a test aborts when a fixture fails")]
-
 use crate::json::{self, Value};
 use crate::{ProjectScene, ProjectSession, SCENE_URI};
 use std::{

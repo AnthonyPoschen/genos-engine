@@ -22,7 +22,6 @@
     clippy::items_after_statements,
     reason = "Vulkan struct layouts sit next to the call that fills them"
 )]
-#![expect(clippy::panic, reason = "a failed fixture aborts the test")]
 #![expect(clippy::ptr_as_ptr, reason = "Vulkan create-info pointers")]
 #![expect(clippy::too_many_lines, reason = "one headless compute dispatch")]
 #![expect(

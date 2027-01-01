@@ -13,7 +13,7 @@ use genos_mcp::{
     ProjectPicture, ProjectSession,
 };
 use genos_render::{Renderer, ScreenLine, ScreenRect};
-use genos_scene::Camera;
+use genos_scene::{Camera, Vec3};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -163,8 +163,8 @@ impl Workspace {
         }
     }
 
-    pub fn paint(&mut self, renderer: &mut Renderer, overlay: &mut Vec<ScreenRect>) {
-        let paint = self.editor.paint();
+    pub fn paint(&mut self, renderer: &mut Renderer, overlay: &mut Vec<ScreenRect>, height: &dyn Fn(Vec3) -> Option<f32>) {
+        let paint = self.editor.paint_on_terrain(height);
         overlay.extend(paint.rects.iter().map(|p| ScreenRect {
             x: p.x,
             y: p.y,

@@ -9,8 +9,12 @@
 mod captures;
 #[path = "project_server/edits.rs"]
 mod edits;
+#[path = "project_server/terrain.rs"]
+mod terrain;
 #[path = "project_server/history.rs"]
 mod history;
+#[path = "project_server/mesh.rs"]
+mod mesh;
 #[path = "../../../debug/project-server/idle.rs"]
 mod idle;
 #[path = "project_server/process.rs"]
@@ -593,4 +597,38 @@ fn a_branch_change_revokes_write_access_and_a_dirty_scene_survives_disconnect() 
         .unwrap();
     resumed.disconnect();
     sandbox.stop(&main).unwrap();
+}
+
+#[test]
+fn cell_plan_batches_are_previewed_scoped_and_visible_to_other_agents() {
+    let sandbox = Sandbox::new();
+    let root = repository(&sandbox);
+    let dir = root.join(".genos/cell-groups");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("yard.json");
+    let original = r#"[{"name":"Airfield","marks":{"cell_m":5120,"cells":[[0,0]],"detail_cell_m":256,"detail_cells":[]}}]"#;
+    fs::write(&path, original).unwrap();
+    let (mut editor, token) = connect(&sandbox, &root);
+    let (mut other, second) = connect(&sandbox, &root);
+    let tool = "editor.cell_plan";
+    let changes = json::parse(r#"[{"name":"Apron","parent":"Airfield","cell_m":64,"cells":[[0,0]]},{"name":"Tower","parent":"Apron","cell_m":16,"cells":[[2,2]],"notes":[{"cell_m":16,"cell":[2,2],"text":"ATC"}]}]"#).unwrap();
+    let request = |id: &str, action: &str, preview: &str| {
+        json::object([
+            ("scene", json::string("yard")),
+            ("selection_id", json::string(id)),
+            ("action", json::string(action)),
+            ("changes", changes.clone()),
+            ("preview", json::string(preview)),
+        ])
+    };
+    assert!(editor.call(tool, request(&second, "preview", "")).is_err());
+    let check = editor.call(tool, request(&token, "preview", "")).unwrap();
+    let preview = text(&check, "preview");
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    assert!(editor.call(tool, request(&token, "apply", "wrong")).is_err());
+    let saved = editor.call(tool, request(&token, "apply", preview)).unwrap();
+    assert_eq!(saved.get("groups"), check.get("groups"));
+    let read = other.call(tool, request(&second, "read", "")).unwrap();
+    assert_eq!(read.get("groups").unwrap().as_array().unwrap().len(), 3);
+    assert!(other.call(tool, request(&second, "apply", preview)).is_err());
 }

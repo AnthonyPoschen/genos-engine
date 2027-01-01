@@ -1,11 +1,3 @@
-#![cfg_attr(
-    test,
-    expect(
-        clippy::unwrap_used,
-        reason = "a test aborts when a cook or a WAV fixture fails"
-    )
-)]
-
 //! Two cooks of one clip share a subset hash. A missing cook falls back to WAV.
 
 use genos_load::{

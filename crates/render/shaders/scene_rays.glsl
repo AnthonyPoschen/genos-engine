@@ -21,6 +21,7 @@
 // repeat the same shapes. The floor plane and the roof plane stay single tests.
 // A ray that leaves the box misses.
 
+#include "clouds.glsl"
 const uint SCENE_FLOOR_HIT = ~1u;
 struct SceneHit {
     uint occ_id; // Index in scene_occ, SCENE_FLOOR_HIT, or ~0u for other hits.
@@ -585,7 +586,7 @@ vec3 sky_beyond(vec3 origin, vec3 dir, float t_end) {
     if (scene_ray(origin, dir, t_end, 1.0e7, hit)) {
         return vec3(0.0);
     }
-    return scene.sky.rgb;
+    return scene.sky.rgb * lunar_visibility(origin);
 }
 
 // ---- Lamps -------------------------------------------------------------------
@@ -695,12 +696,34 @@ vec3 lamp_light(Lamp lamp, vec3 origin, vec3 normal, bool two_sided, out vec3 ta
         dist2 = dist * dist;
     }
     float nd = dot(toward, normal);
+    if (lamp.pos.w < 0.0) {
+        vec4 spot = uintBitsToFloat(scene.tail[uint(-lamp.pos.w)]);
+        float cosine = dot(-toward, spot.xyz);
+        if (scene.tail[uint(-lamp.pos.w) + 1u].y != 0u) {
+            // One continuous intensity curve from the core to grazing angles.
+            // Match spotlight_weight in trace.rs.
+            const float BEAM_SCALE = 2.0;
+            const float SPILL_FULL_COSINE = 0.5;
+            const float SPILL_GAIN = 0.0012;
+            const float CORE_GAIN = 0.9988;
+            const float CORE_FALLOFF = 7.0;
+            float x = max(0.0, BEAM_SCALE * (1.0 - cosine) / (1.0 - spot.w) - 1.0);
+            nd *= smoothstep(0.0, SPILL_FULL_COSINE, cosine)
+                * (SPILL_GAIN + CORE_GAIN / (1.0 + CORE_FALLOFF * x * x));
+        } else {
+            const float SPOT_BLEND = 0.5;
+            nd *= smoothstep(spot.w, mix(spot.w, 1.0, SPOT_BLEND), cosine);
+        }
+        const float RANGE_FADE_START = 0.8;
+        nd *= 1.0 - smoothstep(RANGE_FADE_START * lamp.color.w, lamp.color.w, sqrt(dist2));
+    }
     if (two_sided) {
         nd = abs(nd);
     }
     if (nd <= 0.0) {
         return vec3(0.0);
     }
+    if (lamp.pos.w > 0.5) nd *= cloud_sun(scene.clouds, origin, toward);
     return lamp.color.rgb * nd * LAMP_UNIT / max(dist2, LAMP_RADIUS * LAMP_RADIUS);
 }
 

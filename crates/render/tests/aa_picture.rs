@@ -75,7 +75,7 @@ fn open() -> (
     )
 }
 
-fn silhouette_world() -> World {
+fn silhouette_world(pixel: f32) -> World {
     let mut world = World::from_scene({
         let mut __scene = Scene::from_lists(
             Floor {
@@ -114,16 +114,32 @@ fn silhouette_world() -> World {
             half: [3.0, 3.0, 3.0],
         },
         kind: DrawKind::Mesh {
-            vertices: vec![[-1.2, 0.3, 0.0], [1.2, 0.3, 0.0], [0.0, 2.4, 0.0]],
-            normals: Vec::new(),
-            texcoords: Vec::new(),
+            vertices: vec![[-1.2, 0.3, 0.0], [1.2, 0.3, 0.0], [0.0, 2.4, 0.0]].into(),
+            normals: Default::default(),
+            texcoords: Default::default(),
             color: [1.0, 1.0, 1.0],
-            colors: Vec::new(),
+            colors: Default::default(),
             pose: identity_pose(),
             emission: [0.0; 3],
             surface: None,
         },
     });
+    let mut ribs = Vec::new();
+    for i in -6..6 {
+        let x = 1.4 + 4.0 * pixel * i as f32;
+        let right = x + 2.0 * pixel;
+        let a = [x, 1.0, 0.0];
+        let b = [right, 1.0, 0.0];
+        let c = [right, 1.5, 0.0];
+        let d = [x, 1.5, 0.0];
+        ribs.extend([a, b, c, a, c, d]);
+    }
+    let mut strips = world.objects.last().expect("silhouette").clone();
+    if let DrawKind::Mesh { vertices, color, .. } = &mut strips.kind {
+        *vertices = ribs.into();
+        *color = [0.25; 3];
+    }
+    world.objects.push(strips);
     world
 }
 
@@ -202,8 +218,11 @@ fn the_picture_switches_filters_and_off_matches_again() {
     let renderer = &mut *owner.device;
     let width = renderer.width();
     let height = renderer.height();
-    let world = silhouette_world();
-    let camera = Camera::new(0.0, 4.0, 0.0);
+    // Offset by half a pixel so the tip lands on a sample.
+    let depth = 4.0;
+    let half_pixel = depth * Camera::new(0.0, depth, 0.0).view_tan / height as f32;
+    let world = silhouette_world(2.0 * half_pixel);
+    let camera = Camera::new(half_pixel, depth, 0.0);
     assert_eq!(renderer.antialias(), Antialias::Off);
 
     let _warmup = draw(window, renderer, &world, &camera);
@@ -240,6 +259,31 @@ fn the_picture_switches_filters_and_off_matches_again() {
 
     renderer.set_antialias(Antialias::Fxaa);
     let fxaa = draw(window, renderer, &world, &camera);
+    // The tip narrows to a single bright sample between dark neighbours.
+    let (tx, ty) = project(&camera, width, height, [0.0, 2.4, 0.0]);
+    let (left, top, right, bottom) = window_around(tx, ty, width, height, 8);
+    let mut thin = 0;
+    let mut reduction = 0;
+    for y in top..bottom {
+        for x in left + 1..right - 1 {
+            let center = channels(&off, width, x, y)[0];
+            let side = channels(&off, width, x - 1, y)[0].max(channels(&off, width, x + 1, y)[0]);
+            if center.saturating_sub(side) > 100 {
+                thin += 1;
+                reduction += i32::from(center) - i32::from(channels(&fxaa, width, x, y)[0]);
+            }
+        }
+    }
+    assert!(thin > 0, "the tip must produce a one-pixel highlight");
+    assert!(reduction > 50 * thin, "thin highlights still have full contrast");
+    let (rx, ry) = project(&camera, width, height, [1.4, 1.25, 0.0]);
+    let stripe_step = |image: &[u8]| max_adjacent_step(image, width, rx - 16, ry - 4, rx + 16, ry + 4);
+    let raw = stripe_step(&off);
+    let filtered = stripe_step(&fxaa);
+    assert!(raw > 20 && filtered > 0 && filtered * 2 < raw, "rib contrast {raw} -> {filtered}");
+    let moved = draw(window, renderer, &world, &Camera::new(0.0, 4.0, 0.15));
+    assert!(moved != fxaa);
+    assert!(draw(window, renderer, &world, &camera) == fxaa, "previous view left a trail");
     renderer.set_antialias(Antialias::Off);
     let again = draw(window, renderer, &world, &camera);
 

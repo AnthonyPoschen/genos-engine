@@ -1,11 +1,3 @@
-#![cfg_attr(
-    test,
-    expect(
-        clippy::expect_used,
-        reason = "a test aborts when a fixture fails"
-    )
-)]
-
 //! Froxel grid for height fog and local volumes.
 //!
 //! Slice edges follow Hillaire, SIGGRAPH 2015:

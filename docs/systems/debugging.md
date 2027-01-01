@@ -291,7 +291,8 @@ incompatible or header-only data and retries with an empty cache if the
 driver rejects an older blob. Writes use a staging file and atomic rename.
 For a cold-cache comparison, launch from a separate working directory and
 keep the same scene, assets and driver. Run again from that directory to
-measure reuse. The `--out` flag selects the debug artifacts independently.
+measure reuse. Editor tools select debug artifacts independently with `--out`.
+[Installed games](packaging.md) use `pipeline-cache` under their output directory.
 
 Scripted verdicts (`docs/VERIFY.md`) judge a repeat of the same picture or
 frame time. They print one PASS, FAIL, UNSURE, or ERROR line and leave the evidence
@@ -555,7 +556,7 @@ and nothing stops early.
 
 Hand-checked on 2026-10-10 by looking at the pictures behind every row:
 
-- The metrics match the earlier Python tool (`splotch_metrics.py`) to the fourth
+- The metrics match the earlier splotch measurement tool to the fourth
   decimal on the same pictures.
 - GI settled (gi-v2 7065edb): all view rows PASS (mean 0.037, blob 0.014, worst
   view lamp-wall 0.027, which shows faint floor blotches). Right: this is the known

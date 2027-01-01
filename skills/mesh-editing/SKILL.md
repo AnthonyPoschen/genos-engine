@@ -12,8 +12,14 @@ When to use each command, when not to, and how overlapping tools differ, is in [
 ## Start a session
 
 - Load all the mesh skills before the first call: this one, `mesh-hill-climb`, `mesh-critique` and `mesh-references`. For a weapon or another machined prop, load `hard-surface-weapons` too. Skipping one costs calls: in head rerun 2, `mesh-critique` wasn't loaded and a `render_view` call guessed a field that doesn't exist.
-- Run the server headless: `genos-mesh --headless --mcp-port PORT --out DIR`. Call `initialize` and send its `Mcp-Session-Id` header on every later call. A restart gives a new session id and loses open documents, because documents live in memory.
-- `mesh.doc_open` with `native.primitive` (cuboid, cylinder, uv_sphere, grid) or `native.import`. Start with the resolution you will need. A 24 by 16 sphere has three or four vertices across a nose. Sculpting needs 64 by 48 or a subdivided level.
+- Prefer [project MCP](../../docs/systems/project-server.md#edit-a-mesh) for native edits.
+  Select the checkout and include `selection_id` on every mesh call.
+  Call `mesh.native_help` with only `selection_id` for all commands by task
+  and a starter batch. Pass `query` for details. Use `mesh.doc_command` to
+  batch an edit. Use the mesh revision for `expect_revision`. Save
+  before disconnecting. If the tool list is stale, reconnect the bridge.
+- For standalone workbench sessions or live placement, run the server headless: `genos-mesh --headless --mcp-port PORT --out DIR`. Call `initialize` and send its `Mcp-Session-Id` header on every later call. A restart gives a new session id and loses open documents, because documents live in memory.
+- `mesh.doc_open` with `native.primitive` (cuboid, cylinder, uv_sphere, grid, lathe, loft, prism) or `native.import`. Start with the resolution you will need. A 24 by 16 sphere has three or four vertices across a nose. Sculpting needs 64 by 48 or a subdivided level.
 - Check the document kind first. `mesh_commands` describes the workbench. For native edits, read the `mesh.doc_command` description and [TOOLS.md](TOOLS.md). For example, select a native part with `{"command":"select","by":"part","name":"coat"}`.
 
 ## The loop: define groups, edit within them, check
@@ -60,6 +66,26 @@ Recipe proven on the ear1 benchmark (`/workspace/ge-live/ear/RESULT.md`):
 - **A box crosses parts.** A box around a new primitive also takes the faces of whatever it touches (shoulder straps took neck faces, a helmet mount took helmet faces). Select a new primitive by the first face id in the `add_primitive` reply, then `select by linked`.
 - **`select_extrude` normalises `direction`.** `distance` is the length. A direction of `[1, 0, 0]` with `distance: 1` moves one metre.
 - **`select_extrude_steps` `taper` applies per step.** It compounds: 0.62 over six steps ends at 0.06, a point. Use about 0.9 per step for a limb.
+
+## Check where the loops go
+
+Start with a sparse cage. Trace the loops around an opening and follow
+them out to the surrounding surface. Mark where three or five edges
+meet. Check whether they fall on a silhouette, highlight, moving fold
+or broad quiet surface. A regular grid can still funnel long quads
+into the corners. Inspect flat shading and the unsmoothed wire first.
+
+Use the [quad flow audit](../../docs/systems/mesh-kernel.md#audit-edge-flow-across-assets)
+on the whole mesh and on a box around each suspect corner. Compare
+density and angles at matching camera scale. Keep a support row when
+removing it changes a measured rim, a highlight, a contact or a moving
+seal. Spend fewer segments behind a rim unless an underside view
+exposes the loss. Inspect the same crop at the intended subdivision.
+
+On a rigid part measure the profile, rim width and depth separately.
+On moving skin replay the extremes and transitions. Check edge length
+ratios and adjacent face turns together. A low sliver count cannot
+establish either result. Use the pose option only on identical topology.
 
 ## Structure first, surface last
 
@@ -453,8 +479,7 @@ chin.
      `reference_overlay` (`mode: blend`, `opacity` 0 for the mesh and 1
      for the photo, `size` 1536).
    - Crop eyes, nose, mouth, jaw, profile and ear from both, and set each
-     pair side by side. The box script is
-     `/workspace/ge-live/sculpt/crops/crops.py` with `crops.sh`.
+     pair side by side. Use the same crop coordinates for each pair.
    - Judge the opening shape, lid cover, nose width and tip, lip
      thickness, jaw width and ear size in the pairs.
 6. **Use more landmarks: aim for 40 to 60 across both views.** Cover lid
@@ -531,17 +556,17 @@ For a humanoid character, load the `humanoid` skill first: its [MESH.md](../huma
 
 - **A garment is an offset shell.** Select the body faces it covers, `select_duplicate`, `select_separate` (give the garment its own root name), then `select_shrink_fatten` out by the cloth thickness (trousers 11 mm, blouse 18 mm, boots 16 mm, gloves 5 mm). Give hard kit (a vest, a helmet) real thickness with `select_extrude`.
 - **Keep clothing outside the skin subtree.** Both `evaluate` and `render_view` include children. A separate coat under `body` added a second skin island to the bare check. Use a slot to control visibility.
-- **Shrinkwrap the shell, then smooth it, then push it back out.** `select_subdivide` the separated faces, `select_shrinkwrap {target: body, offset}` (it lands on the body at the offset, unlike a normal offset in a concavity), `select_smooth {mode: taubin, scale: 0.06}` so the cloth bridges the muscle forms, then measure each gap with `tools/character/layer_gaps.py` and push the cloth out where it is short (`--fix`, falloff 0.05 to 0.09 m: a 2 cm falloff left a bump over the clavicle ridge that read as a nipple). `layer_check` does not measure a gap; `layer_gaps.py` does, with the same ray rule.
-- **Small and hard parts are not offset shells.** A shell of the cage faces has a stair-step rim on a part a few faces wide (a sleeve pocket, a shoulder pad, a helmet rim, eyewear). Lay a grid of rays on the surface instead (`tools/character/soldier_s2/patches.py`), or generate the part (a quad-sphere dome fitted over the hair for a helmet, a wrapped lens, rounded boxes with lid slabs for pouches) and `import_document` it. On a shell you keep, straighten the rim with `select_smooth_curve {boundary: true}` before `select_solidify`.
-- **No poke-through is not contact. Measure the contact.** On the soldier, 0 of 190 pairs failed while every pouch stood 5 to 8 mm off the carrier (median), and the user saw it at once. `tools/character/soldier_s2/contact.py` judges each mounted item: the share of its mounting face within 2 mm of the mount, the largest gap, and the smallest (under 0.5 mm the item cuts its mount). It must fail on the old floating kit before you trust it.
-- **Bend kit onto its mount; do not place a flat box.** A box set at a radius over a curved helmet hovers at its ends and cuts the shell at its middle. Map each vertex of the item's local box onto the mount: the back face at the mount plus 1.5 mm, the rest of the item at its own depth above that (`helmet.py` `wrapped`; `conform.py` for pouches). Lay the back's rounded rim flat on the mount too, or the rim reads as a cushion edge 3 to 5 mm off. Then move any stray back-face vertex onto the mount (`contact.py --fix`).
+- **Shrinkwrap the shell, then smooth it, then push it back out.** `select_subdivide` the separated faces, `select_shrinkwrap {target: body, offset}` (it lands on the body at the offset, unlike a normal offset in a concavity), `select_smooth {mode: taubin, scale: 0.06}` so the cloth bridges the muscle forms, then measure each gap with `cargo run -q -p genos-character --bin layer-gaps --` and push the cloth out where it is short (`--fix`, falloff 0.05 to 0.09 m: a 2 cm falloff left a bump over the clavicle ridge that read as a nipple). `layer_check` does not measure a gap; `layer-gaps` does, with the same ray rule.
+- **Small and hard parts are not offset shells.** A shell of the cage faces has a stair-step rim on a part a few faces wide (a sleeve pocket, a shoulder pad, a helmet rim, eyewear). Lay a grid of rays on the surface instead (`soldier-s2-patches`), or generate the part (a quad-sphere dome fitted over the hair for a helmet, a wrapped lens, rounded boxes with lid slabs for pouches) and `import_document` it. On a shell you keep, straighten the rim with `select_smooth_curve {boundary: true}` before `select_solidify`.
+- **No poke-through is not contact. Measure the contact.** On the soldier, 0 of 190 pairs failed while every pouch stood 5 to 8 mm off the carrier (median), and the user saw it at once. `soldier-s2-contact` judges each mounted item: the share of its mounting face within 2 mm of the mount, the largest gap, and the smallest (under 0.5 mm the item cuts its mount). It must fail on the old floating kit before you trust it.
+- **Bend kit onto its mount; do not place a flat box.** A box set at a radius over a curved helmet hovers at its ends and cuts the shell at its middle. Map each vertex of the item's local box onto the mount: the back face at the mount plus 1.5 mm, the rest of the item at its own depth above that (`soldier-s2-helmet` `wrapped`; `soldier-s2-conform` for pouches). Lay the back's rounded rim flat on the mount too, or the rim reads as a cushion edge 3 to 5 mm off. Then move any stray back-face vertex onto the mount (`soldier-s2-contact --fix`).
 - **Cast a mount from just in front of the item.** A ray from 5 cm out met the arm beside a side pouch, and the pouch's lid was pulled out to the sleeve. A strap cast from 25 cm out landed on the sleeve over the hip.
 - **Move a stray vertex toward the nearest point on its mount, not along its normal.** At a rim curl the normal looks past the mount: the soldier's cummerbund fix along the normal moved its side 22 to 29 mm off the coat; toward the nearest point, two passes brought it into its 8 to 12 mm window.
 - **A strap round a limb is a section of the cloth, not a ring of vertex radii.** Cut the faces with the strap's plane at each edge row and take the largest radius within a bin, over cos(half a bin), so the chord passes over a corner (vertex radii stood the soldier's leg strap 15 mm off; fixed-angle rays missed a cargo pocket's corner by 3 mm). Do not pass over a box on the limb (a pocket, a holster's face): end the strap at the box's edges, or move it over the box's top, as real straps do.
 - **Route a chin strap to the front of the chin, and cast each ribbon edge on its own ray.** Through the chin-neck crease it cut 30 mm into the neck; one height for the ribbon's middle put an edge under the skin in the jaw's hollow.
 - **A smallest principal axis is not always the depth.** A holster bent round the thigh is as wide as it is deep, so its SVD axis turned 90 degrees. Keep the item's placement axis when the SVD axis is more than 30 degrees from it.
 - **Cut a helmet rim from rings, not from a dome's own quads.** Quads kept by "3 of 4 corners above the rim" left a sawtooth rim. Take the upper half of a quad sphere (its rows are closed rings), stretch each meridian so the bottom ring meets the rim, and cast it onto the fitted dome.
-- **Gloves fold in the finger webs.** A normal offset of curled fingers crosses itself where two fingers are closer than two glove thicknesses, and the web skin comes out through the glove. Place each glove vertex on its own skin vertex's normal and shrink the offset around a web that pokes through (`tools/character/soldier_s2/glove_fit.py`). Move a glove vertex a hair off that normal: a ray along the normal meets the vertex exactly, and whether it hits its corner triangles is luck.
+- **Gloves fold in the finger webs.** A normal offset of curled fingers crosses itself where two fingers are closer than two glove thicknesses, and the web skin comes out through the glove. Place each glove vertex on its own skin vertex's normal and shrink the offset around a web that pokes through (`soldier-s2-glove-fit`). Move a glove vertex a hair off that normal: a ray along the normal meets the vertex exactly, and whether it hits its corner triangles is luck.
 - **One type document, many slots.** `import_document` names the root part for the slot, but two imports of a document that has its own parts clash on the child names. Keep a pouch type document part-less and import it once a slot with `part` and `at`; `set_part_material` after.
 - **`mesh_do` takes at most 1024 commands a call, and `save` keeps the document's name** (`save {path}` refuses another stem; copy the document to the asset's name first).
 - **Order the slots inside to outside, then check.** `set_slot` once per layer with a distinct `order`. Where two layers overlap, the one with the larger offset is the outer one: a glove under an 18 mm sleeve is inside it. Run `push_inside` then `layer_check` after every new layer.
@@ -565,6 +590,18 @@ For a humanoid character, load the `humanoid` skill first: its [MESH.md](../huma
 - **Show the person the asset.** The mesh viewer (the toolbar's Meshes button, or `open_file` / `open_viewer`) draws the document's texture and part colours, hides or swaps clothing slots and plays clips. Over MCP, `editor_viewer` (`editor.viewer`) runs one viewer action (`do: open_file`, `do: viewer_view` with `clip`, `time`, `wear`, `hide_slots`, `checkpoint`) and replies with what the person sees. Check it after each round that changes what they would look at.
 - **Do not `undo` after `load`.** Undo steps into the file's saved history and can revert an older edit. Use `checkpoint_revert` or `load` the file again.
 - **Long id lists come as ranges.** A change reply over 64 ids gives `{count, ranges}` (`[first, last]` runs). Select new geometry by those ranges with `select by ids`, not by box. `checkpoint` replies with the new checkpoint only; `checkpoint_list` shows them all.
+
+## Nanite-ready geometry (7 Essential Rules)
+
+Follow these seven rules on every mesh targeting `genos-mesh-build --mode virtual` (the default) and check them with `genos-meshcheck --nanite --asset-role <hero|prop|architecture|foliage>`:
+
+1. **Match the asset-role density tier.** Author triangle density for the asset's role (`hero`, `prop`, `architecture`, or `foliage`). Avoid wasteful uniform subdivision on flat or distant surfaces.
+2. **Avoid long, thin sliver triangles.** Keep triangles well-shaped with healthy aspect ratios and interior angles so cluster simplification and rasterization stay clean. Use `junk_report`, `region_remesh`, or edge splits to fix slivers.
+3. **Remove hidden and overlapping internal geometry.** Delete occluded interior faces, coplanar duplicates, and unneeded self-intersections that waste cluster area and cause overdraw.
+4. **Author at real-world metre scale with unit instance scale.** Build in true metres and place instances at uniform `1.0` scale. Avoid non-uniform scale or extreme instance scales (`< 0.25x` or `> 4.0x`) that distort error projection and raster routing.
+5. **Split large objects into modular parts.** Break monolithic props or architecture (for example, exceeding a 16 m bounding diagonal) into modular sub-parts so frustum culling, occlusion culling, and page streaming work at fine granularity.
+6. **Keep clean UVs for Lerp UV simplification.** Unwrap and pack with clean chart seams and low distortion so cook-time simplification interpolates UVs cleanly across edge collapses while locking chart seams.
+7. **Decouple simple collision.** Never use the high-poly render mesh as a physics collider or load it on the headless server. Ship explicit simple collision shapes (box, sphere, capsule, convex hull, or a `<= 256`-triangle proxy) in the `Sim` subset; `genos-mesh-build --mode virtual` generates a lightweight proxy when none is authored.
 
 ## Batching and undo
 

@@ -54,7 +54,7 @@ impl Journal {
         for path in [&debug, &dir] {
             let failure = |e| format!("{}: {e}", path.display());
             if matches!(mode, OpenMode::Recover) {
-                let mut builder = fs::DirBuilder::new();
+                let builder = &mut fs::DirBuilder::new();
                 #[cfg(unix)]
                 builder.mode(0o700);
                 match builder.create(path) {

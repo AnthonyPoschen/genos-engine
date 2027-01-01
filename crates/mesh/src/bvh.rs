@@ -67,11 +67,57 @@ pub struct RayHit {
 }
 
 impl Bvh {
+    /// Restore a preorder split and refit every bound against current triangles.
+    pub fn refit_topology(bounds: &[Aabb], words: &[u32]) -> Option<Self> {
+        let (order, counts) = words.split_at_checked(bounds.len())?;
+        if counts.len() >= 2 * bounds.len() {
+            return None;
+        }
+        let mut seen = vec![false; bounds.len()];
+        for &id in order {
+            if std::mem::replace(seen.get_mut(id as usize)?, true) {
+                return None;
+            }
+        }
+        let mut nodes = Vec::with_capacity(counts.len());
+        let mut stack = Vec::new();
+        let mut cursor = order.len();
+        for (index, &count) in counts.iter().enumerate().rev() {
+            let (first, b) = if count == 0 {
+                let (_, left): (usize, Aabb) = stack.pop()?;
+                let (right, other) = stack.pop()?;
+                (right, left.union(&other))
+            } else {
+                let end = cursor;
+                cursor = cursor.checked_sub(count as usize)?;
+                (
+                    cursor,
+                    order[cursor..end]
+                        .iter()
+                        .fold(Aabb::EMPTY, |b, &i| b.union(&bounds[i as usize])),
+                )
+            };
+            stack.push((index, b));
+            nodes.push(Node {
+                bounds: b,
+                first: u32::try_from(first).ok()?,
+                count,
+            });
+        }
+        if cursor != 0 || stack.len() != 1 {
+            return None;
+        }
+        nodes.reverse();
+        Some(Self {
+            nodes,
+            order: order.to_vec(),
+        })
+    }
+
     pub fn build(triangles: &[MeshTriangle]) -> Bvh {
         let bounds: Vec<Aabb> = triangles.iter().map(MeshTriangle::bounds).collect();
         Self::from_bounds(&bounds)
     }
-
     /// Build the same hierarchy for an indexed list of boxes, such as mesh instances.
     pub fn from_bounds(bounds: &[Aabb]) -> Bvh {
         let centres: Vec<[f32; 3]> = bounds.iter().map(Aabb::centre).collect();
@@ -423,4 +469,24 @@ fn build_node(
     let right = build_node(nodes, order, start + split, end, bounds, centres);
     nodes[me as usize].first = right;
     me
+}
+
+#[test]
+fn cooked_splits_refit_moved_faces_and_reject_incomplete_trees() {
+    let boxes = (0_u16..32).map(|i| {
+        let mut b = Aabb::EMPTY;
+        b.grow([f32::from(i), 2.0, 3.0]);
+        b
+    }).collect::<Vec<_>>();
+    let tree = Bvh::from_bounds(&boxes);
+    let mut words = tree.order.clone();
+    words.extend(tree.nodes.iter().map(|node| node.count));
+    let rebuilt = Bvh::refit_topology(&boxes, &words).unwrap_or_else(|| panic!("valid tree"));
+    assert!(tree.preorder().eq(rebuilt.preorder()));
+    let mut moved = boxes.clone();
+    moved[3].grow([100., 0., 0.]);
+    assert_eq!(Bvh::refit_topology(&moved, &words).map(|t| t.bounds().max[0]), Some(100.));
+    assert!(Bvh::refit_topology(&boxes, &words[..words.len() - 1]).is_none());
+    words[1] = words[0];
+    assert!(Bvh::refit_topology(&boxes, &words).is_none());
 }

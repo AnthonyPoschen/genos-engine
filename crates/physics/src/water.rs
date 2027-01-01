@@ -193,6 +193,15 @@ impl Water {
         Ok(())
     }
 
+    /// Mean sea level for an editor overlay, including scenes with rivers and lakes.
+    #[must_use]
+    pub fn sea_level(&self) -> Option<f64> {
+        self.regions().iter().find_map(|region| match region {
+            Region::Ocean { level, .. } => Some(*level),
+            Region::Lake { .. } | Region::River(_) => None,
+        })
+    }
+
     /// Mean level, bed depth and components when the sea covers the whole scene.
     /// Any local override needs the normal bank and region queries.
     #[must_use]

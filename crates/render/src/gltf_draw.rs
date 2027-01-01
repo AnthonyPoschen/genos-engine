@@ -35,16 +35,8 @@
     reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
 )]
 #![expect(
-    clippy::map_unwrap_or,
-    reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
-)]
-#![expect(
     clippy::missing_errors_doc,
     reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
-)]
-#![cfg_attr(
-    test,
-    expect(clippy::panic, reason = "a test aborts when a fixture fails")
 )]
 #![expect(
     clippy::too_many_lines,
@@ -57,10 +49,6 @@
 #![expect(
     clippy::unreadable_literal,
     reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
-)]
-#![cfg_attr(
-    test,
-    expect(clippy::unwrap_used, reason = "a test aborts when a fixture fails")
 )]
 
 //! Place a glTF scene in the world as mesh draws.
@@ -79,6 +67,9 @@
 //!
 //! A mesh that `affects_light` stands in as its bounding box for the analytic
 //! tracer (`World::light_scene`). `add_gltf_traced` also stores the baked SDF.
+
+mod prepared;
+pub use prepared::PreparedSurfaces;
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -106,12 +97,10 @@ pub struct SurfaceBatch<'a> {
 impl Drop for SurfaceBatch<'_> {
     fn drop(&mut self) {
         if self.color_changed {
-            self.color.rehash();
-            self.color_rows.key = self.color.key;
+            self.color_rows.finish(self.color);
         }
         if self.normal_changed {
-            self.normal.rehash();
-            self.normal_rows.key = self.normal.key;
+            self.normal_rows.finish(self.normal);
         }
     }
 }
@@ -167,7 +156,26 @@ impl SurfaceBatch<'_> {
     }
 }
 
+enum Import {
+    Resident,
+    ShareTiles,
+    Stream,
+}
+
 impl World {
+    /// Geometry with corner-indexed charts or ordered surfaces must keep its topology.
+    #[must_use]
+    pub fn can_stream_landscape(&self, index: usize) -> bool {
+        if self.terrain_prototypes.get(index).is_some_and(|&i| i != usize::MAX) {
+            return false;
+        }
+        let kind = &self.objects[index].kind;
+        let DrawKind::Mesh { surface, .. } = kind else { return false };
+        self.mesh_occlusion(kind).is_none() && surface.is_none_or(|id| {
+            !self.plants.contains_key(&id) && !self.surfaces[id].mirror && self.surfaces[id].glass.is_none()
+        })
+    }
+
     /// Append a set of materials, hashing each changed atlas once at the
     /// end. The rectangles and indices match individual additions. Returns
     /// the closure's result. Completed additions remain on early return.
@@ -229,7 +237,7 @@ impl World {
         place: &[f32; 16],
         affects_light: bool,
     ) -> impl Iterator<Item = (usize, usize)> {
-        self.import_parts(scene, place, affects_light, None, Some(80.0), true)
+        self.import_parts(scene, place, affects_light, None, Some(80.0), Import::ShareTiles)
             .into_iter()
             .map(|part| (part.instance, part.object))
     }
@@ -348,14 +356,100 @@ impl World {
     }
 
     /// Place scenery as [`World::add_landscape`] does and return
-    /// (source instance, draw object) for each imported primitive.
+    /// (source instance, draw object) for each landscape chunk.
     pub fn add_landscape_instances(
         &mut self,
         scene: &GltfScene,
     ) -> impl Iterator<Item = (usize, usize)> {
-        let parts = self.import_parts(scene, &crate::world::identity_pose(), false, None, None, false);
-        for part in &parts {
-            self.register_landscape(part.object);
+        self.landscape_parts(scene, false)
+    }
+
+    /// Keep large draws independently replaceable when the terrain streams detail.
+    pub fn landscape_parts(
+        &mut self, scene: &GltfScene, stream: bool,
+    ) -> impl Iterator<Item = (usize, usize)> {
+        self.place_landscape(scene, stream, false)
+    }
+
+    /// Import terrain scenery whose placements may move or hide but keep
+    /// the same geometry and material. Streamable objects stay independent.
+    pub fn terrain_parts(
+        &mut self, scene: &GltfScene, stream: bool,
+    ) -> impl Iterator<Item = (usize, usize)> {
+        self.place_landscape(scene, stream, true)
+    }
+
+    fn place_landscape(
+        &mut self, scene: &GltfScene, stream: bool, batch: bool,
+    ) -> impl Iterator<Item = (usize, usize)> {
+        let mode = if stream { Import::Stream } else { Import::Resident };
+        let parts = self.import_parts(scene, &crate::world::identity_pose(), false, None, None, mode);
+        if batch {
+            self.dormant = None;
+            self.scenery.take();
+            self.scenery_revision = std::sync::Arc::default();
+            self.fixed_scenery.resize(self.objects.len(), None);
+            self.terrain_prototypes.resize(self.objects.len(), usize::MAX);
+            for part in &parts {
+                let Some(source) = part.source else { continue };
+                let prototype = parts[source].object;
+                let object = &self.objects[prototype];
+                let DrawKind::Mesh { surface, .. } = object.kind else { continue };
+                if !crate::nanite_world::object_is_nanite_eligible(self, object)
+                    || surface.is_some_and(|slot| self.surfaces[slot].mirror)
+                {
+                    continue;
+                }
+                self.terrain_prototypes[prototype] = prototype;
+                self.terrain_prototypes[part.object] = prototype;
+            }
+        }
+        // Only use a collision sibling when it supplies opaque geometry
+        // in the same placement. Unpaired meshes remain full casters.
+        let first = self.landscape.len();
+        let mut names = Vec::new();
+        let mut casters = Vec::with_capacity(parts.len());
+        casters.resize_with(parts.len(), || None);
+        let triangles = parts.iter().filter(|part| part.source.is_none()).map(|part| part.triangles).sum::<usize>();
+        let workers = std::thread::available_parallelism()
+            .map_or(1, std::num::NonZero::get)
+            .min(8)
+            .min(triangles.div_ceil(32_768))
+            .max(1);
+        let batch = parts.len().div_ceil(workers).max(1);
+        let world = &*self;
+        // Build independent triangle trees in parallel. Commit in draw order
+        // so the caster list still matches the source nodes and poses.
+        std::thread::scope(|scope| {
+            let build = |(inputs, outputs): (&[GltfPart], &mut [Option<crate::landscape::Caster>])| {
+                for (part, output) in inputs.iter().zip(outputs) {
+                    if part.source.is_none() {
+                        *output = world.landscape_caster(part.object);
+                    }
+                }
+            };
+            let mut batches = parts.chunks(batch).zip(casters.chunks_mut(batch));
+            let first_batch = batches.next();
+            for group in batches {
+                scope.spawn(move || build(group));
+            }
+            if let Some(group) = first_batch {
+                build(group);
+            }
+        });
+        for (index, part) in parts.iter().enumerate() {
+            if let Some(mut caster) = casters[part.source.unwrap_or(index)].clone() {
+                caster.object = part.object;
+                self.landscape.push(caster);
+                let node = &scene.instances[part.instance];
+                names.push((node.node_name.as_deref(), node.transform.map(f32::to_bits)));
+            }
+        }
+        let solids: std::collections::HashSet<_> = names.iter().filter_map(|(name, pose)| {
+            Some(((*name)?.strip_suffix(".solid")?, *pose))
+        }).collect();
+        for (caster, (name, pose)) in self.landscape[first..].iter_mut().zip(&names) {
+            caster.detail = name.is_some_and(|n| solids.contains(&(n, *pose)));
         }
         parts.into_iter()
             .map(|part| (part.instance, part.object))
@@ -368,7 +462,7 @@ impl World {
         affects_light: bool,
         cooked: Option<&[genos_load::CookedImage]>,
     ) -> Vec<GltfPart> {
-        self.import_parts(scene, place, affects_light, cooked, Some(80.0), false)
+        self.import_parts(scene, place, affects_light, cooked, Some(80.0), Import::Resident)
     }
 
     fn import_parts(
@@ -378,11 +472,11 @@ impl World {
         affects_light: bool,
         cooked: Option<&[genos_load::CookedImage]>,
         max_extent: Option<f32>,
-        share_tiles: bool,
+        mode: Import,
     ) -> Vec<GltfPart> {
         let mut color_shelf = Shelf::from_atlas(&mut self.color_atlas);
         let mut normal_shelf = Shelf::from_atlas(&mut self.normal_atlas);
-        if share_tiles {
+        if matches!(mode, Import::ShareTiles | Import::Stream) {
             color_shelf.tiles.extend(self.surfaces.iter().map(|s| s.color));
             normal_shelf.tiles.extend(self.surfaces.iter().map(|s| s.normal));
             normal_shelf.tiles.extend(self.occlusion.values().map(|map| map.rect.map(u32::from)));
@@ -396,7 +490,8 @@ impl World {
         let mut ready = HashMap::new();
         let mut surfaces = HashMap::new();
         let mut occlusion_rects = HashMap::new();
-        let mut added = Vec::new();
+        let mut added = Vec::<GltfPart>::new();
+        let mut prototypes = HashMap::<(usize, usize, Option<u8>), usize>::new();
         let (mut scene_lo, mut scene_hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
         for (instance_index, instance) in scene.instances.iter().enumerate() {
             let pose = mul(place, &instance.transform);
@@ -404,14 +499,33 @@ impl World {
                 continue;
             };
             for (part, primitive) in mesh.primitives.iter().enumerate() {
-                let (vertices, normals, texcoords) = expand(primitive);
-                if vertices.is_empty() {
-                    continue;
-                }
+                if primitive.indices.is_empty() { continue; }
                 let material = primitive.material.and_then(|m| scene.materials.get(m));
-                let (mean, glow) = material.map_or(([1.0; 3], [0.0; 3]), |m| {
-                    surface_mean(m, &scene.images, primitive)
-                });
+                let node = instance.node_name.as_deref();
+                let pavement = is_pavement(node, material)
+                    .then(|| PbrMaterial::drain_percent(node.unwrap_or_default(), material));
+                let reusable = max_extent.is_none() && instance.skin.is_none();
+                if reusable {
+                    if let Some(&source) = prototypes.get(&(instance.mesh, part, pavement)) {
+                        let original = &added[source];
+                        let mut object = self.objects[original.object].clone();
+                        let DrawKind::Mesh { pose: model, vertices, .. } = &mut object.kind else {
+                            unreachable!("glTF landscape primitive")
+                        };
+                        *model = pose;
+                        object.bounds = mesh_bounds(vertices, &pose, &mut scene_lo, &mut scene_hi);
+                        let index = self.objects.len();
+                        self.objects.push(object);
+                        if let Some(dag) = self.cooked_dag(original.object).cloned() {
+                            self.attach_cooked_dag(index, dag);
+                        }
+                        added.push(GltfPart {
+                            instance: instance_index, object: index, source: Some(source), pose,
+                            ..*original
+                        });
+                        continue;
+                    }
+                }
                 let surface = primitive.material.and_then(|index| {
                     let m = scene.materials.get(index)?;
                     let mut built = *ready.entry(index).or_insert_with(|| {
@@ -437,14 +551,18 @@ impl World {
                     }
                     let slot = m.occlusion_texture.filter(|s| cooked.is_none() && s.scale > 0.0);
                     let chart = slot.map(|_| (instance.mesh, part));
-                    *surfaces.entry((index, chart)).or_insert_with(|| {
+                    *surfaces.entry((index, chart, pavement)).or_insert_with(|| {
+                        if let Some(drain) = pavement {
+                            built.drain_percent = drain;
+                            built.material_flags |= crate::world::MAT_PAVEMENT;
+                        }
                         let at = self.surfaces.len();
                         let map = slot.and_then(|slot| {
                             mesh_occlusion(
                                 primitive, slot, &scene.images, &mut normal_shelf, &mut occlusion_rects,
                             )
                         });
-                        if built.mirror || built.glass.is_some() || built.color[2] > 0
+                        if pavement.is_some() || built.mirror || built.glass.is_some() || built.color[2] > 0
                             || built.normal[2] > 0
                             || built.cutoff > 0.0
                             || built.two_sided
@@ -461,51 +579,92 @@ impl World {
                         Some(at)
                     })
                 });
-                let has_uv = texcoords.len() == vertices.len() && !texcoords.is_empty();
+                // Only landscape imports omit the extent limit. Keep ordered glass,
+                // reflection planes and per-corner occlusion charts intact.
+                let spatial = max_extent.is_none() && surface.is_none_or(|id| {
+                    !self.occlusion.contains_key(&id) && !self.surfaces[id].mirror
+                        && self.surfaces[id].glass.is_none()
+                });
+                let has_uv = primitive.texcoords.len() == primitive.positions.len();
                 let textured = has_uv && surface.is_some_and(|s| self.surfaces[s].color[2] > 0);
-                let draw_color = if textured {
-                    material
-                        .map(|m| [m.base_color[0], m.base_color[1], m.base_color[2]])
-                        .unwrap_or([1.0; 3])
+                let base = material.map_or([1.0; 3], |m| {
+                    [m.base_color[0], m.base_color[1], m.base_color[2]]
+                });
+                // Landscape callers only keep object IDs. A textured draw reads
+                // its colour from the atlas and needs no diffuse average.
+                let (mean, glow) = material.map_or((base, [0.0; 3]), |m| {
+                    if max_extent.is_none()
+                        && textured
+                        && m.emissive.iter().all(|&c| c == 0.0)
+                    {
+                        (base, [0.0; 3])
+                    } else {
+                        surface_mean(m, &scene.images, primitive)
+                    }
+                });
+                let draw_color = if textured { base } else { mean };
+                let opaque_for_dag = instance.skin.is_none()
+                    && surface.is_none_or(|id| {
+                        !self.occlusion.contains_key(&id)
+                            && !self.surfaces[id].mirror
+                            && self.surfaces[id].glass.is_none()
+                    });
+                let uniform_color = primitive_uniform_color(primitive);
+                let sidecar_dag = if opaque_for_dag && uniform_color.is_ok() {
+                    genos_load::lookup_sidecar_dag(primitive)
                 } else {
-                    mean
+                    None
                 };
-                let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
-                for v in &vertices {
-                    let p = transform_pose(&pose, *v);
-                    for a in 0..3 {
-                        lo[a] = lo[a].min(p[a]);
-                        hi[a] = hi[a].max(p[a]);
-                        scene_lo[a] = scene_lo[a].min(p[a]);
-                        scene_hi[a] = scene_hi[a].max(p[a]);
+                let (effective_color, fold_uniform) = match (sidecar_dag.is_some(), uniform_color) {
+                    (true, Ok(Some(rgb))) => (
+                        std::array::from_fn(|c| draw_color[c] * rgb[c]),
+                        true,
+                    ),
+                    _ => (draw_color, false),
+                };
+                let split_spatial = spatial && (sidecar_dag.is_none() || matches!(mode, Import::Stream));
+                let chunks = draw_indices(primitive, &pose, split_spatial);
+                let attach_dag = sidecar_dag.filter(|_| chunks.len() == 1);
+                for indices in chunks {
+                    let (vertices, normals, texcoords) = expand(primitive, &indices);
+                    if vertices.is_empty() { continue; }
+                    // Spatial chunks depend on the node's world transform.
+                    if reusable && matches!(indices, std::borrow::Cow::Borrowed(_)) {
+                        prototypes.insert((instance.mesh, part, pavement), added.len());
+                    }
+                    let obj_index = self.objects.len();
+                    added.push(GltfPart {
+                        source: None,
+                        instance: instance_index,
+                        object: obj_index,
+                        pose,
+                        color: mean,
+                        emission: glow,
+                        triangles: vertices.len() / 3,
+                    });
+                    self.objects.push(Object {
+                        hidden: false,
+                        affects_light: affects_light && surface.is_none_or(|i| self.surfaces[i].glass.is_none()),
+                        bounds: mesh_bounds(&vertices, &pose, &mut scene_lo, &mut scene_hi),
+                        kind: DrawKind::Mesh {
+                            vertices: vertices.into(),
+                            normals: normals.into(),
+                            texcoords: (if has_uv { texcoords } else { Vec::new() }).into(),
+                            color: effective_color,
+                            colors: (if fold_uniform {
+                                Vec::new()
+                            } else {
+                                vertex_colors(primitive, &indices, draw_color)
+                            }).into(),
+                            pose,
+                            emission: glow,
+                            surface,
+                        },
+                    });
+                    if let Some(dag) = &attach_dag {
+                        self.attach_cooked_dag(obj_index, std::sync::Arc::clone(dag));
                     }
                 }
-                added.push(GltfPart {
-                    instance: instance_index,
-                    object: self.objects.len(),
-                    pose,
-                    color: mean,
-                    emission: glow,
-                    triangles: vertices.len() / 3,
-                });
-                self.objects.push(Object {
-                    hidden: false,
-                    affects_light: affects_light && surface.is_none_or(|i| self.surfaces[i].glass.is_none()),
-                    bounds: Bounds {
-                        center: std::array::from_fn(|a| 0.5 * (lo[a] + hi[a])),
-                        half: std::array::from_fn(|a| (0.5 * (hi[a] - lo[a])).max(1.0e-3)),
-                    },
-                    kind: DrawKind::Mesh {
-                        vertices,
-                        normals,
-                        texcoords: if has_uv { texcoords } else { Vec::new() },
-                        color: draw_color,
-                        colors: vertex_colors(primitive, draw_color),
-                        pose,
-                        emission: glow,
-                        surface,
-                    },
-                });
             }
         }
         if let Some(limit) = max_extent.filter(|_| scene_lo[0].is_finite()) {
@@ -528,6 +687,25 @@ impl World {
             normal_shelf.commit(&mut self.normal_atlas);
         }
         added
+    }
+}
+
+fn mesh_bounds(
+    vertices: &[[f32; 3]], pose: &[f32; 16], scene_lo: &mut [f32; 3], scene_hi: &mut [f32; 3],
+) -> Bounds {
+    let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+    for v in vertices {
+        let p = transform_pose(pose, *v);
+        for a in 0..3 {
+            lo[a] = lo[a].min(p[a]);
+            hi[a] = hi[a].max(p[a]);
+            scene_lo[a] = scene_lo[a].min(p[a]);
+            scene_hi[a] = scene_hi[a].max(p[a]);
+        }
+    }
+    Bounds {
+        center: std::array::from_fn(|a| 0.5 * (lo[a] + hi[a])),
+        half: std::array::from_fn(|a| (0.5 * (hi[a] - lo[a])).max(1.0e-3)),
     }
 }
 
@@ -578,26 +756,71 @@ fn mesh_occlusion(
     })
 }
 
-fn vertex_colors(primitive: &Primitive, factor: [f32; 3]) -> Vec<[f32; 3]> {
+/// Keep whole triangles together. A long road should enter the view a few
+/// cells at a time, even when the asset uses one primitive for the whole road.
+fn draw_indices<'a>(
+    primitive: &'a Primitive,
+    pose: &[f32; 16],
+    spatial: bool,
+) -> Vec<std::borrow::Cow<'a, [u32]>> {
+    use std::borrow::Cow;
+    const CORNERS: usize = 3 * 43_690; // Just under 8 MiB of expanded vertices.
+    if !spatial || primitive.indices.len() <= CORNERS {
+        return vec![Cow::Borrowed(&primitive.indices)];
+    }
+    let mut cells = std::collections::BTreeMap::new();
+    for triangle in primitive.indices.as_chunks::<3>().0 {
+        let Some(point) = primitive.positions.get(triangle[0] as usize) else { continue };
+        let [x, _, z] = transform_pose(pose, *point);
+        let cell = [x, z].map(|axis| genos_math::floor_i32(f64::from(axis / 256.)));
+        cells.entry(cell).or_insert_with(Vec::new).extend_from_slice(triangle);
+    }
+    let mut draws = Vec::new();
+    for indices in cells.into_values() {
+        if indices.len() <= CORNERS {
+            draws.push(Cow::Owned(indices));
+        } else {
+            draws.extend(indices.chunks(CORNERS).map(|batch| Cow::Owned(batch.to_vec())));
+        }
+    }
+    draws
+}
+
+fn primitive_uniform_color(primitive: &Primitive) -> Result<Option<[f32; 3]>, ()> {
+    if primitive.colors.is_empty() || primitive.colors.len() != primitive.positions.len() {
+        return Ok(None);
+    }
+    let first = primitive.colors[0];
+    if primitive.colors.iter().all(|&c| {
+        (c[0] - first[0]).abs() <= 1.0e-4
+            && (c[1] - first[1]).abs() <= 1.0e-4
+            && (c[2] - first[2]).abs() <= 1.0e-4
+    }) {
+        Ok(Some(first))
+    } else {
+        Err(())
+    }
+}
+
+fn vertex_colors(primitive: &Primitive, indices: &[u32], factor: [f32; 3]) -> Vec<[f32; 3]> {
     if primitive.colors.is_empty() || primitive.colors.len() != primitive.positions.len() {
         return Vec::new();
     }
-    primitive
-        .indices
+    indices
         .iter()
         .filter_map(|&index| primitive.colors.get(usize::try_from(index).ok()?))
         .map(|rgb| std::array::from_fn(|channel| rgb[channel] * factor[channel]))
         .collect()
 }
 
-fn expand(primitive: &Primitive) -> (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[f32; 2]>) {
-    let count = primitive.indices.len();
+fn expand(primitive: &Primitive, indices: &[u32]) -> (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[f32; 2]>) {
+    let count = indices.len();
     let have_normals = primitive.normals.len() == primitive.positions.len();
     let have_uv = primitive.texcoords.len() == primitive.positions.len();
     let mut vertices = Vec::with_capacity(count);
     let mut normals = Vec::with_capacity(if have_normals { count } else { 0 });
     let mut texcoords = Vec::with_capacity(if have_uv { count } else { 0 });
-    for &index in &primitive.indices {
+    for &index in indices {
         let i = index as usize;
         if i >= primitive.positions.len() {
             continue;
@@ -666,7 +889,7 @@ impl Shelf {
             return rect;
         }
         if rows.key != atlas.key {
-            rows.open.clear();
+            *rows = AtlasRows::default();
             rows.key = atlas.key;
         }
         *changed = true;
@@ -689,6 +912,7 @@ impl Shelf {
             at
         };
         shelf.blit(x, y, w, h, &pixels);
+        rows.invalidate(atlas, shelf.width, y, h);
         atlas.width = shelf.width;
         atlas.height = shelf.height;
         atlas.rgba = shelf.rgba.into();
@@ -700,7 +924,7 @@ impl Shelf {
         if atlas.width >= SHELF_WIDTH && atlas.block_format == 0 {
             shelf.width = atlas.width;
             shelf.height = atlas.height;
-            shelf.rgba = std::sync::Arc::unwrap_or_clone(std::mem::take(&mut atlas.rgba));
+            shelf.rgba = std::mem::take(&mut atlas.rgba).into_vec();
         } else if !atlas.rgba.is_empty() {
             shelf.place(atlas.width, atlas.height);
             shelf.blit(0, 0, atlas.width, atlas.height, &atlas.rgba);
@@ -774,6 +998,24 @@ impl Shelf {
             atlas.rgba = self.rgba.into();
         }
     }
+}
+
+// Match terrain contact labels even when the shared texture has a
+// different name. A single mesh may have paved and unpaved instances.
+fn is_pavement(node: Option<&str>, material: Option<&PbrMaterial>) -> bool {
+    let name = node.unwrap_or_default();
+    let base = name.strip_suffix(".ground").or_else(|| name.strip_suffix(".deck")).unwrap_or(name);
+    let label = base.rsplit_once('.').map(|(_, tag)| tag);
+    let paved = |s: &str| s.eq_ignore_ascii_case("asphalt") || s.eq_ignore_ascii_case("pavement");
+    if let Some(tag) = label {
+        if paved(tag) {
+            return true;
+        }
+        if matches!(tag, "grass" | "gravel" | "loose_gravel" | "mud" | "dirt" | "metal") {
+            return false;
+        }
+    }
+    material.and_then(|m| m.name.as_deref()).and_then(|s| s.split_whitespace().next()).is_some_and(paved)
 }
 
 fn build_surface(
@@ -898,6 +1140,13 @@ fn bake_diffuse(
     if img.width == 0 || img.height == 0 || img.pixels.len() < pixels {
         return None;
     }
+    // At matching texel centres, decoding and encoding sRGB returns the source bytes.
+    if exact_centres(img.width, img.height) {
+        let mut out = img.pixels[..pixels].to_vec();
+        if !store_metal || pack_channel(m, images, img.width, img.height, &mut out, 2, m.metallic) {
+            return Some((img.width, img.height, out));
+        }
+    }
     let mut unfactored = m.clone();
     unfactored.base_color = [1.0, 1.0, 1.0, m.base_color[3]];
     let mut out = vec![0u8; pixels];
@@ -955,7 +1204,31 @@ fn bake_normal_rough(
     (Some((w, h, rgba)), false, rough)
 }
 
+// A half-texel offset is exactly representable at these dimensions.
+fn exact_centres(w: u32, h: u32) -> bool {
+    w.is_power_of_two() && h.is_power_of_two() && w.max(h) <= 1 << 23
+}
+
+fn pack_channel(
+    m: &PbrMaterial, images: &[Image], w: u32, h: u32, rgba: &mut [u8],
+    channel: usize, factor: f32,
+) -> bool {
+    let Some(map) = m.metallic_roughness_texture.and_then(|slot| images.get(slot.image)) else {
+        return false;
+    };
+    if (map.width, map.height) != (w, h) || !exact_centres(w, h) || map.pixels.len() < rgba.len() {
+        return false;
+    }
+    for (dst, src) in rgba.chunks_exact_mut(4).zip(map.pixels.chunks_exact(4)) {
+        dst[3] = quantize_u8(factor * (f32::from(src[channel]) / 255.0));
+    }
+    true
+}
+
 fn fill_roughness(m: &PbrMaterial, images: &[Image], w: u32, h: u32, rgba: &mut [u8]) {
+    if pack_channel(m, images, w, h, rgba, 1, m.roughness) {
+        return;
+    }
     let mut unfactored = m.clone();
     unfactored.base_color = [1.0, 1.0, 1.0, m.base_color[3]];
     for y in 0..h {
@@ -1001,6 +1274,7 @@ pub(crate) fn quantize_u8(s: f32) -> u8 {
 
 /// One primitive draw of one glTF instance.
 struct GltfPart {
+    source: Option<usize>,
     instance: usize,
     object: usize,
     pose: [f32; 16],
@@ -1101,6 +1375,10 @@ fn texel_light(m: &PbrMaterial, images: &[Image], u: f32, v: f32) -> ([f32; 3], 
 /// Mean diffuse albedo of a material over its whole texture space (see
 /// [`surface_mean`], used when a primitive has no texture coordinates).
 pub fn diffuse(m: &PbrMaterial, images: &[Image]) -> [f32; 3] {
+    // Only base colour and metallic can vary the diffuse albedo across UVs.
+    if m.base_color_texture.is_none() && m.metallic_roughness_texture.is_none() {
+        return shade_uv(m, images, [0.5; 2]).diffuse_albedo();
+    }
     // A grid over texture space, fine enough for a mean and cheap on 4k textures.
     const GRID: u32 = 256;
     let mut sum = [0.0f64; 3];
@@ -1229,6 +1507,28 @@ mod tests {
     }
 
     #[test]
+    fn diffuse_averages_metallic_even_with_a_constant_base_colour() {
+        let mut material = PbrMaterial {
+            base_color: [1.0, 0.5, 0.25, 1.0],
+            metallic: 0.5,
+            ..PbrMaterial::default()
+        };
+        assert_eq!(diffuse(&material, &[]), [0.5, 0.25, 0.125]);
+        material.metallic_roughness_texture = Some(genos_load::TextureSlot {
+            image: 0,
+            texcoord: 0,
+            sampler: genos_load::Sampler::default(),
+            scale: 1.0,
+        });
+        let image = Image {
+            width: 4,
+            height: 1,
+            pixels: vec![0, 0, 255, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255],
+        };
+        assert_eq!(diffuse(&material, &[image]), [0.875, 0.4375, 0.21875]);
+    }
+
+    #[test]
     fn the_mean_reads_emissive_from_its_texcoord() {
         use genos_load::{Sampler, TextureSlot};
         let base = Image {
@@ -1308,7 +1608,7 @@ mod tests {
             indices: vec![0, 1, 2],
             ..genos_load::Primitive::default()
         };
-        let (_, _, uv) = expand(&primitive);
+        let (_, _, uv) = expand(&primitive, &primitive.indices);
         assert_eq!(uv.len(), 3);
         for (was, now) in primitive.texcoords.iter().zip(&uv) {
             assert!(now[0] >= 0.0, "u {} is still negative", now[0]);
@@ -1395,6 +1695,73 @@ mod tests {
             skin: None,
         });
         scene
+    }
+
+    #[test]
+    fn packed_atlas_matches_shading_at_texel_centres() {
+        let mut scene = textured_quad(0.7, AlphaMode::Opaque);
+        let m = &mut scene.materials[0];
+        m.roughness = 0.6;
+        m.metallic_roughness_texture = m.base_color_texture;
+        m.base_color = [1.0; 4];
+        let image = &mut scene.images[0];
+        image.width = 256;
+        image.pixels = (0..=255u8).flat_map(|c| [c, 255 - c, c, 79]).collect();
+        let (_, _, base) = bake_diffuse(m, &scene.images, true).unwrap();
+        let (_, _, normal) = bake_normal_rough(m, &scene.images).0.unwrap();
+        for (i, (color, n)) in base.chunks_exact(4).zip(normal.chunks_exact(4)).enumerate() {
+            let sample = shade_uv(m, &scene.images, [(i as f32 + 0.5) / 256.0, 0.5]);
+            assert_eq!(color[..3], sample.base.map(linear_to_srgb_u8));
+            assert_eq!(color[3], quantize_u8(sample.metallic));
+            assert_eq!(n[3], quantize_u8(sample.roughness));
+        }
+    }
+
+    #[test]
+    fn repeated_terrain_uses_one_cpu_payload() {
+        let mut scene = textured_quad(0., AlphaMode::Opaque);
+        scene.meshes[0].primitives[0].colors = vec![[0.; 3], [1.; 3], [0.; 3]];
+        scene.instances.resize(10_000, scene.instances[0].clone());
+        let mut world = empty_world();
+        let objects: Vec<_> = world.terrain_parts(&scene, true).collect();
+        assert_eq!(objects.len(), scene.instances.len());
+        let mut allocations = std::collections::HashMap::new();
+        for &(_, index) in &objects {
+            let DrawKind::Mesh { vertices, normals, texcoords, colors, .. } = &world.objects[index].kind else {
+                panic!("expected a terrain mesh")
+            };
+            for data in [vertices, normals, colors] {
+                allocations.insert(data.as_ptr().cast::<u8>(), std::mem::size_of_val(data.as_slice()));
+            }
+            allocations.insert(texcoords.as_ptr().cast::<u8>(), std::mem::size_of_val(texcoords.as_slice()));
+        }
+        let bytes = allocations.values().sum::<usize>();
+        eprintln!("terrain placements={} unique_corner_bytes={bytes}", objects.len());
+        assert_eq!(bytes, 3 * (3 + 3 + 2 + 3) * std::mem::size_of::<f32>());
+    }
+
+    #[test]
+    fn distant_road_sections_have_independent_draw_bounds() {
+        let mut scene = textured_quad(0.0, AlphaMode::Opaque);
+        let road = &mut scene.meshes[0].primitives[0];
+        road.material = None;
+        road.positions.extend([[4096., 0., 0.], [4097., 0., 0.], [4096., 1., 0.]]);
+        road.colors = vec![[1., 0., 0.]; 3];
+        road.colors.extend([[0., 1., 0.]; 3]);
+        road.indices = [0, 1, 2, 3, 4, 5].repeat(24000);
+        let mut world = empty_world();
+        let mut corners = 0;
+        for (instance, index) in world.add_landscape_instances(&scene).collect::<Vec<_>>() {
+            assert_eq!(instance, 0);
+            let section = &world.objects[index];
+            assert!(section.bounds.half[0] <= 1.);
+            let DrawKind::Mesh { vertices, colors, .. } = &section.kind else { panic!("missing road") };
+            corners += vertices.len();
+            let expected = if section.bounds.center[0] < 1. { [1., 0., 0.] } else { [0., 1., 0.] };
+            assert_eq!(colors.len(), vertices.len());
+            assert!(colors.iter().all(|&color| color.map(f32::to_bits) == expected.map(f32::to_bits)));
+        }
+        assert_eq!(corners, 144000);
     }
 
     #[test]
@@ -1585,6 +1952,31 @@ mod tests {
     }
 
     #[test]
+    fn prepared_slots_relocate_share_and_check_all_finish_layers() {
+        let mut source = empty_world();
+        let mut texel = crate::FinishTexel { worn: [29; 4], ..crate::FinishTexel::default() };
+        source.add_finish_surface(1, 1, &[texel]).unwrap();
+        source.add_color_surface(1, 1, vec![33; 4]).unwrap();
+        let prepared = PreparedSurfaces::from_world(&source);
+        let mut world = empty_world();
+        world.add_color_surface(1, 1, vec![7; 4]).unwrap();
+        prepared.clone().append(&mut world).unwrap();
+        let key = world.color_atlas.key;
+        assert!(prepared.matches(&world, 1..3));
+        assert!(!prepared.matches(&world, 0..2));
+        prepared.clone().append(&mut world).unwrap();
+        assert!(prepared.matches(&world, 3..5));
+        assert_eq!(world.color_atlas.key, key);
+        world.surfaces[3].two_sided = !world.surfaces[3].two_sided;
+        assert!(!prepared.matches(&world, 3..5));
+        texel.worn = [30; 4];
+        let mut changed = empty_world();
+        changed.add_finish_surface(1, 1, &[texel]).unwrap();
+        changed.add_color_surface(1, 1, vec![33; 4]).unwrap();
+        assert!(!PreparedSurfaces::from_world(&changed).matches(&world, 1..3));
+    }
+
+    #[test]
     fn surface_batch_compares_every_finish_layer() {
         let mut world = empty_world();
         let mut texel = crate::FinishTexel::default();
@@ -1630,6 +2022,26 @@ mod tests {
     }
 
     #[test]
+    fn edited_shelves_match_the_full_atlas_after_restoring_and_replacing_gear() {
+        let mut world = empty_world();
+        let add = |world: &mut World, w, h, byte| {
+            let len = usize::try_from(w * h * 4).unwrap();
+            world.add_color_surface(w, h, vec![byte; len]).unwrap();
+            let atlas = &world.color_atlas;
+            let full = MaterialAtlas::from_rgba(atlas.width, atlas.height, atlas.rgba.to_vec());
+            assert_eq!(atlas.key, full.key);
+        };
+        add(&mut world, 32, 17, 43);
+        add(&mut world, 64, 97, 125);
+        let mark = world.mark_surfaces();
+        add(&mut world, 32, 17, 177);
+        let previous = world.color_atlas.key;
+        world.restore_surfaces(mark);
+        add(&mut world, 32, 17, 178);
+        assert_ne!(world.color_atlas.key, previous);
+    }
+
+    #[test]
     fn surface_batch_does_not_reuse_padding_after_atlas_replacement() {
         let mut world = empty_world();
         world.add_color_surface(1, 1, vec![23; 4]).unwrap();
@@ -1645,7 +2057,7 @@ mod tests {
         let mut world = empty_world();
         let row = usize::try_from(SHELF_WIDTH).unwrap() * 4;
         let _ = world.add_color_surface(1, 1, vec![41; 4]);
-        std::sync::Arc::make_mut(&mut world.color_atlas.rgba).reserve(row * 2);
+        world.color_atlas.rgba.make_mut().reserve(row * 2);
         let storage = world.color_atlas.rgba.as_ptr();
         let previous_key = world.color_atlas.key;
         let texel = crate::FinishTexel {
@@ -1735,6 +2147,29 @@ mod tests {
         let surface = world.surfaces[surface];
         assert_eq!(surface.metallic, 1.0);
         assert_ne!(surface.material_flags & crate::world::MAT_BASE, 0);
+    }
+
+    #[test]
+    fn pavement_follows_the_instance_when_meshes_share_one_material() {
+        let mut scene = textured_quad(0., AlphaMode::Opaque);
+        scene.instances.resize(3, scene.instances[0].clone());
+        scene.materials[0].name = Some("Pavement grey drained".into());
+        for (instance, name) in scene.instances.iter_mut().zip(["trail.dirt.ground", "road.drain=70.asphalt.ground", "path"]) {
+            instance.node_name = Some(name.into());
+        }
+        for stream in [false, true] {
+            let mut world = empty_world();
+            let parts: Vec<_> = world.terrain_parts(&scene, stream).collect();
+            assert_eq!(parts.len(), 3);
+            for (instance, id) in parts {
+                let DrawKind::Mesh { surface: Some(slot), .. } = world.objects[id].kind else {
+                    panic!("missing surface");
+                };
+                let flags = world.surfaces[slot].material_flags;
+                assert_eq!(flags & crate::world::MAT_PAVEMENT != 0, instance != 0);
+                assert_eq!(world.surfaces[slot].drain_percent, [0, 70, 100][instance]);
+            }
+        }
     }
 
     #[test]

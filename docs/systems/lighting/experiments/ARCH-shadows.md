@@ -17,8 +17,8 @@ Resolve and fill use the mesh normal to start the ray and estimate clearance thr
 Use the [arch replay](../../renderer.md#normal-maps-on-close-and-mirrored-surfaces) at 2526 × 1376 on High. Keep yaw and pitch fixed. The two additional positions are `[-3.80812, 3.96417, 0.59532]` and `[-4.30419, 3.92499, 1.08764]`. Check the full picture first. For the counts, fix EV100 at 0 and turn off bloom and reflections. Set `cone_cascades.view=direct`, `cone_cascades.sun=0` and `cone_cascades.specular=0`. Save a full PNG without the UI after 36 frames at each pose.
 
 ```sh
-python3 scripts/lighting/edge_metrics.py --self-test
-python3 scripts/lighting/edge_metrics.py arch shots/lamp-000.png
+cargo run -q -p genos-lighting-tools --bin edge_metrics -- --self-test
+cargo run -q -p genos-lighting-tools --bin edge_metrics -- arch shots/lamp-000.png
 ```
 
 The probe counts a dark red channel below 40 with bright neighbours above and below, both over 155. The fixed screen regions include different stones as the camera advances. Compare builds at the same pose. A genuine one-pixel groove can also count.
@@ -51,8 +51,8 @@ Three changes help the edge follow the stone without another ray.
 Repeat the direct view above with the scene paused. Disable lights 0, 2 and 3 with `lighting.light`. Check that lamp 1 at `[-6, 6, -0.4]` is on. Save each live frame after 90 frames at the pose. Use `capture.reference` at the same pose with explicit width 2526, height 1376, `bounces=0`, `spp=1`, `max_spp=1`, `seconds=90` and `cache=off`. Check that the reply reports `shapes+gltf` and full coverage.
 
 ```sh
-python3 scripts/lighting/edge_metrics.py arch-compare start shots/one-000.png shots/point-000-reference.png
-python3 scripts/lighting/edge_metrics.py arch-compare near shots/one-190.png shots/point-190-reference.png
+cargo run -q -p genos-lighting-tools --bin edge_metrics -- arch-compare start shots/one-000.png shots/point-000-reference.png
+cargo run -q -p genos-lighting-tools --bin edge_metrics -- arch-compare near shots/one-190.png shots/point-190-reference.png
 ```
 
 The CPU trace uses the mesh normal and a different display transform. Compare only strong disagreements in the red channel. A dark pixel is below 50 live and above 150 in the trace. A bright pixel is at least 120 live and below 15 in the trace. Each pose has its own crop. Check the full view too.
@@ -90,8 +90,8 @@ The point lamp now uses the distance at that first sample before stepping past a
 Use the [same reference and direct captures](#compare-the-arch-with-a-traced-reference). The `--banner` option moves the crop to the stone under the fabric. Compare both counts. Blocking every first sample closed most of the gaps but raised the close crop's dark count from 37 to 3,253.
 
 ```sh
-python3 scripts/lighting/edge_metrics.py arch-compare start shots/one-000.png shots/point-000-reference.png --banner
-python3 scripts/lighting/edge_metrics.py arch-compare near shots/one-190.png shots/point-190-reference.png --banner
+cargo run -q -p genos-lighting-tools --bin edge_metrics -- arch-compare start shots/one-000.png shots/point-000-reference.png --banner
+cargo run -q -p genos-lighting-tools --bin edge_metrics -- arch-compare near shots/one-190.png shots/point-190-reference.png --banner
 ```
 
 | Forward | Crop pixels | Bright before | Bright after | Dark before | Dark after |

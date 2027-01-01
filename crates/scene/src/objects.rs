@@ -160,6 +160,10 @@ impl Component for Light {
 }
 
 impl Scene {
+    pub(crate) fn terrain_child_id(&self, handle: SceneHandle) -> Option<u64> {
+        self.objects.get::<crate::Model>(handle)?.terrain_child_id()
+    }
+
     /// Write a new position on the live row and on the transform component.
     ///
     /// An unchanged position does not write, so it emits no delta. The floor
@@ -169,7 +173,7 @@ impl Scene {
     /// # Errors
     ///
     /// [`StoreError::Stale`] when `handle` is not live. [`StoreError::Missing`]
-    /// when the row is not a floor, wall, solid, or light.
+    /// when the row is not a floor, wall, solid, light, or terrain child.
     pub fn move_object(
         &mut self,
         handle: SceneHandle,
@@ -178,6 +182,10 @@ impl Scene {
         z: f32,
     ) -> Result<(), StoreError> {
         let next = Vec3::new(x, y, z);
+        if self.terrain_child_id(handle).is_some() {
+            let pose = LocalTransform { translation: next, ..self.local_transform(handle) };
+            return self.set_local(handle, pose).map_err(|_| StoreError::Stale);
+        }
         let placed = if try_move::<Floor>(self, handle, next)? {
             self.floor.position = next;
             true

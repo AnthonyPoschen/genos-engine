@@ -1,8 +1,3 @@
-#![cfg_attr(
-    test,
-    expect(clippy::unwrap_used, reason = "a test aborts when a fixture fails")
-)]
-
 //! Picture score of the shared shade against the path tracer's Lambert product.
 //!
 //! The legacy picture uses the base colour and ignores metallic. The path tracer

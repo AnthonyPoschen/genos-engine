@@ -12,14 +12,64 @@ pub enum Antialias {
     Off,
     /// Luminance-edge post-process.
     Fxaa,
+    /// Native-resolution temporal reconstruction with two jitter positions.
+    Taa2x,
+    /// Four jitter positions.
+    Taa4x,
+    /// Eight jitter positions (the original TAA mode).
+    Taa,
+    /// AMD FSR 3.1 at native resolution.
+    Fsr,
+    /// NVIDIA DLAA at native resolution.
+    Dlaa,
 }
 
 impl Antialias {
+    pub const fn is_temporal(self) -> bool {
+        !matches!(self, Self::Off | Self::Fxaa)
+    }
+
+    /// Installed modes. SDK support on the selected GPU is checked on first use.
+    pub fn installed(self) -> bool {
+        !matches!(self, Self::Fsr | Self::Dlaa) || crate::gpu::native_library(self).is_some()
+    }
+
+    /// # Errors
+    /// Returns an error if `value` does not name a known antialiasing mode.
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "off" => Ok(Self::Off),
+            "fxaa" => Ok(Self::Fxaa),
+            "dlaa" => Ok(Self::Dlaa),
+            "fsr" => Ok(Self::Fsr),
+            "taa2x" => Ok(Self::Taa2x),
+            "taa4x" => Ok(Self::Taa4x),
+            "taa" | "taa8x" => Ok(Self::Taa),
+            _ => Err(format!("unknown antialiasing mode {value}")),
+        }
+    }
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Fxaa => "fxaa",
+            Self::Dlaa => "dlaa",
+            Self::Fsr => "fsr",
+            Self::Taa2x => "taa2x",
+            Self::Taa4x => "taa4x",
+            Self::Taa => "taa",
+        }
+    }
+
+
     /// Panel code. `0` is off; `1` is FXAA, and so is `2` (SSAA went with the old
     /// lighting: the lighting passes draw at the presented size).
     pub fn from_picture(code: u8) -> Self {
         match code {
             1 | 2 => Self::Fxaa,
+            3 => Self::Taa,
+            4 => Self::Fsr,
+            5 => Self::Dlaa,
             _ => Self::Off,
         }
     }

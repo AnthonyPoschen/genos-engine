@@ -1155,7 +1155,6 @@ mod body_rom;
 
 #[cfg(test)]
 mod tests {
-    #![expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
     use super::*;
     use genos_mcp::json::{self, Value};
 

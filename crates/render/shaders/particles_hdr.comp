@@ -7,22 +7,66 @@ layout(local_size_x = 8, local_size_y = 8) in;
 layout(set = 0, binding = 0) uniform sampler2D cards;
 
 layout(std430, set = 0, binding = 1) buffer SceneReferred {
-    vec4 px[];
+    uvec2 px[];
 } scene_lin;
 
 layout(push_constant) uniform Push {
     uvec2 size;
+    uint reduced;
 } pc;
+
+// Each workgroup snapshots its own depth before updating scene_lin in
+// place. Do not read neighbours from another workgroup after it can write.
+shared float depths[16];
+
+vec4 reconstruct(ivec2 pixel, float depth) {
+    ivec2 cell = pixel / 2;
+    ivec2 dir = (pixel & 1) * 2 - 1;
+    ivec2 limit = ivec2(pc.size)/2 - 1;
+    vec4 sum = vec4(0.);
+    float total = 0.;
+    for (int i = 0; i < 4; ++i) {
+        ivec2 tap = ivec2(i & 1, i >> 1);
+        ivec2 point = clamp(cell + dir*tap, ivec2(0), limit);
+        ivec2 local = clamp(point - ivec2(gl_WorkGroupID.xy)*4, ivec2(0), ivec2(3));
+        float sample_depth = depths[local.y*4 + local.x];
+        // Keep ordinary interpolation on continuous surfaces. Suppress
+        // background smoke at foreground silhouettes.
+        float w = float((3 - 2*tap.x)*(3 - 2*tap.y));
+        float delta = max(0., sample_depth-depth);
+        w *= 1. - smoothstep(.01, .06, delta/max(depth,.01));
+        sum += texelFetch(cards, point, 0)*w;
+        total += w;
+    }
+    return sum/max(total, .01);
+}
 
 void main() {
     uvec2 coord = gl_GlobalInvocationID.xy;
+    if (pc.reduced != 0u) {
+        uvec2 local = gl_LocalInvocationID.xy;
+        if (all(equal(local & 1u, uvec2(1)))) {
+            uvec2 p = min(coord, pc.size-1u);
+            uint at = p.y * pc.size.x + p.x;
+            float nearest = min(abs(unpackHalf2x16(scene_lin.px[at].y).y),
+                                abs(unpackHalf2x16(scene_lin.px[at-1u].y).y));
+            at -= pc.size.x;
+            nearest = min(nearest, abs(unpackHalf2x16(scene_lin.px[at].y).y));
+            depths[(local.y/2u)*4u + local.x/2u] =
+                min(nearest, abs(unpackHalf2x16(scene_lin.px[at-1u].y).y));
+        }
+        barrier();
+    }
     if (coord.x >= pc.size.x || coord.y >= pc.size.y) {
         return;
     }
-    vec4 card = texelFetch(cards, ivec2(coord), 0);
     uint index = coord.y * pc.size.x + coord.x;
-    vec4 scene = scene_lin.px[index];
+    uvec2 data = scene_lin.px[index];
+    vec4 scene = vec4(unpackHalf2x16(data.x), unpackHalf2x16(data.y));
+    vec4 card = pc.reduced != 0u ? reconstruct(ivec2(coord), abs(scene.a))
+                                : texelFetch(cards, ivec2(coord), 0);
     float cover = clamp(card.a, 0.0, 1.0);
     scene.rgb = scene.rgb * (1.0 - cover) + card.rgb;
-    scene_lin.px[index] = scene;
+    scene.rgb = clamp(scene.rgb, vec3(-65504.), vec3(65504.));
+    scene_lin.px[index] = uvec2(packHalf2x16(scene.rg), packHalf2x16(scene.ba));
 }
