@@ -53,7 +53,7 @@ pub struct Param {
 }
 
 /// Whether the group lock and live mirror apply.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LockRule {
     /// Always subject.
     Subject,
@@ -108,6 +108,7 @@ fn registered() -> impl Iterator<Item = &'static Command> {
         .chain(super::SURFACE.iter())
         .chain(super::parts::COMMANDS.iter())
         .chain(super::retopo::COMMANDS.iter())
+        .chain(super::bake::COMMANDS.iter())
 }
 
 /// Old names. A call with one of these errors `culled; use X`.
