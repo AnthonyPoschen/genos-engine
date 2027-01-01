@@ -24,8 +24,9 @@ void main() {
         return;
     }
     uint r = cone_probe(c, probe);
-    vec3 dir = cone_bin_dir(bin, cone_theta(c));
-    uint at = cone_record_at(c, probe, bin);
+    uint theta = cone_theta(c);
+    uvec2 coord = uvec2(bin % (2u * theta), bin / (2u * theta));
+    uint at = cone_cones_at(c) + index * CONE_CONE_WORDS;
     bool world = (cwork.w[r + CONE_PROBE_SEATED] & CONE_FLAG_WORLD) != 0u;
     cone_check_walls = CONE_TRACE_OCCLUDERS && scene.occ_count != 0u;
     if (cone_check_walls) {
@@ -33,9 +34,8 @@ void main() {
     }
     int face = cone_key_face(cwork.w[r]);
     {
-        uint theta_c = cone_theta(c);
-        uint x0 = (bin % (2u * theta_c)) >> uint(c);
-        uint y0 = (bin / (2u * theta_c)) >> uint(c);
+        uint x0 = coord.x >> uint(c);
+        uint y0 = coord.y >> uint(c);
         uint theta0_u = pc.params.y;
         vec3 d0 = cone_bin_dir(y0 * (2u * theta0_u) + x0, theta0_u);
         bool culled = false;
@@ -94,14 +94,12 @@ void main() {
     int k = c;
     while (k > 0 && t != CONE_NO_BRICK && open >= CONE_OPEN_MIN) {
         k--;
-        vec3 l;
-        float through;
-        vec3 m;
-        if (cone_get(cone_record_at(k, t, cone_dir_bin(dir, cone_theta(k))), l, through, m)) {
-            open *= through;
-        } else {
-            open = 0.0;
-        }
+        // The corrected direction stays in its bin. Each finer cascade
+        // halves both coordinates, so the chain needs no inverse projection.
+        uvec2 parent = coord >> uint(c - k);
+        uint child = cone_record_at(k, t, parent.y * 2u * cone_theta(k) + parent.x);
+        float tag = unpackHalf2x16(cwork.w[child + 3u]).y;
+        open *= tag > CONE_HALF ? unpackHalf2x16(cwork.w[child + 1u]).y : 0.0;
         t = cwork.w[cone_probe(k, t) + 2u];
     }
     if (open < CONE_OPEN_MIN) {
@@ -127,7 +125,6 @@ void main() {
     // With eight directions a single case can eclipse a whole bin on a
     // nearby wall. On terrain, trace this widest interval at the four
     // child directions used by cone_merge. Keep one record per parent.
-    uint theta = cone_theta(c);
     bool split = scene.eye.w > 0.0 && theta == 2u;
     uint samples = split ? 4u : 1u;
     if (split) {
@@ -149,11 +146,13 @@ void main() {
         visibility = uintBitsToFloat(cwork.w[r + CONE_PROBE_LUNAR]);
     }
     for (uint j = 0u; j < samples; j++) {
-        vec3 ray = dir;
+        vec3 ray;
         if (split) {
-            uint x = 2u * (bin % (2u * theta)) + (j & 1u);
-            uint y = 2u * (bin / (2u * theta)) + (j >> 1u);
+            uint x = 2u * coord.x + (j & 1u);
+            uint y = 2u * coord.y + (j >> 1u);
             ray = cone_bin_dir(y * 4u * theta + x, 2u * theta);
+        } else {
+            ray = cone_bin_dir(bin, theta);
         }
         cone_horizon_on = dot(ray, way) > 0.0;
         float covered = 0.0;

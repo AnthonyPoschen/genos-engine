@@ -36,6 +36,14 @@ reconstructs all 26 words per cell before tracing. Check the round
 trip and the order of publication with
 `cargo test -p genos-render --lib -- upload_tests travel_tests`.
 
+Within each 8 × 8 tile, adjacent pixels share a probe request when
+both the surface cell and all eight interpolation neighbours match.
+The key includes the level and the side of the surface. Thin leaves,
+depth changes and level transitions can still request their own probes.
+This saves duplicate insertions and preserves the original sample density.
+The outermost cascade already holds its final result, so the next
+cascade reads it directly.
+
 Dense foliage can exhaust the probe table even when a frame finishes
 on time. At a four-pixel gather with ranked lamps and probe spacing of
 at least 16 pixels, reserve twice the usual screen capacity. The hot

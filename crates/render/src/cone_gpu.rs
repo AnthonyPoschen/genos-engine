@@ -156,7 +156,7 @@ pub(crate) const CONE_STAGE_NAMES: [&str; CONE_STAGES] =
 /// Header words of last frame's tables (`cone_common.glsl` CONE_PREV_LAYOUT).
 const CONE_PREV_LAYOUT_AT: u64 = 112;
 /// Header words of the merged cones' offsets, one a cascade
-/// (`cone_common.glsl` CONE_MERGED_LAYOUT): the other half's cone tables.
+/// (`cone_common.glsl` CONE_MERGED_LAYOUT). The last cascade uses its own records.
 const CONE_MERGED_LAYOUT_AT: u64 = 137;
 /// The most frames a probe keeps its cones before it traces them again. The
 /// period is the bounce's history over the frame's time, so the cones lag
@@ -1502,7 +1502,10 @@ impl Gpu {
                 (prev_header.len() * 4) as u64,
                 prev_header.as_ptr().cast::<c_void>(),
             );
-            let merged = before.cones_at.map(|at| u32::try_from(at).unwrap_or(u32::MAX));
+            let mut merged = before.cones_at;
+            let last = layout.count.saturating_sub(1) as usize;
+            merged[last] = layout.cones_at[last];
+            let merged = merged.map(|at| u32::try_from(at).unwrap_or(u32::MAX));
             (self.fns.cmd_update_buffer)(self.cmd, self.cone.work.buffer, CONE_MERGED_LAYOUT_AT * 4, 20, merged.as_ptr().cast::<c_void>());
             let gather = [u32::try_from(layout.gather_at).unwrap_or(u32::MAX), u32::try_from(layout.fill_at).unwrap_or(u32::MAX)];
             (self.fns.cmd_update_buffer)(self.cmd, self.cone.work.buffer, CONE_GATHER_LAYOUT_AT * 4, 8, gather.as_ptr().cast::<c_void>());
@@ -1602,10 +1605,9 @@ impl Gpu {
             self.cone_dispatch_indirect(4, push(c), CONE_IND_PROBES_AT + u64::from(c) * 3);
         }
         self.cone_stamp(12);
-        // Every cascade's merged records, from the coarsest down (its own
-        // are its merged ones), into the other half of the buffer: the
-        // trace has kept what it keeps of last frame's records there.
-        for c in (0..count).rev() {
+        // The coarsest cascade already holds its merged records. Only the
+        // finer cascades need to write to the other half of the buffer.
+        for c in (0..count.saturating_sub(1)).rev() {
             self.cone_dispatch_indirect(5, push(c), CONE_IND_CONES_AT + u64::from(c) * 3);
         }
         self.cone_stamp(13);

@@ -14,6 +14,20 @@ layout(local_size_x = 8, local_size_y = 8) in;
 #include "lighting_common.glsl"
 #include "cone_common.glsl"
 
+shared uvec4 requests[gl_WorkGroupSize.x * gl_WorkGroupSize.y];
+
+uvec2 probe_request(int lod, vec3 pos, vec3 n) {
+    float s = cone_spacing(lod, 0);
+    int face = cone_face(n);
+    return uvec2(cone_key(lod, cone_cell(pos, n, s), 0, face),
+                 cone_key(lod, cone_trilinear_base(pos, s), 0, face));
+}
+
+bool needed(uvec2 key, uvec2 left, uvec2 above) {
+    return (pc.lamp.x & CONE_PIXEL_SEAT) != 0u || any(equal(key, uvec2(CONE_EMPTY)))
+        || (key != left && key != above);
+}
+
 void put_level(int lod, vec3 pos, vec3 n, bool counted) {
     float s = cone_spacing(lod, 0);
     ivec3 own = cone_cell(pos, n, s);
@@ -72,20 +86,31 @@ void main() {
     uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
     cone_wall_bounds(group * gl_WorkGroupSize.x * gl_WorkGroupSize.y + gl_LocalInvocationIndex);
     uvec2 p = gl_GlobalInvocationID.xy;
-    if (any(greaterThanEqual(p, pc.dims.xy))) {
-        return;
-    }
     vec3 pos;
     vec3 n;
-    if (!lighting_pos_normal(p, pos, n)) {
-        return;
-    }
     int lo;
     int hi;
     float w_hi;
-    cone_pixel_levels(pos, lo, hi, w_hi);
-    put_level(hi, pos, n, true);
-    if (lo != hi && w_hi < 1.0) {
+    bool valid = all(lessThan(p, pc.dims.xy)) && lighting_pos_normal(p, pos, n);
+    bool blend = false;
+    uvec4 key = uvec4(CONE_EMPTY);
+    if (valid) {
+        cone_pixel_levels(pos, lo, hi, w_hi);
+        key.xy = probe_request(hi, pos, n);
+        blend = lo != hi && w_hi < 1.0;
+        if (blend) key.zw = probe_request(lo, pos, n);
+    }
+    uint lane = gl_LocalInvocationIndex;
+    requests[lane] = key;
+    barrier();
+    if (!valid) return;
+
+    uvec4 left = gl_LocalInvocationID.x == 0u ? uvec4(CONE_EMPTY) : requests[lane - 1u];
+    uvec4 above = gl_LocalInvocationID.y == 0u ? uvec4(CONE_EMPTY) : requests[lane - gl_WorkGroupSize.x];
+    if (needed(key.xy, left.xy, above.xy)) {
+        put_level(hi, pos, n, true);
+    }
+    if (blend && needed(key.zw, left.zw, above.zw)) {
         put_level(lo, pos, n, false);
     }
 }
