@@ -76,7 +76,13 @@ CREATE TABLE survey (
 CREATE TEMP TABLE invalid_catalogue(reason TEXT);
 CREATE TEMP TRIGGER reject_bad_link BEFORE INSERT ON invalid_catalogue
 BEGIN
- SELECT RAISE(ABORT, NEW.reason);
+ SELECT CASE NEW.reason
+  WHEN 'unknown species or mismatched name' THEN RAISE(ABORT, 'unknown species or mismatched name')
+  WHEN 'profile does not match recipe pool' THEN RAISE(ABORT, 'profile does not match recipe pool')
+  WHEN 'inconsistent generator' THEN RAISE(ABORT, 'inconsistent generator')
+  WHEN 'dedicated base shared across species' THEN RAISE(ABORT, 'dedicated base shared across species')
+  ELSE RAISE(ABORT, 'invalid catalogue')
+ END;
 END;
 INSERT INTO invalid_catalogue
  SELECT 'unknown species or mismatched name' FROM (
