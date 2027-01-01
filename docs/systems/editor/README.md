@@ -168,8 +168,18 @@ Releasing orbit returns to Free.
 ### Measure the renderer during a capture
 
 Add `--performance-profile` to the editor command and redirect stdout to
-a file. The editor streams the renderer's samples after each draw. The
-game launcher writes its own profile file and includes game loop timings.
+a file. Match each `EDITOR_US` row to `RENDER_US` by frame number.
+Both rows report elapsed microseconds, including waits. The game launcher
+writes its own profile file and includes game loop timings.
+
+Use `stream` to measure scene loading and terrain updates, including foliage.
+The `step` column covers input handling after streaming. The `sync` column
+includes debug commands and scene changes. Sound and panel painting share
+the `overlay` column. The `draw` column includes rendering, readback and
+debug processing. The `advance` column includes writing renderer samples,
+simulation after the draw and any capture file writes. Compare these stages
+on a moving route and a stationary view. Use a CPU sampler to distinguish
+computation from time spent waiting.
 
 Match `GPU_MS` and `CONE_MS` by `collected_at` and `slot`. With two
 frames in flight, the results describe the submission two frames earlier.

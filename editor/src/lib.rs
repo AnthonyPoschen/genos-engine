@@ -75,7 +75,7 @@ genos-editor: the scene editor
   --grass-brush     start with terrain painting active (B toggles). Wheel sets radius,
                     Ctrl+wheel sets length, Shift erases. Drags save <out>/foliage/grass.json.
   --headless        open the proof window without focus or background model cooking
-  --performance-profile  stream renderer and lighting pass samples to stdout
+  --performance-profile  stream editor, renderer and lighting samples to stdout
   --viewer-gpu      draw the mesh viewer with the full GPU path (lit maps, ambient
                     specular) on a software device too (lavapipe review renders);
                     by default only a hardware GPU draws it
@@ -128,6 +128,7 @@ struct Options {
     anisotropy: Option<String>,
     aa: Option<Antialias>,
     presses: Vec<[f32; 2]>,
+    performance_profile: bool,
 }
 
 fn options() -> Result<Option<Options>, String> {
@@ -153,6 +154,7 @@ fn options() -> Result<Option<Options>, String> {
         anisotropy: None,
         aa: None,
         presses: Vec::new(),
+        performance_profile: false,
     };
     let mut args = std::env::args().skip(1).peekable();
     while let Some(arg) = args.next() {
@@ -254,7 +256,7 @@ fn options() -> Result<Option<Options>, String> {
             "--grass-brush" => opts.grass_brush = true,
             "--headless" => opts.headless = true,
             // Renderer reads this switch directly, as in the game launcher.
-            "--performance-profile" => {}
+            "--performance-profile" => opts.performance_profile = true,
             "--viewer-gpu" => opts.viewer_gpu = true,
             "--audio-bank" => opts.audio_bank = Some(value("--audio-bank")?.into()),
             "--out" => opts.out = PathBuf::from(value("--out")?),
@@ -735,6 +737,15 @@ impl PointerLock {
 
 /// One frame. `Some(code)` ends the run.
 fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
+    let mut profile = opts.performance_profile.then(|| (Instant::now(), String::new()));
+    let mut mark = |stage: &str| {
+        if let Some((previous, row)) = &mut profile {
+            use std::fmt::Write;
+            let now = Instant::now();
+            let _ = write!(row, " {stage}={}", now.duration_since(*previous).as_micros());
+            *previous = now;
+        }
+    };
     // Each presentation advances the simulation one fixed tick. A flat
     // screen can otherwise run thousands of ticks per second without vsync.
     if session.rig.preview.as_ref().and_then(|p| p.screen()).is_some() {
@@ -800,13 +811,19 @@ fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
     let (held_at, motion) = session.lock.input([frame.pointer_x, frame.pointer_y], &gated);
     let scripted = clicks.or_else(|| motion.map(|_| (held_at, gated.mouse_left)));
     session.rig.motion = if clicks.is_some() { None } else { motion };
+    mark("input");
+    let rig = &mut session.rig;
+    preview::pump_scene(&mut rig.live, &mut rig.camera, renderer, rig.preview.as_deref())?;
+    mark("stream");
     step(&mut session.rig, &frame, &gated, &session.input, renderer, scripted, now_ms)?;
     if clicks.is_none() {
         let looking = session.rig.captures_mouse()
             || session.rig.vehicle.as_ref().is_some_and(vehicle::Preview::looking);
         session.lock.follow(window, frame.focused && (looking || session.rig.editor.wants_pointer_lock()), at);
     }
+    mark("step");
     let read = sync_scene(&mut session.rig, renderer);
+    mark("sync");
     let now = Instant::now();
     let frame_seconds = now.saturating_duration_since(session.fps_clock).as_secs_f32();
     session.fps_clock = now;
@@ -842,7 +859,15 @@ fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
         preview::draw_layers(renderer, rig.preview.as_deref(), viewport, map)?;
         paint_frame(&mut session.rig, renderer, plate)
     };
-    finish_frame(opts, session, &overlay, read)
+    mark("overlay");
+    let result = finish_frame(opts, session, &overlay, read, &mut mark)?;
+    mark("advance");
+    if let Some((_, row)) = profile {
+        use std::io::Write;
+        writeln!(std::io::stdout().lock(), "EDITOR_US frame={}{}", session.drawn, row)
+            .map_err(|e| format!("editor performance profile: {e}"))?;
+    }
+    Ok(result)
 }
 
 fn finish_frame(
@@ -850,6 +875,7 @@ fn finish_frame(
     session: &mut Session,
     overlay: &[ScreenRect],
     read: bool,
+    mark: &mut impl FnMut(&str),
 ) -> Result<Option<i32>, String> {
     let renderer = &mut *session.owner.device;
     session.drawn = session.drawn.saturating_add(1);
@@ -875,6 +901,7 @@ fn finish_frame(
     let shot = genos_mcp::take_shot_request();
     let read_back = read || shot || last || due.is_some() || opts.capture == Capture::Sequence;
     let pixels = draw_frame(&mut session.rig, renderer, overlay, read_back, shot, &mut session.clock)?;
+    mark("draw");
     if let Some(samples) = renderer.take_performance_samples() {
         use std::io::Write;
         std::io::stdout().lock().write_all(samples.as_bytes())
@@ -1021,7 +1048,6 @@ fn step(
     scripted: Option<([f32; 2], bool)>,
     now_ms: u64,
 ) -> Result<(), String> {
-    preview::pump_scene(&mut rig.live, &mut rig.camera, renderer, rig.preview.as_deref())?;
     rig.follow_epoch();
     let (at, left) = scripted.unwrap_or(([frame.pointer_x, frame.pointer_y], gated.mouse_left));
     rig.editor.set_scene_name(rig.live.scene_name());
