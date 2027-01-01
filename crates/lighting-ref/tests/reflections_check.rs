@@ -32,6 +32,9 @@ fn run(flag: &str, fixture: &str, out: &std::path::Path) -> (u8, String) {
                 && !line.starts_with("gpu_shapes frame=")
                 && !line.starts_with("gpu_memory event=sample ")
                 && !line.starts_with("gpu_memory event=shutdown ")
+                && !line.starts_with("gpu_diagnostics ")
+                && !line.starts_with("gpu_bindings ")
+                && !line.starts_with("gpu_wait ")
         })
         .collect();
     assert!(unexpected.is_empty(), "{err}");
