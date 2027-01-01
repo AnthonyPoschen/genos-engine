@@ -142,6 +142,15 @@ impl super::TerrainLayer {
 
 type Key = [i32; 2];
 
+pub(super) type SharedGround<'a> = dyn Fn(f32, f32) -> Option<f32> + Sync + 'a;
+
+struct PendingTile {
+    key: (u8, Key),
+    origin: [f32; 2],
+    bounds: [[f32; 2]; 2],
+    tile: Arc<[Clump]>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub(super) struct Tiles {
     close: Option<[i32; 3]>,
@@ -428,12 +437,36 @@ impl Grass {
         tile
     }
 
+    fn build_tiles(&self, pending: &mut [PendingTile], ground: &SharedGround<'_>) {
+        let generate = |tiles: &mut [PendingTile]| {
+            for entry in tiles {
+                entry.tile = self
+                    .grass_tile(entry.key.0, entry.origin, entry.bounds, &ground)
+                    .into();
+            }
+        };
+        if pending.len() < 16 {
+            return generate(pending);
+        }
+        std::thread::scope(|scope| {
+            let mut chunks = pending.chunks_mut(pending.len().div_ceil(4));
+            let first = chunks.next();
+            for chunk in chunks {
+                scope.spawn(move || generate(chunk));
+            }
+            if let Some(chunk) = first {
+                generate(chunk);
+            }
+        });
+    }
+
     pub(super) fn refresh_clumps(
         &mut self,
         eye: Vec3,
         ground: &impl Fn(f32, f32) -> Option<f32>,
         edit: Option<Stroke>,
         dirty: Option<&dyn Fn([f32; 2], [f32; 2]) -> bool>,
+        parallel: Option<&SharedGround<'_>>,
     ) -> bool {
         let close = [eye.x, eye.y, eye.z].map(|v| floor_i32(f64::from(v / FOCUS_STEP)));
         if self.tiles.close == Some(close) && edit.is_none() && dirty.is_none() {
@@ -441,6 +474,7 @@ impl Grass {
         }
         let mut changed = self.project_shrubs(ground, edit.is_some(), dirty);
         let mut next = BTreeMap::new();
+        let mut pending = Vec::new();
         let height = self.max_grass_height();
         for (tier, (size, radius, _)) in (0_u8..).zip(LEVELS) {
             if tier == DETAIL
@@ -482,10 +516,26 @@ impl Grass {
                             continue;
                         }
                     }
+                    if parallel.is_some() && old.is_none() {
+                        pending.push(PendingTile {
+                            key,
+                            origin,
+                            bounds: [lo, hi],
+                            tile: Arc::default(),
+                        });
+                        continue;
+                    }
                     let tile = self.grass_tile(tier, origin, [lo, hi], ground);
                     changed |= old.as_deref().unwrap_or_default() != tile;
                     next.insert(key, Arc::from(tile));
                 }
+            }
+        }
+        if let Some(sample) = parallel {
+            self.build_tiles(&mut pending, sample);
+            for entry in pending {
+                changed |= !entry.tile.is_empty();
+                next.insert(entry.key, entry.tile);
             }
         }
         changed |= self.tiles.close != Some(close) && next.values().any(|tile| !tile.is_empty());
@@ -505,4 +555,30 @@ impl Grass {
 fn intersects(stroke: Stroke, lo: [f32; 2], hi: [f32; 2]) -> bool {
     let [x, z] = stroke.center;
     stroke.contains(x.clamp(lo[0], hi[0]), z.clamp(lo[1], hi[1]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parallel_travel_preserves_clump_order_across_tile_boundaries() -> Result<(), String> {
+        let mut field = Grass::terrain(Vec3::ZERO);
+        let ground = |x: f32, z: f32| (z >= -8.).then_some(x / 20.);
+        field.apply(Stroke {
+            center: [165., 0.],
+            radius: 55.,
+            density: 90,
+            length: [0.25, 0.45],
+            width: 0.02,
+            seed: 1,
+        }, ground)?;
+        let mut serial = field.clone();
+        for x in [16., 128., 160., 184., 0.] {
+            let eye = Vec3::new(x, 1., 0.);
+            assert_eq!(field.follow_parallel(eye, ground)?, serial.follow(eye, ground)?);
+            assert!(field.clumps().eq(serial.clumps()));
+        }
+        Ok(())
+    }
 }

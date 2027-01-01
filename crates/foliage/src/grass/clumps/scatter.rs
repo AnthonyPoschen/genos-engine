@@ -215,7 +215,7 @@ impl Grass {
         let [x, z] = point;
         let area = self.area(source, self.strokes[source]);
         if !area.contains(x, z)
-            || area.distance(x, z) < radius
+            || area.edge_distance(x, z, radius) < radius
             || self
                 .exclusions
                 .as_ref()
@@ -231,7 +231,7 @@ impl Grass {
                 return false;
             }
             let mask = self.area(id, stroke);
-            mask.contains(x, z) || mask.distance(x, z) <= radius
+            mask.contains(x, z) || mask.edge_distance(x, z, radius) <= radius
         })
     }
 }

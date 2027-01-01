@@ -7,10 +7,8 @@ type Point = [f32; 2];
 
 #[derive(Debug)]
 struct Footprint {
-    points: Vec<Point>,
+    polygon: zone::Polygon,
     clearance: f32,
-    lo: Point,
-    hi: Point,
 }
 
 impl Footprint {
@@ -24,13 +22,9 @@ impl Footprint {
         if !clearance.is_finite() || clearance < 0. {
             return Err("expected finite nonnegative clearance in metres".into());
         }
-        let lo = std::array::from_fn(|i| points.iter().map(|p| p[i]).fold(f32::MAX, f32::min));
-        let hi = std::array::from_fn(|i| points.iter().map(|p| p[i]).fold(f32::MIN, f32::max));
         Ok(Self {
-            points,
+            polygon: zone::Polygon::new(points),
             clearance,
-            lo,
-            hi,
         })
     }
 }
@@ -50,19 +44,19 @@ impl Node {
         let lo: Point = std::array::from_fn(|i| {
             items
                 .iter()
-                .map(|p| p.lo[i] - p.clearance)
+                .map(|p| p.polygon.lo[i] - p.clearance)
                 .fold(f32::MAX, f32::min)
         });
         let hi: Point = std::array::from_fn(|i| {
             items
                 .iter()
-                .map(|p| p.hi[i] + p.clearance)
+                .map(|p| p.polygon.hi[i] + p.clearance)
                 .fold(f32::MIN, f32::max)
         });
         let children = if items.len() > 4 {
             let axis = usize::from(hi[1] - lo[1] > hi[0] - lo[0]);
             let mid = items.len() / 2;
-            let key = |p: &Footprint| p.lo[axis] + p.hi[axis];
+            let key = |p: &Footprint| p.polygon.lo[axis] + p.polygon.hi[axis];
             items.select_nth_unstable_by(mid, |a, b| key(a).total_cmp(&key(b)));
             let right = items.split_off(mid);
             Some(Box::new([
@@ -91,9 +85,9 @@ impl Node {
         }
         self.items.iter().any(|item| {
             let reach = radius + if woody { item.clearance } else { 0. };
-            !outside(item.lo, item.hi, reach)
-                && (zone::contains(zone::edges(&item.points), p[0], p[1])
-                    || zone::distance(zone::edges(&item.points), p[0], p[1]) <= reach)
+            !outside(item.polygon.lo, item.polygon.hi, reach)
+                && (item.polygon.contains(p[0], p[1])
+                    || item.polygon.edge_distance(p[0], p[1], reach) <= reach)
         })
     }
 }

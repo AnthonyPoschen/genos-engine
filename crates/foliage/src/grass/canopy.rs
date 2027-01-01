@@ -2,7 +2,9 @@
 //! species enter the hierarchy. Subsequent grass and erasures mask them.
 use super::{forest, Grass, Stroke};
 use genos_math::{f32_from_f64, floor_i32, Vec3};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+
+type Samples = HashMap<[u32; 3], [Sample; 2]>;
 
 const REGION: f32 = 4096.;
 const MIN_SPAN: f32 = 16.;
@@ -136,6 +138,41 @@ impl Grass {
     /// Distances are horizontal, so climbing never exposes a hole underneath.
     #[must_use]
     pub fn canopy_patches(&self, eye: Vec3, focal_px: f32, horizon: f32) -> Vec<CanopyPatch> {
+        self.patches(eye, focal_px, horizon, None)
+    }
+
+    /// Snapshot ordered paint for a moving view. Sample values depend only on
+    /// the square and the snapshot. Distance and handover stay per view.
+    /// Create a new sampler after changing paint, palettes or exclusions.
+    pub fn canopy_sampler(
+        &self,
+    ) -> impl FnMut(Vec3, f32, f32) -> Vec<CanopyPatch> + Send + 'static {
+        let field = Self {
+            stamps: self.stamps.clone(),
+            strokes: self.strokes.clone(),
+            polygons: self.polygons.clone(),
+            exclusions: self.exclusions.clone(),
+            paint: self.paint.clone(),
+            canopy: self.canopy.clone(),
+            ..Self::default()
+        };
+        let mut previous = Samples::new();
+        let mut next = Samples::new();
+        move |eye, focal, horizon| {
+            next.clear();
+            let patches = field.patches(eye, focal, horizon, Some((&previous, &mut next)));
+            std::mem::swap(&mut previous, &mut next);
+            patches
+        }
+    }
+
+    fn patches(
+        &self,
+        eye: Vec3,
+        focal_px: f32,
+        horizon: f32,
+        cache: Option<(&Samples, &mut Samples)>,
+    ) -> Vec<CanopyPatch> {
         if !eye.length_squared().is_finite()
             || !focal_px.is_finite()
             || focal_px <= 0.
@@ -146,6 +183,7 @@ impl Grass {
         }
         let mut view = View {
             field: self,
+            cache,
             eye: [eye.x, eye.z],
             horizon,
             // Limit refinement at extreme magnification.
@@ -194,6 +232,7 @@ impl Square {
 
 struct View<'a> {
     field: &'a Grass,
+    cache: Option<(&'a Samples, &'a mut Samples)>,
     eye: [f32; 2],
     horizon: f32,
     ratio: f32,
@@ -257,11 +296,20 @@ impl View<'_> {
                 }
             }
         } else if distance <= self.horizon && distance > NEAR[0] {
-            self.sample(square, ids, distance);
+            let key = [x.to_bits(), z.to_bits(), span.to_bits()];
+            let layers = self
+                .cache
+                .as_ref()
+                .and_then(|(previous, _)| previous.get(&key).copied())
+                .unwrap_or_else(|| self.sample(square, ids));
+            if let Some((_, next)) = &mut self.cache {
+                next.insert(key, layers);
+            }
+            self.emit(square, layers, distance);
         }
     }
 
-    fn sample(&mut self, square: Square, ids: &[usize], distance: f32) {
+    fn sample(&self, square: Square, ids: &[usize]) -> [Sample; 2] {
         let Square {
             center: [x, z],
             span,
@@ -298,6 +346,11 @@ impl View<'_> {
                 }
             }
         }
+        layers
+    }
+
+    fn emit(&mut self, square: Square, layers: [Sample; 2], distance: f32) {
+        let span = square.span;
         for (i, s) in layers.into_iter().enumerate() {
             if distance > NEAR[i] && s.cover > 0. {
                 self.patches.push(CanopyPatch {

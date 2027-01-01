@@ -117,7 +117,8 @@ impl Grass {
             self.strokes.push(stroke);
             let points = super::zone::parse(value)?;
             if !points.is_empty() {
-                self.polygons.insert(id, points);
+                self.polygons
+                    .insert(id, std::sync::Arc::new(super::zone::Polygon::new(points)));
             }
             if super::parse_litter(value)? {
                 self.litter.insert(id);
@@ -156,6 +157,19 @@ impl Grass {
         self.refresh(eye, &ground, None, None)
     }
 
+    /// Follow a camera over a read-only height field. Only newly exposed
+    /// clump tiles run concurrently. Commit them in the same order as follow.
+    ///
+    /// # Errors
+    /// Rejects nonfinite eyes and invalid guide data.
+    pub fn follow_parallel(
+        &mut self,
+        eye: Vec3,
+        ground: impl Fn(f32, f32) -> Option<f32> + Sync,
+    ) -> Result<bool, String> {
+        self.refresh_with(eye, &ground, None, None, Some(&ground))
+    }
+
     /// Refresh only patches whose height samples overlap changed terrain.
     /// The two bounds include the sample reach of the widest tuft in a patch.
     ///
@@ -181,6 +195,17 @@ impl Grass {
         edit: Option<Stroke>,
         dirty: Option<&dyn Fn([f32; 2], [f32; 2]) -> bool>,
     ) -> Result<bool, String> {
+        self.refresh_with(eye, ground, edit, dirty, None)
+    }
+
+    fn refresh_with(
+        &mut self,
+        eye: Vec3,
+        ground: &impl Fn(f32, f32) -> Option<f32>,
+        edit: Option<Stroke>,
+        dirty: Option<&dyn Fn([f32; 2], [f32; 2]) -> bool>,
+        parallel: Option<&super::clumps::SharedGround<'_>>,
+    ) -> Result<bool, String> {
         let Some(old) = self.focus else {
             return Ok(false);
         };
@@ -191,7 +216,7 @@ impl Grass {
             self.focus = Some(eye);
             return Ok(false);
         }
-        let mut changed = self.refresh_clumps(eye, ground, edit, dirty);
+        let mut changed = self.refresh_clumps(eye, ground, edit, dirty, parallel);
         let mut ids = Vec::new();
         let mut paint = Vec::new();
         for (side, cap) in GRIDS {
@@ -276,7 +301,7 @@ impl Grass {
                         paint.extend(ids.iter().map(|&id| super::zone::Area {
                             exclusions,
                             stroke: self.ground_cover(id),
-                            polygon: polygons.get(&id).map(Vec::as_slice),
+                            polygon: polygons.get(&id).map(AsRef::as_ref),
                             layers: stamps.get(&id).map_or(&[], |s| &s.layers),
                         }));
                         if paint.is_empty() {
@@ -419,9 +444,10 @@ fn footprint(
     heights: [Option<f32>; 4],
     ground: &impl Fn(f32, f32) -> Option<f32>,
 ) -> crate::strand::Footprint {
-    let mut radius = crown_radius(size).min(stroke.distance(point.x, point.z));
+    let reach = crown_radius(size);
+    let mut radius = reach.min(stroke.edge_distance(point.x, point.z, reach));
     for s in later {
-        radius = radius.min(s.distance(point.x, point.z));
+        radius = radius.min(s.edge_distance(point.x, point.z, radius));
     }
     let slope = if size >= 32. && radius > 0.1 {
         let sample = |dx, dz| ground(point.x + dx, point.z + dz).filter(|v| v.is_finite());

@@ -1,3 +1,4 @@
+mod canopy;
 mod forest;
 mod layers;
 use super::Ground;
@@ -60,8 +61,7 @@ pub(crate) struct Foliage {
     forest: forest::Forest,
     canopy: CanopyDraw,
     canopy_count: usize,
-    canopy_eye: Option<Vec3>,
-    focal_px: f32,
+    canopy_stream: canopy::Stream,
     grass_focal_px: f32,
     floor: f32,
     eye: [f32; 3],
@@ -98,6 +98,7 @@ impl Foliage {
         self.floor = eye[1];
         self.eye = eye;
         self.on_floor = true;
+        self.canopy_stream = canopy::Stream::default();
         self.grass = Grass::terrain(Vec3::new(eye[0], eye[1], eye[2]));
         self.grass.set_tree_meshes(self.forest.ids.clone());
         self.wind = spec.wind.unwrap_or_default();
@@ -198,7 +199,7 @@ impl Foliage {
             world.update_runoff(eye, false, |x, z| ground.terrain_height([x, self.floor, z]));
         }
         let before = self.grass.clump_revision();
-        self.grass.follow(Vec3::new(eye[0], eye[1], eye[2]), |x, z| {
+        self.grass.follow_parallel(Vec3::new(eye[0], eye[1], eye[2]), |x, z| {
             ground.height([x, self.floor, z])
         })?;
         if self.grass.clump_revision() != before
@@ -222,20 +223,15 @@ impl Foliage {
 
     fn project_canopy(&mut self, world: &mut World, ground: &Ground, force: bool) {
         let [x, y, z] = self.eye;
-        let focal = world.vegetation_focal_px;
-        if !force && self.canopy_eye.is_some_and(|p| {
-            (p.x - x).hypot(p.z - z) < 16. && (p.y - y).abs() < 32.
-                && (focal - self.focal_px).abs() < 0.05 * focal
-        }) {
+        let view = canopy::View {
+            eye: Vec3::new(x, y, z),
+            focal: world.vegetation_focal_px,
+            horizon: world.terrain_horizon_m,
+        };
+        let Some((done, patches)) = self.canopy_stream.update(&self.grass, view, force) else {
             return;
-        }
-        self.focal_px = focal;
-        let eye = Vec3::new(x, y, z);
-        self.canopy_eye = Some(eye);
-        // Individual shrub roots remain in the Nanite batches at every distance.
-        // Only trees still hand over to aggregate canopy patches.
-        let mut patches = self.grass.canopy_patches(eye, focal, world.terrain_horizon_m);
-        patches.retain(|patch| patch.tree);
+        };
+        let eye = done.eye;
         self.canopy_count = patches.len();
         self.canopy.replant(world, &patches, eye, |x, z| {
             ground.height([x, self.floor, z])
@@ -313,6 +309,7 @@ impl Foliage {
             self.layers.sync(&self.scene_dir, ground, world, self.eye, grass.planted_instances())?;
             self.grass = grass;
             self.replant(world, ground);
+            self.project_canopy(world, ground, true);
             return Ok(());
         }
         if value.get("polygon").is_none() {

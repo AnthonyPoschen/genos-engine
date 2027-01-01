@@ -88,12 +88,77 @@ pub(super) fn parse(value: &Value) -> Result<Vec<Point>, String> {
     points.iter().map(pair).collect()
 }
 
+/// Horizontal strips share the same crossing test as the complete outline.
+/// Both ends of each edge belong to the index, including horizontal edges.
+#[derive(Debug)]
+pub(super) struct Polygon {
+    points: Vec<Point>,
+    pub(super) lo: Point,
+    pub(super) hi: Point,
+    strips: Vec<Vec<(Point, Point)>>,
+}
+
+impl Polygon {
+    pub(super) fn new(points: Vec<Point>) -> Self {
+        let lo = std::array::from_fn(|i| points.iter().map(|p| p[i]).fold(f32::MAX, f32::min));
+        let hi = std::array::from_fn(|i| points.iter().map(|p| p[i]).fold(f32::MIN, f32::max));
+        let mut result = Self {
+            points,
+            lo,
+            hi,
+            strips: Vec::new(),
+        };
+        if result.points.len() >= 24 {
+            result.strips.resize(16, Vec::new());
+            for (a, b) in edges(&result.points) {
+                let first = result.strip(a[1].min(b[1]));
+                let last = result.strip(a[1].max(b[1]));
+                for row in &mut result.strips[first..=last] {
+                    row.push((a, b));
+                }
+            }
+        }
+        result
+    }
+
+    fn strip(&self, z: f32) -> usize {
+        let y = (z - self.lo[1]) * 16. / (self.hi[1] - self.lo[1]);
+        usize::try_from(genos_math::floor_i32(f64::from(y)))
+            .unwrap_or_default()
+            .min(15)
+    }
+
+    pub(super) fn contains(&self, x: f32, z: f32) -> bool {
+        if x < self.lo[0] || z < self.lo[1] || x > self.hi[0] || z > self.hi[1] {
+            return false;
+        }
+        if self.strips.is_empty() {
+            return contains(edges(&self.points), x, z);
+        }
+        contains(self.strips[self.strip(z)].iter().copied(), x, z)
+    }
+
+    /// Distances beyond reach do not contribute to the footprint.
+    pub(super) fn edge_distance(&self, x: f32, z: f32, reach: f32) -> f32 {
+        if self.strips.is_empty() {
+            return distance(edges(&self.points), x, z);
+        }
+        // Include rounding in the projected segment endpoint before culling.
+        let pad = reach + 8. * f32::EPSILON * self.lo[1].abs().max(self.hi[1].abs()).max(z.abs());
+        let rows = &self.strips[self.strip(z - pad)..=self.strip(z + pad)];
+        if rows.len() > 3 {
+            return distance(edges(&self.points), x, z);
+        }
+        distance(rows.iter().flatten().copied(), x, z)
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Area<'a> {
     pub exclusions: Option<&'a super::exclusion::Exclusions>,
     pub layers: &'a [super::TerrainLayer],
     pub stroke: Stroke,
-    pub polygon: Option<&'a [Point]>,
+    pub polygon: Option<&'a Polygon>,
 }
 
 impl Area<'_> {
@@ -114,35 +179,39 @@ impl Area<'_> {
         let Some(points) = self.polygon else {
             return self.stroke.contains(x, z);
         };
-        contains(edges(points), x, z)
+        points.contains(x, z)
     }
-    pub fn distance(&self, x: f32, z: f32) -> f32 {
+    pub fn edge_distance(&self, x: f32, z: f32, reach: f32) -> f32 {
         let Some(points) = self.polygon else {
             return ((x - self.stroke.center[0]).hypot(z - self.stroke.center[1])
                 - self.stroke.radius)
                 .abs();
         };
-        distance(edges(points), x, z)
+        points.edge_distance(x, z, reach)
     }
 }
 
 impl Grass {
     #[must_use]
     pub fn polygon(&self, index: usize) -> Option<&[[f32; 2]]> {
-        self.polygons.get(&index).map(Vec::as_slice)
+        self.polygons
+            .get(&index)
+            .map(|polygon| polygon.points.as_slice())
     }
     #[must_use]
     pub fn contains_point(&self, index: usize, [x, z]: [f32; 2]) -> bool {
-        self.strokes
-            .get(index)
-            .is_some_and(|&stroke| self.area(index, stroke).contains(x, z))
+        self.strokes.get(index).is_some_and(|&stroke| {
+            self.polygons
+                .get(&index)
+                .map_or_else(|| stroke.contains(x, z), |polygon| polygon.contains(x, z))
+        })
     }
     pub(super) fn area(&self, index: usize, stroke: Stroke) -> Area<'_> {
         Area {
             exclusions: self.exclusions.as_deref(),
             layers: self.terrain_layers(index),
             stroke,
-            polygon: self.polygon(index),
+            polygon: self.polygons.get(&index).map(AsRef::as_ref),
         }
     }
 }
@@ -187,7 +256,7 @@ impl TileMask {
         let Some(points) = area.polygon else {
             return Some(Self::Disc(area.stroke));
         };
-        let segments: Vec<_> = edges(points)
+        let segments: Vec<_> = edges(&points.points)
             .filter(|(a, b)| {
                 a[1].min(b[1]) <= hi[1] && a[1].max(b[1]) >= lo[1] && a[0].max(b[0]) >= lo[0]
             })
@@ -214,6 +283,33 @@ impl TileMask {
             Self::Full => true,
             Self::Disc(stroke) => stroke.contains(x, z),
             Self::Boundary(segments) => contains(segments.iter().copied(), x, z),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_concave_outlines_preserve_boundaries_and_clearance_across_strips() {
+        let mut points: Vec<_> = (0_i16..=32)
+            .map(|i| [-80000. + f32::from(i % 2), 73000. + f32::from(i)])
+            .collect();
+        points.extend([[-79990., 73032.], [-79990., 73000.]]);
+        let outline = Polygon::new(points.clone());
+        for i in -4_i16..=44 {
+            for j in -4_i16..=132 {
+                let x = -80000. + f32::from(i) / 4.;
+                let z = 73000. + f32::from(j) / 4.;
+                assert_eq!(outline.contains(x, z), contains(edges(&points), x, z));
+                let full = distance(edges(&points), x, z);
+                for reach in [0., 0.25, 1., 4.] {
+                    let near = outline.edge_distance(x, z, reach);
+                    assert_eq!(near <= reach, full <= reach);
+                    assert_eq!(near.min(reach).to_bits(), full.min(reach).to_bits());
+                }
+            }
         }
     }
 }

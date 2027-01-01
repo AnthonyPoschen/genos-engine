@@ -737,6 +737,12 @@ zero displacement. The culler uses the current view projection and
 raster dimensions so zooming can recover a sample. Near-plane and
 hardware draws retain their existing paths.
 
+When the camera moves, the terrain runtime keeps overlapping grass tiles.
+It splits large batches of new tiles across up to four threads and waits
+for them before drawing. The order of the tiles and their seeds stay fixed.
+Long paint outlines use horizontal strips to limit the edges tested at each
+root. Exclusions use the same index.
+
 The [canopy index](../../crates/foliage/src/grass/canopy.rs) stores species
 weights and heights for each woody brush and indexes occupied 4 km squares.
 Each view subdivides those squares by projected width down to 16 m. The
@@ -744,6 +750,14 @@ terrain runtime uses aggregate patches only for trees beyond 1,024 m. Each leaf
 samples the latest paint at nine points. Erasure and polygon boundaries
 apply at each sample. A narrow strip can fall between samples, and a crown
 can extend past a boundary. Keep clearances in the paint around paved areas.
+
+During movement, a [worker](../../crates/scene-program/src/terrain/foliage/canopy.rs)
+reuses samples from squares shared with the previous view. It processes one
+view at a time. The editor keeps the last complete canopy while it waits,
+so distant crowns can lag behind a fast camera. Painting or restoring the
+field discards pending work and refreshes the canopy immediately.
+Run `cargo test -p genos-scene-program --lib movement_matches_fresh_paint`
+to compare the streamed patches with a fresh selection.
 
 Each leaf supplies up to four [shared crown instances](../../crates/render/src/foliage/canopy.rs)
 per layer on resident terrain. Their proportions come from patch width and

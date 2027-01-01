@@ -65,7 +65,8 @@ impl Grass {
         }
         self.strokes.push(stroke);
         if !polygon.is_empty() {
-            self.polygons.insert(id, polygon);
+            self.polygons
+                .insert(id, std::sync::Arc::new(super::zone::Polygon::new(polygon)));
         }
         self.plants.insert(id, sites.into());
         Ok(())

@@ -60,18 +60,19 @@ impl Grass {
             }
         }
         let before = sites.len();
+        let polygon = (!polygon.is_empty()).then(|| zone::Polygon::new(polygon));
         let area = zone::Area {
             stroke,
-            polygon: (!polygon.is_empty()).then_some(polygon.as_slice()),
+            polygon: polygon.as_ref(),
             layers: &[],
             exclusions: None,
         };
         let cell = |p: Point| p.map(|v| floor_i32(f64::from(v) / f64::from(spacing)));
         let mut lo = stroke.center.map(|v| v - stroke.radius);
         let mut hi = stroke.center.map(|v| v + stroke.radius);
-        if !polygon.is_empty() {
-            lo = std::array::from_fn(|i| polygon.iter().map(|p| p[i]).fold(f32::MAX, f32::min));
-            hi = std::array::from_fn(|i| polygon.iter().map(|p| p[i]).fold(f32::MIN, f32::max));
+        if let Some(outline) = &polygon {
+            lo = outline.lo;
+            hi = outline.hi;
         }
         let [x0, z0] = cell(lo);
         let [x1, z1] = cell(hi);

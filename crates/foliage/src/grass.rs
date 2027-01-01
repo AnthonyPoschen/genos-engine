@@ -75,7 +75,7 @@ pub struct Grass {
     strokes: Vec<Stroke>,
     formations: BTreeMap<usize, RockFormation>,
     plants: BTreeMap<usize, Arc<[[f32; 6]]>>,
-    polygons: BTreeMap<usize, Vec<[f32; 2]>>,
+    polygons: BTreeMap<usize, Arc<zone::Polygon>>,
     mixes: BTreeMap<usize, palette::Palette>,
     tree_meshes: std::collections::BTreeSet<String>,
     litter: std::collections::BTreeSet<usize>,
@@ -160,7 +160,8 @@ impl Grass {
                 .insert(index, palette::Palette::new(mix, scales, stroke.length[1])?);
         }
         if !polygon.is_empty() {
-            self.polygons.insert(index, polygon);
+            self.polygons
+                .insert(index, Arc::new(zone::Polygon::new(polygon)));
         }
         let result = self.paint_stroke(stroke, height_at);
         if result.is_err() {
