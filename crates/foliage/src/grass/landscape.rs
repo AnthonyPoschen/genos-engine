@@ -22,6 +22,61 @@ const RING: i16 = 8;
 const PAD: f32 = 1.4;
 const MAX_VERTICAL_SPACING: f32 = 256.;
 
+fn snap(v: Vec3, size: f32) -> Vec3 {
+    let axis = |x: f32| (x * 2.0 / size + 0.5).floor() * 0.5 * size;
+    Vec3::new(axis(v.x), axis(v.y), axis(v.z))
+}
+
+/// The moving part of one painted field. Only exchange windows between
+/// copies of the same paint and terrain revision.
+pub struct GrassWindow {
+    tiles: super::clumps::Tiles,
+    batches: BTreeMap<[u32; 3], Batch>,
+    focus: Option<Vec3>,
+}
+
+impl Grass {
+    /// Compare all the grid decisions that depend on the camera position.
+    #[must_use]
+    pub fn same_window(&self, a: Vec3, b: Vec3) -> bool {
+        super::clumps::focus_cell(a) == super::clumps::focus_cell(b)
+            && GRIDS.iter().take_while(|&&(side, _)| !self.guides_only || side <= 4)
+                .all(|&(side, _)| snap(a, f32::from(side)) == snap(b, f32::from(side)))
+    }
+
+    /// Share the immutable tile and root arrays with a camera worker.
+    #[must_use]
+    pub fn window(&self) -> GrassWindow {
+        GrassWindow {
+            tiles: self.tiles.clone(),
+            batches: self.batches.clone(),
+            focus: self.focus,
+        }
+    }
+
+    /// Move a completed window back to the caller, retaining the brush index.
+    #[must_use]
+    pub fn take_window(&mut self) -> GrassWindow {
+        GrassWindow {
+            tiles: std::mem::take(&mut self.tiles),
+            batches: std::mem::take(&mut self.batches),
+            focus: self.focus.take(),
+        }
+    }
+
+    /// Keep the latest wind and contact state on overlapping guide patches.
+    pub fn install_window(&mut self, mut window: GrassWindow) {
+        for (key, patch) in &mut window.batches {
+            if let Some(active) = self.batches.get(key) {
+                patch.clone_from(active);
+            }
+        }
+        self.tiles = window.tiles;
+        self.focus = window.focus;
+        self.batches = window.batches;
+    }
+}
+
 fn crown_radius(size: f32) -> f32 {
     // Limit how far the last grid extrapolates a single terrain slope.
     (size * 0.18).min(56.)
@@ -223,13 +278,8 @@ impl Grass {
                 break;
             }
             let size = f32::from(side);
-            let snap = |v: Vec3| {
-                // Keep snap intervals half-open on both sides of the origin.
-                let axis = |x: f32| (x * 2.0 / size + 0.5).floor() * 0.5 * size;
-                Vec3::new(axis(v.x), axis(v.y), axis(v.z))
-            };
-            let center = snap(eye);
-            if dirty.is_none() && edit.is_none() && center == snap(old) {
+            let center = snap(eye, size);
+            if dirty.is_none() && edit.is_none() && center == snap(old, size) {
                 continue;
             }
             let mut next = BTreeMap::new();

@@ -1,6 +1,7 @@
 mod canopy;
 mod forest;
 mod layers;
+mod prefetch;
 use super::Ground;
 use genos_debug::foliage::{count, read_vec, stats, update_wind};
 use genos_foliage::{
@@ -62,6 +63,7 @@ pub(crate) struct Foliage {
     canopy: CanopyDraw,
     canopy_count: usize,
     canopy_stream: canopy::Stream,
+    prefetch: prefetch::Prefetch,
     grass_focal_px: f32,
     floor: f32,
     eye: [f32; 3],
@@ -99,6 +101,7 @@ impl Foliage {
         self.eye = eye;
         self.on_floor = true;
         self.canopy_stream = canopy::Stream::default();
+        self.prefetch.invalidate();
         self.grass = Grass::terrain(Vec3::new(eye[0], eye[1], eye[2]));
         self.grass.set_tree_meshes(self.forest.ids.clone());
         self.wind = spec.wind.unwrap_or_default();
@@ -132,6 +135,7 @@ impl Foliage {
         world: &mut World,
         changed: &[(usize, super::Cell)],
     ) -> Result<(), String> {
+        self.prefetch.terrain_changed();
         let regions: Vec<_> = changed
             .iter()
             .map(|&(source, cell)| {
@@ -183,6 +187,7 @@ impl Foliage {
     }
 
     pub(super) fn follow(&mut self, eye: [f32; 3], ground: &Ground, world: &mut World) -> Result<(), String> {
+        let [x, y, z] = self.eye;
         self.eye = eye;
         self.project_forest(world, ground, false);
         let on_floor = ground
@@ -199,10 +204,15 @@ impl Foliage {
             world.update_runoff(eye, false, |x, z| ground.terrain_height([x, self.floor, z]));
         }
         let before = self.grass.clump_revision();
-        self.grass.follow_parallel(Vec3::new(eye[0], eye[1], eye[2]), |x, z| {
-            ground.height([x, self.floor, z])
-        })?;
-        if self.grass.clump_revision() != before
+        let groups = self.prefetch.follow(
+            &mut self.grass, &self.draw, ground, self.floor,
+            [Vec3::new(x, y, z), Vec3::new(eye[0], eye[1], eye[2])], world,
+        )?;
+        if let Some(groups) = groups {
+            self.grass_focal_px = world.vegetation_focal_px;
+            self.draw.install(world, &self.grass, groups);
+            self.draw.set_hidden(world, !self.on_floor);
+        } else if self.grass.clump_revision() != before
             || (world.vegetation_focal_px - self.grass_focal_px).abs() >= 0.05 * world.vegetation_focal_px
         {
             self.bind_grass(world);
@@ -248,6 +258,7 @@ impl Foliage {
     }
 
     fn replant(&mut self, world: &mut World, ground: &Ground) {
+        self.prefetch.invalidate();
         self.set_cover(world);
         world.update_runoff(self.eye, false, |x, z| ground.terrain_height([x, self.floor, z]));
         self.bind_grass(world);
@@ -509,6 +520,8 @@ impl Foliage {
             fields.extend([
                 ("planted_instances".into(), count(self.layers.instances.len())),
                 ("canopy_patches".into(), count(self.canopy_count)),
+                ("grass_prefetch_hits".into(), count(self.prefetch.hits)),
+                ("grass_prefetch_misses".into(), count(self.prefetch.misses)),
                 ("resident_clumps".into(), count(clumps)),
                 ("resident_details".into(), count(self.grass.details().count())),
                 (

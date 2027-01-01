@@ -57,6 +57,10 @@ const MOWN: f32 = 0.35;
 const INFILL: u8 = 3;
 const DETAIL: u8 = 4;
 const FOCUS_STEP: f32 = 2.;
+
+pub(super) fn focus_cell(eye: Vec3) -> [i32; 3] {
+    [eye.x, eye.y, eye.z].map(|v| floor_i32(f64::from(v / FOCUS_STEP)))
+}
 const LEVELS: [(f32, i16, u32); 5] = [
     (TILE, 9, 512),
     (64., 10, 384),
@@ -470,7 +474,7 @@ impl Grass {
         dirty: Option<&dyn Fn([f32; 2], [f32; 2]) -> bool>,
         parallel: Option<&SharedGround<'_>>,
     ) -> bool {
-        let close = [eye.x, eye.y, eye.z].map(|v| floor_i32(f64::from(v / FOCUS_STEP)));
+        let close = focus_cell(eye);
         if self.tiles.close == Some(close) && edit.is_none() && dirty.is_none() {
             return false;
         }

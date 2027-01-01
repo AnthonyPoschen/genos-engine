@@ -790,15 +790,34 @@ additional grids for flight diagnostics.
 The renderer borrows grass placements with `Grass::visible_clumps`.
 `Grass::clumps_for_view` returns owned copies in the same order.
 
-During camera travel, `Grass::follow_parallel` rebuilds newly exposed guide
-patches in parallel. Each patch reads the current ground and the brush history
-in paint order. The renderer distributes large batches of existing plant
-meshes across packing workers. It installs the results in the original order
-before drawing that frame. Small batches stay on the calling thread.
+During travel a [grass worker](../../crates/scene-program/src/terrain/foliage/prefetch.rs)
+uses the last camera displacement to prepare one frame ahead. It shares
+resident heights and immutable roots with the live scene. It computes the
+new clumps, guide patches and visible mesh groups in paint order. It also
+builds spatial indexes for meshes already in the scene. New meshes still
+register on the frame thread.
+The frame accepts a result only when the actual camera selects the same
+clump cell, guide grids and focal length. Existing guides keep their current
+wind and contact motion. The renderer installs the placements in the
+original order.
+
+A missed prediction, late worker or teleport uses the actual view on the
+frame thread. A change to ground samples or support geometry discards
+the prediction and replaces the shared height data. Paint and palette
+edits also replace the worker. The previous frame's vegetation never substitutes
+for a missing prediction. Fast turns and changing speed can therefore
+still cost a full update.
+
 Compare `EDITOR_US stream` on the same camera path with
 [`--performance-profile`](editor/README.md#measure-the-renderer-during-a-capture).
+Check `grass_prefetch_hits` and `grass_prefetch_misses` in `foliage_stats`
+for accepted and missed predictions. Run
+`cargo test -p genos-scene-program --lib grass_prefetch` to check wind
+during a prediction, a camera jump and an edit before delivery.
 Run `cargo test -p genos-foliage --lib parallel_travel` to compare placement
-and guide order with serial travel.
+and guide order with serial travel. Run
+`cargo test -p genos-render --lib clumps_reuse_geometry` to compare the
+packed placements after a camera move and a wind change.
 
 The [ground cover](../../crates/render/shaders/grass_cover.glsl)
 continues to the visible terrain horizon. Density, blade area and the

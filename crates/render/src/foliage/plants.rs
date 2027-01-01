@@ -223,7 +223,7 @@ fn build_replacement(object: &Object, plants: &[Plant]) -> (Bounds, Batch) {
     (bounds, Batch::new(*slot, data, [0.; 3]))
 }
 
-fn install(world: &mut World, object: usize, (bounds, mut batch): (Bounds, Batch)) {
+pub(super) fn install(world: &mut World, object: usize, (bounds, mut batch): (Bounds, Batch)) {
     world.objects[object].bounds = bounds;
     world.objects[object].hidden = false;
     let Some(old) = world.plants.get_mut(&batch.family) else {
@@ -239,12 +239,19 @@ pub(crate) fn replant(world: &mut World, object: usize, plants: &[Plant]) {
 }
 
 pub(super) fn replant_groups(world: &mut World, groups: &[(usize, &[Plant])]) {
+    if groups.is_empty() {
+        return;
+    }
+    let inputs: Vec<_> = groups.iter().map(|&(i, plants)| (&world.objects[i], plants)).collect();
+    for (&(object, _), replacement) in groups.iter().zip(build_groups(&inputs)) {
+        install(world, object, replacement);
+    }
+}
+
+pub(super) fn build_groups(groups: &[(&Object, &[Plant])]) -> Vec<(Bounds, Batch)> {
     let count: usize = groups.iter().map(|(_, plants)| plants.len()).sum();
     if groups.len() < 2 || count < 4096 {
-        for &(object, plants) in groups {
-            replant(world, object, plants);
-        }
-        return;
+        return groups.iter().map(|&(object, plants)| build_replacement(object, plants)).collect();
     }
     let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(6)).min(groups.len());
     let mut ready: Vec<_> = groups.iter().map(|_| None).collect();
@@ -258,17 +265,13 @@ pub(super) fn replant_groups(world: &mut World, groups: &[(usize, &[Plant])]) {
         static REPLANT: std::cell::RefCell<crate::pack::workers::Team> = std::cell::RefCell::default();
     }
     REPLANT.with_borrow_mut(|team| {
-        let objects = &world.objects;
         team.run(&mut lanes, |lane| {
             for (&(object, plants), result) in lane.drain(..) {
-                *result = Some(build_replacement(&objects[object], plants));
+                *result = Some(build_replacement(object, plants));
             }
         });
     });
-    for (&(object, _), result) in groups.iter().zip(ready) {
-        let Some(replacement) = result else { unreachable!("unbuilt plant batch") };
-        install(world, object, replacement);
-    }
+    ready.into_iter().map(|result| result.unwrap_or_else(|| unreachable!("unbuilt plant batch"))).collect()
 }
 
 /// Vertex order is [original forks, common limbs, alternate forks]. Each

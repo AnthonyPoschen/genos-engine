@@ -1,5 +1,5 @@
 //! Landscape and painted grass share the plant placement and wind path.
-use super::spatial::BatchKind;
+use super::spatial::{Batch, BatchKind};
 use super::{plants, xyz, BoneDualQuat, Plant, PlantMesh, Vec3, World};
 use genos_foliage::grass::{Grass, GrassBundle};
 use std::{collections::BTreeMap, sync::Arc};
@@ -98,6 +98,12 @@ struct Imported {
 pub fn bundle_preview(id: &str) -> Option<PlantMesh> {
     let bundle = GrassBundle::parse(id)?;
     Some(tuft(if bundle.dense { MOWN + bundle.form } else { bundle.form }))
+}
+
+/// Placements in the mesh order of the draw that prepared them.
+pub struct GrassGroups {
+    variants: Vec<Vec<Plant>>,
+    prepared: BTreeMap<usize, (super::Bounds, Batch)>,
 }
 
 #[derive(Clone, Debug)]
@@ -233,6 +239,33 @@ impl GrassDraw {
 
     /// Reuse the immutable tuft meshes and material slots across terrain edits.
     pub fn replant(&mut self, world: &mut World, grass: &Grass) {
+        let variants = self.groups(grass, world.vegetation_focal_px);
+        self.install(world, grass, GrassGroups { variants, prepared: BTreeMap::new() });
+    }
+
+    /// Keep the existing mesh handles and prepare their spatial trees off-thread.
+    /// Recreate the worker on palette edits or when resetting the draw slots.
+    pub fn preparer(&self, world: &World) -> impl Fn(&Grass, f32) -> GrassGroups + Send + 'static {
+        let draw = self.clone();
+        let objects: Vec<Vec<_>> = self.slots.iter().map(|slots| {
+            slots.objects.iter().map(|&id| (id, world.objects[id].clone())).collect()
+        }).collect();
+        move |grass, focal| {
+            let variants = draw.groups(grass, focal);
+            let mut ids = Vec::new();
+            let mut inputs = Vec::new();
+            for (group, slots) in variants.iter().zip(&objects) {
+                for (batch, (id, mesh)) in group.chunks(usize::from(u16::MAX)).zip(slots) {
+                    ids.push(*id);
+                    inputs.push((mesh, batch));
+                }
+            }
+            let prepared = ids.into_iter().zip(plants::build_groups(&inputs)).collect();
+            GrassGroups { variants, prepared }
+        }
+    }
+
+    fn groups(&self, grass: &Grass, focal_px: f32) -> Vec<Vec<Plant>> {
         let mut groups = vec![Vec::new(); self.slots.len()];
         if grass.is_landscape() {
             for detail in grass.details() {
@@ -249,7 +282,7 @@ impl GrassDraw {
                 }
             }
             let distant = crate::gate::guard(crate::gate::GRASS_CLUMPS);
-            for clump in grass.visible_clumps(world.vegetation_focal_px) {
+            for clump in grass.visible_clumps(focal_px) {
                 let tier = usize::from(clump.variant);
                 if !distant && (FORMS..MOWN).contains(&tier) {
                     continue;
@@ -276,7 +309,12 @@ impl GrassDraw {
                 });
             }
         }
-        self.upload(world, &groups, BatchKind::Grass);
+        groups
+    }
+
+    /// Apply groups prepared against this mesh palette and field.
+    pub fn install(&mut self, world: &mut World, grass: &Grass, groups: GrassGroups) {
+        self.upload(world, &groups.variants, BatchKind::Grass, groups.prepared);
         self.sync(world, grass);
     }
 
@@ -307,10 +345,13 @@ impl GrassDraw {
                 });
             }
         }
-        self.upload(world, &groups, BatchKind::Plant);
+        self.upload(world, &groups, BatchKind::Plant, BTreeMap::new());
     }
 
-    fn upload(&mut self, world: &mut World, groups: &[Vec<Plant>], kind: BatchKind) {
+    fn upload(
+        &mut self, world: &mut World, groups: &[Vec<Plant>], kind: BatchKind,
+        mut prepared: BTreeMap<usize, (super::Bounds, Batch)>,
+    ) {
         let mut replacements = Vec::new();
         for (variant, (group, slots)) in groups.iter().zip(&mut self.slots).enumerate() {
             let kind = if variant >= VARIANTS && self.imports[variant - VARIANTS].rigid {
@@ -326,7 +367,11 @@ impl GrassDraw {
             slots.active = batches.len();
             for (i, batch) in batches.enumerate() {
                 if let Some(&object) = slots.objects.get(i) {
-                    replacements.push((object, batch));
+                    if let Some(replacement) = prepared.remove(&object) {
+                        plants::install(world, object, replacement);
+                    } else {
+                        replacements.push((object, batch));
+                    }
                 } else {
                     let mesh = if variant < VARIANTS {
                         tuft(variant)
@@ -510,13 +555,7 @@ mod tests {
         view[10] = 0.005;
         view[14] = 0.5;
         let mut memory = FrameMemory::default();
-        let mut samples = |world: &World| {
-            pack_frame(world, &view, [0.; 3], &mut memory)
-                .bones
-                .iter()
-                .map(|b| b.dual)
-                .collect::<Vec<_>>()
-        };
+        let mut samples = |world: &World| pack_frame(world, &view, [0.; 3], &mut memory).bones;
         let still = samples(&world);
         assert_eq!(still.len(), count);
         field.step(0.2, 0.1, &Wind::new(Vec3::X * 6.0, 0.8, 42), &[]);
@@ -529,6 +568,17 @@ mod tests {
         draw.replant(&mut world, &field);
         assert_eq!(world.objects.len(), objects);
         assert_eq!(samples(&world), moving);
+
+        let prepare = draw.preparer(&world);
+        field.follow(Vec3::new(68., 1., 0.), |_, _| Some(0.))?;
+        let next = prepare(&field, world.vegetation_focal_px);
+        field.step(0.2, 0.3, &Wind::new(Vec3::Z * 5., 0.6, 13), &[]);
+        draw.install(&mut world, &field, next);
+        let predicted = samples(&world);
+        assert!(!predicted.is_empty());
+        assert_ne!(predicted, moving);
+        draw.replant(&mut world, &field);
+        assert_eq!(predicted, samples(&world));
         Ok(())
     }
 

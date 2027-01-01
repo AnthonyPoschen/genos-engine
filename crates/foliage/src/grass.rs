@@ -18,6 +18,7 @@ mod exclusion;
 mod forest;
 mod index;
 mod landscape;
+pub use landscape::GrassWindow;
 pub mod meadow;
 mod replay;
 mod zone;

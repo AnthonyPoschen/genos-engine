@@ -20,7 +20,7 @@ use crate::world::{identity_pose, BoneDualQuat, Bounds, DrawKind, Object, Surfac
 use genos_foliage::strand::Batch;
 use genos_math::Vec3;
 mod grass;
-pub use grass::{GrassDraw, bundle_preview, grass_preview};
+pub use grass::{GrassDraw, GrassGroups, bundle_preview, grass_preview};
 
 pub(crate) const MAT_STRAND: u32 = 1 << 25;
 
