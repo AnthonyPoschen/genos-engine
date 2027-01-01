@@ -6,6 +6,15 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 
+# Resource samples go to the runner PVC. A missing PVC, or any logging
+# error, leaves the gate result unchanged.
+diag="$root/scripts/ci-gate-knockout-diag.sh"
+bash "$diag" start || true
+trap 'bash "$diag" stop || true' EXIT
+gate_sample() {
+  bash "$diag" sample "$1" "$2" || true
+}
+
 # House /runner-work is 80Gi and the pod memory cap is 16Gi. Print both at
 # the phase boundaries so a runner that disappears mid-job leaves the last
 # disk and peak-memory numbers in the log.
@@ -163,18 +172,31 @@ if ! grep -q '^knockout = \["genos-render/knockout"\]$' examples/stress/Cargo.to
 fi
 
 echo "==> presented-frame gates, guards on"
+gate_sample baseline froxel_gpu
 cargo test -p genos-render --test froxel_gpu -- --test-threads=1 --nocapture
+gate_sample baseline particles_light
 cargo test -p genos-render --test particles_light -- --test-threads=1 --nocapture
+gate_sample baseline gate_presented
 cargo test -p genos-render --test gate_presented -- --test-threads=1 --nocapture
+gate_sample baseline restir_moving_grain
 cargo test -p genos-render --test restir_moving_grain -- --test-threads=1 --nocapture
+gate_sample baseline penumbra
 cargo test -p genos-render --test penumbra the_penumbra_is_in_the_presented_frame -- --test-threads=1 --exact --nocapture
+gate_sample baseline cone_stability
 cargo test -p genos-render --test cone_stability -- --test-threads=1 --nocapture
+gate_sample baseline cone_moving_shadow_drag
 cargo test -p genos-render --test cone_moving_shadow a_lamp_drag_after_a_pause_uses_the_current_shadow -- --exact --nocapture
+gate_sample baseline cone_moving_shadow_wheel
 cargo test -p genos-render --test cone_moving_shadow a_rolling_wheel_keeps_its_shadow_and_leaves_no_trail -- --exact --nocapture
+gate_sample baseline cone_specular
 cargo test -p genos-render --test cone_specular -- --test-threads=1 --nocapture
+gate_sample baseline scope_picture
 cargo test -p genos-render --test scope_picture -- --test-threads=1 --nocapture
+gate_sample baseline material_stream
 cargo test -p genos-render --test material_stream a_material_beyond_the_device_limit_keeps_its_colour -- --exact
+gate_sample baseline atlas_stream
 cargo test -p genos-render --test atlas_stream -- --test-threads=1 --nocapture
+gate_sample baseline nanite_presented
 cargo test -p genos-render --test nanite_presented -- --test-threads=1 --nocapture
 
 report_resources "baseline done"
@@ -189,12 +211,14 @@ for entry in "${tests[@]}"; do
   echo "==> knockout ${guard} on ${name} (must go red)"
   log=$(mktemp)
   set +e
+  gate_sample knockout "$name"
   GENOS_KNOCKOUT="$guard" cargo test -p genos-render --features knockout --test "$binary" \
     "$name" -- --test-threads=1 --exact 2>&1 | tee "$log"
   status=${PIPESTATUS[0]}
   set -e
   if [[ "$status" -eq 0 ]]; then
     # A passing test hides its output. Run it once more for the numbers it grades.
+    gate_sample knockout "$name"
     GENOS_KNOCKOUT="$guard" cargo test -p genos-render --features knockout --test "$binary" \
       "$name" -- --test-threads=1 --exact --nocapture 2>&1 | grep -E "gate|presented|^test " || true
     echo "FAIL: ${name} still passed with GENOS_KNOCKOUT=${guard}" >&2
