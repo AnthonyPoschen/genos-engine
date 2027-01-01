@@ -279,7 +279,8 @@ including later repaints. Save and reload preserve them. The foliage
 viewer's stats report the count under `exclusions`.
 
 Grass clumps reserve their maximum wind radius and ground details reserve
-their height. Shrubs reserve one plant height and trees half their height
+their height. A painted disc whose sampled roots all fail that radius still
+keeps one shortest-length clump at the centre when the centre can hold it. Shrubs reserve one plant height and trees half their height
 for crown spread. Optional nonnegative `clearance` adds metres to both
 woody radii, defaulting to zero. Increase this margin for unusually broad
 or leaning plants. The distant canopy uses the same rule at its sampling

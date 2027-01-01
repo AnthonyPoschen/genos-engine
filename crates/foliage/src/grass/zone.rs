@@ -216,4 +216,13 @@ impl TileMask {
             Self::Boundary(segments) => contains(segments.iter().copied(), x, z),
         }
     }
+
+    /// Deepest interior point of a disc, used when every sampled root fails
+    /// the wind-radius clearance of a small painted patch.
+    pub fn disc_center(&self) -> Option<Point> {
+        match self {
+            Self::Disc(stroke) => Some(stroke.center),
+            Self::Full | Self::Boundary(_) => None,
+        }
+    }
 }

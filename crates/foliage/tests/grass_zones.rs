@@ -208,3 +208,27 @@ fn circle_cut_removes_overhanging_tufts_in_the_next_tile() -> Result<(), String>
     assert_eq!(reopened.clumps().collect::<Vec<_>>(), kept);
     Ok(())
 }
+
+#[test]
+fn a_one_metre_disc_keeps_a_clump_inside_the_wind_radius() -> Result<(), String> {
+    let mut field = Grass::terrain(Vec3::ZERO);
+    field.apply(
+        genos_foliage::grass::Stroke {
+            center: [0., 0.],
+            radius: 1.,
+            seed: 13,
+            length: [0.25, 0.65],
+            width: 0.025,
+            density: 64,
+        },
+        flat,
+    )?;
+    let clumps: Vec<_> = field.clumps().collect();
+    assert!(!clumps.is_empty(), "a painted disc still shows grass");
+    for c in &clumps {
+        let radius = c.grass_radius().expect("grass clump");
+        assert!(c.root.x.hypot(c.root.z) + radius <= 1. + 1.0e-4);
+        assert!((0.24999..=0.65).contains(&c.height));
+    }
+    Ok(())
+}
