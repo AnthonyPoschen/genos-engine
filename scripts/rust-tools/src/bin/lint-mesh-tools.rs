@@ -1,25 +1,21 @@
 //! Fail when skills/mesh-editing/TOOLS.md and the mesh command registry disagree.
 
+use genos_tools::{root, Result};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-fn main() {
-    let root = std::env::args()
+fn main() -> Result<()> {
+    let base = std::env::args()
         .nth(1)
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
-    if let Err(errors) = check(&root) {
-        for error in errors {
-            eprintln!("{error}");
-        }
-        std::process::exit(1);
-    }
+        .unwrap_or_else(|| root().to_path_buf());
+    check(&base)
 }
 
-fn check(root: &Path) -> Result<(), Vec<String>> {
-    let registry = registry_names(root)?;
-    let tools = tools_names(root)?;
+fn check(base: &Path) -> Result<()> {
+    let registry = registry_names(base)?;
+    let tools = tools_names(base)?;
     let mut errors = Vec::new();
     for name in registry.difference(&tools) {
         errors.push(format!("TOOLS.md is missing registry command `{name}`"));
@@ -30,12 +26,12 @@ fn check(root: &Path) -> Result<(), Vec<String>> {
     if errors.is_empty() {
         Ok(())
     } else {
-        Err(errors)
+        Err(errors.join("\n").into())
     }
 }
 
-fn registry_names(root: &Path) -> Result<BTreeSet<String>, Vec<String>> {
-    let dir = root.join("crates/meshkernel/src/document");
+fn registry_names(base: &Path) -> Result<BTreeSet<String>> {
+    let dir = base.join("crates/meshkernel/src/document");
     let mut names = BTreeSet::new();
     let files = [
         dir.join("groups.rs"),
@@ -47,10 +43,10 @@ fn registry_names(root: &Path) -> Result<BTreeSet<String>, Vec<String>> {
         dir.join("sculpt.rs"),
         dir.join("select_registry.rs"),
         dir.join("links_registry.rs"),
-        root.join("crates/meshkernel/src/document.rs"),
+        base.join("crates/meshkernel/src/document.rs"),
     ];
     for path in files {
-        let text = fs::read_to_string(&path).map_err(|e| vec![format!("{}: {e}", path.display())])?;
+        let text = fs::read_to_string(&path)?;
         let mut in_command = false;
         for line in text.lines() {
             if line.contains("Command {") {
@@ -67,16 +63,16 @@ fn registry_names(root: &Path) -> Result<BTreeSet<String>, Vec<String>> {
         }
     }
     if names.is_empty() {
-        return Err(vec!["no registry commands found".into()]);
+        return Err("no registry commands found".into());
     }
     Ok(names)
 }
 
-fn tools_names(root: &Path) -> Result<BTreeSet<String>, Vec<String>> {
-    let path = root.join("skills/mesh-editing/TOOLS.md");
-    let text = fs::read_to_string(&path).map_err(|e| vec![format!("{}: {e}", path.display())])?;
+fn tools_names(base: &Path) -> Result<BTreeSet<String>> {
+    let path = base.join("skills/mesh-editing/TOOLS.md");
+    let text = fs::read_to_string(&path)?;
     let Some(section) = text.split("## Registry").nth(1) else {
-        return Err(vec!["TOOLS.md has no ## Registry section".into()]);
+        return Err("TOOLS.md has no ## Registry section".into());
     };
     let mut names = BTreeSet::new();
     for line in section.lines() {
@@ -88,7 +84,7 @@ fn tools_names(root: &Path) -> Result<BTreeSet<String>, Vec<String>> {
         }
     }
     if names.is_empty() {
-        return Err(vec!["TOOLS.md ## Registry has no command rows".into()]);
+        return Err("TOOLS.md ## Registry has no command rows".into());
     }
     Ok(names)
 }
