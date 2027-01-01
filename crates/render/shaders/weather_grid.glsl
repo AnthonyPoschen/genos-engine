@@ -640,7 +640,6 @@ vec4 weather_grid_depth(uint at, vec3 eye, vec3 ray, float limit, bool solar, fl
 
 // The high bits mark surface air, reduced sky and reflected sky for glass.
 const uint SKY_LOW = 0x40000000u;
-const uint SKY_GLASS = 0x20000000u;
 const uint SKY_INDEX_MASK = 0x1fffffffu;
 #if defined(GENOS_HDR_COMPOSE) || defined(GENOS_AIR_BUILD)
 const uvec2 AIR_DIMS = uvec2(328,184);
@@ -653,9 +652,12 @@ uint air_stride(uvec2 dims) {
 const uvec2 LOW_SKY_DIMS = uvec2(96,56);
 const uvec2 SKY_DIMS = uvec2(176,104);
 const uvec2 SEA_DIMS = uvec2(96,56);
+#if defined(GENOS_GLASS) || defined(GENOS_SKY_BUILD)
+const uint SKY_GLASS = 0x20000000u;
 const uvec2 GLASS_DIMS = uvec2(96,80);
 const uint GLASS_OFFSET = SKY_DIMS.x*SKY_DIMS.y + 2u*SEA_DIMS.x*SEA_DIMS.y;
 const float GLASS_TURN = 6.28318530718;
+#endif
 // The raster forward vector contains subpixel jitter. Keep the grid
 // fixed in world directions and project each jittered ray into it.
 vec3 sky_forward() {
@@ -759,7 +761,6 @@ vec4 weather_path(vec3 eye, vec3 ray, float limit, bool solar, vec3 sun, out vec
     }
 #endif
     uvec4 header = scene.tail[at+1u];
-    uint sites = header.w & 255u;
     // Global ceiling includes higher terrain in every nested site.
     float air_end = limit;
     if (!solar && ray.y >= 0.0) {
@@ -773,7 +774,7 @@ vec4 weather_path(vec3 eye, vec3 ray, float limit, bool solar, vec3 sun, out vec
     uint previous = 0u;
     // Solar depths are additive. The view alternates between the parent
     // and each intersected site once, in ray order.
-    uint visits = solar ? sites + 1u : sites * 2u + 1u;
+    uint visits = (header.w & 255u) * (solar ? 1u : 2u) + 1u;
     for (uint i=0u; i<visits && tau.x<OPAQUE_AIR_DEPTH; ++i) {
         uint child;
         vec4 part = weather_grid_depth(grid,eye,ray,limit,solar,air_end,cursor,previous,child,
