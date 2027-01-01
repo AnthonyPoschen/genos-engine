@@ -494,6 +494,10 @@ impl World {
         let mut prototypes = HashMap::<(usize, usize, Option<u8>), usize>::new();
         let (mut scene_lo, mut scene_hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
         for (instance_index, instance) in scene.instances.iter().enumerate() {
+            // Character support is a collision proxy, including in mesh previews.
+            if instance.node_name.as_deref().is_some_and(|name| name.ends_with(".walk")) {
+                continue;
+            }
             let pose = mul(place, &instance.transform);
             let Some(mesh) = scene.meshes.get(instance.mesh) else {
                 continue;
@@ -1714,6 +1718,20 @@ mod tests {
             assert_eq!(color[..3], sample.base.map(linear_to_srgb_u8));
             assert_eq!(color[3], quantize_u8(sample.metallic));
             assert_eq!(n[3], quantize_u8(sample.roughness));
+        }
+    }
+
+    #[test]
+    fn walk_proxies_never_draw_or_replace_the_treads() {
+        let mut scene = textured_quad(0., AlphaMode::Opaque);
+        scene.instances.resize(2, scene.instances[0].clone());
+        scene.instances[0].node_name = Some("steps.walk".into());
+        scene.instances[1].node_name = Some("steps.deck".into());
+        for stream in [false, true] {
+            let mut world = empty_world();
+            let parts: Vec<_> = world.terrain_parts(&scene, stream).collect();
+            assert_eq!(parts.len(), 1);
+            assert_eq!(parts[0].0, 1);
         }
     }
 

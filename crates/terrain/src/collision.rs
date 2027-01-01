@@ -230,6 +230,7 @@ pub struct Obstacles {
     stream: Option<paging::Stream>,
     ground: Index,
     deck: Index,
+    walking: Index,
     patches: patch::Patches,
     pieces: Vec<(Range<usize>, Piece)>,
     damage: RwLock<Damage>,
@@ -269,6 +270,7 @@ impl Obstacles {
                 continue;
             }
             let index = match name.rsplit_once('.') {
+                Some((_, "walk")) => &mut self.walking,
                 Some((_, "solid" | "shard")) => &mut self.solid,
                 Some((_, "debris" | "rubble")) => continue,
                 _ => {
@@ -328,6 +330,7 @@ impl Obstacles {
         self.solid.build();
         self.ground.build();
         self.deck.build();
+        self.walking.build();
         self.patches.build();
     }
 
@@ -349,6 +352,23 @@ impl Obstacles {
     #[must_use]
     pub fn deck_triangles(&self) -> usize {
         self.deck.faces.len()
+    }
+
+    /// Number of character-only support triangles in the terrain model.
+    #[must_use]
+    pub fn walking_triangles(&self) -> usize {
+        self.walking.faces.len()
+    }
+
+    /// Resolve a character's feet against a `.walk` surface near the selected
+    /// physical floor. The vertical window keeps other storeys independent.
+    /// Pass the result of `support_height` as `physical_y`. Wheels and other
+    /// bodies should keep using that physical height directly.
+    #[must_use]
+    pub fn walking_height(&self, at: Vec3, physical_y: f32) -> f32 {
+        const RISER: f32 = 0.24;
+        let low = Vec3::new(at.x, physical_y - RISER, at.z);
+        self.walking.highest(low, physical_y + RISER).unwrap_or(physical_y)
     }
 
     /// Highest `.ground` surface up to 0.5 m above the resident floor at Y.

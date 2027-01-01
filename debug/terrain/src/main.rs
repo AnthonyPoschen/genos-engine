@@ -38,7 +38,7 @@ LOD reports each inset cell's sample stride and blend on arrival.
 Use the regional sample spacing, vertical offset and camera position in metres. Dump reads one cell.
 Sample returns a bilinear height at local coordinates from 0 to 256 metres.
 It reports the nearest sRGB sample or null.
-Support reports the walking or driving height and tyre surface on a model.
+Support reports physical support_y, character walking_y and the tyre surface.
 Supply the eye, body or wheel hub X Y Z and the bare terrain height in world metres.
 Sweep tests a walker against the model's .solid nodes and reports the
 .ground triangle count and hit index. Supply start and end at the feet in world metres.
@@ -121,9 +121,11 @@ fn run(args: &[String]) -> Result<(), String> {
                 |surface| format!(r#""{}""#, surface.as_str()),
             );
             println!(
-                r#"{{"deck_triangles":{},"support_y":{},"surface":{surface},"surface_source":"{source}"}}"#,
+                r#"{{"deck_triangles":{},"support_y":{},"walking_triangles":{},"walking_y":{},"surface":{surface},"surface_source":"{source}"}}"#,
                 index.deck_triangles(),
-                at.y
+                at.y,
+                index.walking_triangles(),
+                index.walking_height(at, at.y)
             );
         }
         [cmd, path, coordinates @ ..] if cmd == "sweep" && coordinates.len() == 6 => {

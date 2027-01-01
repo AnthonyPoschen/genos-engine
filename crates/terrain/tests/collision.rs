@@ -344,3 +344,45 @@ fn trace_requests_validate_the_selected_game_profile() -> Result<(), String> {
     assert_eq!(scene.damage_revision(), 0);
     Ok(())
 }
+
+#[test]
+fn a_walk_surface_only_replaces_the_nearby_floor_for_characters() -> Result<(), String> {
+    let origin = Vec3::new(-80_000., 30., 74_000.);
+    let panel = |near, far| GltfMesh {
+        primitives: vec![Primitive {
+            positions: vec![[0., near, 0.], [1., near, 0.], [1., far, 1.], [0., far, 1.]],
+            indices: vec![0, 2, 1, 0, 3, 2],
+            ..Primitive::default()
+        }],
+        ..GltfMesh::default()
+    };
+    let place = |mesh, name: &str, height| MeshInstance {
+        node_name: Some(name.into()),
+        transform: Mat4::from_translation(origin + Vec3::Y * height).cols,
+        mesh,
+        skin: None,
+    };
+    let mut site = Obstacles::default();
+    site.add_model(&GltfScene {
+        meshes: vec![panel(0.2, 0.2), panel(0., 0.2)],
+        instances: vec![
+            place(0, "step.deck", 0.),
+            place(1, "step.walk", 0.),
+            place(1, "upstairs.walk", 3.),
+        ],
+        ..GltfScene::default()
+    })?;
+    site.build();
+    assert_eq!((site.walking_triangles(), site.deck_triangles(), site.triangles()), (4, 2, 0));
+    for i in (0_u16..=16).chain((0..16).rev()) {
+        let z = f32::from(i) / 16.;
+        let at = origin + Vec3::new(0.5, 0., z);
+        let tread = site.support_height(at, origin.y);
+        assert_eq!(tread, 30.2);
+        assert!((site.walking_height(at, tread) - (30. + 0.2 * z)).abs() < 1e-5);
+        assert_eq!(site.walking_height(at, 29.), 29.);
+        assert_eq!(site.walking_height(at + Vec3::X, tread), tread);
+        assert!((site.walking_height(at, 33.2) - (33. + 0.2 * z)).abs() < 1e-5);
+    }
+    Ok(())
+}

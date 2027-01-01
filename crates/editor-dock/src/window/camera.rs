@@ -130,6 +130,11 @@ impl Default for CameraState {
 }
 
 impl CameraState {
+    fn walking_floor(&self, eye: Vec3, height: &dyn Fn(Vec3) -> Option<f32>) -> Option<f32> {
+        let y = height(eye)?;
+        Some(self.obstacles.as_ref().map_or(y, |site| site.walking_height(eye, y)))
+    }
+
     pub(super) fn walking(&self) -> bool {
         self.mode == Mode::Walk
     }
@@ -251,7 +256,7 @@ impl Editor {
     }
 
     pub(super) fn update_ground(&mut self, height: &dyn Fn(Vec3) -> Option<f32>) {
-        let ground = height(self.live.camera.eye());
+        let ground = self.live.cam.walking_floor(self.live.camera.eye(), height);
         if ground.is_some() && self.live.cam.ground.is_none() {
             self.live.cam.hint_until = self.live.now_ms.saturating_add(HINT_MS);
         }
@@ -331,14 +336,14 @@ impl Editor {
                     camera.eye() - lift,
                     requested,
                     self.live.cam.parked,
-                    &|foot| height(foot + lift),
+                    &|foot| self.live.cam.walking_floor(foot + lift, height),
                 );
             }
         }
         camera.target += requested;
         self.live.cam.remainder = requested - (camera.target - before);
         if walking {
-            if let Some(y) = height(camera.eye()) {
+            if let Some(y) = self.live.cam.walking_floor(camera.eye(), height) {
                 self.live.cam.ground = Some(y);
                 camera.stand_on(y);
             } else {
@@ -507,7 +512,7 @@ impl Editor {
                 number("pitch", now.pitch)?,
                 number("distance", now.distance)?,
             );
-            let ground = height(next.eye());
+            let ground = self.live.cam.walking_floor(next.eye(), height);
             if mode == Mode::Walk {
                 next.stand_on(ground.ok_or("Walk needs terrain below the camera")?);
             }
