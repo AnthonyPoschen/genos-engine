@@ -25,20 +25,25 @@ void main() {
         return;
     }
     uvec2 p = cone_gather_pixel(cell, scale);
-    uint slot = cone_gather_at() + (cell.y * cells.x + cell.x) * CONE_GATHER_WORDS;
+    uint count = cells.x * cells.y;
+    uint slot = cone_grid_slot(cell, cells);
     vec3 pos;
     vec3 n;
     if (!lighting_pos_normal(p, pos, n)) {
         cwork.w[slot] = CONE_GATHER_NONE;
         return;
     }
-    vec3 raw = cone_pixel_gather(p.y * pc.dims.x + p.x, pos, n, true);
+    uint pixel = p.y * pc.dims.x + p.x;
+    vec3 surface_n = lighting_surface_normal(gbuf_word(pixel, 4u), n);
+    bool two_sided = (gbuf_word(pixel, 2u) & (1u << 24u)) != 0u;
+    vec3 raw = cone_pixel_gather(pixel, pos, n, surface_n, two_sided, true);
     if (scale > 1u && landscape_rank_lamps()) {
-        uint count = cells.x * cells.y;
         uint cache = cone_reuse_at(cell, cells);
         // Store one plane per component so adjacent cells write adjacent words.
         for (uint c = 0u; c < 3u; ++c) {
             cwork.w[cache + c * count] = floatBitsToUint(raw[c]);
+            cwork.w[cache + (CONE_POSITION + c) * count] = floatBitsToUint(pos[c]);
+            cwork.w[cache + (CONE_NORMAL + c) * count] = floatBitsToUint(surface_n[c]);
         }
         for (uint k = 0u; k < CONE_PIXEL_LAMPS; ++k) {
             if (gather_lamp[k] != 0u && gather_seen[k] != 1.0) {
@@ -48,7 +53,11 @@ void main() {
     }
     uint word = lighting_pack_rgb9e5(raw);
     cwork.w[slot] = word == CONE_GATHER_NONE ? word - 1u : word;
+    if (gather_lamp[0] == 0u) {
+        cwork.w[slot + count] = 0u;
+        return;
+    }
     for (uint k = 0u; k < CONE_PIXEL_LAMPS; k++) {
-        cwork.w[slot + 1u + k] = cone_lamp_word(gather_lamp[k], gather_seen[k]);
+        cwork.w[slot + (1u + k) * count] = cone_lamp_word(gather_lamp[k], gather_seen[k]);
     }
 }

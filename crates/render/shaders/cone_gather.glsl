@@ -394,7 +394,7 @@ vec4 landscape_irradiance(vec3 pos, vec3 n) {
 // (cone_cascades.view), that view's colour. When `pick` and the pixel is the
 // picked one (push dims.w, its index plus one), what it reads goes to the
 // work buffer for cone_pick.
-vec3 cone_pixel_gather(uint pixel, vec3 pos, vec3 n, bool pick) {
+vec3 cone_pixel_gather(uint pixel, vec3 pos, vec3 n, vec3 surface_n, bool two_sided, bool pick) {
     int lo;
     int hi;
     float w_hi;
@@ -414,7 +414,6 @@ vec3 cone_pixel_gather(uint pixel, vec3 pos, vec3 n, bool pick) {
     }
     bool two = lo != hi && w_hi < 1.0;
     gather_lamps_clear();
-    vec3 surface_n = lighting_surface_normal(gbuf_word(pixel, 4u), n);
     vec4 landscape = landscape_irradiance(pos, surface_n);
     bool probes = landscape.w < 1.0 || !landscape_rank_lamps() || picked || cone_probe_view();
     vec3 irradiance = probes ? level_irradiance(hi, pos, n, two ? w_hi : 1.0) : vec3(0.0);
@@ -435,7 +434,6 @@ vec3 cone_pixel_gather(uint pixel, vec3 pos, vec3 n, bool pick) {
     // Keep the wall test at the shared gather sample. Probes alone may
     // straddle the wall, and a lamp map can restore a zero visibility.
     if (landscape_rank_lamps() && cone_direct_lamps_on()) {
-        bool two_sided = (gbuf_word(pixel, 2u) & (1u << 24u)) != 0u;
         gather_landscape_lamps(pos + surface_n * CONE_SURFACE_LIFT, surface_n, two_sided);
     } else if (mesh_field.words[4] != 0u && cone_direct_lamps_on() && !cone_shadow_off()) {
         vec3 from = pos + surface_n * CONE_SURFACE_LIFT;

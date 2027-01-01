@@ -235,8 +235,8 @@ const CONE_INDEXED_LAMPS: u32 = 2048;
 const CONE_BLOCKERS: u32 = 16 * 16;
 const CONE_START_GROUP: u32 = 32;
 const CONE_START_WORDS: u64 = CONE_INDEXED_LAMPS as u64 * (8 + 2 * CONE_BLOCKERS as u64);
-/// Unpacked irradiance and four shares for the exact gather pixel.
-const CONE_REUSE_WORDS: u64 = 7;
+/// Exact gather light, lamp shares, world position and geometric normal.
+const CONE_REUSE_WORDS: u64 = 13;
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 struct ConeScreen {

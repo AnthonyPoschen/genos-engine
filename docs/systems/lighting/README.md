@@ -76,6 +76,22 @@ own normal. Distance and the lit side of each lamp are approximated at
 the sample. Metals, two-sided materials, mapped lamps and lamps within
 one metre keep individual evaluations. No light history is added.
 
+For a landscape with more than 16 lights and a reduced gather grid,
+[shade](../../../crates/render/shaders/cone_shade.comp) stores each
+sample's position and geometric normal in six full-precision planes.
+At 2420 × 1376 with a four-pixel grid these use another 4.76 MiB.
+Overlapping [resolve tiles](../../../crates/render/shaders/cone_resolve.comp)
+read those planes instead of decoding the same G-buffer samples again.
+The exact fill path keeps the unrounded light and lamp shares.
+
+Every valid gather sample writes its first lamp slot each frame.
+An empty first slot ends the list. On a patch without lamps or shadow
+edges, resolve skips lamp merging but still weights the four samples by
+distance and surface orientation. Moving beams and blockers still use the
+current receiver. Compare `CONE_MS shade`, `resolve` and `fill` together.
+Run `cargo test -p genos-render --test gate_presented landscape_sun`
+to check the first frame after moving a beam or removing a lamp.
+
 A point lamp just beyond a ribbed wall can catch a sliver of each rib.
 As the camera moves, individual samples turn those slivers into flashes.
 On steep faces lit from the front, the shadow ray can sample up to half

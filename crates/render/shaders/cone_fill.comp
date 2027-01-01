@@ -41,20 +41,20 @@ void main() {
         uint scale = pc.lamp.w;
         uvec2 cell = p / scale;
         uvec2 cells = cone_gather_cells(scale);
-        uint slot = cone_gather_at() + (cell.y * cells.x + cell.x) * CONE_GATHER_WORDS;
+        uint slot = cone_grid_slot(cell, cells);
         uint count = cells.x * cells.y;
         uint cache = cone_reuse_at(cell, cells);
         for (uint c = 0u; c < 3u; ++c) {
             raw[c] = uintBitsToFloat(cwork.w[cache + c * count]);
         }
         for (uint k = 0u; k < CONE_PIXEL_LAMPS; ++k) {
-            uint word = cwork.w[slot + 1u + k];
+            uint word = cwork.w[slot + (1u + k) * count];
             gather_lamp[k] = cone_lamp_word_id(word);
             if (gather_lamp[k] == 0u) break;
             gather_seen[k] = (word & CONE_UNIT_SHARE) != 0u ? 1.0 : uintBitsToFloat(cwork.w[cache + (3u + k) * count]);
         }
     } else {
-        raw = cone_pixel_gather(pixel, pos, n, false);
+        raw = cone_pixel_gather(pixel, pos, n, surface_n, two_sided, false);
     }
     vec3 irradiance = want_bounce || cone_probe_view() ? raw : vec3(0.0);
     if (want_bounce && !cone_probe_view()) {
