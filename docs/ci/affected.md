@@ -68,6 +68,14 @@ in `genos-render`, `genos-stress`, `genos-debug` (except a whitelist), and
 `LP_NUM_THREADS=1`. Each shard runs one test process at a time (the `ci`
 profile in `.config/nextest.toml`), because a house pod has 16 GiB.
 
+The house volume `/runner-work` is 80Gi, and the runner keeps 25Gi free.
+A workspace `cargo test --no-run` with the default debuginfo measured 97G
+on rustc 1.101 and does not fit. The `unit-tests` job sets
+`CARGO_PROFILE_DEV_DEBUG=line-tables-only`,
+`CARGO_PROFILE_TEST_DEBUG=line-tables-only`, and `CARGO_INCREMENTAL=0`.
+That build measured 30G. The shard prints `df` and the `target` size at
+the start and on exit.
+
 A `harness = false` test target must answer the libtest list protocol, as
 `crates/bake/tests/materials_gate.rs` does: `--list` prints `<name>: test`,
 `--list --ignored` prints nothing, and a name filter that does not match exits
