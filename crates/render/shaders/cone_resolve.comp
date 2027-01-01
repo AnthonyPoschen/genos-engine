@@ -1,4 +1,7 @@
-#version 450
+#version 460
+#ifdef GENOS_RAY_QUERY
+#extension GL_EXT_ray_query : require
+#endif
 // Cone-traced cascades, pass 7b: the resolve. Every pixel takes its probe
 // light from the gather grid (cone_shade.comp): the four gathered pixels
 // about it, each weighted by how near it is and by how well its surface

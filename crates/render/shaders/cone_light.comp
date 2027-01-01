@@ -1,4 +1,7 @@
-#version 450
+#version 460
+#ifdef GENOS_RAY_QUERY
+#extension GL_EXT_ray_query : require
+#endif
 // Cone-traced cascades, pass 0b, first in the frame: the bounce. Every
 // surface voxel of the field sends out its albedo's share of the light that
 // arrives at it, which the cones read this frame (plan section 18, step 6;

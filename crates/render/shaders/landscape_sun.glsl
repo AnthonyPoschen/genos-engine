@@ -1,5 +1,21 @@
 #include "landscape_query.glsl"
 
+#ifdef GENOS_RAY_QUERY
+// The instance transforms and rays share a camera-near anchor. Keep the
+// surface offset separate until after subtracting large world coordinates.
+bool landscape_ray(vec3 eye, vec3 offset, vec3 direction, float reach, uint mask) {
+    const uint at = CONE_HEADER_WORDS - 5u;
+    uvec2 handle = uvec2(cwork.w[at], cwork.w[at + 1u]);
+    vec3 anchor = cone_word3(at + 2u);
+    precise vec3 from = (eye - anchor) + offset;
+    rayQueryEXT ray;
+    rayQueryInitializeEXT(ray, accelerationStructureEXT(handle),
+        gl_RayFlagsTerminateOnFirstHitEXT, mask, from, LANDSCAPE_START, direction, reach);
+    while (rayQueryProceedEXT(ray)) {}
+    return rayQueryGetIntersectionTypeEXT(ray, true) != gl_RayQueryCommittedIntersectionNoneEXT;
+}
+#endif
+
 // A point lamp only sees blockers between the receiver and the bulb.
 // Use the resident triangle tree even outside the camera's voxel field.
 // Walk both levels in one loop so adjacent rays can test boxes together
@@ -104,6 +120,14 @@ float landscape_lamp_visibility(uint id, vec3 from, vec3 target, bool mapped) {
     const float TRIM_FADE_START = 50.0;
     const float TRIM_FADE_END = 100.0;
     float fade = mapped ? 0.0 : smoothstep(TRIM_FADE_START, TRIM_FADE_END, distance(scene.eye.xyz, from));
+#ifdef GENOS_RAY_QUERY
+    // The software forest visits structural geometry before trim. Within
+    // the trim fade interval an opaque wall still wins behind a trim hit.
+    vec3 ray = -toward / limit;
+    if (landscape_ray(target, vec3(0), ray, limit, fade <= 0.0 ? 3u : 1u)) return 0.0;
+    if (fade > 0.0 && fade < 1.0 && landscape_ray(target, vec3(0), ray, limit, 2u)) return fade;
+    return 1.0;
+#else
 #ifdef CONE_GATHER_STARTS
     if (id < CONE_INDEXED_LAMPS && landscape_near_hit(id, target, -toward / limit, limit)) return 0.0;
 #endif
@@ -112,6 +136,7 @@ float landscape_lamp_visibility(uint id, vec3 from, vec3 target, bool mapped) {
     // Start at the light so nearby receivers traverse the same branches.
     if (!landscape_lamp_blocked(id, fade >= 1.0, target, -toward / limit, limit, trim, unused)) return 1.0;
     return trim ? fade : 0.0;
+#endif
 }
 
 // Spotlights, startup and probe-ranked scenes use the complete tree.
@@ -120,9 +145,13 @@ float landscape_lamp_visibility(vec3 from, vec3 target, bool mapped) {
 }
 
 bool landscape_occluded(vec3 eye, vec3 origin, vec3 toward) {
+#ifdef GENOS_RAY_QUERY
+    return landscape_ray(eye, origin, toward, 1e30, 3u);
+#else
     vec3 normal;
     float limit = 1e30;
     return landscape_query(eye, origin, toward, false, limit, normal);
+#endif
 }
 
 bool landscape_blocked(uvec2 p, vec3 normal, vec3 toward) {
@@ -133,7 +162,9 @@ bool landscape_blocked(uvec2 p, vec3 normal, vec3 toward) {
     float distance_m = uintBitsToFloat(gbuf_word(pixel, 0u));
     vec3 origin = lighting_surface_offset(p, distance_m)
         + normal * (dot(normal, toward) < 0.0 ? -LANDSCAPE_LIFT : LANDSCAPE_LIFT + gbuf_recess(pixel));
-#ifdef CONE_SUN_BLOCKERS
+#ifdef GENOS_RAY_QUERY
+    return landscape_ray(eye, origin, toward, 1e30, 3u);
+#elif defined(CONE_SUN_BLOCKERS)
     // The previous blocker is a candidate only. Trace today's ray in
     // instance space, preserving the separate eye and lifted offset.
     uint slot = cone_specular_at() + pc.dims.x * pc.dims.y + 2u * pixel;

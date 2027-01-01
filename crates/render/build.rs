@@ -188,6 +188,18 @@ fn compile_lighting_modules(out: &std::path::Path) -> Vec<(&'static str, PathBuf
         };
         (*name, spv)
     })
+    .chain([
+        ("CONE_RAY_SHADE_SPV", "cone_shade"),
+        ("CONE_RAY_SUN_SPV", "cone_sun"),
+        ("CONE_RAY_RESOLVE_SPV", "cone_resolve"),
+        ("CONE_RAY_FILL_SPV", "cone_fill"),
+        ("CONE_RAY_LIGHT_SPV", "cone_light"),
+        ("CONE_RAY_STARTUP_SPV", "cone_startup_direct"),
+    ].into_iter().map(|(name, shader)| {
+        let path = out.join(format!("{shader}.ray.spv"));
+        (name, compile_args(&format!("shaders/{shader}.comp"), &path,
+            &["--target-env=vulkan1.2", "-DGENOS_RAY_QUERY=1"]))
+    }))
     .collect()
 }
 

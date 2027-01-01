@@ -191,6 +191,8 @@ mod fog;
 mod weather_shadow;
 mod media_check;
 mod nanite_caps;
+mod ray;
+mod ray_caps;
 mod nanite_pass;
 pub use nanite_pass::{
     NaniteClusterVertex, NaniteFullFrameInput, NaniteFullFrameReport, NaniteGpuFrameInput,
@@ -2480,6 +2482,7 @@ pub(crate) fn extent_needed(old_w: u32, old_h: u32, new_w: u32, new_h: u32) -> b
 
 #[allow(dead_code)]
 struct Gpu {
+    ray: ray::RayState,
     diagnostics: diagnostics::Diagnostics,
     get_instance: GetProc,
     get_device: GetProc,
@@ -3492,7 +3495,7 @@ impl Gpu {
                 dev_exts.push(budget_ext.as_ptr() as *const c_char);
             }
             let hdr_meta = window.is_some()
-                && device_extension_present(get_instance, instance, physical, b"VK_EXT_hdr_metadata");
+                && extension_listed(&dev_listed, dev_ext_count, b"VK_EXT_hdr_metadata");
             if hdr_meta {
                 dev_exts.push(hdr_meta_ext.as_ptr() as *const c_char);
             }
@@ -3511,14 +3514,17 @@ impl Gpu {
                 exts: *const *const c_char,
                 features: *const c_void,
             }
-            let native_address = NativeAddress::enable(&mut dev_exts, &dev_listed, dev_ext_count);
+            let mut optional = ray_caps::DeviceFeatures::prepare(
+                (get_instance, instance, physical), app.api, &prop_bytes,
+                &mut dev_exts, &dev_listed, dev_ext_count,
+            );
             let mut nanite_enable = nanite_caps::NaniteDeviceEnable::prepare(
                 (get_instance, instance, physical), has_props2, &prop_bytes, have[40] != 0,
                 &mut dev_exts, &dev_listed, dev_ext_count,
             );
             let dev_info = DevInfo {
                 s_type: 3,
-                next: nanite_enable.chain_onto(native_address.as_ref().map_or(std::ptr::null(), |a| std::ptr::from_ref(a).cast())),
+                next: nanite_enable.chain_onto(optional.chain()),
                 flags: 0,
                 queue_count: queue_info_count,
                 queues: queue_infos.as_ptr(),
@@ -3564,6 +3570,7 @@ impl Gpu {
             let args: Vec<String> = std::env::args().skip(1).collect();
             let refs: Vec<&str> = args.iter().map(String::as_str).collect();
             let mut gpu = Self {
+                ray: ray::RayState::new(optional.ray),
                 diagnostics: diagnostics::Diagnostics::new(checkpoints, dload, &prop_bytes),
                 get_instance,
                 get_device,
@@ -3818,7 +3825,7 @@ impl Gpu {
                 ready: VecDeque::new(),
                 submitted_slot: None,
                 antialias: Antialias::Off,
-                dlaa_supported: if native_address.is_some() && prop_bytes[8..12] == 0x10de_u32.to_ne_bytes() {
+                dlaa_supported: if optional.ngx && prop_bytes[8..12] == 0x10de_u32.to_ne_bytes() {
                     std::sync::OnceLock::new()
                 } else {
                     std::sync::OnceLock::from(false)
@@ -5134,6 +5141,7 @@ impl Gpu {
                 "submit",
             )?;
             self.flight_live[slot] = true;
+            self.ray.submitted();
             self.history_submitted();
             self.cone.budget.pending[slot] = measure;
             if let Some(frame) = &self.effect_frame {
@@ -8154,7 +8162,7 @@ impl Gpu {
             let align = u64::from_ne_bytes(req[8..16].try_into().unwrap());
             let bits = u32::from_ne_bytes(req[16..20].try_into().unwrap());
             let memory_kind = memory;
-            let memory = match self.alloc(req_size, bits, memory_kind, "buffer") {
+            let memory = match self.alloc_with_usage(req_size, bits, memory_kind, "buffer", usage) {
                 Ok(memory) => memory,
                 Err(err) => {
                     (self.fns.destroy_buffer)(self.device, buffer, std::ptr::null());
@@ -8166,7 +8174,9 @@ impl Gpu {
                 "bind buffer",
             ) {
                 (self.fns.destroy_buffer)(self.device, buffer, std::ptr::null());
-                (self.fns.free_mem)(self.device, memory, std::ptr::null());
+                let charged = matches!(memory_kind, Memory::Device | Memory::GeometryPool)
+                    && self.last_memory_flags.get() & 1 != 0;
+                self.release_device(memory, if charged { req_size } else { 0 });
                 return Err(err);
             }
             let created = Buffer {
@@ -8227,6 +8237,11 @@ impl Gpu {
 
     #[track_caller]
     fn alloc(&self, size: u64, type_bits: u32, memory: Memory, resource: &'static str) -> Result<Handle, String> {
+        self.alloc_with_usage(size, type_bits, memory, resource, 0)
+    }
+
+    #[track_caller]
+    fn alloc_with_usage(&self, size: u64, type_bits: u32, memory: Memory, resource: &'static str, usage: u32) -> Result<Handle, String> {
         let host = !matches!(memory, Memory::Device | Memory::GeometryPool);
         if !host {
             let pending = self.fail_device_allocs.get();
@@ -8250,7 +8265,7 @@ impl Gpu {
         }
         if let Some(want) = first {
             if let Some(index) = self.memory_index(type_bits, want) {
-                if let Ok((handle, _)) = self.alloc_index(size, index, memory, resource, None) {
+                if let Ok((handle, _)) = self.alloc_index(size, index, memory, resource, None, usage) {
                     self.note_memory_type(index);
                     if memory == Memory::Upload {
                         let [local, all] = self.upload_local.get();
@@ -8286,7 +8301,7 @@ impl Gpu {
         } else {
             None
         };
-        let (handle, index) = self.alloc_index(size, index, memory, resource, fallback)?;
+        let (handle, index) = self.alloc_index(size, index, memory, resource, fallback, usage)?;
         self.note_memory_type(index);
         if !host && self.last_memory_flags.get() & 1 != 0 {
             self.device_bytes
@@ -8318,6 +8333,7 @@ impl Gpu {
         kind: Memory,
         resource: &'static str,
         fallback: Option<u32>,
+        usage: u32,
     ) -> Result<(Handle, u32), String> {
         #[repr(C)]
         struct Info {
@@ -8326,9 +8342,10 @@ impl Gpu {
             size: u64,
             index: u32,
         }
+        let flags = ray_caps::AllocationFlags::for_usage(usage);
         let info = Info {
             s_type: 5,
-            next: std::ptr::null(),
+            next: flags.as_ref().map_or(std::ptr::null(), |f| std::ptr::from_ref(f).cast()),
             size,
             index,
         };
@@ -8351,7 +8368,7 @@ impl Gpu {
             }
             if result == VK_ERROR_OUT_OF_DEVICE_MEMORY {
                 if let Some(host) = fallback {
-                    let allocation = self.alloc_index(size, host, kind, resource, None)?;
+                    let allocation = self.alloc_index(size, host, kind, resource, None, usage)?;
                     eprintln!("gpu_pool_fallback bytes={size} device_type={index} host_type={host}");
                     return Ok(allocation);
                 }
@@ -10149,6 +10166,7 @@ impl Gpu {
         // already did this. A path that skipped it still must not free over a
         // live frame. A fence that was reset and not submitted is not live.
         self.drain_for_teardown();
+        self.destroy_ray_state();
         self.save_pipeline_cache();
         self.destroy_pipeline_cache();
         // Stream pages and staging buffers are device memory. Free them here,
@@ -10399,59 +10417,6 @@ impl Gpu {
             (self.fns.destroy_instance)(instance, std::ptr::null());
         }
         self.torn_down = true;
-    }
-}
-
-fn extension_name_eq(row: &[u8], name: &[u8]) -> bool {
-    row.len() >= name.len()
-        && row.get(..name.len()) == Some(name)
-        && row.get(name.len()).copied().unwrap_or(1) == 0
-}
-
-fn extension_present(bytes: &[u8], count: u32, name: &[u8]) -> bool {
-    let stride = 260usize;
-    let listed = usize::try_from(count).unwrap_or(0);
-    for index in 0..listed {
-        let start = index.saturating_mul(stride);
-        let Some(row) = bytes.get(start..start.saturating_add(256)) else {
-            break;
-        };
-        if extension_name_eq(row, name) {
-            return true;
-        }
-    }
-    false
-}
-
-fn device_extension_present(
-    get_instance: GetProc,
-    instance: Handle,
-    physical: Handle,
-    name: &[u8],
-) -> bool {
-    unsafe {
-        let raw = get_instance(
-            instance,
-            b"vkEnumerateDeviceExtensionProperties\0".as_ptr() as *const c_char,
-        );
-        if raw.is_null() {
-            return false;
-        }
-        type Enumerate =
-            unsafe extern "system" fn(Handle, *const c_void, *mut u32, *mut u8) -> VkResult;
-        let enumerate: Enumerate = transmute(raw);
-        let mut count = 0u32;
-        if enumerate(physical, std::ptr::null(), &mut count, std::ptr::null_mut()) != 0
-            || count == 0
-        {
-            return false;
-        }
-        let bytes_len = usize::try_from(count).unwrap_or(0).saturating_mul(260);
-        let mut bytes = vec![0u8; bytes_len];
-        if enumerate(physical, std::ptr::null(), &mut count, bytes.as_mut_ptr()) != 0 {
-            return false;
-        }
-        extension_present(&bytes, count, name)
     }
 }
 

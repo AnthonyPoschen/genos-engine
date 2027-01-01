@@ -107,7 +107,8 @@ const CONE_WORLD_CAP: u64 = 16_384;
 /// Header words cleared each frame; the layout follows them.
 const CONE_CLEARED: u64 = 64;
 const CONE_LAYOUT_AT: u64 = 64;
-const CONE_PIPES: usize = 22;
+const CONE_SOFTWARE_PIPES: usize = 22;
+const CONE_PIPES: usize = CONE_SOFTWARE_PIPES + 6;
 const CONE_TRACE: usize = 3;
 const CONE_TRACE_NO_OCCLUDERS: usize = 20;
 const CONE_PIPE_NAMES: [&str; CONE_PIPES] = [
@@ -133,6 +134,7 @@ const CONE_PIPE_NAMES: [&str; CONE_PIPES] = [
     "cone-startup-direct",
     "cone-trace-no-occluders",
     "cone-landscape",
+    "cone-ray-shade", "cone-ray-sun", "cone-ray-resolve", "cone-ray-fill", "cone-ray-light", "cone-ray-startup",
 ];
 /// GPU timestamps a frame's cone passes write: one before the first pass and
 /// one after each stage in [`CONE_STAGE_NAMES`].
@@ -199,7 +201,8 @@ const CONE_PREV_CLIP_AT: u64 = 1352;
 // End of the shared header, after the previous clip volumes.
 const MOVING_OCCLUDERS_AT: u64 = CONE_PREV_CLIP_AT + 12;
 const MOVING_OCCLUDERS_MAX: usize = 12;
-const _: () = assert!(MOVING_OCCLUDERS_AT + 1 + 13 * MOVING_OCCLUDERS_MAX as u64 <= CONE_HEADER_WORDS);
+const CONE_RAY_AT: u64 = CONE_HEADER_WORDS - 5;
+const _: () = assert!(MOVING_OCCLUDERS_AT + 1 + 13 * MOVING_OCCLUDERS_MAX as u64 <= CONE_RAY_AT);
 
 fn pack_moving_occluders(shapes: &[crate::MovingOccluder], words: &mut Vec<u32>) {
     words.clear();
@@ -834,6 +837,7 @@ impl Gpu {
 
     fn sync_cone(&mut self, world: &World, eye: [f32; 3]) -> Result<(), String> {
         self.retire_cone_slot(self.flight);
+        self.sync_ray_scene(eye);
         let cone = self.lighting.settings.cone;
         if !cone.enabled {
             return Ok(());
@@ -978,15 +982,32 @@ impl Gpu {
         if self.cone.time_pool.is_null() && self.timestamp_period > 0.0 {
             self.cone.time_pool = self.make_query_pool_n(2 * CONE_STAMPS)?;
         }
-        if self.cone.pipes[0].is_null() && self.lighting.ready {
-            let codes: [&[u8]; CONE_PIPES] = [CONE_INSERT_SPV, CONE_COMPACT_SPV, CONE_CHAIN_SPV, CONE_TRACE_SPV, CONE_WEIGHTS_SPV, CONE_MERGE_SPV, CONE_SHADE_SPV, CONE_LAMP_STARTS_SPV, CONE_SPREAD_SPV, CONE_LIGHT_SPV, CONE_WORLD_SPV, CONE_SUN_SPV, CONE_RESOLVE_SPV, CONE_FILL_SPV, CONE_TARGETS_SPV, CONE_LAMP_SPV, CONE_MAP_LIST_SPV, CONE_MAP_TRACE_SPV, CONE_SPECULAR_SPV, CONE_STARTUP_DIRECT_SPV, CONE_TRACE_SPV, CONE_LANDSCAPE_SPV];
-            let mut batch = compute_batch::Batch::new(self);
-            for (index, ((target, name), code)) in self.cone.pipes.iter_mut().zip(CONE_PIPE_NAMES).zip(codes).enumerate() {
-                // Disable CONE_TRACE_OCCLUDERS in the second trace pipeline.
-                let spec = (index == CONE_TRACE_NO_OCCLUDERS).then_some((0, 0));
-                batch.add(target, name, code, spec);
+        let software = self.cone.pipes[0].is_null();
+        let hardware = self.ray.enabled && self.landscape_layout.0 != 0
+            && self.cone.pipes[CONE_SOFTWARE_PIPES].is_null();
+        if self.lighting.ready && (software || hardware) {
+            let codes: [&[u8]; CONE_PIPES] = [CONE_INSERT_SPV, CONE_COMPACT_SPV, CONE_CHAIN_SPV, CONE_TRACE_SPV, CONE_WEIGHTS_SPV, CONE_MERGE_SPV, CONE_SHADE_SPV, CONE_LAMP_STARTS_SPV, CONE_SPREAD_SPV, CONE_LIGHT_SPV, CONE_WORLD_SPV, CONE_SUN_SPV, CONE_RESOLVE_SPV, CONE_FILL_SPV, CONE_TARGETS_SPV, CONE_LAMP_SPV, CONE_MAP_LIST_SPV, CONE_MAP_TRACE_SPV, CONE_SPECULAR_SPV, CONE_STARTUP_DIRECT_SPV, CONE_TRACE_SPV, CONE_LANDSCAPE_SPV, CONE_RAY_SHADE_SPV, CONE_RAY_SUN_SPV, CONE_RAY_RESOLVE_SPV, CONE_RAY_FILL_SPV, CONE_RAY_LIGHT_SPV, CONE_RAY_STARTUP_SPV];
+            if software {
+                let mut batch = compute_batch::Batch::new(self);
+                for (index, ((target, name), code)) in self.cone.pipes.iter_mut().zip(CONE_PIPE_NAMES).zip(codes).enumerate() {
+                    if index >= CONE_SOFTWARE_PIPES { break; }
+                    // Disable CONE_TRACE_OCCLUDERS in the second trace pipeline.
+                    let spec = (index == CONE_TRACE_NO_OCCLUDERS).then_some((0, 0));
+                    batch.add(target, name, code, spec);
+                }
+                block(|| batch.compile(&mut self.pipeline_times))?;
             }
-            block(|| batch.compile(&mut self.pipeline_times))?;
+            if hardware {
+                let mut rays = compute_batch::Batch::new(self);
+                for ((target, name), code) in self.cone.pipes.iter_mut().zip(CONE_PIPE_NAMES).zip(codes).skip(CONE_SOFTWARE_PIPES) {
+                    rays.add(target, name, code, None);
+                }
+                if let Err(err) = block(|| rays.compile(&mut self.pipeline_times)) {
+                    self.ray.enabled = false;
+                    self.sync_ray_scene(eye);
+                    eprintln!("SHADOW_RAYS path=software pipelines={err}");
+                }
+            }
         }
         Ok(())
     }
@@ -1158,7 +1179,7 @@ impl Gpu {
 
     fn cone_dispatch(&self, pipe: usize, push: [u32; 12], groups: (u32, u32)) {
         unsafe {
-            (self.fns.cmd_bind_pipe)(self.cmd, 1, self.cone.pipes[pipe]);
+            (self.fns.cmd_bind_pipe)(self.cmd, 1, self.cone.pipes[self.ray.pipe(pipe)]);
             (self.fns.cmd_push)(self.cmd, self.lighting.layout, 0x20, 0, LIGHTING_PC_BYTES, push.as_ptr().cast::<c_void>());
             (self.fns.cmd_dispatch)(self.cmd, groups.0.max(1), groups.1.max(1), 1);
         }
@@ -1166,7 +1187,7 @@ impl Gpu {
 
     fn cone_dispatch_indirect(&self, pipe: usize, push: [u32; 12], word_offset: u64) {
         unsafe {
-            (self.fns.cmd_bind_pipe)(self.cmd, 1, self.cone.pipes[pipe]);
+            (self.fns.cmd_bind_pipe)(self.cmd, 1, self.cone.pipes[self.ray.pipe(pipe)]);
             (self.fns.cmd_push)(self.cmd, self.lighting.layout, 0x20, 0, LIGHTING_PC_BYTES, push.as_ptr().cast::<c_void>());
             (self.fns.cmd_dispatch_indirect)(self.cmd, self.cone.work.buffer, word_offset * 4);
         }
@@ -1341,10 +1362,12 @@ impl Gpu {
             u32::MAX
         };
         let push = |c: u32| [w, h, finest, 0, c, theta, count, spacing, flags, CONE_T0.to_bits(), radius, 0];
+        self.record_ray_scene();
         if !self.cone.ready {
             self.cone.prev_eye = None;
             if matches!(view, 0 | 4) && crate::gate::guard(crate::gate::CONE_FIRST_FRAME) {
                 self.diagnostics.pass(self.cmd, "startup_direct");
+                self.upload_startup_ray_header();
                 self.cone_dispatch(19, push(0), (w.div_ceil(8), h.div_ceil(8)));
                 self.memory_barrier(0x800, 0x800, 0x40, 0x20 | 0x40);
                 self.cone_stamp(1);
@@ -1370,6 +1393,7 @@ impl Gpu {
         // buffer, keyed from last frame's eye.
         self.memory_barrier(0x800, 0x1000, 0x20 | 0x40, 0x1000);
         let prev = self.cone.prev_eye.map_or([0u32; 4], |e| [e[0].to_bits(), e[1].to_bits(), e[2].to_bits(), 1]);
+        self.upload_ray_header();
         let sun_idx = [self.cone.sun_index];
         let mover_count = [self.cone.mover_count];
         unsafe {
@@ -1611,7 +1635,7 @@ impl Gpu {
         // (its compact first, so its probes are numbered).
         // The starts and probe insertion write disjoint ranges and share
         // the barrier below. Read current transforms, including moving roots.
-        if cone.direct_lamps && u64::from(self.cone.scene_lights) > CONE_TARGETS {
+        if !self.ray.active() && cone.direct_lamps && u64::from(self.cone.scene_lights) > CONE_TARGETS {
             let lights = self.cone.scene_lights.min(CONE_INDEXED_LAMPS);
             self.cone_dispatch(7, push(0), (lights * (CONE_BLOCKERS / CONE_START_GROUP), 1));
         }

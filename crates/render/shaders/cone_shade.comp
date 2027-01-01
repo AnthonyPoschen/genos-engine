@@ -1,4 +1,7 @@
-#version 450
+#version 460
+#ifdef GENOS_RAY_QUERY
+#extension GL_EXT_ray_query : require
+#endif
 // Cone-traced cascades, pass 7: the gather. One pixel of each square of
 // `scale` by `scale` pixels (push lamp.w: cone_cascades.shade_scale; the
 // square's middle pixel) gathers its probe light (cone_gather.glsl): the

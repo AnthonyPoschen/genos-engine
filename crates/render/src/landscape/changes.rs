@@ -59,6 +59,18 @@ pub(super) struct Changes {
 }
 
 impl Changes {
+    pub(super) fn placement_key(&self) -> u64 {
+        self.placements
+    }
+
+    pub(super) fn ray_poses(&self, roots: &[usize]) -> Vec<([f32; 16], usize, bool)> {
+        self.poses.iter().zip(roots).zip(&self.layout)
+            .filter_map(|((pose, &root), &(_, trim))| {
+                pose.map(|bits| (bits.map(f32::from_bits), root, trim))
+            })
+            .collect()
+    }
+
     pub(super) fn count(&self) -> usize {
         self.pending.len()
     }

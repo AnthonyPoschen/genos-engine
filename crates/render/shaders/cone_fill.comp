@@ -1,4 +1,7 @@
-#version 450
+#version 460
+#ifdef GENOS_RAY_QUERY
+#extension GL_EXT_ray_query : require
+#endif
 // Cone-traced cascades, pass 7c: the fill. The resolve pass
 // (cone_resolve.comp) lists each pixel that no gathered pixel about it
 // matched (a thin edge, a leaf, a pixel beside the sky); here one thread a

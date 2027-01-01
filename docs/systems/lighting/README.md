@@ -34,13 +34,20 @@ against landscape meshes, analytic blockers and moving objects each frame.
 A blocked candidate still occupies a slot, so four brighter lights behind
 a wall can hide a weaker one. Vehicle beams have their own pass.
 
-For direct shadows, each indexed lamp suggests a nearby opaque triangle
+On supported Vulkan devices [landscape ray queries](experiments/landscape-ray-queries.md)
+test the current sun and lamp rays against the same instanced meshes.
+After a geometry edit, the software path takes over until the new
+acceleration structures are ready. Both paths keep the same cone probes,
+light ranking and moving blockers. Read [the combined GPU timing](../renderer.md#measure-total-lighting-cost)
+to include [glass](../weather.md), sky, sun transmission and reflections.
+
+For direct shadows in software, each indexed lamp suggests a nearby opaque triangle
 for the ray direction. The renderer rebuilds these suggestions from current
 geometry every frame. A [finite ray test](experiments/nearby-lamp-blockers.md)
 must confirm the hit. On a miss the original tree walk still tests distant
 walls, trim and moving geometry.
 
-For sunlight, resolve and the shadow edge pass share a cache of the last
+For sunlight in software, resolve and the shadow edge pass share a cache of the last
 blocking instance and triangle per pixel. Each ray tests that triangle
 again with the current camera and sun direction. A miss walks the full
 landscape and updates the entry. Mesh field uploads and screen buffer
@@ -409,6 +416,7 @@ E-numbered entries (E01-E25) come from the Engine chat and cover work with no S-
 
 | ID | Date | Idea | Result | Commit / patch |
 |---|---|---|---|---|
+| [Landscape ray queries](experiments/landscape-ray-queries.md) | 2027-01-01 | Test current shadow rays against instanced meshes | Use hardware traversal when available and share regional sky lighting with glass | [Scene lifetime](../../../crates/render/src/gpu/ray.rs) |
 | [Nearby lamp blockers](experiments/nearby-lamp-blockers.md) | 2026-12-28 | Test one nearby structural triangle before the landscape walk | Keep the exact segment test and refresh every frame | [Lamp starts](../../../crates/render/shaders/cone_lamp_starts.comp) |
 | [ROOM shadow contacts](experiments/ROOM-shadow-contacts.md) | 2026-12-16 | Follow the lamp through floor contacts and crossing shadows | Keep both outlines on the floor and [where a wall shades a box](experiments/ROOM-shadow-contacts.md#when-the-wall-shadow-reaches-the-green-box). | [Motion test](experiments/ROOM-shadow-contacts.md#regression-test) |
 | [ROOM shadow corners](experiments/ROOM-shadow-corners.md) | 2026-12-16 | Filter the projected box edges together where they meet | All four corners lost their steps and spikes during the box and lamp drags. | [Corner test](experiments/ROOM-shadow-corners.md#regression-test) |

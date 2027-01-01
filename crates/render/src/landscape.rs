@@ -439,6 +439,8 @@ impl<'a> Landscape<'a> {
 /// the static tree once, on first motion, until the geometry changes.
 mod changes;
 mod paging;
+mod rays;
+pub(crate) use rays::RayScene;
 mod plants;
 pub(crate) use paging::Tree;
 pub use paging::ShadowStream;
@@ -651,6 +653,22 @@ fn cached_landscape_keys_follow_live_edits_and_visibility() {
         };
         trees.update(scene, geometry, false, &mut patch);
         assert_eq!(trees.keys(scene, fields), (key, geometry));
+        // Hardware and software must agree after dragging, hiding or
+        // reclassifying a caster. Mesh references remain shared.
+        let anchor = [15., 2., 1.];
+        let rays = trees.ray_input(anchor)().expect("static copies remain visible");
+        assert_eq!(rays.vertices, [[0.; 3], [1., 0., 0.], [0., 1., 0.]]);
+        assert_eq!(rays.meshes.len(), 1);
+        let mut instances = rays.placements.iter();
+        for caster in scene.parts {
+            if let Some(pose) = scene.pose(caster) {
+                let (rows, mesh, mask) = instances.next().expect("visible instance");
+                assert_eq!(*mesh, 0);
+                assert_eq!(*mask, if caster.detail { 2 } else { 1 });
+                assert_eq!([rows[3], rows[7], rows[11]], [pose[12] - 15., -2., -1.]);
+            }
+        }
+        assert!(instances.next().is_none());
         // Every byte a fresh upload would write must already be resident.
         trees.update(scene, geometry, true, |at, data| {
             assert_eq!(&resident[at..at + data.len()], data);
