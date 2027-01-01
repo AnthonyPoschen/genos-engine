@@ -81,7 +81,9 @@ const float CONE_FAR = 1.0e30;
 const float CONE_HALVES = 2.0;
 const float CONE_SEAT_HELD = 0.3;
 const float CONE_SURFACE_LIFT = 0.02;
-const int CONE_MAX_LOD = 15;
+// Use the fifth level bit for terrain beyond the 64 km key range.
+// All probe levels start at CONE_FINEST, so zero remains the empty key.
+const int CONE_MAX_LOD = 20;
 const int CONE_KEY_SPAN = 128;
 const uint CONE_HASH_PROBES = 32u;
 const vec3 CONE_LUMA = vec3(0.2126, 0.7152, 0.0722);
@@ -242,7 +244,8 @@ bool cone_clip_stable_on() {
     return (pc.lamp.x & CONE_CLIP_STABLE_FLAG) != 0u;
 }
 const uint CONE_PREV_EYE = 92u;   // last frame's eye (float bits xyz), then 1 when its probes are in the buffer
-const uint CONE_HASH_WORDS = 10u;  // key, count, sum xyz, normal sum xyz, probe, screen references
+const uint CONE_HASH_WORDS = 4u;  // key, count, probe, screen references
+const uint CONE_HASH_INDEX = 2u;
 const uint CONE_PROBE_WORDS = 32u; // see cone_probe_* below
 const uint CONE_CONE_WORDS = 4u;   // half2 rg, half2 b through, half2 moment xy, half2 moment z filled
 const uint CONE_EMPTY = 0u;
@@ -289,7 +292,7 @@ const uint CONE_FLAG_SEATED = 1u;
 const uint CONE_FLAG_WORLD = 2u;
 // The hash entry's count of screen references (pixels, and the cascade below's
 // screen probes); a cascade-0 entry with none is a world probe's.
-const uint CONE_HASH_SCREEN = 9u;
+const uint CONE_HASH_SCREEN = 3u;
 // The world layer (cone_world.comp): probes on the surfaces about the eye that
 // no pixel covers, so the light pass has light for what the camera does not
 // see. Off screen is far coarser than on it (Anthony, 25 Nov 2026: the world
@@ -339,10 +342,10 @@ uint cone_key_from(int lod, ivec3 cell, int c, int face, vec3 from_eye) {
     if (any(lessThan(rel, ivec3(0))) || any(greaterThanEqual(rel, ivec3(2 * CONE_KEY_SPAN)))) {
         return CONE_EMPTY;
     }
-    return 0x80000000u | (uint(lod) << 27u) | (uint(face) << 24u) | (uint(rel.x) << 16u) | (uint(rel.y) << 8u) | uint(rel.z);
+    return (uint(lod) << 27u) | (uint(face) << 24u) | (uint(rel.x) << 16u) | (uint(rel.y) << 8u) | uint(rel.z);
 }
 int cone_key_lod(uint key) {
-    return int((key >> 27u) & 15u);
+    return int(key >> 27u);
 }
 int cone_key_face(uint key) {
     return int((key >> 24u) & 7u);
@@ -370,13 +373,25 @@ uint cone_world_turn_hash(ivec3 far_block, int face) {
     h = cone_hash_of(h + uint(far_block.y));
     return cone_hash_of(h + uint(far_block.z));
 }
+// For the seat knockout only. The six sums follow the entire hot table.
+uint cone_seat_sums(int c, uint slot) {
+    const uint SUM_WORDS = 6u;
+    uint base = cone_hash_at(c);
+    return base + cone_hash_size(c) * CONE_HASH_WORDS + (slot - base) / CONE_HASH_WORDS * SUM_WORDS;
+}
+
+// Triangular offsets visit the whole power-of-two table without forming
+// long linear runs. Search the current and previous tables identically.
+uint cone_hash_step(uint start, uint k, uint size) {
+    return ((start + (k * (k + 1u) >> 1u)) & (size - 1u)) * CONE_HASH_WORDS;
+}
 // The hash slot (word offset) of `key` in cascade c, claimed when `insert`.
 uint cone_slot(int c, uint key, bool insert) {
     uint size = cone_hash_size(c);
     uint base = cone_hash_at(c);
     uint h = cone_hash_of(key) & (size - 1u);
     for (uint k = 0u; k < CONE_HASH_PROBES; k++) {
-        uint at = base + ((h + k) & (size - 1u)) * CONE_HASH_WORDS;
+        uint at = base + cone_hash_step(h, k, size);
         // Read first: most inserts find their key there already (the pixels
         // of a probe's square all put the same nine), and a read costs far
         // less than a compare-and-swap.
@@ -399,7 +414,7 @@ uint cone_find(int c, uint key) {
         return CONE_NO_BRICK;
     }
     uint at = cone_slot(c, key, false);
-    return at == CONE_NO_BRICK ? CONE_NO_BRICK : cwork.w[at + 8u];
+    return at == CONE_NO_BRICK ? CONE_NO_BRICK : cwork.w[at + CONE_HASH_INDEX];
 }
 
 // The cell of spacing `size` a surface point at `pos` facing `n` stands in:
@@ -668,10 +683,10 @@ uint cone_prev_find(int c, int lod, ivec3 cell, int face) {
     }
     uint h = cone_hash_of(key) & (size - 1u);
     for (uint k = 0u; k < CONE_HASH_PROBES; k++) {
-        uint at = base + ((h + k) & (size - 1u)) * CONE_HASH_WORDS;
+        uint at = base + cone_hash_step(h, k, size);
         uint seen = cwork.w[at];
         if (seen == key) {
-            uint index = cwork.w[at + 8u];
+            uint index = cwork.w[at + CONE_HASH_INDEX];
             return index < cwork.w[layout_ + 2u] ? index : CONE_NO_BRICK;
         }
         if (seen == CONE_EMPTY) {

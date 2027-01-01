@@ -148,7 +148,6 @@ impl ConeBuilt {
         input: &crate::cone_field::GroundSnapshot,
         mut hold: Option<LandscapeRegion>,
     ) -> Self {
-        use std::fmt::Write as _;
         for i in 0..field.regions.len() {
             if field.regions[i].reused {
                 continue;
@@ -202,14 +201,6 @@ impl ConeBuilt {
         bytes[self.directory + 4..self.directory + 8]
             .copy_from_slice(&landscape_address(field.directory).to_le_bytes());
         bytes.extend(field.table());
-        let used: u64 = field.regions.iter().map(|r| r.size).sum();
-        let reused = field.regions.iter().filter(|r| r.reused).count();
-        let _ = write!(
-            self.report,
-            ", {} cached regions, {reused} reused regions, {used} of {} landscape cache bytes",
-            field.regions.len(),
-            field.budget
-        );
         self.dispatch.distant = field;
         self
     }
@@ -359,7 +350,13 @@ impl ConeFieldDispatch {
     fn same_empty_field(&self, other: &Self) -> bool {
         self.light_voxels == 0 && other.light_voxels == 0
             && self.coarse_bricks == 0 && other.coarse_bricks == 0
-            && self.surfaces == 0 && other.surfaces == 0
+            && self.same_regions(other)
+    }
+
+    // A voxel-only clip swap can keep an in-progress daylight sweep when
+    // every region still has the same index and address.
+    fn same_regions(&self, other: &Self) -> bool {
+        self.surfaces == 0 && other.surfaces == 0
             && self.distant.budget == other.distant.budget
             && self.distant.regions.len() == other.distant.regions.len()
             && self.distant.regions.iter().zip(&other.distant.regions)

@@ -145,7 +145,7 @@ impl ScenePreparation<'_> {
                 .cone
                 .building
                 .as_ref()
-                .is_some_and(|(_, _, job)| !job.is_finished())
+                .is_some_and(|job| !job.handle.is_finished())
             && !gpu.ray.preparing()
         {
             return Ok(false);

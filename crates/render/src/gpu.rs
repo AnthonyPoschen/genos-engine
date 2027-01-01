@@ -2172,7 +2172,13 @@ impl Renderer {
         if cone.report.is_empty() {
             return String::new();
         }
-        let mut report = format!("{}; visibility capacity {:?} cones per cascade", cone.report, cone.layout.visibility);
+        let field = &cone.dispatch.distant;
+        let used: u64 = field.regions.iter().map(|r| r.size).sum();
+        let reused = field.regions.iter().filter(|r| r.reused).count();
+        let mut report = format!(
+            "{}, {} cached regions, {reused} reused regions, {used} of {} landscape cache bytes; visibility capacity {:?} cones per cascade",
+            cone.report, field.regions.len(), field.budget, cone.layout.visibility,
+        );
         if cone.dispatch.surfaces != 0 || !cone.next.is_empty() {
             use std::fmt::Write as _;
             let _ = write!(report, "; resident paths per sample: {}", 2 * cone.visibility_pairs);
@@ -2192,7 +2198,7 @@ impl Renderer {
     /// and no newer field is filling.
     #[must_use]
     pub fn cone_field_fine(&self) -> bool {
-        self.gpu.cone.ready && self.gpu.cone.has_fine && self.gpu.cone.next.is_empty() && self.gpu.cone.building.is_none()
+        self.gpu.cone.ready && self.gpu.cone.has_fine && self.gpu.cone.next.is_empty() && self.gpu.cone.building.is_none() && self.gpu.cone.distant_job.is_none()
     }
 
     /// Cascade `c`'s probes (key, level, cell, pixels, seat) from the last frame.
@@ -4962,9 +4968,9 @@ impl Gpu {
             self.collect_particle_stats();
             self.collect_frame_times(slot);
             self.desc_set = self.raster_sets[slot];
-            if self.glass_span.1 > 0 {
-                self.write_raster_set(slot)?;
-            }
+            // Raster bindings 11 and 12 follow the cone field even on a frame
+            // without glass. Never resubmit this set with retired buffers.
+            self.write_raster_set(slot)?;
             check(
                 (self.fns.reset_fences)(self.device, 1, fences.as_ptr()),
                 "reset fence",

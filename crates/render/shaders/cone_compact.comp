@@ -57,6 +57,19 @@ void cone_unbury_corner_seat(ivec3 cell, float spacing, int face, float lift, in
 }
 
 void main() {
+    // Recreate the padded atlas once when a packed terrain clip goes live.
+    // The directory and landscape data start after these words.
+    if (pc.dims.w == 3u) {
+        uint word = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * gl_WorkGroupSize.x;
+        if (word < pc.params.y) {
+            uint source = cfine.fb[pc.params.x + word / CONE_VOXEL];
+            uint local = word % CONE_VOXEL;
+            const uint OCCUPANCY_WORD = 14u;
+            ccoarse.cw[word] = source > 1u ? cfine.fb[source + local]
+                : (local == OCCUPANCY_WORD ? source : 0u);
+        }
+        return;
+    }
     if (pc.dims.w == 1u) {
         if (gl_GlobalInvocationID.x == 0u) {
             int c = int(pc.params.x);
@@ -88,10 +101,10 @@ void main() {
     uint index = atomicAdd(cwork.w[CONE_COUNTS + uint(c)], 1u);
     if (index >= cone_cap(c)) {
         atomicAdd(cwork.w[CONE_DROPPED + uint(c)], 1u);
-        cwork.w[at + 8u] = CONE_NO_BRICK;
+        cwork.w[at + CONE_HASH_INDEX] = CONE_NO_BRICK;
         return;
     }
-    cwork.w[at + 8u] = index;
+    cwork.w[at + CONE_HASH_INDEX] = index;
     uint count = cwork.w[at + 1u];
     int lod = cone_key_lod(key);
     int face = cone_key_face(key);
@@ -103,8 +116,9 @@ void main() {
     if ((pc.lamp.x & CONE_PIXEL_SEAT) != 0u) {
         // Gate knockout only (gate.rs CONE_FIELD_SEAT): the pixels' mean.
         float n = float(max(count, 1u));
-        vec3 sum = vec3(ivec3(cwork.w[at + 2u], cwork.w[at + 3u], cwork.w[at + 4u])) / CONE_FIXED;
-        vec3 nsum = vec3(ivec3(cwork.w[at + 5u], cwork.w[at + 6u], cwork.w[at + 7u])) / CONE_FIXED;
+        uint sums = cone_seat_sums(c, at);
+        vec3 sum = vec3(ivec3(cwork.w[sums + 0u], cwork.w[sums + 1u], cwork.w[sums + 2u])) / CONE_FIXED;
+        vec3 nsum = vec3(ivec3(cwork.w[sums + 3u], cwork.w[sums + 4u], cwork.w[sums + 5u])) / CONE_FIXED;
         mean = scene.eye.xyz + sum / n;
         held = length(nsum) / n;
         normal = length(nsum) > 0.0 ? normalize(nsum) : vec3(0.0, 1.0, 0.0);

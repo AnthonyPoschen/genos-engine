@@ -99,7 +99,7 @@ bool carried_at_lod(int lod, int level, vec3 seat, int face, vec3 n, vec3 eye, b
         if (at == CONE_NO_BRICK) {
             continue;
         }
-        uint found = cwork.w[at + 8u];
+        uint found = cwork.w[at + CONE_HASH_INDEX];
         if (found == CONE_NO_BRICK || found >= cone_cap(0) || (cwork.w[cone_probe(0, found) + CONE_PROBE_SEATED] & CONE_FLAG_SEATED) == 0u) {
             continue;
         }

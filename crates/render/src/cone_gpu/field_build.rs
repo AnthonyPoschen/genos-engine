@@ -48,7 +48,7 @@ fn cone_light_indices(field: &crate::cone_field::ConeField, headers: &mut Vec<u8
 }
 
 /// The table, fine headers and light indices, fine records, and coarse voxels.
-fn cone_field_bytes(field: &crate::cone_field::ConeField) -> ([Vec<u8>; 4], ConeFieldDispatch) {
+fn cone_field_bytes(field: &crate::cone_field::ConeField, pack: bool) -> ([Vec<u8>; 4], ConeFieldDispatch) {
     let mut table: Vec<u32> = vec![field.atlas[0], field.atlas[1], field.atlas[2], field.coarse_bricks];
     for level in &field.levels {
         table.extend(level.origin.map(|v| u32::from_ne_bytes(v.to_ne_bytes())));
@@ -70,31 +70,58 @@ fn cone_field_bytes(field: &crate::cone_field::ConeField) -> ([Vec<u8>; 4], Cone
     }
     let cells = field.occupancy.len();
     let w = CONE_COARSE_VOXEL_WORDS;
-    let mut coarse = vec![0u32; cells * w];
+    let mut coarse = vec![0u8; cells * w * 4];
+    let mut headers = cone_bytes(&field.fine_bricks);
+    let light_voxels = cone_light_indices(field, &mut headers);
+    // Append a word per voxel to the light index buffer. Empty and halo
+    // cells need only their occupancy word. Other cells point at their
+    // exact 26-word record after the index. The resident atlas is unchanged.
+    let start = headers.len();
+    if pack {
+        headers.resize(start + cells * 4, 0);
+    }
     for i in 0..cells {
+        let mut record = [0u32; CONE_COARSE_VOXEL_WORDS];
         for d in 0..7 {
             let f = &field.faces[d][i * 4..i * 4 + 4];
-            coarse[i * w + 2 * d] = u32::from(f[0]) | (u32::from(f[1]) << 16);
-            coarse[i * w + 2 * d + 1] = u32::from(f[2]) | (u32::from(f[3]) << 16);
+            record[2 * d] = u32::from(f[0]) | (u32::from(f[1]) << 16);
+            record[2 * d + 1] = u32::from(f[2]) | (u32::from(f[3]) << 16);
         }
-        coarse[i * w + 14] = u32::from(field.occupancy[i] != 0);
-        coarse[i * w + 15] = field.coarse_seats[i];
+        record[14] = u32::from(field.occupancy[i] != 0);
+        record[15] = field.coarse_seats[i];
         let a = &field.coarse_albedo[i * 3..i * 3 + 3];
-        coarse[i * w + 16] = u32::from(a[0]) | (u32::from(a[1]) << 16);
-        coarse[i * w + 17] = u32::from(a[2]);
+        record[16] = u32::from(a[0]) | (u32::from(a[1]) << 16);
+        record[17] = u32::from(a[2]);
         let f = &field.coarse_planes[i * 6..i * 6 + 6];
         for k in 0..3 {
-            coarse[i * w + 18 + k] = u32::from(f[2 * k]) | (u32::from(f[2 * k + 1]) << 16);
+            record[18 + k] = u32::from(f[2 * k]) | (u32::from(f[2 * k + 1]) << 16);
         }
         let f = &field.coarse_fronts[i * 6..i * 6 + 6];
         for k in 0..3 {
-            coarse[i * w + 23 + k] = u32::from(f[2 * k]) | (u32::from(f[2 * k + 1]) << 16);
+            record[23 + k] = u32::from(f[2 * k]) | (u32::from(f[2 * k + 1]) << 16);
+        }
+        let destination = if pack {
+            let mut code = record[14];
+            if record[..14].iter().chain(&record[15..]).any(|&v| v != 0) {
+                code = landscape_address(headers.len() as u64);
+            }
+            headers[start+i*4..start+(i+1)*4].copy_from_slice(&code.to_le_bytes());
+            if code <= 1 {
+                continue;
+            }
+            let at = headers.len();
+            headers.resize(at + w * 4, 0);
+            &mut headers[at..]
+        } else {
+            &mut coarse[i*w*4..(i+1)*w*4]
+        };
+        for (dst,word) in destination.chunks_exact_mut(4).zip(record) {
+            dst.copy_from_slice(&word.to_le_bytes());
         }
     }
-    let mut headers = cone_bytes(&field.fine_bricks);
-    let light_voxels = cone_light_indices(field, &mut headers);
-    let dispatch = ConeFieldDispatch { surfaces: 0, distant: DistantLandscape::default(), light_voxels, coarse_bricks: u64::from(coarse_count) };
-    ([cone_bytes(&table), headers, cone_bytes(&field.fine_voxels), cone_bytes(&coarse)], dispatch)
+    let expand = pack.then(|| (landscape_address(start as u64), landscape_address(coarse.len() as u64)));
+    let dispatch = ConeFieldDispatch { surfaces: 0, expand, distant: DistantLandscape::default(), light_voxels, coarse_bricks: u64::from(coarse_count) };
+    ([cone_bytes(&table), headers, cone_bytes(&field.fine_voxels), coarse], dispatch)
 }
 
 /// The field for a scene around the eye, built off the frame thread: its
@@ -116,7 +143,11 @@ fn cone_without_solids(scene: &genos_scene::Scene, drop: &std::collections::BTre
 fn cone_build(scene: &genos_scene::Scene, gltf: Option<&crate::gltf_surface::GltfSurface>, eye: [f32; 3], fine: bool, ground: &crate::cone_field::Ground) -> ConeBuilt {
     let started = std::time::Instant::now();
     let field = crate::cone_field::FieldVoxels::with_ground(scene, gltf, eye, fine, ground).brick();
-    let (mut bytes, mut dispatch) = cone_field_bytes(&field);
+    // Bound the extra header storage. Enclosures use the ordinary upload
+    // because the private visibility solve can run before the first draw.
+    let pack = ground.count() != 0 && !ground.needs_visibility()
+        && (64_000..=2_000_000).contains(&field.occupancy.len());
+    let (mut bytes, mut dispatch) = cone_field_bytes(&field, pack);
     let directory = bytes[3].len();
     // Near and distant surface addresses followed by the six-bit mask of
     // face directions with any static sun shadow. Rebuilds start unmarked.
@@ -145,6 +176,10 @@ fn cone_build(scene: &genos_scene::Scene, gltf: Option<&crate::gltf_surface::Glt
         field.levels.iter().filter(|level| level.pages_x != 0).count(),
         started.elapsed().as_secs_f64()
     );
+    let report = if pack {
+        let transfer = bytes.iter().map(Vec::len).sum::<usize>() - directory;
+        format!("{report}, {transfer} upload bytes")
+    } else { report };
     let mut clip = [0u32; 12];
     for (k, level) in field.levels.iter().take(3).enumerate() {
         for (a, &v) in level.clip.iter().enumerate() {
@@ -165,4 +200,38 @@ struct ConeBuilt {
     dispatch: ConeFieldDispatch,
     /// Clip boxes of the three fine clip levels (levels 2..5) as raw u32 words.
     clip: [u32; 12],
+}
+
+#[cfg(test)]
+mod upload_tests {
+    use super::{cone_field_bytes, u32_words, CONE_COARSE_VOXEL_WORDS};
+
+    #[test]
+    fn packed_upload_restores_every_coarse_word_including_occupancy_and_aprons() -> Result<(), String> {
+        let room = genos_scene::load_str(include_str!("../../../../examples/stress/scenes/room.rhai"))?;
+        let field = crate::cone_field::FieldVoxels::around_eye(&room, None, [0., 6., -10.], true).brick();
+        let (plain, direct) = cone_field_bytes(&field, false);
+        let (packed, compact) = cone_field_bytes(&field, true);
+        assert_eq!(direct.light_voxels, compact.light_voxels);
+        assert_eq!(packed[0], plain[0]);
+        assert_eq!(packed[2], plain[2]);
+        assert!(packed[1].starts_with(&plain[1]));
+        let (first, count) = compact.expand.ok_or("missing index")?;
+        let words = u32_words(&packed[1]);
+        assert_eq!(count as usize * 4, plain[3].len());
+        assert_eq!(first as usize * 4, plain[1].len());
+        assert!(packed[1].len() < plain[1].len() + plain[3].len());
+        for (i, original) in u32_words(&plain[3]).chunks_exact(CONE_COARSE_VOXEL_WORDS).enumerate() {
+            let code = words[first as usize + i];
+            if code <= 1 {
+                let mut empty = [0; CONE_COARSE_VOXEL_WORDS];
+                empty[14] = code;
+                assert_eq!(original, empty, "empty or occupancy-only voxel {i}");
+            } else {
+                let start = code as usize;
+                assert_eq!(original, &words[start..start + CONE_COARSE_VOXEL_WORDS], "surface voxel {i}");
+            }
+        }
+        Ok(())
+    }
 }

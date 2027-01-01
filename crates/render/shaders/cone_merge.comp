@@ -40,8 +40,24 @@ void main() {
     vec3 far = vec3(0.0);
     vec3 far_moment = vec3(0.0);
     float found = 0.0;
+    // Unseated foliage, world probes and the outer cascades have a
+    // single unit-weight parent. Use its four child directions directly.
+    bool single = c + 1 >= CONE_PARENT_ONLY ||
+        (cwork.w[r + CONE_PROBE_SEATED] & (CONE_FLAG_WORLD | CONE_FLAG_SEATED)) != CONE_FLAG_SEATED;
+    uint parent = cwork.w[r + 20u];
     for (uint k = 0u; k < 4u; k++) {
         uint child = (2u * y + (k >> 1u)) * 2u * theta_up + 2u * x + (k & 1u);
+        if (single) {
+            vec3 l;
+            float th;
+            vec3 m;
+            if (parent != CONE_NO_BRICK && cone_get(cone_merged_at(c + 1, parent, child), l, th, m)) {
+                far += l;
+                far_moment += m;
+                found += 1.0;
+            }
+            continue;
+        }
         vec3 sum = vec3(0.0);
         vec3 msum = vec3(0.0);
         float weight = 0.0;

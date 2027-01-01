@@ -550,16 +550,18 @@ impl Ground {
         dot(offset, offset)
     }
 
+    pub(crate) fn needs_visibility(&self) -> bool {
+        crate::gate::guard(crate::LANDSCAPE_VISIBILITY)
+            && (!self.distant || (self.underside_samples != 0 && self.samples.len() <= MAX_SURFACES))
+            && self.side_samples + self.underside_samples != 0
+    }
+
     // The coarse buffer ends with a directory of oriented surface columns.
     // Two 16-bit first hits per word, with zero for a blocked ray and
     // reserved codes above the sample range. Never upload a partial enclosure.
     pub(crate) fn append_visibility(&self, bytes: &mut Vec<u8>) -> u32 {
         const HEADER: usize = 7;
-        if !crate::gate::guard(crate::LANDSCAPE_VISIBILITY)
-            || (self.distant && self.underside_samples == 0)
-            || self.side_samples + self.underside_samples == 0
-            || (self.distant && self.samples.len() > MAX_SURFACES)
-        {
+        if !self.needs_visibility() {
             return 0;
         }
         let (inset, radius_squared) = self.visibility_limits();

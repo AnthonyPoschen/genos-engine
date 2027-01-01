@@ -20,6 +20,32 @@ specular passes. Each frame rebuilds those lists after the previous reads
 complete. Run `cargo test -p genos-render --test cone_stability` to check
 probe coverage and the image after returning to an earlier view.
 
+During fast travel, a distant visibility solve can outlast the nearby
+voxel field. The [field scheduler](../../../crates/render/src/cone_gpu/travel.rs)
+allows one local rebuild alongside one distant rebuild. A terrain clip
+can reuse the resident surface lighting while the distant solve waits.
+Uploads run one at a time. A late region directory replaces only the
+directory if a newer clip has arrived. Empty clips and surfaces that
+need fresh visibility stay on the full build path. Only identical
+surface addresses can continue a sunlight sweep. Moving lights and
+blockers still update in the frame that changed them.
+
+For large terrain clips the CPU sends one index per coarse voxel and
+the full records of occupied cells with additional data. The GPU
+reconstructs all 26 words per cell before tracing. Check the round
+trip and the order of publication with
+`cargo test -p genos-render --lib -- upload_tests travel_tests`.
+
+Dense foliage can exhaust the probe table even when a frame finishes
+on time. At a four-pixel gather with ranked lamps and probe spacing of
+at least 16 pixels, reserve twice the usual screen capacity. The hot
+hash entry uses four words. Diagnostic position and normal sums live
+outside it. Probe keys use five bits for level so terrain beyond 64 km
+can use a coarser level. Check `lighting.cone_stats` at a fixed camera
+and in motion. Watch both drop counters and compare `seat_fallbacks`
+with the number of retained probes in the nearest cascade. A nonzero
+trace count alone cannot show whether nearby surfaces contributed.
+
 At night in a crowded landscape a lamp could stay powered while the
 player beneath it went dark. Probes ran out of target slots and a gather
 sample could spend all four slots on lamps behind a wall. Which lamps

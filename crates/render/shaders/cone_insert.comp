@@ -26,19 +26,30 @@ void put_level(int lod, vec3 pos, vec3 n, bool counted) {
         if ((pc.lamp.x & CONE_PIXEL_SEAT) != 0u) {
             // Gate knockout only (gate.rs CONE_FIELD_SEAT): the stage-2 seat.
             atomicAdd(cwork.w[slot + 1u], 1u);
+            uint sums = cone_seat_sums(0, slot);
             ivec3 at = ivec3(round((pos - scene.eye.xyz) * CONE_FIXED));
             ivec3 normal = ivec3(round(n * CONE_FIXED));
-            atomicAdd(cwork.w[slot + 2u], uint(at.x));
-            atomicAdd(cwork.w[slot + 3u], uint(at.y));
-            atomicAdd(cwork.w[slot + 4u], uint(at.z));
-            atomicAdd(cwork.w[slot + 5u], uint(normal.x));
-            atomicAdd(cwork.w[slot + 6u], uint(normal.y));
-            atomicAdd(cwork.w[slot + 7u], uint(normal.z));
+            atomicAdd(cwork.w[sums + 0u], uint(at.x));
+            atomicAdd(cwork.w[sums + 1u], uint(at.y));
+            atomicAdd(cwork.w[sums + 2u], uint(at.z));
+            atomicAdd(cwork.w[sums + 3u], uint(normal.x));
+            atomicAdd(cwork.w[sums + 4u], uint(normal.y));
+            atomicAdd(cwork.w[sums + 5u], uint(normal.z));
         } else if (cwork.w[slot + 1u] == 0u) {
             atomicOr(cwork.w[slot + 1u], 1u);
         }
     }
     ivec3 base = cone_trilinear_base(pos, s);
+    // The own probe above is required even on a moving surface. Only the
+    // neighbours depend on field occupancy. Reject an empty footprint once
+    // instead of probing the screen hash and field for all eight corners.
+    if (lod <= CONE_COARSEST) {
+        int level = 2 * (lod - CONE_FINEST);
+        ivec3 low = (base >> 3) - ctab.lv[level].xyz;
+        ivec3 high = ((base + 1) >> 3) - ctab.lv[level].xyz;
+        if (any(lessThan(high, ivec3(0))) || any(greaterThanEqual(low, ctab.lv[level + 1].xyz))) return;
+        if (low == high && cone_entry(lod, base) == CONE_NO_BRICK) return;
+    }
     for (int k = 0; k < 8; k++) {
         ivec3 cell = base + ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1);
         if (cell == own) {
