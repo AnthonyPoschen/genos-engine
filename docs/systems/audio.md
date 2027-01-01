@@ -556,12 +556,16 @@ platforms report an unsupported input and can still play received speech.
 
 The game chooses recipients and transports the frames. Keep the server
 headless. Live speech follows arrival time and stays outside simulation
-rollback. Feed decoded frames in order to `play(speaker, frame)`. Up to
-32 speakers share one stereo output lane. Each speaker starts with 20 ms
+rollback. Feed decoded frames in order to `play(speaker, frame)` for centered
+playback. Use `play_stereo(speaker, frame, [left, right])` to place a speaker
+in either ear or adjust their balance. Gains are linear from zero to one.
+Both ears share one queue per speaker. Fully muted frames are discarded.
+Up to 32 speakers share one stereo output lane. Each speaker starts with 20 ms
 of buffering and retains at most five frames. An empty queue goes silent.
 Device failures throttle playback retries to once per second.
 
 Run `cargo run -p genos-audio-debug -- --scene voice` for two synthetic
-talkers with staggered starts and stops. The JSON reports peak levels for
-each 20 ms interval. The center third should contain both tones and the
-last interval should be silent. The probe opens no microphone or speakers.
+talkers with staggered starts and stops. The JSON reports left and right
+peaks for each 20 ms interval. Listen for 400 Hz in the left ear and
+800 Hz in the right. The tones overlap for 200 ms and end in silence.
+The probe opens no microphone or speakers.

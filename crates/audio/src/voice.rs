@@ -20,7 +20,7 @@ struct Recording {
     _stop_on_drop: SyncSender<()>,
 }
 
-type Packet = (Instant, u32, Frame);
+type Packet = (Instant, u32, Frame, [f32; 2]);
 
 /// Both devices start lazily. Dropping the chat disconnects both workers.
 #[derive(Default)]
@@ -69,7 +69,11 @@ impl VoiceChat {
     }
 
     pub fn play(&mut self, speaker: u32, samples: Frame) {
-        let packet = (Instant::now(), speaker, samples);
+        self.play_stereo(speaker, samples, [1.; 2]);
+    }
+
+    pub fn play_stereo(&mut self, speaker: u32, samples: Frame, gains: [f32; 2]) {
+        let packet = (Instant::now(), speaker, samples, gains);
         if let Some(tx) = &self.playback {
             if !matches!(tx.try_send(packet), Err(TrySendError::Disconnected(_))) {
                 return;
@@ -131,7 +135,9 @@ fn playback(rx: &Receiver<Packet>) -> Result<(), String> {
         while !output.ready() {}
         loop {
             match rx.try_recv() {
-                Ok((time, id, frame)) if time.elapsed() < AGE_LIMIT => mix.push(id, frame),
+                Ok((time, id, frame, gains)) if time.elapsed() < AGE_LIMIT => {
+                    mix.push_stereo(id, frame, gains);
+                }
                 Ok(_) => (),
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => return Ok(()),
                 Err(std::sync::mpsc::TryRecvError::Empty) => break,
@@ -148,46 +154,74 @@ fn playback(rx: &Receiver<Packet>) -> Result<(), String> {
 /// Per-speaker jitter buffers feeding the shared 48 kHz stereo endpoint.
 #[derive(Default)]
 pub struct VoiceMix {
-    speakers: BTreeMap<u32, VecDeque<Frame>>,
-    previous: f32,
+    speakers: BTreeMap<u32, Speaker>,
+}
+
+struct Speaker {
+    queue: VecDeque<(Frame, [f32; 2])>,
+    previous: [f32; 2],
 }
 
 impl VoiceMix {
     pub fn push(&mut self, speaker: u32, frame: Frame) {
-        if self.speakers.len() >= MAX_SPEAKERS && !self.speakers.contains_key(&speaker) {
+        self.push_stereo(speaker, frame, [1.; 2]);
+    }
+
+    pub fn push_stereo(&mut self, speaker: u32, frame: Frame, gains: [f32; 2]) {
+        let gains = gains.map(|gain| {
+            if gain.is_finite() {
+                gain.clamp(0., 1.)
+            } else {
+                0.
+            }
+        });
+        if gains.iter().all(|g| *g <= 0.)
+            || (self.speakers.len() >= MAX_SPEAKERS && !self.speakers.contains_key(&speaker))
+        {
             return;
         }
-        let queue = self
+        let queue = &mut self
             .speakers
             .entry(speaker)
-            .or_insert_with(|| VecDeque::from([[0.; 320]]));
+            .or_insert_with(|| Speaker {
+                queue: VecDeque::from([([0.; 320], [0.; 2])]),
+                previous: [0.; 2],
+            })
+            .queue;
         if queue.len() >= QUEUE {
             queue.pop_front();
         }
-        queue.push_back(frame);
+        queue.push_back((frame, gains));
     }
 
     #[must_use]
     pub fn render(&mut self) -> [i16; 1920] {
-        let mut mono = [0.; 320];
-        self.speakers.retain(|_, queue| {
-            if let Some(samples) = queue.pop_front() {
-                for (sum, sample) in mono.iter_mut().zip(samples) {
-                    if sample.is_finite() {
-                        *sum += sample.clamp(-1., 1.) * 32767.;
+        let mut stereo = [0.; 1920];
+        self.speakers.retain(|_, speaker| {
+            if let Some((samples, gains)) = speaker.queue.pop_front() {
+                for (target, sample) in stereo.as_chunks_mut::<6>().0.iter_mut().zip(samples) {
+                    let sample = if sample.is_finite() {
+                        sample.clamp(-1., 1.) * 32767.
+                    } else {
+                        0.
+                    };
+                    for (ear, gain) in gains.iter().enumerate() {
+                        let previous = &mut speaker.previous[ear];
+                        if *gain <= 0. {
+                            *previous = 0.;
+                            continue;
+                        }
+                        let level = sample * gain;
+                        let step = (level - *previous) / 3.;
+                        target[ear] += *previous + step;
+                        target[2 + ear] += level - step;
+                        target[4 + ear] += level;
+                        *previous = level;
                     }
                 }
             }
-            !queue.is_empty()
+            !speaker.queue.is_empty()
         });
-        let mut stereo = [0.; 1920];
-        for (target, sample) in stereo.as_chunks_mut::<6>().0.iter_mut().zip(mono) {
-            let step = (sample - self.previous) / 3.;
-            target[..2].fill(self.previous + step);
-            target[2..4].fill(sample - step);
-            target[4..].fill(sample);
-            self.previous = sample;
-        }
         let mut pcm = [0; 1920];
         quantize_into(&stereo, &mut pcm);
         pcm
