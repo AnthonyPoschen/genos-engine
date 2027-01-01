@@ -18,7 +18,25 @@ const ACCEPT: &[u8] = b"GNA";
 const REFUSE: &[u8] = b"GNR";
 const END: &[u8] = b"GNE";
 
+const DATA: &[u8] = b"GND";
+pub const DATAGRAM_BYTES: usize = 512;
+const PER_PEER: usize = 4;
+const REMOTE_BACKLOG: usize = 64;
+
+fn send_data(socket: &UdpEdge, to: SocketAddr, proof: [u8; 8], data: &[u8]) -> Result<(), String> {
+    if !(1..=DATAGRAM_BYTES).contains(&data.len()) {
+        return Err("invalid datagram size".into());
+    }
+    socket.send(to, &[DATA, &proof, data].concat())
+}
+
+fn payload(bytes: &[u8], proof: [u8; 8]) -> Option<&[u8]> {
+    let data = bytes.strip_prefix(&proof)?;
+    (1..=DATAGRAM_BYTES).contains(&data.len()).then_some(data)
+}
+
 struct Peer {
+    inbox: Vec<Vec<u8>>,
     challenge: [u8; 8],
     key: Option<[u8; 32]>,
     owner: NetId,
@@ -90,6 +108,29 @@ impl<W: Write> Host<W> {
     #[must_use]
     pub fn rejected(&self) -> u64 {
         self.rejected
+    }
+
+    /// Send immediately to one admitted guest without replay or retry.
+    ///
+    /// # Errors
+    /// The guest is missing, the payload size is invalid or UDP send failed.
+    pub fn send_datagram(&mut self, owner: NetId, data: &[u8]) -> Result<(), String> {
+        let (&to, peer) = self
+            .peers
+            .iter()
+            .find(|(_, p)| p.owner == owner && self.server.owner(p.connection) == Some(owner))
+            .ok_or("unknown datagram recipient")?;
+        send_data(&self.socket, to, peer.challenge, data)
+    }
+
+    /// Drain admitted guests' messages before the next poll.
+    pub fn take_datagrams(&mut self) -> Vec<(NetId, Vec<u8>)> {
+        let mut messages = Vec::new();
+        for peer in self.peers.values_mut() {
+            let owner = peer.owner;
+            messages.extend(peer.inbox.drain(..).map(|data| (owner, data)));
+        }
+        messages
     }
 
     pub fn take_disconnected(&mut self) -> Vec<NetId> {
@@ -174,6 +215,16 @@ impl<W: Write> Host<W> {
                 continue;
             }
             if let Some(peer) = self.peers.get_mut(&from) {
+                if let Some(packet) = bytes.strip_prefix(DATA) {
+                    if let Some(data) =
+                        payload(packet, peer.challenge).filter(|_| peer.inbox.len() < PER_PEER)
+                    {
+                        peer.inbox.push(data.to_vec());
+                    } else {
+                        self.rejected += 1;
+                    }
+                    continue;
+                }
                 if self.server.receive(peer.connection, &bytes).is_ok() {
                     peer.last_seen = now;
                     continue;
@@ -247,6 +298,7 @@ impl<W: Write> Host<W> {
             self.peers.insert(
                 from,
                 Peer {
+                    inbox: Vec::new(),
                     challenge: *proof,
                     key,
                     owner,
@@ -287,6 +339,7 @@ impl<W: Write> Host<W> {
 }
 
 pub struct Remote {
+    inbox: Vec<Vec<u8>>,
     pub client: Option<Client>,
     pub owner: Option<NetId>,
     socket: UdpEdge,
@@ -310,6 +363,7 @@ impl Remote {
             IpAddr::V6(Ipv6Addr::UNSPECIFIED)
         };
         Ok(Self {
+            inbox: Vec::new(),
             client: None,
             owner: None,
             socket: UdpEdge::bind(SocketAddr::new(ip, 0))?,
@@ -336,6 +390,23 @@ impl Remote {
         Ok(remote)
     }
 
+    /// Send to the host without replay or retry.
+    ///
+    /// # Errors
+    /// Admission is incomplete, the payload size is invalid or UDP send failed.
+    pub fn send_datagram(&mut self, data: &[u8]) -> Result<(), String> {
+        let proof = self
+            .challenge
+            .as_ref()
+            .filter(|_| self.client.is_some())
+            .ok_or("guest has not joined")?;
+        send_data(&self.socket, self.host, *proof, data)
+    }
+
+    pub fn take_datagrams(&mut self) -> Vec<Vec<u8>> {
+        std::mem::take(&mut self.inbox)
+    }
+
     /// Use a monotonic clock. Queue reliable actions on the connected client.
     ///
     /// # Errors
@@ -347,6 +418,17 @@ impl Remote {
                 continue;
             }
             if let Some(client) = &mut self.client {
+                if let Some(packet) = bytes.strip_prefix(DATA) {
+                    if let Some(data) = self
+                        .challenge
+                        .as_ref()
+                        .and_then(|proof| payload(packet, *proof))
+                        .filter(|_| self.inbox.len() < REMOTE_BACKLOG)
+                    {
+                        self.inbox.push(data.to_vec());
+                    }
+                    continue;
+                }
                 if let Some(proof) = bytes.strip_prefix(END) {
                     if self.challenge.as_ref().is_some_and(|c| c == proof) {
                         return Err("The host ended the session.".into());
@@ -584,6 +666,41 @@ mod tests {
     }
 
     #[test]
+    fn datagrams_require_admission_and_have_a_separate_bounded_inbox() {
+        let (mut host, mut remote) = connected();
+        let addr = host.addr().unwrap();
+        let mut outsider = Remote::connect(addr, CONTENT).unwrap();
+        assert!(outsider.send_datagram(b"early").is_err());
+        assert!(host.send_datagram(LOCAL, b"unknown").is_err());
+        assert!(remote.send_datagram(&[0; 513]).is_err());
+        let packet = [DATA, &remote.challenge.unwrap(), b"wrong address"].concat();
+        outsider.socket.send(addr, &packet).unwrap();
+        let mut stale = remote.challenge.unwrap();
+        stale[0] ^= 1;
+        remote
+            .socket
+            .send(addr, &[DATA, &stale, b"stale"].concat())
+            .unwrap();
+        for seq in 1..=5 {
+            remote.send_datagram(&[seq; 512]).unwrap();
+        }
+        host.poll(None, admit).unwrap();
+        assert_eq!(
+            host.take_datagrams(),
+            (1..=4)
+                .map(|seq| (OWNER, vec![seq; 512]))
+                .collect::<Vec<_>>()
+        );
+        host.send_datagram(OWNER, b"reply").unwrap();
+        remote.poll(3, None).unwrap();
+        assert_eq!(remote.take_datagrams(), [b"reply"]);
+        remote.poll(4, None).unwrap();
+        host.poll(None, admit).unwrap();
+        assert_eq!(host.take_datagrams(), []);
+        assert_eq!(remote.take_datagrams().len(), 0);
+    }
+
+    #[test]
     fn a_host_can_end_the_session_without_waiting_for_an_idle_timeout() {
         let (mut host, mut remote) = connected();
         let addr = *host.peers.keys().next().unwrap();
@@ -593,7 +710,10 @@ mod tests {
         remote.poll(3, None).unwrap();
         host.notify_shutdown();
         drop(host);
-        assert_eq!(remote.poll(4, None).unwrap_err(), "The host ended the session.");
+        assert_eq!(
+            remote.poll(4, None).unwrap_err(),
+            "The host ended the session."
+        );
     }
 
     #[test]

@@ -82,6 +82,25 @@ server time. The server keeps the newest frame per peer within one second
 of its tick. It never accepts a client transform. Inputs can be lost.
 Use the ordered channel for decisions that must survive a missed datagram.
 
+## Exchange short-lived data
+
+Use `Remote::send_datagram(data)` and `Host::send_datagram(owner, data)`
+for messages of 1 to 512 bytes that expire too quickly for a snapshot.
+Each call sends one UDP packet immediately. The host identifies the sender
+by admitted address and challenge. The same trusted-network limits apply.
+Route a listen host's own data inside the game.
+
+Call `take_datagrams()` after each poll. The host returns owner and bytes
+for each message. Guests receive bytes alone. The host holds four messages
+per guest and counts overflow in `rejected()`. A guest holds 64 messages
+from the host and drops further arrivals until drained. Messages can be
+lost, duplicated or reordered. They bypass replay, simulation, retries
+and idle timers. Continue polling and stepping the simulation.
+
+Run `cargo run --locked -p genos-net-view -- --datagrams` alone to check
+60 loopback ticks with full payloads in both directions. The probe prints
+delivery and rejection counts and fails on the first mismatch.
+
 ## Deliver events and configuration
 
 Call `Client::queue_action(now_us, kind, bytes)` on either client. The

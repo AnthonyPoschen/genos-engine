@@ -23,6 +23,7 @@ const MCP_ROOM: &str = include_str!("../../../examples/stress/scenes/room.rhai")
 const USAGE: &str =
     "genos-net-view: one server and N clients in one process over seeded lossy links
 
+  --datagrams            check 60 duplex UDP packets over loopback (use alone)
   --list                 case picker: print every case and exit
   --case NAME            duel, spread, battle, battle_nocap, battle_full (default duel)
   --clients N            clients (default: the case's)
@@ -152,7 +153,51 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Options>,
     Ok(Some(o))
 }
 
+fn datagrams() -> Result<(), String> {
+    use genos_net::server::transport::{Host, Remote, DATAGRAM_BYTES};
+    use genos_net::{server::Server, NetBody, NetId, NetSettings};
+    let server = Server::new(NetSettings::default(), std::io::sink())?;
+    let mut host = Host::bind(([127, 0, 0, 1], 0).into(), server, [0; 32], None)?;
+    let mut guest = Remote::connect(host.addr()?, [0; 32])?;
+    let owner = NetId {
+        index: 1,
+        generation: 1,
+    };
+    for now in 0..3 {
+        guest.poll(now, None)?;
+        host.poll(None, |server, _| {
+            server.insert(owner, NetBody::default())?;
+            Ok(owner)
+        })?;
+    }
+    for seq in 1..=60 {
+        let data = [seq; DATAGRAM_BYTES];
+        guest.send_datagram(&data)?;
+        host.poll(None, |_, _| Err("unexpected join".into()))?;
+        if host.take_datagrams() != [(owner, data.to_vec())] {
+            return Err(format!(
+                "uplink mismatch at {seq}, rejected {}",
+                host.rejected()
+            ));
+        }
+        host.send_datagram(owner, &data)?;
+        host.step()?;
+        guest.poll(host.server.now_us(), None)?;
+        if guest.take_datagrams() != [data] {
+            return Err(format!("downlink mismatch at {seq}"));
+        }
+    }
+    println!(
+        r#"{{"uplink":60,"downlink":60,"bytes_each":{DATAGRAM_BYTES},"rejected":{}}}"#,
+        host.rejected()
+    );
+    Ok(())
+}
+
 fn run() -> Result<(), String> {
+    if std::env::args().skip(1).eq(["--datagrams"]) {
+        return datagrams();
+    }
     let Some(o) = parse_args(std::env::args().skip(1))? else {
         println!("{USAGE}");
         return Ok(());
