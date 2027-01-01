@@ -50,8 +50,8 @@ const BUILD_GAME_MESH_PARAMS: &[super::registry::Param] = &[
 
 /// Bake commands. Both are lock-exempt, matching the old exempt list.
 pub(super) static COMMANDS: &[super::registry::Command] = &[
-    super::registry::Command { name: "bake_maps", params: BAKE_MAPS_PARAMS, kind: super::registry::Kind::Read, lock: super::registry::LockRule::Exempt, doc: "Bake normal, AO and curvature maps from a high mesh.", handler: handle },
-    super::registry::Command { name: "build_game_mesh", params: BUILD_GAME_MESH_PARAMS, kind: super::registry::Kind::Read, lock: super::registry::LockRule::Exempt, doc: "Write the game mesh and its maps.", handler: handle },
+    super::registry::Command { name: "bake_maps", params: BAKE_MAPS_PARAMS, kind: super::registry::Kind::Read, lock: super::registry::LockRule::Exempt, doc: "Bake normal, AO and curvature maps from a high mesh.", light: false, history: super::registry::History::None, handler: handle },
+    super::registry::Command { name: "build_game_mesh", params: BUILD_GAME_MESH_PARAMS, kind: super::registry::Kind::Read, lock: super::registry::LockRule::Exempt, doc: "Write the game mesh and its maps.", light: false, history: super::registry::History::None, handler: handle },
 ];
 
 

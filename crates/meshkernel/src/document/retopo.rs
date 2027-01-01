@@ -35,8 +35,8 @@ const RETOPO_STRIP_PARAMS: &[super::registry::Param] = &[
 
 /// Retopo commands.
 pub(super) static COMMANDS: &[super::registry::Command] = &[
-    super::registry::Command { name: "retopo", params: RETOPO_PARAMS, kind: super::registry::Kind::Edit, lock: super::registry::LockRule::Subject, doc: "Retopologise the mesh or a part toward a face or edge target.", handler: handle },
-    super::registry::Command { name: "retopo_strip", params: RETOPO_STRIP_PARAMS, kind: super::registry::Kind::Edit, lock: super::registry::LockRule::Subject, doc: "Retopologise a strip of quads along a guide.", handler: handle },
+    super::registry::Command { name: "retopo", params: RETOPO_PARAMS, kind: super::registry::Kind::Edit, lock: super::registry::LockRule::Subject, doc: "Retopologise the mesh or a part toward a face or edge target.", light: false, history: super::registry::History::None, handler: handle },
+    super::registry::Command { name: "retopo_strip", params: RETOPO_STRIP_PARAMS, kind: super::registry::Kind::Edit, lock: super::registry::LockRule::Subject, doc: "Retopologise a strip of quads along a guide.", light: false, history: super::registry::History::None, handler: handle },
 ];
 
 

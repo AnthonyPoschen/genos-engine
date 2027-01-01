@@ -79,6 +79,10 @@ fn unwrap_uvs_within_is_any_and_check_runs() {
     assert!(registry::get("select").is_some());
     assert_eq!(registry::get("save").map(|c| c.lock), Some(registry::LockRule::Exempt));
     assert_eq!(registry::get("load").map(|c| c.lock), Some(registry::LockRule::Exempt));
+    assert!(registry::is_light("select"));
+    assert!(registry::is_selecting("select_mode"));
+    assert_eq!(registry::get("save").map(|c| c.history), Some(registry::History::Save));
+    assert_eq!(registry::schema().len(), 180);
     assert!(registry::get("inflate_part").is_some());
     assert!(registry::get("retopo_strip").is_some());
     assert_eq!(registry::get("bake_maps").map(|c| c.lock), Some(registry::LockRule::Exempt));

@@ -88,15 +88,15 @@ const VOXEL_REMESH_PARAMS: &[super::registry::Param] = &[
 
 /// Sculpt commands.
 pub(super) static COMMANDS: &[super::registry::Command] = &[
-    super::registry::Command { name: "project_all", params: PROJECT_ALL_PARAMS, kind: super::registry::Kind::Edit, lock: super::registry::LockRule::Subject, doc: "Project a part onto a target mesh.", handler: handle },
-    super::registry::Command { name: "polish_features", params: POLISH_FEATURES_PARAMS, kind: super::registry::Kind::Edit, lock: super::registry::LockRule::Subject, doc: "Polish feature edges while keeping creases.", handler: handle },
-    super::registry::Command { name: "reference_overlay", params: REFERENCE_OVERLAY_PARAMS, kind: super::registry::Kind::Read, lock: super::registry::LockRule::Subject, doc: "Write a photo overlay of a region.", handler: handle },
-    super::registry::Command { name: "reference_compare", params: REFERENCE_COMPARE_PARAMS, kind: super::registry::Kind::Read, lock: super::registry::LockRule::Subject, doc: "Compare a region against its photo.", handler: handle },
-    super::registry::Command { name: "import_parts", params: IMPORT_PARTS_PARAMS, kind: super::registry::Kind::Create, lock: super::registry::LockRule::Subject, doc: "Copy named parts from a saved document.", handler: handle },
-    super::registry::Command { name: "add_landmarks", params: ADD_LANDMARKS_PARAMS, kind: super::registry::Kind::Edit, lock: super::registry::LockRule::Subject, doc: "Add landmarks on a region.", handler: handle },
-    super::registry::Command { name: "feature_compare", params: FEATURE_COMPARE_PARAMS, kind: super::registry::Kind::Read, lock: super::registry::LockRule::Subject, doc: "Compare feature measurements.", handler: handle },
-    super::registry::Command { name: "landmark_marks", params: LANDMARK_MARKS_PARAMS, kind: super::registry::Kind::Edit, lock: super::registry::LockRule::Subject, doc: "Cast landmark marks onto the mesh.", handler: handle },
-    super::registry::Command { name: "voxel_remesh", params: VOXEL_REMESH_PARAMS, kind: super::registry::Kind::Edit, lock: super::registry::LockRule::Subject, doc: "Remesh a scope onto a voxel grid.", handler: handle },
+    super::registry::Command { name: "project_all", params: PROJECT_ALL_PARAMS, kind: super::registry::Kind::Edit, lock: super::registry::LockRule::Subject, doc: "Project a part onto a target mesh.", light: false, history: super::registry::History::None, handler: handle },
+    super::registry::Command { name: "polish_features", params: POLISH_FEATURES_PARAMS, kind: super::registry::Kind::Edit, lock: super::registry::LockRule::Subject, doc: "Polish feature edges while keeping creases.", light: false, history: super::registry::History::None, handler: handle },
+    super::registry::Command { name: "reference_overlay", params: REFERENCE_OVERLAY_PARAMS, kind: super::registry::Kind::Read, lock: super::registry::LockRule::Subject, doc: "Write a photo overlay of a region.", light: false, history: super::registry::History::None, handler: handle },
+    super::registry::Command { name: "reference_compare", params: REFERENCE_COMPARE_PARAMS, kind: super::registry::Kind::Read, lock: super::registry::LockRule::Subject, doc: "Compare a region against its photo.", light: false, history: super::registry::History::None, handler: handle },
+    super::registry::Command { name: "import_parts", params: IMPORT_PARTS_PARAMS, kind: super::registry::Kind::Create, lock: super::registry::LockRule::Subject, doc: "Copy named parts from a saved document.", light: false, history: super::registry::History::None, handler: handle },
+    super::registry::Command { name: "add_landmarks", params: ADD_LANDMARKS_PARAMS, kind: super::registry::Kind::Edit, lock: super::registry::LockRule::Subject, doc: "Add landmarks on a region.", light: false, history: super::registry::History::None, handler: handle },
+    super::registry::Command { name: "feature_compare", params: FEATURE_COMPARE_PARAMS, kind: super::registry::Kind::Read, lock: super::registry::LockRule::Subject, doc: "Compare feature measurements.", light: false, history: super::registry::History::None, handler: handle },
+    super::registry::Command { name: "landmark_marks", params: LANDMARK_MARKS_PARAMS, kind: super::registry::Kind::Edit, lock: super::registry::LockRule::Subject, doc: "Cast landmark marks onto the mesh.", light: false, history: super::registry::History::None, handler: handle },
+    super::registry::Command { name: "voxel_remesh", params: VOXEL_REMESH_PARAMS, kind: super::registry::Kind::Edit, lock: super::registry::LockRule::Subject, doc: "Remesh a scope onto a voxel grid.", light: false, history: super::registry::History::None, handler: handle },
 ];
 
 
