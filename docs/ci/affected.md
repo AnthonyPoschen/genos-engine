@@ -111,7 +111,14 @@ instead of a house runner. `gate-knockout` does the same. The house
 `gate-knockout` job sets the unit-test debuginfo variables, `CARGO_BUILD_JOBS=4`,
 and `LP_NUM_THREADS=4`. `scripts/ci-gate-knockout.sh` removes `target/` at the
 start and between the guards-on phase and the knockout phase, and prints
-`du -sh /runner-work` and `memory.peak` at those boundaries. `unit-tests`,
+`du -sh /runner-work` and `memory.peak` at those boundaries. On a house
+runner, `scripts/ci-gate-knockout-diag.sh` also writes
+`/runner-state/diagnostics/gate-knockout-<run_id>-<attempt>.log`: memory
+every 15s and at each cargo command, `du -s /runner-work` about once a
+minute. The next run prints an unfinished file, then marks it done. The
+directory is mode 0700 and the files are mode 0600. The last 5 files are
+kept, each capped at 5MiB, and writing stops under 1GiB free. A logging
+failure does not fail the job. `unit-tests`,
 `gpu-integrity` and `quit-gap` skip at job level. The `window-*` jobs are not
 required checks and skip at job level.
 
