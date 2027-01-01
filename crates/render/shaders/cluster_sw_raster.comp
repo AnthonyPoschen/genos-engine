@@ -85,15 +85,11 @@ layout(binding = 13) uniform sampler2D material_color;
 
 #include "nanite_skin_dqs.glsl"
 
-shared GpuInstanceTransform s_inst;
-shared bool s_mirrored;
-shared uint s_is_viewmodel;
-shared bool s_is_terrain;
-shared float s_terrain_blend;
-shared bool s_is_masked;
-shared float s_mat_cutoff;
-shared vec4 s_mat_color_rect;
-shared uint s_far_exceeded;
+bool is_viewmodel;
+bool is_masked;
+float mat_cutoff;
+vec4 mat_color_rect;
+shared bool s_far_exceeded[128];
 shared float s_clip_w[128];
 shared vec3 s_world_pos[128];
 shared vec2 s_screen_pos[128];
@@ -120,19 +116,21 @@ void sample_pixel(ivec2 pixel, vec2 weights, uvec3 ids, uint vis_id) {
     uint index = uint(pixel.y) * u.viewport_and_count.x + uint(pixel.x);
     if (packed <= vis_buffer[index]) return;
 
-    bool portal = s_is_viewmodel != 0u && u.circle_mask.w == 0.0 && shade_u.scope_portal_a.w > 0.0;
-    if (portal || s_far_exceeded != 0u || s_is_masked) {
+    bool portal = is_viewmodel && u.circle_mask.w == 0.0 && shade_u.scope_portal_a.w > 0.0;
+    bool far_clip = shade_u.cam_pos_and_pad.w > 0.0
+        && (s_far_exceeded[ids.x] || s_far_exceeded[ids.y] || s_far_exceeded[ids.z]);
+    if (portal || far_clip || is_masked) {
         float pw0 = w0 * (1.0 / s_clip_w[ids.x]);
         float pw1 = w1 * (1.0 / s_clip_w[ids.y]);
         float pw2 = w2 * (1.0 / s_clip_w[ids.z]);
         float inv_pw = 1.0 / max(pw0 + pw1 + pw2, 1e-12);
-        if (portal || s_far_exceeded != 0u) {
+        if (portal || far_clip) {
             vec3 wp = (s_world_pos[ids.x] * pw0 + s_world_pos[ids.y] * pw1 + s_world_pos[ids.z] * pw2) * inv_pw;
             if (portal && nanite_scope_portal_cuts(
-                wp + shade_u.world_origin_and_pad.xyz, s_is_viewmodel, u.circle_mask,
+                wp + shade_u.world_origin_and_pad.xyz, uint(is_viewmodel), u.circle_mask,
                 shade_u.scope_portal_a, shade_u.scope_portal_b, shade_u.scope_portal_c
             )) return;
-            if (s_far_exceeded != 0u) {
+            if (far_clip) {
                 vec3 from_eye = wp - shade_u.cam_pos_and_pad.xyz;
                 float dist_m = (shade_u.view_forward_and_ortho.w > 0.0)
                     ? dot(from_eye, shade_u.view_forward_and_ortho.xyz)
@@ -140,11 +138,11 @@ void sample_pixel(ivec2 pixel, vec2 weights, uvec3 ids, uint vis_id) {
                 if (dist_m > shade_u.cam_pos_and_pad.w) return;
             }
         }
-        if (s_is_masked) {
+        if (is_masked) {
             vec2 uv = (s_uv[ids.x] * pw0 + s_uv[ids.y] * pw1 + s_uv[ids.z] * pw2) * inv_pw;
             if (nanite_alpha_clipped(
                 material_color, shade_u.atlas_grids.xy, shade_u.mesh_and_atlas.z,
-                shade_u.atlas_bases.x, shade_u.atlas_bases.z, s_mat_color_rect, s_mat_cutoff, uv
+                shade_u.atlas_bases.x, shade_u.atlas_bases.z, mat_color_rect, mat_cutoff, uv
             )) return;
         }
     }
@@ -200,30 +198,25 @@ void main() {
     int sc_y1 = int(sc_max_y) - 1;
 
     uint lane = gl_LocalInvocationIndex;
-    if (lane == 0u) {
-        s_inst = instances[inst_idx];
-        s_mirrored = (dot(s_inst.col0.xyz, cross(s_inst.col1.xyz, s_inst.col2.xyz)) < 0.0);
-        s_is_viewmodel = ((nanite_inst_flags(s_inst) & NANITE_INST_FLAG_VIEWMODEL) != 0u) ? 1u : 0u;
-        s_far_exceeded = 0u;
-        s_is_terrain = false;
-        s_terrain_blend = 0.0;
-        s_is_masked = false;
-        s_mat_cutoff = 0.0;
-        s_mat_color_rect = vec4(0.0);
-        uint mat_len = uint(materials.length());
-        if (mat_len > 0u) {
-            uint mat_id = nanite_resolve_material_id(s_inst, rec);
-            NaniteMaterialDesc mat = materials[min(mat_id, mat_len - 1u)];
-            s_is_terrain = (mat.extra_flags.x & MAT_TERRAIN) != 0u;
-            s_terrain_blend = s_is_terrain ? max(-mat.normal_atlas_rect.w, 0.0) : 0.0;
-            s_mat_cutoff = mat.base_color_factor.a;
-            s_mat_color_rect = mat.color_atlas_rect;
-            s_is_masked = (s_mat_cutoff > 0.0) && (s_mat_color_rect.z > 0.5);
-        }
+    GpuInstanceTransform inst = instances[inst_idx];
+    uint inst_flags = nanite_inst_flags(inst);
+    bool cull_backface = (u.viewport_and_count.w != 0u) && ((inst_flags & 1u) == 0u);
+    bool mirrored = cull_backface && dot(inst.col0.xyz, cross(inst.col1.xyz, inst.col2.xyz)) < 0.0;
+    is_viewmodel = (inst_flags & NANITE_INST_FLAG_VIEWMODEL) != 0u;
+    bool is_terrain = false;
+    float terrain_blend = 0.0;
+    is_masked = false;
+    uint mat_len = uint(materials.length());
+    // The generated plant batches have neither atlas cutouts nor terrain morphs.
+    if ((inst_flags & NANITE_INST_FLAG_WIND_BOUNDS) == 0u && mat_len > 0u) {
+        uint mat_id = nanite_resolve_material_id(inst, rec);
+        NaniteMaterialDesc mat = materials[min(mat_id, mat_len - 1u)];
+        is_terrain = (mat.extra_flags.x & MAT_TERRAIN) != 0u;
+        terrain_blend = is_terrain ? max(-mat.normal_atlas_rect.w, 0.0) : 0.0;
+        mat_cutoff = mat.base_color_factor.a;
+        mat_color_rect = mat.color_atlas_rect;
+        is_masked = (mat_cutoff > 0.0) && (mat_color_rect.z > 0.5);
     }
-    barrier();
-
-    bool cull_backface = (u.viewport_and_count.w != 0u) && ((nanite_inst_flags(s_inst) & 1u) == 0u);
 
     uint pos_len = uint(vertices.length());
     uint max_avail = (rec.vertex_offset < pos_len) ? (pos_len - rec.vertex_offset) : 0u;
@@ -233,31 +226,32 @@ void main() {
     if (lane < vertex_count) {
         ClusterVertex vert = vertices[rec.vertex_offset + lane];
         vec3 local_pos = vert.pos_u.xyz;
-        uint inst_flags = nanite_inst_flags(s_inst);
-        uint skin_count = nanite_inst_skin_count(s_inst);
+        uint skin_count = nanite_inst_skin_count(inst);
         if ((inst_flags & NANITE_INST_FLAG_SKIN_DQS) != 0u) {
             vec3 dummy_nrm = vec3(0.0, 1.0, 0.0);
-            nanite_apply_dqs_skin(s_inst, vert.color_skin, local_pos, dummy_nrm);
+            nanite_apply_dqs_skin(inst, vert.color_skin, local_pos, dummy_nrm);
         } else if ((inst_flags & NANITE_INST_FLAG_WIND_MAT4) != 0u && skin_count > 0u) {
-            uint skin_base = nanite_inst_skin_base(s_inst);
+            uint skin_base = nanite_inst_skin_base(inst);
             uint bone_len = max(uint(bone_matrices.length()), 1u);
             uint j0 = vert.color_skin.y & 0xFFFFu;
             uint j1 = vert.color_skin.y >> 16u;
             uint idx0 = min(skin_base + min(j0, skin_count - 1u), bone_len - 1u);
             uint idx1 = min(skin_base + min(j1, skin_count - 1u), bone_len - 1u);
             vec3 dummy_nrm = vec3(0.0, 1.0, 0.0);
-            nanite_apply_wind_mat4_blend(s_inst, local_pos, dummy_nrm, vert.color_skin, bone_matrices[idx0], bone_matrices[idx1]);
-        } else if (s_terrain_blend > 0.0) {
+            nanite_apply_wind_mat4_blend(inst, local_pos, dummy_nrm, vert.color_skin, bone_matrices[idx0], bone_matrices[idx1]);
+        } else if (terrain_blend > 0.0) {
             float coarse_y = vert.normal_v.w;
-            local_pos.y = (s_terrain_blend == 1.0)
+            local_pos.y = (terrain_blend == 1.0)
                 ? coarse_y
-                : fma(coarse_y - local_pos.y, s_terrain_blend, local_pos.y);
+                : fma(coarse_y - local_pos.y, terrain_blend, local_pos.y);
         }
-        vec3 world_pos = nanite_transform_point(s_inst, local_pos);
+        vec3 world_pos = nanite_transform_point(inst, local_pos);
         world_pos = nanite_projected_point(world_pos, shade_u.cam_pos_and_pad.xyz,
             shade_u.world_origin_and_pad.w, shade_u.view_forward_and_ortho.w);
-        s_world_pos[lane] = world_pos;
-        if (s_is_masked) {
+        if (is_viewmodel || shade_u.cam_pos_and_pad.w > 0.0) {
+            s_world_pos[lane] = world_pos;
+        }
+        if (is_masked) {
             s_uv[lane] = vec2(vert.pos_u.w, vert.normal_v.w);
         }
         if (shade_u.cam_pos_and_pad.w > 0.0) {
@@ -265,9 +259,7 @@ void main() {
             float dist_m = (shade_u.view_forward_and_ortho.w > 0.0)
                 ? dot(from_eye, shade_u.view_forward_and_ortho.xyz)
                 : length(from_eye);
-            if (dist_m > shade_u.cam_pos_and_pad.w) {
-                atomicOr(s_far_exceeded, 1u);
-            }
+            s_far_exceeded[lane] = dist_m > shade_u.cam_pos_and_pad.w;
         }
         vec4 clip = u.view_proj * vec4(world_pos, 1.0);
         s_clip_w[lane] = clip.w;
@@ -292,34 +284,15 @@ void main() {
             continue;
         }
 
-        if (s_clip_w[li0] <= 1e-6 || s_clip_w[li1] <= 1e-6 || s_clip_w[li2] <= 1e-6) {
-            continue;
-        }
-
         vec2 s0 = s_screen_pos[li0];
         vec2 s1 = s_screen_pos[li1];
         vec2 s2 = s_screen_pos[li2];
 
-        float area = edge_fn(s0, s1, s2);
-        if (abs(area) <= 1e-8) {
-            continue;
-        }
-        if (s_is_terrain && area > 0.0) {
-            continue;
-        }
-        if (cull_backface && (s_mirrored ? (area < 0.0) : (area > 0.0))) {
-            continue;
-        }
-
-        // Flip winding if double-sided negative area so edge tests stay >= 0.
-        vec2 v0 = s0;
-        vec2 v1 = (area > 0.0) ? s1 : s2;
-        vec2 v2 = (area > 0.0) ? s2 : s1;
         // Snap screen coordinates to 28.4 fixed-point (1/16 px subpixel) for
         // watertight hardware-matching top-left rasterization with zero diagonal cracks.
-        ivec2 iv0 = ivec2(floor(v0 * 16.0 + 0.5));
-        ivec2 iv1 = ivec2(floor(v1 * 16.0 + 0.5));
-        ivec2 iv2 = ivec2(floor(v2 * 16.0 + 0.5));
+        ivec2 iv0 = ivec2(floor(s0 * 16.0 + 0.5));
+        ivec2 iv1 = ivec2(floor(s1 * 16.0 + 0.5));
+        ivec2 iv2 = ivec2(floor(s2 * 16.0 + 0.5));
         // Fixed-point pixel centres are 16*n+8. Cull before reading attributes
         // or setting up edge equations for triangles with no candidate sample.
         ivec2 bb_min = min(iv0, min(iv1, iv2));
@@ -330,6 +303,25 @@ void main() {
             continue;
         }
 
+        if (s_clip_w[li0] <= 1e-6 || s_clip_w[li1] <= 1e-6 || s_clip_w[li2] <= 1e-6) {
+            continue;
+        }
+        float area = edge_fn(s0, s1, s2);
+        if (abs(area) <= 1e-8) {
+            continue;
+        }
+        if (is_terrain && area > 0.0) {
+            continue;
+        }
+        if (cull_backface && (mirrored ? (area < 0.0) : (area > 0.0))) {
+            continue;
+        }
+
+        if (area < 0.0) {
+            ivec2 tmp = iv1;
+            iv1 = iv2;
+            iv2 = tmp;
+        }
         uvec3 ids = (area > 0.0) ? uvec3(li0, li1, li2) : uvec3(li0, li2, li1);
         uint vis_id = (vis_slot << 8u) | (tri & 0x7Fu);
         ivec3 bias = ivec3(is_top_left_i(iv1, iv2), is_top_left_i(iv2, iv0), is_top_left_i(iv0, iv1)) - 1;

@@ -48,13 +48,9 @@ layout(std430, binding = 6) readonly buffer InstanceTransforms {
     GpuInstanceTransform instances[];
 };
 
-shared uint s_mat[64];
-shared uint s_tile_unique_mats[64];
-shared uint s_tile_unique_counts[64];
-shared uint s_tile_global_bases[64];
-shared uint s_lane_unique_idx[64];
-shared uint s_lane_local_off[64];
-shared uint s_unique_total;
+shared uint tile_material[64];
+shared uint tile_count[64];
+shared uint tile_base[64];
 
 void main() {
     uvec2 px = gl_GlobalInvocationID.xy;
@@ -72,62 +68,37 @@ void main() {
         }
     }
 
-    s_mat[lane] = my_mat;
-    if (lane == 0u) {
-        s_unique_total = 0u;
+    tile_material[lane] = NANITE_INVALID_ID;
+    tile_count[lane] = 0u;
+    barrier();
+
+    // Every occupied slot owns at least one lane, so even a tile with 64
+    // different materials has room. A collision cannot merge two bins.
+    uint slot = my_mat & 63u;
+    uint offset = 0u;
+    if (my_mat != NANITE_INVALID_ID) {
+        for (uint probe = 0u; probe < 64u; ++probe) {
+            uint old = atomicCompSwap(tile_material[slot], NANITE_INVALID_ID, my_mat);
+            if (old == NANITE_INVALID_ID || old == my_mat) break;
+            slot = (slot + 1u) & 63u;
+        }
+        offset = atomicAdd(tile_count[slot], 1u);
     }
     barrier();
 
-    if (lane == 0u) {
-        uint unique_count = 0u;
-        for (uint i = 0u; i < 64u; ++i) {
-            uint m = s_mat[i];
-            if (m == NANITE_INVALID_ID) {
-                s_lane_unique_idx[i] = NANITE_INVALID_ID;
-                s_lane_local_off[i] = 0u;
-                continue;
-            }
-            uint found = NANITE_INVALID_ID;
-            for (uint u = 0u; u < unique_count; ++u) {
-                if (s_tile_unique_mats[u] == m) {
-                    found = u;
-                    break;
-                }
-            }
-            if (found == NANITE_INVALID_ID) {
-                found = unique_count;
-                s_tile_unique_mats[found] = m;
-                s_tile_unique_counts[found] = 0u;
-                unique_count += 1u;
-            }
-            uint local_off = s_tile_unique_counts[found];
-            s_tile_unique_counts[found] = local_off + 1u;
-            s_lane_unique_idx[i] = found;
-            s_lane_local_off[i] = local_off;
+    if (tile_count[lane] != 0u) {
+        uint mat = tile_material[lane];
+        if (pc.pass_mode == 0u) {
+            atomicAdd(bin_counts[mat], tile_count[lane]);
+        } else {
+            tile_base[lane] = atomicAdd(bin_cursors[mat], tile_count[lane]);
         }
-        s_unique_total = unique_count;
     }
-    barrier();
-
-    if (pc.pass_mode == 0u) {
-        if (lane < s_unique_total) {
-            uint m = s_tile_unique_mats[lane];
-            uint cnt = s_tile_unique_counts[lane];
-            atomicAdd(bin_counts[m], cnt);
-        }
-        return;
-    }
-
-    if (lane < s_unique_total) {
-        uint m = s_tile_unique_mats[lane];
-        uint cnt = s_tile_unique_counts[lane];
-        s_tile_global_bases[lane] = atomicAdd(bin_cursors[m], cnt);
-    }
+    if (pc.pass_mode == 0u) return;
     barrier();
 
     if (my_mat != NANITE_INVALID_ID) {
-        uint u_idx = s_lane_unique_idx[lane];
-        uint dst = s_tile_global_bases[u_idx] + s_lane_local_off[lane];
+        uint dst = tile_base[slot] + offset;
         if (dst < pc.bin_capacity) {
             bin_pixels[dst] = (px.y << 16u) | px.x;
         }
