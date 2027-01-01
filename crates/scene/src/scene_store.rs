@@ -30,8 +30,7 @@ use crate::{
 /// independently edited copies can have the same ECS clock but different rows.
 #[derive(Clone)]
 pub(crate) struct Objects {
-    world: World,
-    revision: Arc<()>,
+    world: Arc<World>,
     // A moving sun changes a Light value without touching the hierarchy.
     non_light_revision: Arc<()>,
 }
@@ -46,9 +45,8 @@ impl std::ops::Deref for Objects {
 
 impl std::ops::DerefMut for Objects {
     fn deref_mut(&mut self) -> &mut World {
-        Arc::make_mut(&mut self.revision);
         Arc::make_mut(&mut self.non_light_revision);
-        &mut self.world
+        Arc::make_mut(&mut self.world)
     }
 }
 
@@ -66,8 +64,7 @@ impl Scene {
         Self {
             floor,
             objects: Objects {
-                world: objects,
-                revision: Arc::new(()),
+                world: Arc::new(objects),
                 non_light_revision: Arc::new(()),
             },
             floor_handle,
@@ -168,7 +165,7 @@ impl Scene {
 
     /// The store the draw lists name.
     #[must_use]
-    pub const fn object_world(&self) -> &World {
+    pub fn object_world(&self) -> &World {
         &self.objects.world
     }
 
@@ -329,8 +326,7 @@ impl Scene {
     #[must_use]
     pub fn light_at_mut(&mut self, index: usize) -> Option<&mut Light> {
         let handle = *self.light_order.get(index)?;
-        Arc::make_mut(&mut self.objects.revision);
-        self.objects.world.borrow_mut(handle).ok()
+        Arc::make_mut(&mut self.objects.world).borrow_mut(handle).ok()
     }
 
     #[must_use]
@@ -626,7 +622,7 @@ impl PartialEq for Scene {
             && self.geometry == other.geometry
             && self.jobs == other.jobs
             && self.net == other.net
-            && (Arc::ptr_eq(&self.objects.revision, &other.objects.revision)
+            && (Arc::ptr_eq(&self.objects.world, &other.objects.world)
                 || self.same_rows(other))
     }
 }

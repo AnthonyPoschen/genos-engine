@@ -123,3 +123,18 @@ fn scene_copies_detect_independent_edits_and_agree_after_matching_edits() {
     settings.floor.half_x += 1.0;
     assert_ne!(settings, original);
 }
+
+#[test]
+fn a_light_edit_and_removal_leave_other_snapshots_intact() {
+    let mut live = load_str(ROOM).expect("script");
+    let before = live.clone();
+    let handle = before.light_handle(0).expect("light");
+    live.light_mut(0).color = [0.25, 0.5, 0.75];
+    let mut edited = live.clone();
+    edited.remove_light(0);
+    assert_eq!(before.light(0).color.map(f32::to_bits), [1_f32.to_bits(); 3]);
+    assert_eq!(live.light(0).color.map(f32::to_bits), [0.25, 0.5, 0.75].map(f32::to_bits));
+    assert!(live.object_world().alive(handle));
+    assert!(!edited.object_world().alive(handle));
+    assert_eq!(edited.light_len(), 0);
+}

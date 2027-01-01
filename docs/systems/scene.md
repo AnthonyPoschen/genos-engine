@@ -33,6 +33,12 @@ The viewport origin is the top-left `(0, 0)`. The bottom-right is `(1, 1)`. Vulk
 
 The running camera serves that scene on a loopback MCP endpoint. An agent can read the floor, the walls, the solids, the lights, and the camera. An agent can change a stored field, add an object, or remove an object. The picture and the colliders use that same scene. The script file stays unchanged.
 
+Snapshots share the object store until either snapshot takes mutable access.
+The first write copies the store when another snapshot still uses it.
+Light direction changes preserve the editor hierarchy. A moved light or a
+removed row appears in the changed snapshot immediately. Run
+`cargo test -p genos-scene --test object_store` to check independent edits.
+
 The [project server](project-server.md) offers a separate stdio MCP connection.
 It shares saved solids between agents in one checkout and writes them on
 `scene.save`. It does not run the script or update the camera process.
