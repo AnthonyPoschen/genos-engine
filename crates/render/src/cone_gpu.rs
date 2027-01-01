@@ -835,7 +835,7 @@ impl Gpu {
         active
     }
 
-    fn sync_cone(&mut self, world: &World, eye: [f32; 3]) -> Result<(), String> {
+    fn sync_cone(&mut self, world: &World, eye: [f32; 3], preparing: bool) -> Result<(), String> {
         self.retire_cone_slot(self.flight);
         self.sync_ray_scene(eye);
         let cone = self.lighting.settings.cone;
@@ -851,9 +851,8 @@ impl Gpu {
         // The fine levels are clip volumes about the eye: a new world, or an
         // eye that has left the middle of the volumes, builds them again
         // (the field in use stays until the new one is resident).
-        // A new world first gets its coarse levels alone, which build in a
-        // fraction of the time, so cone mode lights at once; the fine levels
-        // follow in the next build.
+        // A visible world gets coarse levels first. Behind a loading
+        // screen the fine levels can be built immediately.
         let new_world = self.cone.key != key;
         // A moving solid is left out of the field: the field is built on a
         // thread now and then, and held a mover where it stood then, so the
@@ -895,7 +894,7 @@ impl Gpu {
             let scene = cone_without_solids(&world.scene, &movers);
             self.cone.building_movers = movers;
             let gltf = world.gltf_surface.clone();
-            let fine = !new_world;
+            let fine = preparing || !new_world;
             let resident = (self.cone.ready && !new_world && !mover_held && self.cone.visibility_pairs == LANDSCAPE_PAIRS)
                 .then_some(field);
             let hold = field.nearest(approach).filter(|_| !new_world && field.budget == budget);

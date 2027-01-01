@@ -493,6 +493,7 @@ pub(crate) struct NaniteWorldCompiler {
     frame_tracked_keys: FastSet<u64>,
     frame_build_deadline: Option<std::time::Instant>,
     frame_built_uncooked: usize,
+    pub(crate) deferred_visible: bool,
 }
 
 impl Default for NaniteWorldCompiler {
@@ -533,6 +534,7 @@ impl Default for NaniteWorldCompiler {
             frame_tracked_keys: FastSet::default(),
             frame_build_deadline: None,
             frame_built_uncooked: 0,
+            deferred_visible: false,
         }
     }
 }
@@ -897,6 +899,7 @@ impl NaniteWorldCompiler {
     pub(crate) fn begin_frame_with_budget(&mut self, budget: Option<std::time::Duration>) {
         self.frame_build_deadline = budget.and_then(|d| std::time::Instant::now().checked_add(d));
         self.frame_built_uncooked = 0;
+        self.deferred_visible = false;
         self.frame_seq = self.frame_seq.saturating_add(1);
         self.cluster_alloc.tick(self.frame_seq);
         self.vertex_alloc.tick(self.frame_seq);
@@ -1466,6 +1469,7 @@ impl NaniteWorldCompiler {
                     && self.frame_built_uncooked > 0
                     && self.frame_build_deadline.is_some_and(|d| std::time::Instant::now() >= d)
                 {
+                    self.deferred_visible = true;
                     return;
                 }
                 self.frame_built_uncooked += 1;

@@ -497,6 +497,51 @@ requires it. Both groups survive mode changes. Run
 `cargo test -p genos-render --test lighting_frame lighting_pipelines_build_quickly`
 on a compositor to exercise creation and reuse across a mode switch.
 
+### Prepare a destination behind a loading screen
+
+Present the loading picture first. Pass the destination world and the
+actual arrival camera to `Renderer::prepare_scene`. Keep the handle until
+the game chooses to reveal the scene.
+
+```rust
+renderer.present_loading(&loading_rectangles)?;
+{
+    let mut loading = renderer.prepare_scene(&world, &arrival);
+    loop {
+        let _ = window.pump();
+        if loading.poll()? {
+            break;
+        }
+        // Optional for an animated screen, using the current picture size.
+        // loading.try_present_pixels(width, height, &bgra)?;
+    }
+}
+renderer.draw(&world, &arrival, false)?;
+```
+
+Poll once per event loop tick. Keep the usual event pacing and quit checks.
+A busy poll skips the optional image upload so a continuously animated
+loading screen cannot starve the destination. Dropping the handle cancels
+the request. Start another after a resize,
+camera change or world edit. The handle borrows all three inputs, so the
+game cannot accidentally reveal another target using an old readiness flag.
+
+Each poll checks live GPU fences and submits at most one hidden draw.
+A busy worker can finish without repeated GPU draws. The render thread
+still packs the world, records commands and can incur driver setup costs.
+The API does not load assets into a world or run a second game simulation.
+Hidden draws update renderer caches and history without acquiring a
+swapchain image. Only explicit loading images and normal draws present.
+
+Readiness requires a completed destination draw with no visible geometry
+deferred by the build budget. Materials have their base pages. Finer
+mips and offscreen geometry keep streaming. Cone lighting waits for the
+destination's fine field, initial visibility and relighting. Shadow queries
+use the software trees if hardware acceleration is unavailable or fails.
+This is the first usable frame. Progressive filtering can continue.
+Run `cargo test --locked -p genos-render --test scene_preparation` to check
+cancellation, retargeting, the loading image count and the reveal.
+
 ## Intent
 
 One Vulkan path serves Linux, Windows, and macOS. macOS uses MoltenVK. The renderer loads the platform Vulkan library directly (`libvulkan.so.1`, `vulkan-1.dll`, or `libvulkan.dylib` / `libMoltenVK.dylib`). It does not use `ash`, `wgpu`, or `vulkano`.

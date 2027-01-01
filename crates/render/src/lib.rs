@@ -110,7 +110,7 @@ pub use gpu::{
     LampShadeGate, LightingAtrousStats,
     LightingChangeHead, LightingSunStats, MaterialStats, NaniteClusterVertex,
     NaniteFullFrameInput, NaniteFullFrameReport, NaniteGpuFrameInput, NaniteGpuFrameReport,
-    OverlayAtlas, Renderer, ScreenLine,
+    OverlayAtlas, Renderer, ScenePreparation, ScreenLine,
     ScreenQuad, ScreenRect,
     SettleStats, StreamPartProbe, StreamProbe, StreamTextureProbe, UnfilledControl, UnfilledStats,
     SkinDrawStats, ViewMode, VkTraffic,

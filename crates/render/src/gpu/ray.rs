@@ -48,6 +48,14 @@ impl RayState {
         self.live.is_some()
     }
 
+    /// An unsupported device or a failed build uses the software trees.
+    /// A worker for an obsolete revision may still be winding down.
+    pub(super) fn preparing(&self) -> bool {
+        self.revision.is_some()
+            && !self.active()
+            && (self.stable < 3 || self.building.is_some() || self.pending.is_some())
+    }
+
     pub(super) fn submitted(&mut self) {
         self.recording = false;
     }

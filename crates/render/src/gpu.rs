@@ -199,6 +199,9 @@ pub use nanite_pass::{
     NaniteGpuFrameReport, SkinDrawStats,
 };
 mod opening;
+mod preparation;
+use preparation::DrawTarget;
+pub use preparation::ScenePreparation;
 mod heat_pass;
 mod particle_pass;
 mod profile;
@@ -1177,7 +1180,7 @@ impl Renderer {
         readback: bool,
         wireframe: bool,
     ) -> Result<Option<Vec<u8>>, String> {
-        self.timed_draw(world, camera, overlay, readback, wireframe, None)
+        self.timed_draw(world, camera, overlay, DrawTarget::Present { readback }, wireframe, None)
     }
 
     /// Work performed by the automatic water path on this renderer.
@@ -1198,7 +1201,7 @@ impl Renderer {
         readback: bool,
         wireframe: bool,
     ) -> Result<Option<Vec<u8>>, String> {
-        self.timed_draw(frame.world(), frame.camera(), overlay, readback, wireframe, Some(frame))
+        self.timed_draw(frame.world(), frame.camera(), overlay, DrawTarget::Present { readback }, wireframe, Some(frame))
     }
 
     fn timed_draw(
@@ -1206,7 +1209,7 @@ impl Renderer {
         world: &World,
         camera: &Camera,
         overlay: &[ScreenRect],
-        readback: bool,
+        target: DrawTarget,
         wireframe: bool,
         prepared: Option<&crate::WaterFrame>,
     ) -> Result<Option<Vec<u8>>, String> {
@@ -1222,7 +1225,7 @@ impl Renderer {
         // advances. Only a successful submit gives us a new picture.
         self.earlier_picture = self.kept_picture.take();
         self.gpu.begin_history(camera, world.scene.light_len());
-        let result = self.draw_frame(world, camera, overlay, readback, wireframe, prepared);
+        let result = self.draw_frame(world, camera, overlay, target, wireframe, prepared);
         self.gpu.end_history(result.as_ref().err().map(String::as_str));
         self.gpu.draw_ms = Some(began.elapsed().as_secs_f32() * 1000.0);
         if result.is_ok() {
@@ -1236,10 +1239,12 @@ impl Renderer {
         world: &World,
         camera: &Camera,
         overlay: &[ScreenRect],
-        readback: bool,
+        target: DrawTarget,
         wireframe: bool,
         prepared: Option<&crate::WaterFrame>,
     ) -> Result<Option<Vec<u8>>, String> {
+        let readback = matches!(target, DrawTarget::Present { readback: true });
+        let preparing = matches!(target, DrawTarget::Prepare);
         let mut timings = (self.gpu.profile.is_some() || self.gpu.gpu_times.as_ref()
             .is_some_and(|times| times.print && times.every == 1))
             .then(|| (std::time::Instant::now(), String::new()));
@@ -1428,7 +1433,7 @@ impl Renderer {
         }
         self.nanite_world
             .configure_frame(world.scene.geometry, self.gpu.vram, self.gpu.transfer_bytes);
-        let slice_budget = (!readback && !self.keep_pictures && self.gpu.presented > 0)
+        let slice_budget = (preparing || (!readback && !self.keep_pictures && self.gpu.presented > 0))
             .then_some(std::time::Duration::from_millis(5));
         self.nanite_world.begin_frame_with_budget(slice_budget);
         if !self.gpu.nanite_feedback.is_empty() || self.nanite_world.has_streamed_dags() {
@@ -1853,16 +1858,24 @@ impl Renderer {
                     self.gpu.presented + 1, self.nanite_world.uncooked_builds());
             }
         }
-        self.gpu.copy_picture = readback || self.keep_pictures;
+        self.gpu.copy_picture = readback || (!preparing && self.keep_pictures);
         self.gpu.sync_lighting_settings(&world.scene)?;
         checkpoint("effects");
-        self.gpu.sync_cone(world, [camera.position.x, camera.position.y, camera.position.z])?;
+        if preparing {
+            // A loading target is fixed, even if the previous view was in motion.
+            self.gpu.cone.eye_seen = None;
+            self.gpu.cone.eye_velocity = [0.; 3];
+        }
+        self.gpu.sync_cone(world, eye, preparing)?;
         self.gpu.set_froxel_frame(&world.scene, camera, aspect);
         checkpoint("scene");
-        if !self.gpu.record_and_submit(world, &matrix, eye)? {
+        if !self.gpu.record_and_submit(world, &matrix, eye, preparing)? {
             return Ok(None);
         }
         self.gpu.temporal.submitted(camera, world.weather_light_key);
+        if preparing {
+            return Ok(None);
+        }
         self.kept_picture = self.keep_pictures.then_some(slot);
         let pixels = if readback {
             self.gpu.wait_gpu()?;
@@ -1903,21 +1916,6 @@ impl Renderer {
         checkpoint("movers");
         let key = crate::mesh_field::field_key(&live);
         self.gpu.sync_fields(key, &live, crate::landscape::Landscape::new(world))
-    }
-
-    /// Write the world into the resident scene buffer. This does not present.
-    pub fn retain_scene(&mut self, world: &World) -> Result<(), String> {
-        let camera = Camera::opening();
-        let matrix = view_proj(&camera, 1.0);
-        let eye = [camera.position.x, camera.position.y, camera.position.z];
-        self.begin_geometry(world.frame_budget_bytes);
-        let mut pack = pack::pack_frame(world, &matrix, eye, &mut self.memory);
-        let aspect = self.width as f32 / self.height.max(1) as f32;
-        pack::apply_view(&mut pack, &camera, aspect);
-        self.gpu.wait_all_inflight()?;
-        self.sync_fields(world, &mut |_| {})?;
-        self.gpu.upload_scene(&pack)?;
-        Ok(())
     }
 
     /// The picture has stopped changing: the lighting holds its light and a frame
@@ -4905,7 +4903,7 @@ impl Gpu {
         Ok(Some(self.swap_images[image]))
     }
 
-    fn record_and_submit(&mut self, world: &World, matrix: &[f32; 16], eye: [f32; 3]) -> Result<bool, String> {
+    fn record_and_submit(&mut self, world: &World, matrix: &[f32; 16], eye: [f32; 3], preparing: bool) -> Result<bool, String> {
         if self.unfilled.dump_pct.is_some() {
             self.copy_picture = true;
         }
@@ -4957,7 +4955,7 @@ impl Gpu {
                 (self.fns.reset_fences)(self.device, 1, fences.as_ptr()),
                 "reset fence",
             )?;
-            let swap = if let Some(target) = self.presentation {
+            let swap = if let Some(target) = self.presentation.filter(|_| !preparing) {
                 let Some(image) = self.acquire_swap_image(target)? else {
                     return Ok(false);
                 };
