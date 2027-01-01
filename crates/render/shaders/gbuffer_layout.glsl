@@ -30,8 +30,12 @@ uint gbuf_pack_occlusion(float blocked) {
     return uint(round(blocked * GBUF_OCCLUSION_MAX)) << 25u;
 }
 
+float gbuf_unpack_visibility(uint colour) {
+    return 1.0 - float(colour >> 25u) / GBUF_OCCLUSION_MAX;
+}
+
 float gbuf_ambient_visibility(uint pixel) {
-    return 1.0 - float(gbuf_word(pixel, 2u) >> 25u) / GBUF_OCCLUSION_MAX;
+    return gbuf_unpack_visibility(gbuf_word(pixel, 2u));
 }
 
 uvec4 gbuf_load4(uint pixel) {
@@ -55,21 +59,24 @@ const uint GBUF_FLAG_BASE = 1u;
 const uint GBUF_FLAG_PBR = 2u;
 const float GBUF_RECESS_RANGE = 1.0 / 3.0;
 
-float gbuf_recess(uint pixel) {
-    uint material = gbuf_word(pixel, 4u);
+float gbuf_unpack_recess(uint material) {
     if (((material >> 24u) & GBUF_FLAG_BASE) != 0u) return 0.0;
     return float((material >> 8u) & 255u) * (GBUF_RECESS_RANGE / GBUF_UNORM_BYTE);
 }
 
-void gbuf_material(uint pixel, out vec3 base, out float rough, out float metal) {
-    vec4 albedo = unpackUnorm4x8(gbuf.words[pixel * GBUF_STRIDE + 2u]);
-    vec4 mr = unpackUnorm4x8(gbuf.words[pixel * GBUF_STRIDE + 4u]);
+void gbuf_unpack_material(uint colour, uint material, out vec3 base, out float rough, out float metal) {
+    vec4 albedo = unpackUnorm4x8(colour);
+    vec4 mr = unpackUnorm4x8(material);
     base = albedo.rgb;
     rough = mr.r;
     metal = mr.g;
-    if ((uint(mr.a * GBUF_UNORM_BYTE + GBUF_UNORM_ROUND) & 1u) == 0u) {
+    if (((material >> 24u) & GBUF_FLAG_BASE) == 0u) {
         metal = 0.0;
     }
+}
+
+void gbuf_material(uint pixel, out vec3 base, out float rough, out float metal) {
+    gbuf_unpack_material(gbuf_word(pixel, 2u), gbuf_word(pixel, 4u), base, rough, metal);
 }
 
 #endif

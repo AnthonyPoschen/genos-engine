@@ -252,10 +252,14 @@ vec3 lighting_eye_dir(uvec2 p) {
 // The depth buffer measures the projected surface. Lighting probes and
 // shadow triangles use the original mesh height. Undo the horizon drop
 // before adding the eye, while the offset still has millimetre precision.
-vec3 lighting_surface_offset(uvec2 p, float dist) {
-    vec3 offset = lighting_eye_dir(p) * dist;
+vec3 lighting_surface_offset(vec3 dir, float dist) {
+    vec3 offset = dir * dist;
     if (scene.relative_z != 0.0) offset.y += curve_drop(offset.xz);
     return offset;
+}
+
+vec3 lighting_surface_offset(uvec2 p, float dist) {
+    return lighting_surface_offset(lighting_eye_dir(p), dist);
 }
 
 // Slim G-buffer surface read: position and normal only (2 words instead of 5).
@@ -272,6 +276,12 @@ bool lighting_pos_normal(uvec2 p, out vec3 pos, out vec3 n) {
     return true;
 }
 
+struct LightingReceiver {
+    vec3 eye;
+    vec3 offset;
+    uint material;
+};
+
 // G-buffer surface at pixel p: false where the pixel shows nothing.
 bool lighting_surface(uvec2 p, out vec3 pos, out vec3 n, out vec3 albedo, out bool two_sided) {
     uint pixel = p.y * pc.dims.x + p.x;
@@ -286,25 +296,26 @@ bool lighting_surface(uvec2 p, out vec3 pos, out vec3 n, out vec3 albedo, out bo
     }
     pos = lighting_eye_origin(p) + lighting_surface_offset(p, dist);
     n = lighting_unpack_normal(g.y);
-    vec4 a = unpackUnorm4x8(g.z);
-    albedo = a.rgb;
-    two_sided = (uint(a.a * 255.0 + 0.5) & 1u) != 0u;
-    vec4 mr = unpackUnorm4x8(gbuf_word(pixel, 4u));
-    if ((uint(mr.a * GBUF_UNORM_BYTE + GBUF_UNORM_ROUND) & GBUF_FLAG_BASE) != 0u) {
-        albedo *= (1.0 - mr.g);
+    albedo = unpackUnorm4x8(g.z).rgb;
+    two_sided = (g.z & (1u << 24u)) != 0u;
+    uint material = gbuf_word(pixel, 4u);
+    if (((material >> 24u) & GBUF_FLAG_BASE) != 0u) {
+        albedo *= 1.0 - unpackUnorm4x8(material).g;
     }
     return true;
 }
 
 // Diffuse BRDF factor for pixel p: exact 1 / pi on glTF PBR surfaces
 // (GBUF_FLAG_PBR), 0.8 / pi (SCENE_LAMBERT) on analytic paint surfaces.
-float lighting_lambert(uvec2 p) {
-    uint pixel = p.y * pc.dims.x + p.x;
-    vec4 mr = unpackUnorm4x8(gbuf_word(pixel, 4u));
-    if ((uint(mr.a * GBUF_UNORM_BYTE + GBUF_UNORM_ROUND) & GBUF_FLAG_PBR) != 0u) {
+float lighting_lambert(uint material) {
+    if (((material >> 24u) & GBUF_FLAG_PBR) != 0u) {
         return SCENE_INV_PI;
     }
     return SCENE_LAMBERT;
+}
+
+float lighting_lambert(uvec2 p) {
+    return lighting_lambert(gbuf_word(p.y * pc.dims.x + p.x, 4u));
 }
 
 // ---- Tracer interface (gi-design.md "Tracer interface") ---------------------

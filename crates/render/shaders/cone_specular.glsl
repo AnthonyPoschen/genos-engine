@@ -76,15 +76,33 @@ struct ConeMetal {
 // Air/water normal-incidence reflectance for a refractive index of 1.333.
 const float WATER_F0 = 0.02037;
 // Dry nonmetals keep the existing diffuse path.
-bool cone_metal(uvec2 p, vec3 n, bool two_sided, out ConeMetal m) {
-    m.view = -lighting_eye_dir(p);
+bool cone_metal(vec3 dir, vec3 n, bool two_sided, uint bits, uint colour, uint material, out ConeMetal m) {
+    m.view = -dir;
     m.n = two_sided && dot(n, m.view) < 0.0 ? -n : n;
-    gbuf_material(p.y * pc.dims.x + p.x, m.base, m.rough, m.metal);
+    gbuf_unpack_material(colour, material, m.base, m.rough, m.metal);
     m.rough = max(m.rough, CONE_SPECULAR_ROUGH_MIN);
-    uint bits = gbuf_word(p.y * pc.dims.x + p.x, 1u);
     uint coverage = (bits & 3u) | ((bits >> 14u) & 12u);
     m.film = scene.weather_at == 0u ? 0.0 : float(coverage) * (1.0 - m.metal) / 15.0;
     return cone_specular_on() && (m.metal + m.film) > CONE_SPECULAR_METAL_MIN;
+}
+
+bool cone_metal(uvec2 p, vec3 n, bool two_sided, out ConeMetal m) {
+    uint pixel = p.y * pc.dims.x + p.x;
+    return cone_metal(lighting_eye_dir(p), n, two_sided, gbuf_word(pixel, 1u),
+                      gbuf_word(pixel, 2u), gbuf_word(pixel, 4u), m);
+}
+
+bool cone_receiver(uvec2 p, uvec4 g, out LightingReceiver receiver, out vec3 pos, out vec3 n, out vec3 surface_n,
+                   out bool two_sided, out ConeMetal metal) {
+    vec3 dir = lighting_eye_dir(p);
+    receiver.eye = lighting_eye_origin(p);
+    receiver.offset = lighting_surface_offset(dir, uintBitsToFloat(g.x));
+    receiver.material = gbuf_word(p.y * pc.dims.x + p.x, 4u);
+    pos = receiver.eye + receiver.offset;
+    n = lighting_unpack_normal(g.y);
+    two_sided = (g.z & (1u << 24u)) != 0u;
+    surface_n = lighting_surface_normal(receiver.material, n);
+    return cone_metal(dir, n, two_sided, g.y, g.z, receiver.material, metal);
 }
 
 // The share of the surroundings' specular light the cone brings; the

@@ -25,17 +25,18 @@ void main() {
     if (any(greaterThanEqual(p, pc.dims.xy))) {
         return;
     }
-    vec3 pos, n, albedo;
-    bool two_sided;
-    if (!lighting_surface(p, pos, n, albedo, two_sided)) {
-        return;
-    }
     uint pixel = p.y * pc.dims.x + p.x;
-    uint emitted = gbuf_word(pixel, 3u);
+    uvec4 g = gbuf_load4(pixel);
+    if (!(uintBitsToFloat(g.x) > 0.0)) return;
+    vec3 pos, n, surface_n;
+    bool two_sided;
+    LightingReceiver receiver;
+    ConeMetal metal;
+    bool shiny = cone_receiver(p, g, receiver, pos, n, surface_n, two_sided, metal);
+    vec3 albedo = metal.base * (1.0 - metal.metal);
+    uint emitted = g.w;
     vec3 glow = emitted == ~0u || cone_view() != CONE_VIEW_LIGHT ? vec3(0.0) : lighting_unpack_rgb9e5(emitted);
     vec3 from = pos + n * CONE_SURFACE_LIFT;
-    ConeMetal metal;
-    bool shiny = cone_metal(p, n, two_sided, metal);
     vec3 specular = vec3(0.0);
     vec3 direct = vec3(0.0);
     LampList list = lamps_at(from);
@@ -74,7 +75,7 @@ void main() {
         }
         bool skip_shadow = lamp.pos.w > CONE_SUN_MARK ? cone_skip_shadow(pos) : cone_shadow_off();
         if (!skip_shadow && lamp.pos.w > CONE_SUN_MARK &&
-            landscape_blocked(p, lighting_surface_normal(gbuf_word(pixel, 4u), n), -normalize(lamp.pos.xyz))) {
+            landscape_blocked(pixel, receiver, surface_n, -normalize(lamp.pos.xyz))) {
             continue;
         }
         if (!skip_shadow && lamp.pos.w <= CONE_SUN_MARK) {
@@ -83,7 +84,7 @@ void main() {
         }
         if (skip_shadow || !trace_occluded(from, target)) {
             if (two_sided && lamp.pos.w > CONE_SUN_MARK) {
-                light = leaf_light(gbuf_word(pixel,4u),albedo,n,metal.view,-normalize(lamp.pos.xyz),light);
+                light = leaf_light(receiver.material,albedo,n,metal.view,-normalize(lamp.pos.xyz),light);
             }
             direct += light;
             if (shiny) {
@@ -96,8 +97,8 @@ void main() {
     if (scene.eye.w > 0.0 && cone_view() == CONE_VIEW_LIGHT && cone_bounce_on() && cone_sky_on()) {
         float skyShare = 0.5 + 0.5 * n.y;
         if (two_sided) skyShare = 0.5 + 0.25 * abs(n.y);
-        direct += scene.sky.rgb * lunar_visibility(pos) * (CONE_PI * skyShare * gbuf_ambient_visibility(pixel));
+        direct += scene.sky.rgb * lunar_visibility(pos) * (CONE_PI * skyShare * gbuf_unpack_visibility(g.z));
     }
-    vec3 result = glow + albedo * lighting_lambert(p) * direct + specular;
+    vec3 result = glow + albedo * lighting_lambert(receiver.material) * direct + specular;
     gbuf.words[pixel * GBUF_STRIDE + 3u] = lighting_pack_rgb9e5(result);
 }

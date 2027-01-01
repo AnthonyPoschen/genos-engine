@@ -83,8 +83,10 @@ vec2 land_uv(vec3 p, int ax) {
 // crossing an otherwise continuous floor. Reject interpolation through it.
 bool land_connected(uint id, vec3 delta) {
     uint at = land_values(id)+4u;
-    for (uint i=0u; i<4u; ++i) {
-        vec4 plane = unpackSnorm4x8(land_word(at+i));
+    uvec4 planes = uvec4(land_word(at), land_word(at+1u), land_word(at+2u), land_word(at+3u));
+    if (planes == uvec4(0u)) return true;
+    [[unroll]] for (uint i=0u; i<4u; ++i) {
+        vec4 plane = unpackSnorm4x8(planes[i]);
         if (dot(plane.xyz,delta) + land_reach()*plane.w < LAND_EDGE_MIN_DISTANCE) return false;
     }
     return true;

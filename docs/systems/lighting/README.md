@@ -656,8 +656,24 @@ queries. Projection uses view depth for perspective cameras and the
 height of the view for parallel cameras. A magnified scope keeps full
 detail. The lamp stays in the lighting calculation across both boundaries.
 
-An empty airborne field has no voxel sun shares. Skip that search and
-still check moving objects and landscape triangles for sun occlusion.
+An empty airborne field has no voxel sun shares. A populated field keeps
+six bits beside the landscape addresses, one for each face direction.
+The first solve marks directions where any static surface sees less than
+the full sun. Later sun updates can set more bits. Only a new field clears
+them, so a redundant bit costs another lookup. Where a bit is clear,
+every matching face has the same full visibility and the pixel can skip
+the eight neighbouring samples. Both paths still check moving objects and
+landscape triangles for sun occlusion. The landscape shadow bits used for
+bounce stay separate.
+
+The resolve and fill passes unpack a visible surface's material once.
+Keep its eye and offset separate for landscape shadow rays. Adding them
+before transforming to local coordinates loses small details far from the
+origin. The gather tile includes the neighbouring samples needed by the
+ground filter. Metals, two-sided surfaces and shadow edges retain their
+direction and visibility tests. Compare the sum of `shade`, `resolve` and
+`fill` in `CONE_MS` with `GPU_MS lighting_total` on the same frames.
+
 Run `cargo test -p genos-render --test cone_stability a_lamp_stays_lit -- --nocapture`
 to measure the largest brightness step on a wall through a round trip.
 

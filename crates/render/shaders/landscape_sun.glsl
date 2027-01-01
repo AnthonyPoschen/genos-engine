@@ -154,14 +154,12 @@ bool landscape_occluded(vec3 eye, vec3 origin, vec3 toward) {
 #endif
 }
 
-bool landscape_blocked(uvec2 p, vec3 normal, vec3 toward) {
+bool landscape_blocked(uint pixel, LightingReceiver receiver, vec3 normal, vec3 toward) {
     // Keep the eye separate until after subtracting it from the geometry.
     // At 20 km, adding a close pixel's offset to the eye loses millimetres.
-    vec3 eye = lighting_eye_origin(p);
-    uint pixel = p.y * pc.dims.x + p.x;
-    float distance_m = uintBitsToFloat(gbuf_word(pixel, 0u));
-    vec3 origin = lighting_surface_offset(p, distance_m)
-        + normal * (dot(normal, toward) < 0.0 ? -LANDSCAPE_LIFT : LANDSCAPE_LIFT + gbuf_recess(pixel));
+    vec3 eye = receiver.eye;
+    vec3 origin = receiver.offset + normal * (dot(normal, toward) < 0.0
+        ? -LANDSCAPE_LIFT : LANDSCAPE_LIFT + gbuf_unpack_recess(receiver.material));
 #ifdef GENOS_RAY_QUERY
     return landscape_ray(eye, origin, toward, 1e30, 3u);
 #elif defined(CONE_SUN_BLOCKERS)
@@ -191,8 +189,8 @@ bool landscape_blocked(uvec2 p, vec3 normal, vec3 toward) {
 #endif
 }
 
-vec3 landscape_sun(vec3 light, uvec2 p, vec3 normal) {
+vec3 landscape_sun(vec3 light, uint pixel, LightingReceiver receiver, vec3 normal) {
     if (mesh_field.words[4] == 0u || !any(greaterThan(light, vec3(0.0)))) return light;
     Lamp lamp = scene_lamp(cwork.w[CONE_SUN_INDEX]);
-    return landscape_blocked(p, normal, -normalize(lamp.pos.xyz)) ? vec3(0.0) : light;
+    return landscape_blocked(pixel, receiver, normal, -normalize(lamp.pos.xyz)) ? vec3(0.0) : light;
 }

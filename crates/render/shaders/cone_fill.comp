@@ -25,13 +25,14 @@ void main() {
     uint index = i < fresh ? i : pixels - 1u - (i - fresh);
     uint pixel = cwork.w[cone_fill_at() + index];
     uvec2 p = uvec2(pixel % pc.dims.x, pixel / pc.dims.x);
-    vec3 pos;
-    vec3 n;
-    vec3 albedo;
+    uvec4 g = gbuf_load4(pixel);
+    if (!(uintBitsToFloat(g.x) > 0.0)) return;
+    LightingReceiver receiver;
+    vec3 pos, n, surface_n;
     bool two_sided;
-    if (!lighting_surface(p, pos, n, albedo, two_sided)) {
-        return;
-    }
+    ConeMetal metal;
+    bool shiny = cone_receiver(p, g, receiver, pos, n, surface_n, two_sided, metal);
+    vec3 albedo = metal.base * (1.0 - metal.metal);
     uint view = cone_view();
     bool want_bounce = cone_bounce_on() && view != CONE_VIEW_DIRECT;
     bool want_lamps = cone_direct_lamps_on() && view != CONE_VIEW_BOUNCE && !cone_probe_view();
@@ -57,15 +58,12 @@ void main() {
     }
     vec3 irradiance = want_bounce || cone_probe_view() ? raw : vec3(0.0);
     if (want_bounce && !cone_probe_view()) {
-        irradiance *= gbuf_ambient_visibility(pixel);
-        irradiance *= cone_moving_visibility(pos, lighting_surface_normal(gbuf_word(pixel, 4u), n), vec3(0.0), false);
+        irradiance *= gbuf_unpack_visibility(g.z);
+        irradiance *= cone_moving_visibility(pos, surface_n, vec3(0.0), false);
     }
     // Its metal's specular light, as the resolve adds it.
-    ConeMetal metal;
-    bool shiny = cone_metal(p, n, two_sided, metal);
     vec3 specular = shiny && want_bounce ? cone_metal_gathered(metal, irradiance) : vec3(0.0);
     // Its lamps, as the resolve lights them.
-    vec3 surface_n = lighting_surface_normal(gbuf_word(pixel, 4u), n);
     vec3 from = pos + surface_n * CONE_SURFACE_LIFT;
     for (uint k = 0u; k < CONE_PIXEL_LAMPS && want_lamps; k++) {
         if (gather_lamp[k] == 0u) {
@@ -78,7 +76,7 @@ void main() {
             specular += cone_metal_direct(metal, normalize(scene_lamp(id).pos.xyz - from), lamp);
         }
     }
-    vec3 lit = lighting_unpack_rgb9e5(gbuf_word(pixel, 3u));
-    float brdf = lighting_lambert(p);
+    vec3 lit = lighting_unpack_rgb9e5(g.w);
+    float brdf = lighting_lambert(receiver.material);
     gbuf.words[pixel * GBUF_STRIDE + 3u] = lighting_pack_rgb9e5(lit + (cone_specular_view() ? specular : (cone_probe_view() ? irradiance : albedo * brdf * irradiance + specular)));
 }
