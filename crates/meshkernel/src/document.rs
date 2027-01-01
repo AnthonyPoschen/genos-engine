@@ -920,6 +920,76 @@ fn run_surface(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Va
     }))
 }
 
+fn handle_surface(mesh: &mut Mesh, name: &str, command: &Value, _lookup: &registry::Lookup<'_>) -> Result<Value, String> {
+    run_surface(mesh, name, command)?.ok_or_else(|| format!("{name} is not a native command"))
+}
+
+const CHECK_PARAMS: &[registry::Param] = &[
+    registry::Param { name: "command", ty: registry::ParamType::Text, required: true },
+    registry::Param { name: "triangle_budget", ty: registry::ParamType::Integer, required: false },
+    registry::Param { name: "texture_size", ty: registry::ParamType::Number, required: false },
+];
+const EVALUATE_PARAMS: &[registry::Param] = &[
+    registry::Param { name: "command", ty: registry::ParamType::Text, required: true },
+    registry::Param { name: "triangle_budget", ty: registry::ParamType::Integer, required: false },
+    registry::Param { name: "texture_size", ty: registry::ParamType::Number, required: false },
+    registry::Param { name: "inner", ty: registry::ParamType::Text, required: false },
+    registry::Param { name: "outer", ty: registry::ParamType::Text, required: false },
+    registry::Param { name: "face", ty: registry::ParamType::Text, required: false },
+    registry::Param { name: "body", ty: registry::ParamType::Text, required: false },
+    registry::Param { name: "separate", ty: registry::ParamType::Any, required: false },
+];
+const PROJECT_UVS_PARAMS: &[registry::Param] = &[
+    registry::Param { name: "command", ty: registry::ParamType::Text, required: true },
+    registry::Param { name: "faces", ty: registry::ParamType::Ids, required: false },
+    registry::Param { name: "part", ty: registry::ParamType::Text, required: false },
+    registry::Param { name: "projection", ty: registry::ParamType::Text, required: false },
+    registry::Param { name: "axis", ty: registry::ParamType::Text, required: false },
+    registry::Param { name: "size", ty: registry::ParamType::Number, required: false },
+];
+const MARK_SEAMS_PARAMS: &[registry::Param] = &[
+    registry::Param { name: "command", ty: registry::ParamType::Text, required: true },
+    registry::Param { name: "edges", ty: registry::ParamType::Ids, required: false },
+    registry::Param { name: "seam", ty: registry::ParamType::Bool, required: false },
+    registry::Param { name: "seam_preset", ty: registry::ParamType::Text, required: false },
+    registry::Param { name: "part", ty: registry::ParamType::Text, required: false },
+];
+const SEAMS_PARAMS: &[registry::Param] = &[
+    registry::Param { name: "command", ty: registry::ParamType::Text, required: true },
+];
+const ISLANDS_PARAMS: &[registry::Param] = &[
+    registry::Param { name: "command", ty: registry::ParamType::Text, required: true },
+    registry::Param { name: "faces", ty: registry::ParamType::Ids, required: false },
+    registry::Param { name: "summary", ty: registry::ParamType::Bool, required: false },
+];
+const UNWRAP_UVS_PARAMS: &[registry::Param] = &[
+    registry::Param { name: "command", ty: registry::ParamType::Text, required: true },
+    registry::Param { name: "faces", ty: registry::ParamType::Ids, required: false },
+    registry::Param { name: "texture_size", ty: registry::ParamType::Number, required: false },
+    registry::Param { name: "within", ty: registry::ParamType::Any, required: false },
+    registry::Param { name: "seam_preset", ty: registry::ParamType::Text, required: false },
+    registry::Param { name: "part", ty: registry::ParamType::Text, required: false },
+];
+const PACK_UVS_PARAMS: &[registry::Param] = &[
+    registry::Param { name: "command", ty: registry::ParamType::Text, required: true },
+    registry::Param { name: "gap", ty: registry::ParamType::Number, required: false },
+    registry::Param { name: "texture_size", ty: registry::ParamType::Number, required: false },
+    registry::Param { name: "weights", ty: registry::ParamType::Object, required: false },
+    registry::Param { name: "equalize", ty: registry::ParamType::Bool, required: false },
+];
+
+/// Surface and UV commands. Shared handler; `unwrap_uvs` `within` is an object or a bool.
+pub(super) static SURFACE: &[registry::Command] = &[
+    registry::Command { name: "check", params: CHECK_PARAMS, kind: registry::Kind::Read, lock: registry::LockRule::Subject, doc: "Run topology, UV, skin, pose and budget checks.", handler: handle_surface },
+    registry::Command { name: "evaluate", params: EVALUATE_PARAMS, kind: registry::Kind::Read, lock: registry::LockRule::Subject, doc: "Score rig fit, deformation, clothing and skin integrity.", handler: handle_surface },
+    registry::Command { name: "project_uvs", params: PROJECT_UVS_PARAMS, kind: registry::Kind::Edit, lock: registry::LockRule::Subject, doc: "Assign UVs by planar or box projection.", handler: handle_surface },
+    registry::Command { name: "mark_seams", params: MARK_SEAMS_PARAMS, kind: registry::Kind::Edit, lock: registry::LockRule::Subject, doc: "Mark or clear UV seams on edges or a preset.", handler: handle_surface },
+    registry::Command { name: "seams", params: SEAMS_PARAMS, kind: registry::Kind::Read, lock: registry::LockRule::Subject, doc: "List the edges still marked as seams.", handler: handle_surface },
+    registry::Command { name: "islands", params: ISLANDS_PARAMS, kind: registry::Kind::Read, lock: registry::LockRule::Subject, doc: "Group faces into UV islands cut by seams.", handler: handle_surface },
+    registry::Command { name: "unwrap_uvs", params: UNWRAP_UVS_PARAMS, kind: registry::Kind::Edit, lock: registry::LockRule::Subject, doc: "Unwrap islands; within is false, true, or stretch and density limits.", handler: handle_surface },
+    registry::Command { name: "pack_uvs", params: PACK_UVS_PARAMS, kind: registry::Kind::Edit, lock: registry::LockRule::Subject, doc: "Pack UV islands into the unit square.", handler: handle_surface },
+];
+
 fn run_clips(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Value>, String> {
     Ok(Some(match name {
         "set_clip" => {

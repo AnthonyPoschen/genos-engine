@@ -103,7 +103,9 @@ pub struct Culled {
 }
 
 /// Live commands registered so far. Later PRs append each dispatcher family.
-pub static COMMANDS: &[Command] = &[super::groups::COMMAND];
+fn registered() -> impl Iterator<Item = &'static Command> {
+    std::iter::once(&super::groups::COMMAND).chain(super::SURFACE.iter())
+}
 
 /// Old names. A call with one of these errors `culled; use X`.
 pub static CULLED: &[Culled] = &[
@@ -164,7 +166,7 @@ pub static CULLED: &[Culled] = &[
 /// The live command named `name`, if it is registered.
 #[must_use]
 pub fn get(name: &str) -> Option<&'static Command> {
-    COMMANDS.iter().find(|command| command.name == name)
+    registered().find(|command| command.name == name)
 }
 
 /// The culled entry for `name`, if that name was retired.
@@ -198,8 +200,7 @@ fn param_type_name(ty: ParamType) -> &'static str {
 /// One-line schema of every registered command, for tests and later queries.
 #[must_use]
 pub fn schema() -> Vec<String> {
-    COMMANDS
-        .iter()
+    registered()
         .map(|command| {
             let params = command
                 .params
