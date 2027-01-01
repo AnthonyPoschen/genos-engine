@@ -31,8 +31,21 @@ ranking independently at each visible surface sample. Both read the
 existing spatial grid and keep four candidates by luminance, incidence
 angle and inverse squared distance. The direct sample checks the paths
 against landscape meshes, analytic blockers and moving objects each frame.
-A blocked candidate still occupies a slot, so four brighter lights behind
-a wall can hide a weaker one. Vehicle beams have their own pass.
+The direct sample keeps the next strongest candidate in reserve. If all
+four paths are blocked, it tests that fifth path on this frame. More than
+four blockers can still hide a weaker lamp. A clear path in the first
+four ends the search for replacements. The renderer tests headlights
+and flashlights separately at each receiver. No visibility decision
+uses a faded light value.
+
+The resolve classifies a patch as uniform when all four corners contain
+the same packed indirect light, no direct lamps and no filtered shadow
+edges. An opaque diffuse receiver can use one corner if its normal and
+plane agree closely enough that the nearest sample alone would pass the
+weight threshold. The other samples could only contribute the same
+colour. Varying illumination, two-sided foliage, metals and failed surface
+matches keep the full reconstruction and per-pixel fill. The sun and
+vehicle beams still use the actual receiver.
 
 On supported Vulkan devices [landscape ray queries](experiments/landscape-ray-queries.md)
 test the current sun and lamp rays against the same instanced meshes.

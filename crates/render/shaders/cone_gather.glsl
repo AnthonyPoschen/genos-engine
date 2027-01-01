@@ -117,10 +117,17 @@ void gather_lamp_add(uint id, float share) {
 }
 
 void gather_landscape_lamps(vec3 from, vec3 normal, bool two_sided) {
-    uvec4 ids = landscape_lamp_ids(from, normal, two_sided);
+    uint reserve;
+    uvec4 ids = landscape_lamp_candidates(from, normal, two_sided, true, reserve);
     uint next = 0u;
-    for (uint k = 0u; k < CONE_PIXEL_LAMPS && ids[k] != 0u; ++k) {
-        Lamp lamp = scene_lamp(ids[k] - 1u);
+    // Only spend a fifth ray if all four stronger lamps failed visibility.
+    // The fallback uses today's lamp grid, geometry and moving blockers.
+    for (uint k = 0u; k <= CONE_PIXEL_LAMPS; ++k) {
+        bool retry = k == CONE_PIXEL_LAMPS;
+        if (retry && next != 0u) break;
+        uint id = retry ? reserve : ids[k];
+        if (id == 0u) break;
+        Lamp lamp = scene_lamp(id - 1u);
         float seen = 1.0;
         if (!cone_shadow_off()) {
             vec3 target = lamp.pos.xyz;
@@ -162,11 +169,12 @@ void gather_landscape_lamps(vec3 from, vec3 normal, bool two_sided) {
                 float offset = clamp(dot(across, view) * WALL_SIDE_BLEND_PER_METRE, -1.0, 1.0) * radius;
                 if (offset * dot(across, dir) >= 0.0) receiver += across * offset;
             }
-            seen = landscape_lamp_visibility(ids[k] - 1u, receiver, target, ids[k] - 1u < cone_map_lamps());
+            seen = cone_moving_visibility(from, normal, dir, true, dist);
             if (seen <= 0.0) continue;
-            seen *= cone_moving_visibility(from, normal, dir, true, dist);
+            seen *= landscape_lamp_visibility(id - 1u, receiver, target, id - 1u < cone_map_lamps());
+            if (seen <= 0.0) continue;
         }
-        gather_lamp[next] = ids[k];
+        gather_lamp[next] = id;
         gather_seen[next++] = seen;
     }
 }

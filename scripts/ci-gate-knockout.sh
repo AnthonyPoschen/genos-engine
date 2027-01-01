@@ -81,6 +81,7 @@ tests=(
   "gate_presented:landscape_walls_stop_sun_and_sky_bounce_when_closed:landscape_visibility"
   "gate_presented:hangar::dense_landscape_keeps_the_near_walls_closed:landscape_visibility"
   "gate_presented:a_near_lamp_survives_a_crowded_landscape_and_still_casts_shadows:landscape_sun"
+  "gate_presented:landscape_sun::a_visible_reserve_lamp_replaces_four_blocked_lamps_without_history:landscape_sun"
   "gate_presented:landscape_sun::moving_spotlights_reach_the_new_target_on_the_first_frame:direct_in_compose"
   "gate_presented:landscape_sun::removing_a_point_lamp_clears_direct_and_bounced_light_on_the_first_frame:bounce_in_compose"
   "gate_presented:billows::billows_resolve_finer_edges_than_smooth_clouds:billows"

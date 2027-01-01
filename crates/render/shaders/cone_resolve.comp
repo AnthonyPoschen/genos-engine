@@ -61,6 +61,13 @@ shared uvec4 sh_lamps[CONE_RESOLVE_CACHE];
 shared mat3 sh_flux[CONE_RESOLVE_CACHE];
 shared bool sh_shadow_edge[CONE_RESOLVE_CACHE];
 shared bool sh_per_pixel[CONE_RESOLVE_CACHE];
+shared bool sh_uniform[CONE_RESOLVE_CACHE];
+
+// A filtered sample with no lamp and no shadow edge also has zero
+// incident lamp flux. Any neighbouring lamp would have marked the edge.
+bool uniform_corner(uint index, uint word) {
+    return sh_word[index] == word && sh_lamps[index].x == 0u && !sh_shadow_edge[index];
+}
 
 mat3 landscape_flux(uint index, vec3 pos, vec3 n) {
     mat3 flux = mat3(0.0);
@@ -286,6 +293,16 @@ void main() {
             if (lane < interior * interior) sh_shadow_edge[center] = false;
             if (ground) value = filtered_flux(center);
             barrier();
+            // One lane classifies each cell for the whole patch. Read
+            // the edge flags after the filtering barrier, before the
+            // receivers start using the filtered values.
+            if (lane < (interior - 1u) * (interior - 1u)) {
+                uint i = (lane / (interior - 1u) + 1u) * CONE_RESOLVE_CACHE_SIDE + lane % (interior - 1u) + 1u;
+                uint word = sh_word[i];
+                sh_uniform[i] = word != CONE_GATHER_NONE && uniform_corner(i, word) &&
+                    uniform_corner(i + 1u, word) && uniform_corner(i + CONE_RESOLVE_CACHE_SIDE, word) &&
+                    uniform_corner(i + CONE_RESOLVE_CACHE_SIDE + 1u, word);
+            }
             if (ground) sh_flux[center] = value;
             barrier();
         }
@@ -365,7 +382,21 @@ void main() {
         if (wall) tolerance = min(tolerance, WALL_PLANE_LIMIT);
         vec3 match_n = diffuse_grid ? surface_n : n;
         ivec2 rel_base = base - cache_origin;
-        for (int k = 0; k < 4; k++) {
+        // The nearest corner has bilinear weight >= 1/4. A full
+        // normal match and at most half the plane tolerance guarantee
+        // enough total weight. All other positive weights would
+        // reconstruct exactly the same colour. Keep the edge path for
+        // thin, two-sided and metal surfaces and for varying lighting.
+        uint patch_base = uint(rel_base.y) * CONE_RESOLVE_CACHE_SIDE + uint(rel_base.x);
+        uint nearest = patch_base + uint(f.x > CONE_HALF) + CONE_RESOLVE_CACHE_SIDE * uint(f.y > CONE_HALF);
+        bool uniform_match = use_flux && sh_uniform[patch_base]
+            && dot(match_n, sh_n[nearest]) >= CONE_MATCH_FACING_FULL
+            && abs(dot(sh_pos[nearest] - pos, match_n)) <= tolerance * CONE_HALF;
+        if (uniform_match) {
+            light = lighting_unpack_rgb9e5(sh_word[nearest]);
+            weight = 1.0;
+        }
+        for (int k = 0; k < 4 && !uniform_match; k++) {
             ivec2 rc = rel_base + ivec2(k & 1, k >> 1);
             uint ci = uint(rc.y) * CONE_RESOLVE_CACHE_SIDE + uint(rc.x);
             uint word = sh_word[ci];

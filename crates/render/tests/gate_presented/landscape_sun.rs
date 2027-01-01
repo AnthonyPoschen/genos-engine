@@ -535,3 +535,42 @@ pub(super) fn temporal_aa_stabilises_a_pan_across_thin_ribs() {
         "jump {jump}, edge {edge} (guard temporal_aa)"
     );
 }
+
+#[test]
+fn a_visible_reserve_lamp_replaces_four_blocked_lamps_without_history() {
+    use genos_scene::{Light, Vec3};
+
+    let (_gpu, mut owner) = open();
+    let (mut world, camera, centre, caster) = panel_scene(false);
+    world.scene.lighting.cone.bounce = false;
+    world.scene.lighting.cone.sun = false;
+    world.scene.lighting.cone.lamp_map_tiles = 0;
+    world.scene.light_mut(0).color = [0.; 3];
+    add_distant_lamps(&mut world, centre);
+    // At the centre the offscreen panel hides the four strongest lamps.
+    // The fifth is farther to the right and has a clear path.
+    for x in [-0.15, -0.05, 0.05, 0.15, 2.] {
+        world.scene.push_light(Light {
+            position: centre + Vec3::new(x, 3.6, 3.6),
+            direction: Vec3::ZERO,
+            color: [2.; 3],
+        });
+    }
+    let reserve = world.scene.lights().count() - 1;
+    let view = DebugView {
+        mode: ViewMode::Direct,
+        ..DebugView::default()
+    };
+    let reference = settled(&mut owner.window, &mut owner.device, &world, &camera, view).luma();
+    let mid = reference.len() / 2 + usize::try_from(owner.device.width()).expect("width") / 2;
+    let mut sample = |world: &World| {
+        super::PresentedFrame::from_draw(&mut owner.window, &mut owner.device, world, &camera).luma()[mid]
+    };
+    assert!(reference[mid] > 40., "only the fifth lamp is visible, got {} (guard {})", reference[mid], genos_render::LANDSCAPE_SUN);
+    world.scene.light_mut(reserve).color = [0.; 3];
+    assert!(sample(&world) < 6., "the destroyed reserve lamp must disappear immediately (guard {})", genos_render::LANDSCAPE_SUN);
+    world.objects[caster].hidden = true;
+    assert!(sample(&world) > 60., "removing the blocker must reveal the four lamps immediately");
+    world.objects[caster].hidden = false;
+    assert!(sample(&world) < 6., "restoring the blocker must close all four paths");
+}
