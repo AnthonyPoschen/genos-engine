@@ -18,6 +18,26 @@ mod scope;
 mod foliage;
 #[path = "commands_geometry.rs"]
 mod geometry;
+#[path = "commands_mesh_docs.rs"]
+mod mesh_docs;
+#[path = "commands_mesh_view.rs"]
+mod mesh_view;
+#[path = "commands_mesh_object.rs"]
+mod mesh_object;
+#[path = "commands_mesh_select.rs"]
+mod mesh_select;
+#[path = "commands_mesh_material.rs"]
+mod mesh_material;
+#[path = "commands_mesh_rig.rs"]
+mod mesh_rig;
+#[path = "commands_mesh_animation.rs"]
+mod mesh_animation;
+#[path = "commands_mesh_query.rs"]
+mod mesh_query;
+#[path = "commands_mesh_workbench_document.rs"]
+mod mesh_workbench_document;
+#[path = "commands_mesh_edit.rs"]
+mod mesh_edit;
 
 pub(crate) fn spec(name: &str, description: &str) -> CommandSpec {
     CommandSpec {
@@ -105,7 +125,16 @@ pub fn specs() -> Vec<CommandSpec> {
     specs.extend(net::specs());
     specs.extend(genos_mcp::inspect::command_specs());
     specs.extend(assets::specs());
-    specs.extend(mesh_document_specs());
+    specs.extend(mesh_docs::specs());
+    specs.extend(mesh_view::specs());
+    specs.extend(mesh_object::specs());
+    specs.extend(mesh_select::specs());
+    specs.extend(mesh_material::specs());
+    specs.extend(mesh_rig::specs());
+    specs.extend(mesh_animation::specs());
+    specs.extend(mesh_query::specs());
+    specs.extend(mesh_workbench_document::specs());
+    specs.extend(mesh_edit::specs());
     specs.push(spec(
         "list_commands",
         "The command catalogue grouped by section (scene, lighting, render, capture, editor, mesh): each command's name and description. section (optional) gives one section only.",
@@ -128,6 +157,22 @@ pub fn specs() -> Vec<CommandSpec> {
 pub fn tool_schema(name: &str) -> Option<json::Value> {
     if let Some(text) = assets::schema(name) {
         return json::parse(text).ok();
+    }
+    for schema in [
+        mesh_docs::schema,
+        mesh_view::schema,
+        mesh_object::schema,
+        mesh_select::schema,
+        mesh_material::schema,
+        mesh_rig::schema,
+        mesh_animation::schema,
+        mesh_query::schema,
+        mesh_workbench_document::schema,
+        mesh_edit::schema,
+    ] {
+        if let Some(text) = schema(name) {
+            return json::parse(text).ok();
+        }
     }
     let text = match name {
         "water_sample" => r#"{
@@ -169,22 +214,6 @@ pub fn tool_schema(name: &str) -> Option<json::Value> {
         "editor_anim_limit_edit" => r#"{"type":"object","additionalProperties":false,"properties":{"document":{"type":"string","description":"An open native mesh document; its linked skeleton is edited."},"skeleton":{"type":"string","description":"A skeleton file path from the repository root, in place of document."},"bone":{"type":"string","description":"The bone whose limit changes."},"shape":{"type":"string","enum":["box","cone"]},"roll":{"type":"number","description":"Degrees, -180 to 180: the flex and side axes turned about the bone."},"flex":{"type":"array","items":{"type":"number"},"minItems":2,"maxItems":2,"description":"[least, most] degrees; the range holds 0."},"side":{"type":"array","items":{"type":"number"},"minItems":2,"maxItems":2,"description":"[least, most] degrees; the range holds 0."},"twist":{"type":"array","items":{"type":"number"},"minItems":2,"maxItems":2,"description":"[least, most] degrees; the range holds 0."},"remove":{"type":"boolean","description":"Take the bone's limit away."}},"required":["bone"]}"#,
         // No declared fields left a client to guess, and one sent the vectors as strings.
         "camera" => r#"{"type":"object","properties":{"position":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3,"description":"Where the eye is, metres."},"yaw":{"type":"number","description":"Radians."},"pitch":{"type":"number","description":"Radians."},"roll":{"type":"number","description":"Radians, positive tilts the camera left. Applies to single poses."},"look_at":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3,"description":"A point to face; sets yaw and pitch."},"path":{"type":"array","items":{"type":"array","items":{"type":"number"},"minItems":5,"maxItems":5},"description":"[[x, y, z, yaw, pitch], ...] flown over frames."},"frames":{"type":"integer","minimum":1,"description":"Frames the path takes. Default 60."}}}"#,
-        "mesh_docs" => r#"{"type":"object","additionalProperties":false,"properties":{}}"#,
-        "mesh_doc_open" => r#"{"type":"object","additionalProperties":false,"properties":{"name":{"type":"string","minLength":1,"description":"The name the document is held under."},"workspace":{"type":"string","description":"The mesh-workbench workspace directory to open."},"native":{"type":"object","additionalProperties":false,"description":"Open a native mesh instead: {} is empty, primitive is {kind: cuboid|cylinder|uv_sphere|grid|lathe|loft|strip|prism, and its sizes}, import is a project directory or project.json to read.","properties":{"primitive":{"type":"object","properties":{"kind":{"type":"string","enum":["cuboid","cylinder","uv_sphere","grid","lathe","loft","strip","prism"]}},"required":["kind"],"additionalProperties":true},"import":{"type":"string"}}},"asset":{"type":"object","additionalProperties":false,"description":"Open a bundled mesh asset instead: {} is an empty one."}},"required":["name"]}"#,
-        "mesh_doc_close" | "mesh_doc_journal" => r#"{"type":"object","additionalProperties":false,"properties":{"name":{"type":"string","description":"The open document."}},"required":["name"]}"#,
-        "mesh_doc_command" => r#"{"type":"object","additionalProperties":false,"properties":{"name":{"type":"string","description":"The open document the command goes to."},"command":{"description":"One mesh-workbench command object, or a list of up to 1024.","oneOf":[{"type":"object","properties":{"command":{"type":"string"}},"required":["command"],"additionalProperties":true},{"type":"array","items":{"type":"object","properties":{"command":{"type":"string"}},"required":["command"],"additionalProperties":true},"minItems":1,"maxItems":1024}]},"author":{"type":"string","description":"Who the journal names. Default agent."},"expect_revision":{"type":"integer","minimum":0,"description":"Run only if the document is still at this revision."},"timeout_s":{"type":"number","exclusiveMinimum":0,"description":"Seconds to wait for the reply (default 120). A command still running then replies {job, status: running}; job_status collects its reply."}},"required":["name","command"]}"#,
-        "mesh_doc_place" => r#"{"type":"object","additionalProperties":false,"properties":{"name":{"type":"string","description":"The open native mesh or mesh asset to draw."},"scene":{"type":"string","description":"The scene it goes in. Only the open one can be named; omit it for that."},"translation":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3,"description":"World position x y z. Default 0 0 0."},"rotation":{"type":"array","items":{"type":"number"},"minItems":4,"maxItems":4,"description":"A quaternion x y z w. Default none."},"scale":{"description":"One number, or x y z, above 0. Default 1.","oneOf":[{"type":"number","exclusiveMinimum":0},{"type":"array","items":{"type":"number","exclusiveMinimum":0},"minItems":3,"maxItems":3}]}},"required":["name"]}"#,
-        "mesh_doc_undo" => r#"{"type":"object","additionalProperties":false,"properties":{"name":{"type":"string","description":"The open document to undo."},"author":{"type":"string","description":"Who the journal names. Default agent."},"steps":{"type":"integer","minimum":1,"description":"How many edits to step. Default 1."},"redo":{"type":"boolean","description":"Step forward through undone edits instead. A new edit clears them."}},"required":["name"]}"#,
-        "mesh_context" => r#"{"type":"object","additionalProperties":false,"properties":{"screenshot":{"type":"boolean","description":"false leaves the picture out. Default true: the reply's screenshot gives the saved file's path."},"edits":{"type":"integer","minimum":0,"maximum":32,"description":"How many of the latest edits to list. Default 8."}}}"#,
-        "mesh_preview" => r#"{"type":"object","additionalProperties":false,"properties":{"commands":{"type":"array","items":{"type":"object","properties":{"command":{"type":"string","description":"The mesh-workbench command name."}},"required":["command"],"additionalProperties":true},"minItems":1,"maxItems":128,"description":"The edits to prepare as one transaction and show."},"guards":{"type":"object","description":"mesh-workbench transaction guards, for example {\"no_new_defects\": true}."},"commit":{"type":"boolean","description":"true commits the transaction that is shown."},"discard":{"type":"boolean","description":"true drops the preview and shows the live mesh."}}}"#,
-        "mesh_commands" => r#"{"type":"object","additionalProperties":false,"properties":{"command":{"type":"string","description":"One mesh-workbench command name: reply with its fields, its reference text and a schema."},"family":{"type":"string","enum":["mesh_object","mesh_select","mesh_material","mesh_rig","mesh_animation","mesh_query","mesh_document","mesh_edit"],"description":"List only that tool's commands."}}}"#,
-        "mesh_view" => r#"{"type":"object","properties":{"pick":{"type":"string","enum":["face","object","vertex"],"description":"What a click selects."},"hide":{"type":"array","items":{"type":"integer","minimum":0},"description":"Object ids to hide in the viewer."},"show":{"type":"array","items":{"type":"integer","minimum":0},"description":"Object ids to show again."},"solo":{"type":"array","items":{"type":"integer","minimum":0},"description":"Show only these object ids."},"show_all":{"type":"boolean","description":"true shows every object."},"shade":{"type":"string","enum":["shaded","textured","material","wireframe","uv_checker","vertex_colors","vertex_color_shaded","object_ids","face_ids","collection_ids","face_orientation","tessellation","normals","depth","silhouette"],"description":"orientation and topology (mesh-workbench's names) are also accepted for face_orientation and wireframe."},"look":{"type":"string","enum":["+x","-x","+y","-y","+z","-z","frame"],"description":"The side the camera stands on, or frame the mesh."},"replay":{"description":"A recorded state: next, previous, live, play, stop, or {session, event}.","oneOf":[{"type":"string","enum":["next","previous","live","play","stop"]},{"type":"object","properties":{"session":{"type":"string"},"event":{"type":"integer","minimum":0}},"additionalProperties":false}]},"turntable":{"type":"boolean","description":"Turn the camera about the mesh."},"pose":{"description":"rest, stop, or {clip, time} / {clip, play: true}.","oneOf":[{"type":"string","enum":["rest","stop"]},{"type":"object","properties":{"clip":{"type":"string"},"time":{"type":"number"},"play":{"type":"boolean"}},"required":["clip"],"additionalProperties":false}]},"bones":{"type":"boolean","description":"Draw the rig's joints and bones."},"surfaces":{"type":"boolean","description":"false hides the mesh surfaces (bones only)."},"solo_match":{"type":"string","description":"Show only objects whose name contains this text."},"hide_match":{"type":"string","description":"Hide objects whose name contains this text."},"solo_collection":{"type":"integer","minimum":0,"description":"A collection id."},"hide_collection":{"type":"integer","minimum":0,"description":"A collection id."},"event":{"type":"integer","minimum":1,"description":"Return what command N of the session sent and its reply."},"grid":{"type":"boolean","description":"false hides the ground grid."},"shadow":{"type":"boolean","description":"false hides the contact shadow."},"panel":{"type":"boolean","description":"false closes the Objects and Replay panel on the picture; true opens it."},"labels":{"type":"boolean","description":"false hides the vertex and face ID labels of the wireframe (topology) shade."},"command_filter":{"type":"string","description":"Text that narrows the Replay panel's commands by name. Empty lists the latest."},"workspace":{"type":"string","description":"Open another mesh-workbench workspace: a directory, absolute or under the current directory. One with no project.json is an empty workspace."},"projection":{"type":"string","enum":["perspective","orthographic"],"description":"orthographic is a parallel projection: no perspective."},"filter":{"type":"string","description":"Text that narrows the window's Objects panel. Empty lists everything."}},"additionalProperties":false}"#,
-        "mesh_selection" => r#"{"type":"object","properties":{"objects":{"type":"array","items":{"type":"integer","minimum":0},"description":"Replace the selected objects."},"faces":{"type":"array","items":{"type":"integer","minimum":0},"description":"Replace the selected faces."},"vertices":{"type":"array","items":{"type":"integer","minimum":0},"description":"Replace the selected vertices."},"note":{"type":"string","description":"What the person wants done with the selection."},"clear":{"type":"boolean","description":"true empties the selection first."},"grow":{"type":"string","enum":["connected","loop"],"description":"connected adds everything joined to the selection; loop adds the ring of four-sided faces through two selected neighbouring faces."}},"additionalProperties":false}"#,
-        "mesh_pick" => r#"{"type":"object","properties":{"screen":{"type":"array","items":{"type":"number","minimum":0,"maximum":1},"minItems":2,"maxItems":2,"description":"[x, y], origin top left. Default the centre."},"mode":{"type":"string","enum":["face","object","vertex"]},"select":{"type":"string","enum":["set","add","none"]},"box":{"type":"array","items":{"type":"number"},"minItems":4,"maxItems":4,"description":"[x0, y0, x1, y1] in screen coordinates: select everything inside by mode."},"lasso":{"type":"array","items":{"type":"array","items":{"type":"number"},"minItems":2,"maxItems":2},"minItems":3,"description":"A closed path of [x, y] screen points: select everything inside by mode."},"through":{"type":"boolean","description":"With box or lasso: true also selects what is behind another surface. Default false."}},"additionalProperties":false}"#,
-        "mesh_help" => r#"{"type":"object","properties":{"topic":{"type":"string","description":"A help topic, for example command-api."},"all":{"type":"boolean","description":"true lists every topic."},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1}},"additionalProperties":false}"#,
-        "mesh_command" => r#"{"type":"object","properties":{"command":{"description":"One mesh-workbench command object, or a list of up to 1024.","oneOf":[{"type":"object","properties":{"command":{"type":"string","description":"The mesh-workbench command name."}},"required":["command"],"additionalProperties":true},{"type":"array","items":{"type":"object","properties":{"command":{"type":"string","description":"The mesh-workbench command name."}},"required":["command"],"additionalProperties":true},"minItems":1,"maxItems":1024}]}},"additionalProperties":false,"required":["command"]}"#,
-        "mesh_object" | "mesh_select" | "mesh_material" | "mesh_rig" | "mesh_animation" | "mesh_query" | "mesh_document"
-        | "mesh_edit" => r#"{"type":"object","properties":{"command":{"type":"string","description":"The mesh-workbench command name."}},"required":["command"],"additionalProperties":true}"#,
         _ => return None,
     };
     json::parse(text).ok()
@@ -550,40 +579,6 @@ fn material_specs() -> Vec<CommandSpec> {
     ]
 }
 
-/// The tools for several named mesh documents at once.
-fn mesh_document_specs() -> Vec<CommandSpec> {
-    vec![
-        spec(
-            "mesh_docs",
-            "The mesh documents held open, each with its name, revision and kind (a native mesh, or a mesh asset; mesh-workbench workspaces have no kind). A document is a mesh-workbench workspace an agent holds under a name, with its own revision, journal and undo, so several meshes can be edited at once. Works in any scene of genos-mesh; the viewer shows one workspace at a time, and mesh_view workspace chooses it.",
-        ),
-        spec(
-            "mesh_doc_open",
-            "Hold a document open as the name and reply with its revision. workspace is a mesh-workbench workspace directory; native opens a mesh edited by the native kernel (an empty one, a primitive, or an import of a project). asset opens a bundled mesh asset ({} is an empty one): parts, levels of detail, material slots, rig, clips and collision shapes in one document. Give one of the three. Refused when the name or the directory is already open. The first mesh_doc_* call starts the set.",
-        ),
-        spec(
-            "mesh_doc_close",
-            "Close the document name. Its journal goes with it; the workspace files stay.",
-        ),
-        spec(
-            "mesh_doc_journal",
-            "The changes made to the document name since it opened, oldest first: author, command names, and the revision before and after. A command that changed nothing is not listed.",
-        ),
-        spec(
-            "mesh_doc_command",
-            "Run command (one native document command object, or a list of up to 1024 that stops at the first refusal; a command with quiet true runs as usual and replies {}) on the document name and reply with the new revision and the command reply. For a native document, command_schema lists every live command (name, kind, params, doc); pass name to read one. A culled name errors culled; use X. skills/mesh-editing/TOOLS.md maps jobs to commands. For a mesh asset the command is one of describe, read, check, set_part, remove_part, set_lod, remove_lod, set_slot, remove_slot, set_rig, clear_rig, set_clip, remove_clip, set_shape and remove_shape. It never reaches another document. author names the change in the journal. expect_revision runs it only if the document is still at that revision.",
-        ),
-        spec(
-            "mesh_doc_place",
-            "Draw the open native mesh or mesh asset name in the scene at translation, rotation (a quaternion) and scale, and reply with its scene handle, its source (mesh_doc:name, which the inspector's Open mesh button reads the document from), its triangle count and its box. It is drawn through the normal mesh path and drawn again whenever the document's revision moves, so edits show as they land; it can be picked and selected in the editor, and moving it there moves the drawing. An asset's parts are drawn together, each as the native document it names. Placing a document twice draws two copies. The placement is live only: it is not written into the saved scene or a .gsrc source, so a mesh that exists only in the session never lands in a file. Loading a different scene drops it. Rebuilding the same scene's world puts it back while the document stays open. A mesh-workbench workspace cannot be placed.",
-        ),
-        spec(
-            "mesh_doc_undo",
-            "Undo the document name's last change, or steps of them; redo: true steps forward again. A cheap session history, separate from named checkpoints. No other document moves.",
-        ),
-    ]
-}
-
 fn host_specs() -> Vec<CommandSpec> {
     vec![
         spec(
@@ -610,70 +605,6 @@ fn host_specs() -> Vec<CommandSpec> {
         spec(
             "jump_checkpoint",
             "Move the camera to a checkpoint by name. That pose is the one Home resets to.",
-        ),
-        spec(
-            "mesh_view",
-            "The mesh-workbench workspace a mesh scene shows: workspace directory, loaded, revision, vertex and face counts, objects (id, name, origin, triangles, hidden), pick, shade, replay, sessions, editing (a mesh_command has opened the session), and lift (metres the picture raises the mesh so it stands on the ground). pick (face, object, or vertex) sets what a click selects. hide, show and solo take object ids, and show_all: true shows every object; hiding is local to the viewer. shade is shaded, wireframe (topology: the polygon edges, with each visible face's and vertex's ID as a label unless labels: false), tessellation (every triangle edge), object_ids, face_ids, collection_ids (mesh-workbench's ID colours), silhouette, face_orientation (orientation: red seen from behind), textured and uv_checker (a face with no UVs is magenta), vertex_colors, normals (RGB = (N + 1) / 2) and depth (255 nearest, 32 farthest), and the lit forms material (textured) and vertex_color_shaded. The ID shades, silhouette, textured, uv_checker, vertex_colors, normals and depth switch the view to the base colour (unlit), as mesh-workbench draws them. The reply lists collections (id, name, objects); solo_collection and hide_collection take a collection id. event: N returns what command N of the session sent and its reply. look is +x, -x, +y, -y, +z, -z (the side the camera stands on) or frame. replay: {session (an id, default latest), event} shows the recorded state after that command (0 is the session start) replay: \"next\" and \"previous\" step one command, and replay: \"live\" returns to the live mesh; the reply lists sessions with their latest commands. turntable: true turns the camera about the mesh. grid: false hides the ground grid. shadow: false hides the contact shadow, the soft dark patch on the ground under each object. projection is perspective or orthographic (a parallel projection). workspace opens another workspace directory (the reply lists the workspaces found on disk as workspaces). filter is the text that narrows the window's Objects panel (typed there with Shift and T), and command_filter the Replay panel's commands (Control and T). pose: {clip, time} shows the mesh at that time of an animation clip, pose: {clip, play: true} plays it in a loop, pose: \"stop\" holds it and pose: \"rest\" returns to rest; replay: \"play\" steps through the session every 0.7 s to the live mesh and replay: \"stop\" holds it; solo_match and hide_match take text and show only, or hide, the objects whose name contains it; bones: true draws the rig, and surfaces: false hides the mesh surfaces so the bones and the wireframe show; the reply lists clips (name, duration), pose, and rig_bones. Needs a mesh scene.",
-        ),
-        spec(
-            "mesh_selection",
-            "What the person selected in the mesh viewer, in mesh-workbench IDs: objects, object_names, faces, vertices, point (last picked surface point, mesh coordinates), note (what they typed), revision, and the camera in mesh coordinates. This is the viewer's selection, not the mesh-workbench vertex selection its move, scale and rotate use. objects, faces and vertices (lists of ids) replace that part; note sets the note; clear: true empties it first. grow: connected adds every face or vertex joined to the selection; grow: loop adds the ring of four-sided faces that runs through two selected neighbouring faces.",
-        ),
-        spec(
-            "mesh_pick",
-            "Pick the mesh under screen [x,y] (0..1, origin top left, default the centre). mode is face (default), object, or vertex. select is set (default: replace the selection with the hit), add, or none (report only). Replies hit (object, object_name, face, face_vertices, vertex, point) or null, and the selection. box: [x0,y0,x1,y1] or lasso: [[x,y],...] selects everything inside instead (faces by their centre, vertices, or objects with a face inside), only what the camera sees unless through: true, and replies added. In the window, Control and a left drag draws the box and Alt and a left drag the lasso; Shift adds.",
-        ),
-        spec(
-            "mesh_object",
-            "Mesh section. One mesh-workbench command for objects and collections: object_* and collection_* (create, rename, move, rotate, duplicate, instance, join, separate, delete, stage), and cube. The arguments are the command object itself, for example {\"command\": \"...\", ...}; a command of another family is refused and names its tool. mesh_help reads the parameters. Needs a mesh scene; the first call opens the session on the workspace.",
-        ),
-        spec(
-            "mesh_select",
-            "Mesh section. One mesh-workbench command for mesh-workbench's own vertex selection, which its move, scale and rotate act on: select and select_*. The person's selection in the viewer is mesh_selection. The arguments are the command object itself, for example {\"command\": \"...\", ...}; a command of another family is refused and names its tool. mesh_help reads the parameters. Needs a mesh scene; the first call opens the session on the workspace.",
-        ),
-        spec(
-            "mesh_material",
-            "Mesh section. One mesh-workbench command for UVs, textures and vertex colours (materials): uv_*, texture_* (import, create, assign, layers, masks, bake, maps), vertex_color_*, capture_uv, and their query_ and inspect_ commands. The arguments are the command object itself, for example {\"command\": \"...\", ...}; a command of another family is refused and names its tool. mesh_help reads the parameters. Needs a mesh scene; the first call opens the session on the workspace.",
-        ),
-        spec(
-            "mesh_rig",
-            "Mesh section. One mesh-workbench command for bones and skin weights: rig_set, rig_clear, rig_display_tails_set, skin_weights_set, query_rig. The arguments are the command object itself, for example {\"command\": \"...\", ...}; a command of another family is refused and names its tool. mesh_help reads the parameters. Needs a mesh scene; the first call opens the session on the workspace.",
-        ),
-        spec(
-            "mesh_animation",
-            "Mesh section. One mesh-workbench command for animation clips, tracks and keys: animation_* (set, update, remove, track_set, track_remove, keys_edit, ik_bake, sample) and query_animation. The arguments are the command object itself, for example {\"command\": \"...\", ...}; a command of another family is refused and names its tool. mesh_help reads the parameters. Needs a mesh scene; the first call opens the session on the workspace.",
-        ),
-        spec(
-            "mesh_query",
-            "Mesh section. One mesh-workbench command for reading the mesh without changing it: inspect, inspect_*, query_*, measure_clearance, capture (a rendered PNG), and help. The arguments are the command object itself, for example {\"command\": \"...\", ...}; a command of another family is refused and names its tool. mesh_help reads the parameters. Needs a mesh scene; the first call opens the session on the workspace.",
-        ),
-        spec(
-            "mesh_document",
-            "Mesh section. One mesh-workbench command for the document as a whole: undo, redo, transaction, save, load, import_glb, import_fbx, export, and the workflow_*, review_* and reference commands. The arguments are the command object itself, for example {\"command\": \"...\", ...}; a command of another family is refused and names its tool. mesh_help reads the parameters. Needs a mesh scene; the first call opens the session on the workspace.",
-        ),
-        spec(
-            "mesh_edit",
-            "Mesh section. One mesh-workbench command for geometry edits and generators: move, scale, rotate, extrude, inset, bevel, bridge, split, weld, dissolve, delete_faces, triangulate, bisect_plane, shade_smooth, sweep, revolve, loft, extrude_polygon, and every other command. The arguments are the command object itself, for example {\"command\": \"...\", ...}; a command of another family is refused and names its tool. mesh_help reads the parameters. Needs a mesh scene; the first call opens the session on the workspace.",
-        ),
-        spec(
-            "mesh_help",
-            "Mesh section. mesh-workbench's own help: with no field, the task index; all: true lists every topic; topic reads one (for example rigging-and-animation, uv-editing-and-vertex-painting, command-api); offset and limit page a long topic. Needs a mesh scene.",
-        ),
-        spec(
-            "mesh_context",
-            "Everything an agent needs to act on what the person asked for in the mesh viewer, in one reply: units (metres, Y up), intent (the note they typed), selection (objects, faces, vertices, the picked point, the camera in mesh coordinates), selected_faces (each face's object, vertex ids, centre and normal, up to 48), visible_objects (id, name, triangles, bounds), hidden_objects, view (shade, projection, pick, replay, preview), recent_edits (the latest commands that changed the mesh, each with its request, whether it ran, and the note it ran under), and screenshot (the picture as it is now, saved as a file; screenshot: false leaves it out). edits sets how many edits are listed. Needs a mesh scene.",
-        ),
-        spec(
-            "mesh_preview",
-            "Show an edit before it is committed. commands (a list of mesh-workbench commands, with optional guards) are prepared by mesh-workbench as one transaction and not committed; the reply is its report (diff, new defects, preview_id) and the picture shows the mesh as it would be. commit: true then commits that transaction as one undo step; discard: true drops it. Any other edit, or a second preview, replaces it. The result shown is made on a copy of the workspace under the output directory. Needs a mesh scene in genos-mesh.",
-        ),
-        spec(
-            "mesh_commands",
-            "The mesh-workbench commands as its own help documents them. With no field: each command, the tool it goes to (mesh_object, mesh_edit, ...) and the names of its fields; family lists one tool's commands. command: NAME gives that command's reference text (each field's form and what it does) and a JSON schema that names its fields. Read from mesh-workbench's built-in reference, so it follows the linked version; field types are in the text. Needs a mesh scene in genos-mesh.",
-        ),
-        spec(
-            "mesh_command",
-            "Run command (one mesh-workbench command object such as {\"command\":\"inspect\"}, or a list of up to 1024 that stops at the first refusal) on the mesh scene's workspace and return mesh-workbench's reply. The engine links mesh-workbench; the first call opens its session on the workspace, which then holds project.json and the recorded sessions. The picture reloads when the mesh changes.",
         ),
     ]
 }
