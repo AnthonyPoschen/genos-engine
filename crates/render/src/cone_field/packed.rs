@@ -6,6 +6,19 @@ use super::{
 pub(crate) const COARSE_WORDS: usize = 26;
 pub(crate) type PackedBrick = Vec<(usize, [u32; COARSE_WORDS])>;
 
+// Word 14 keeps neighbourhood occupancy in bit zero. The next six bits
+// identify exactly which *packed* face areas a cone can read. A negative
+// area is a back blocker. Both signed zeros discard the face.
+pub(crate) fn face_mask(words: &[u32; COARSE_WORDS]) -> u32 {
+    let mut mask = 0;
+    for face in 0..6 {
+        if words[2 * face + 1] & 0x7fff_0000 != 0 {
+            mask |= 2 << face;
+        }
+    }
+    mask
+}
+
 fn coarse_record(voxel: &Voxel, cell: [i32; 3], size: f32) -> [u32; COARSE_WORDS] {
     let mut words = [0; COARSE_WORDS];
     for (d, &[r, g, b]) in voxel.light.iter().enumerate() {
@@ -73,8 +86,9 @@ impl FieldVoxels {
                 continue;
             }
             let mut record = coarse_record(voxel, cell, voxel_size(level));
+            let faces = face_mask(&record);
             copies(field, level, cell, |slot, i| {
-                record[14] = u32::from(occupancy[slot * volume + i] != 0);
+                record[14] = faces | u32::from(occupancy[slot * volume + i] != 0);
                 seats[slot * volume + i] = record[15];
                 bricks[slot].push((i, record));
             });

@@ -1144,7 +1144,7 @@ bool cone_occupied(int level, vec3 start, vec3 dir, float a, float b) {
             continue;
         }
         ivec3 local = cell - (cell >> 3) * CONE_BRICK + ivec3(1);
-        if (ccoarse.cw[cone_coarse_voxel(slot, local) + 14u] != 0u) {
+        if ((ccoarse.cw[cone_coarse_voxel(slot, local) + 14u] & 1u) != 0u) {
             return true;
         }
     }

@@ -190,7 +190,7 @@ fn write_coarse(field: &crate::cone_field::ConeField, coarse: &mut [u8]) {
             record[2 * d] = u32::from(f[0]) | (u32::from(f[1]) << 16);
             record[2 * d + 1] = u32::from(f[2]) | (u32::from(f[3]) << 16);
         }
-        record[14] = u32::from(field.occupancy[i] != 0);
+        record[14] = crate::cone_field::face_mask(&record) | u32::from(field.occupancy[i] != 0);
         record[15] = field.coarse_seats[i];
         let a = &field.coarse_albedo[i * 3..i * 3 + 3];
         record[16] = u32::from(a[0]) | (u32::from(a[1]) << 16);
@@ -357,6 +357,12 @@ mod upload_tests {
         assert_eq!(first as usize * 4, plain[1].len());
         assert!(packed[1].len() < plain[1].len() + plain[3].len());
         for (i, original) in u32_words(&plain[3]).chunks_exact(CONE_COARSE_VOXEL_WORDS).enumerate() {
+            // Reconstruct what the shader sees, including signed back
+            // blockers and apron copies retained across clip changes.
+            for face in 0..6 {
+                let area = (original[face * 2 + 1] >> 16) & 0x7fff;
+                assert_eq!(original[14] & (2 << face) != 0, area != 0, "cell {i} face {face}");
+            }
             let code = words[first as usize + i];
             if code <= 1 {
                 let mut empty = [0; CONE_COARSE_VOXEL_WORDS];

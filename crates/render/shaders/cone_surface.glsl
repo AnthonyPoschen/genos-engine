@@ -162,7 +162,7 @@ bool cone_clear(int level, vec3 at) {
     if (slot == CONE_NO_BRICK) {
         return true;
     }
-    return ccoarse.cw[cone_coarse_voxel(slot, (cell & ivec3(CONE_BRICK - 1)) + ivec3(1)) + 14u] == 0u;
+    return (ccoarse.cw[cone_coarse_voxel(slot, (cell & ivec3(CONE_BRICK - 1)) + ivec3(1)) + 14u] & 1u) == 0u;
 }
 #ifndef GENOS_GLASS
 bool cone_check_walls = false;
@@ -184,6 +184,9 @@ void cone_surface(int level, vec3 at, vec3 dir, bool use_light, out float cover,
         return;
     }
     ivec3 origin = (home >> 3) * CONE_BRICK;
+    // Match cone_field/packed.rs. The three faces on the incoming
+    // side include back blockers. Ignore the other side and empty cells.
+    uint faces = (dir.x > 0.0 ? 4u : 2u) | (dir.y > 0.0 ? 16u : 8u) | (dir.z > 0.0 ? 64u : 32u);
     float facing = 0.0;
     vec3 sent = vec3(0.0);
     for (int k = 0; k < 8; k++) {
@@ -195,6 +198,7 @@ void cone_surface(int level, vec3 at, vec3 dir, bool use_light, out float cover,
         }
         uint t = cone_coarse_voxel(slot, base + o - origin + ivec3(1));
         cone_reads += 1.0;
+        if ((ccoarse.cw[t + 14u] & faces) == 0u) continue;
         if (!cone_past_horizon(t, base + o, size)) {
             continue;
         }

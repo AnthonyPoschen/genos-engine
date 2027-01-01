@@ -272,9 +272,31 @@ uint cache_index(uint lane, uint side) {
     return lane + row * (CONE_RESOLVE_CACHE_SIDE - side);
 }
 
+// Classify the actual shifted receivers, including the last partial tile.
+// A missing gather centre cannot tell us whether a thin edge needs fill.
+shared uint receivers;
+const uint TWO_SIDED = 1u;
+const uint ONE_SIDED = 2u;
+
 void main() {
     uint scale = max(pc.lamp.w, 1u);
+    uvec2 p = gl_GlobalInvocationID.xy - uvec2(scale / 2u);
+    uint pixel = p.y * pc.dims.x + p.x;
+    uvec4 g = uvec4(0u);
+    if (all(lessThan(p, pc.dims.xy))) g = gbuf_load4(pixel);
+    bool valid = uintBitsToFloat(g.x) > 0.0;
     bool diffuse_grid = scale > 1u && landscape_rank_lamps();
+    bool filter_flux = false;
+    if (scale > 1u) {
+        if (gl_LocalInvocationIndex == 0u) receivers = 0u;
+        barrier();
+        if (valid) atomicOr(receivers, (g.z & (1u << 24u)) != 0u ? TWO_SIDED : ONE_SIDED);
+        barrier();
+        if (receivers == 0u) return;
+        // Two-sided leaves need individual lamp directions. Keep the same
+        // receiver geometry and lamp lists but skip the diffuse filter halo.
+        filter_flux = diffuse_grid && (receivers & ONE_SIDED) != 0u;
+    }
     uint shift = uint(findLSB(scale));
     uvec2 cells = (pc.dims.xy + scale - 1u) >> shift;
     ivec2 cache_origin = ivec2(0);
@@ -286,7 +308,7 @@ void main() {
         // One extra cell on each side keeps the filter identical where tiles meet.
         uint interior = (CONE_RESOLVE_WG >> shift) + 1u;
         uint side = interior;
-        if (diffuse_grid) {
+        if (filter_flux) {
             cache_origin -= 1;
             side += 2u;
         }
@@ -309,7 +331,7 @@ void main() {
                             cpos[c] = uintBitsToFloat(cwork.w[cache + (CONE_POSITION + c) * count]);
                             cn[c] = uintBitsToFloat(cwork.w[cache + (CONE_NORMAL + c) * count]);
                         }
-                        if (sh_lamps[li].x != 0u) {
+                        if (filter_flux && sh_lamps[li].x != 0u) {
                             sh_flux[li] = landscape_flux(li, cpos + cn * CONE_SURFACE_LIFT, cn);
                         } else {
                             sh_per_pixel[li] = false;
@@ -326,7 +348,7 @@ void main() {
             sh_n[li] = cn;
         }
         barrier();
-        if (diffuse_grid) {
+        if (filter_flux) {
             uint lane = gl_LocalInvocationIndex;
             uint center = cache_index(lane, interior) + CONE_RESOLVE_CACHE_SIDE + 1u;
             const float GROUND_MIN_UP = 0.8;
@@ -358,13 +380,7 @@ void main() {
             barrier();
         }
     }
-    uvec2 p = gl_GlobalInvocationID.xy - uvec2(scale / 2u);
-    if (any(greaterThanEqual(p, pc.dims.xy))) {
-        return;
-    }
-    uint pixel = p.y * pc.dims.x + p.x;
-    uvec4 g = gbuf_load4(pixel);
-    if (!(uintBitsToFloat(g.x) > 0.0)) return;
+    if (!valid) return;
     LightingReceiver receiver;
     vec3 pos, n, surface_n;
     bool two_sided;
@@ -386,8 +402,8 @@ void main() {
     // Metals need the individual directions for their highlights.
     bool use_flux = diffuse_grid && !shiny && !two_sided && want_lamps;
     uint patch_base = (gl_LocalInvocationID.y >> shift) * CONE_RESOLVE_CACHE_SIDE +
-        (gl_LocalInvocationID.x >> shift) + (diffuse_grid ? CONE_RESOLVE_CACHE_SIDE + 1u : 0u);
-    uint flags = diffuse_grid ? sh_patch[patch_base] : 0u;
+        (gl_LocalInvocationID.x >> shift) + (filter_flux ? CONE_RESOLVE_CACHE_SIDE + 1u : 0u);
+    uint flags = filter_flux ? sh_patch[patch_base] : 0u;
     // Moving beams are evaluated separately on the actual receiver.
     bool merge_lamps = want_lamps && (flags & NO_LAMPS) == 0u &&
         !(use_flux && (flags & FLUX_ONLY) != 0u);

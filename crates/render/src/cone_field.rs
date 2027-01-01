@@ -26,7 +26,7 @@ use crate::{GltfSurface, SceneMesh};
 
 mod ground;
 mod packed;
-pub(crate) use packed::{PackedBrick, COARSE_WORDS};
+pub(crate) use packed::{face_mask, PackedBrick, COARSE_WORDS};
 pub(crate) use ground::{geometry_key, ground_key, Ground, GroundMeshes, GroundRaster, GroundSnapshot, RoofArea};
 
 type V3 = [f32; 3];

@@ -41,6 +41,17 @@ before use. Other sizes keep the dense path. Check the round trip and
 the order of publication with
 `cargo test -p genos-render --lib -- upload_tests travel_tests`.
 
+The occupancy word keeps neighbourhood occupancy in bit zero. Bits 1–6
+mark the faces with nonzero area after half-precision packing. A back
+face still blocks light. The GI, metal and glass traces can reject an
+empty crossing with one word before reading the individual face records.
+
+The resolve checks the actual depth and two-sided flags in each shifted
+8 × 8 tile. An empty tile needs no gather data. A tile containing only
+two-sided receivers skips the diffuse filter and its outer sample ring.
+Each leaf still sees the individual lamp directions. A single sliver of
+one-sided geometry keeps the full filter path.
+
 Within each 8 × 8 tile, adjacent pixels share a probe request when
 both the surface cell and all eight interpolation neighbours match.
 The key includes the level and the side of the surface. Thin leaves,
