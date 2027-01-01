@@ -423,10 +423,15 @@ impl Grass {
             }
         }
         // A disc smaller than the wind radius can reject every sampled root
-        // even when the centre still holds a shortest-length tuft.
-        if tile.is_empty() && tier != DETAIL {
-            let (size, _, _) = LEVELS[usize::from(tier)];
+        // even when the centre still holds a shortest-length tuft. Rescue each
+        // such disc on its own: another stroke in the same tile must not hide it.
+        if tier != DETAIL {
+            let (size, _, cap) = LEVELS[usize::from(tier)];
+            let cap = usize::try_from(cap).unwrap_or(usize::MAX);
             for (slot, (id, mask)) in ids.iter().enumerate().rev() {
+                if tile.len() == cap {
+                    break;
+                }
                 let id = *id;
                 let stroke = self.ground_cover(id);
                 if stroke.density == 0 {
@@ -435,6 +440,9 @@ impl Grass {
                 let Some([x, z]) = mask.disc_center() else {
                     continue;
                 };
+                if tile.iter().any(|c| mask.contains(c.root.x, c.root.z)) {
+                    continue;
+                }
                 if x < origin[0] || x >= origin[0] + size || z < origin[1] || z >= origin[1] + size {
                     continue;
                 }
@@ -484,7 +492,6 @@ impl Grass {
                 };
                 clump.root.y = y;
                 tile.push(clump);
-                break;
             }
         }
 
