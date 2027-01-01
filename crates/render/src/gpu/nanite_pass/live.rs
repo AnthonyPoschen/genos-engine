@@ -221,7 +221,7 @@ impl Gpu {
         let free_mb = u64_to_f64(meta.pool_free_bytes) / (1024.0 * 1024.0);
         let strm_mb = u64_to_f64(meta.stream_bytes) / (1024.0 * 1024.0);
         Some(format!(
-            "NANITE_MS total={:.3} legacy={:.3} setup={:.3} cull={:.3} hw={:.3} sw={:.3} hiz1={:.3} p2_cull={:.3} p2_rast={:.3} vox={:.3} depth={:.3} hiz={:.3} cls={:.3} shade={:.3} | cand={} vis={} hw_cnt={} sw_cnt={} post={} p2_hw={} p2_sw={} vox_cnt={} inst={} mats={} pool_cl={} pool_mb={:.1}/{:.1} free_mb={:.1} evict={} bg={} reqs={} strm_mb={:.1} hiz_on={} | leg_d={} strand={} cut={} occ={} det={} fin={} oth={} frame={frame}",
+            "NANITE_MS total={:.3} legacy={:.3} setup={:.3} cull={:.3} hw={:.3} sw={:.3} hiz1={:.3} p2_cull={:.3} p2_rast={:.3} vox={:.3} depth={:.3} hiz={:.3} cls={:.3} shade={:.3} | cand={} cand_bytes={} vis={} hw_cnt={} sw_cnt={} post={} p2_hw={} p2_sw={} vox_cnt={} inst={} mats={} pool_cl={} pool_mb={:.1}/{:.1} free_mb={:.1} evict={} bg={} reqs={} strm_mb={:.1} hiz_on={} | leg_d={} strand={} cut={} occ={} det={} fin={} oth={} frame={frame}",
             nan_tot,
             legacy_ms,
             nan_setup,
@@ -237,6 +237,7 @@ impl Gpu {
             nan_cls,
             nan_shd,
             meta.candidates,
+            meta.candidate_bytes,
             counts[4],
             total_hw,
             total_sw,
@@ -620,6 +621,7 @@ impl Gpu {
             frame.view_forward,
             instance_count,
             total_work,
+            frame.candidates.shift,
             group_residency_offset,
             max_hw_u32,
             max_sw_u32,
@@ -777,6 +779,7 @@ impl Gpu {
             pass.bufs.live_profile_meta[slot] = LiveProfileMeta {
                 frame: self.presented + 1,
                 candidates: total_work,
+                candidate_bytes: size_of_val(frame.candidates.data.as_slice()),
                 instances: instance_count,
                 materials: material_count,
                 voxels: voxel_count,
@@ -920,6 +923,7 @@ impl Gpu {
         view_forward: [f32; 3],
         instance_count: u32,
         total_work: u32,
+        candidate_shift: u32,
         group_residency_offset: u32,
         max_hw_u32: u32,
         max_sw_u32: u32,
@@ -1103,7 +1107,7 @@ impl Gpu {
                 counts_and_hiz: [0, hiz_w, hiz_h, MAX_PAGE_REQUESTS],
                 scale_and_capacities: [1.0, 1.0, u32_to_f32(max_hw_u32), u32_to_f32(max_sw_u32)],
                 inst_and_residency: [instance_count, total_work, group_residency_offset, cull_flags],
-                raster_size: [width, height, 0, 0],
+                raster_size: [width, height, candidate_shift, 0],
                 pixel_axes: super::buffers::pixel_axes(&raw_vp, [width, height]),
             };
             let sw_ubo = SwRasterUniforms {
@@ -1296,7 +1300,7 @@ impl Gpu {
             16_384,
         );
         let cand_bytes = grow_capacity(
-            u64::try_from(size_of_val(frame.candidates.as_slice())).unwrap_or(16),
+            u64::try_from(size_of_val(frame.candidates.data.as_slice())).unwrap_or(16),
             65_536,
         );
         let voxel_bytes = grow_capacity(
@@ -1324,8 +1328,8 @@ impl Gpu {
         ensure_buffer(self, &mut bufs.materials[slot], gen, mat_bytes, USAGE_STORAGE, Memory::Upload)?;
         self.write_buffer(&bufs.materials[slot], pod_slice(mats))?;
         ensure_buffer(self, &mut bufs.candidates[slot], gen, cand_bytes, USAGE_STORAGE, Memory::Upload)?;
-        if !frame.candidates.is_empty() {
-            self.write_buffer(&bufs.candidates[slot], pod_slice(&frame.candidates))?;
+        if !frame.candidates.data.is_empty() {
+            self.write_buffer(&bufs.candidates[slot], pod_slice(&frame.candidates.data))?;
         }
         ensure_buffer(self, &mut bufs.voxel_bricks[slot], gen, voxel_bytes, USAGE_STORAGE, Memory::Upload)?;
         if !frame.voxel_bricks.is_empty() {

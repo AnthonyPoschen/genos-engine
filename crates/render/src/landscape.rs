@@ -738,10 +738,10 @@ fn repeated_landscape_nodes_share_geometry_and_texture() -> Result<(), Box<dyn s
         let frame = compiler.finish_frame(&world, [0.; 3], 0., 0., [0., 0., -1.], None);
         assert_eq!(frame.instances.len(), count);
         assert_eq!(frame.candidates.len(), count);
-        for (x, (instance, candidate)) in (0_u32..).zip(frame.instances.iter().zip(&frame.candidates)) {
+        for (x, instance) in (0_u32..).zip(&frame.instances) {
             let node = &scene.instances[usize::try_from(x)?];
             assert_eq!(instance.col3[0].to_bits(), node.transform[12].to_bits());
-            assert_eq!(*candidate, [x, frame.candidates[0][1]]);
+            assert_eq!(frame.candidates.decoded(usize::try_from(x)?), [x, frame.candidates.decoded(0)[1]]);
         }
         let uploads = frame.pool_delta.ok_or("no geometry upload")?;
         let geometry = std::mem::size_of_val(&uploads.vertices[..])

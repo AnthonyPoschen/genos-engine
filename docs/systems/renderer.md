@@ -1382,6 +1382,12 @@ capacity in MiB, evictions, page requests and streamed bytes in MiB.
 Match its frame number to the submitting frame. The record arrives
 after the flight fence, so the last frames can lack GPU results.
 
+Compare `cand_bytes` with `8 × cand` to measure the upload reduction.
+The first cull pass expands blocks of 32 consecutive candidates from a
+repeated mesh. Mixed blocks, explicit pairs and small lists keep individual
+pairs. The second pass still reads the first pass’s deferred pairs.
+`cand` counts logical candidates in both formats.
+
 Run the profile check on a supported Vulkan device with
 `cargo test --locked --release -p genos-render --test nanite_presented standard_world_room_renders_exclusively_through_nanite -- -- --performance-profile`.
 

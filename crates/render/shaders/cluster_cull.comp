@@ -40,7 +40,7 @@ layout(std140, binding = 0) uniform ClusterCullUniforms {
     uvec4 counts_and_hiz;      // x = clusters_per_mesh (0 = read Candidates), y = hiz_w, z = hiz_h, w = max_requests
     vec4 scale_and_capacities; // x = global_scale, y = scope_ppd, z = max_hw_draws, w = max_sw_clusters
     uvec4 inst_and_residency;  // x = instance_count, y = total_work, z = group_residency_offset, w = flags (bit0=zoomed, bit1=ortho, bit2=curved)
-    uvec4 raster_size;
+    uvec4 raster_size;         // xy = pixels, z = log2 candidates per block (0 = literal)
     vec4 pixel_axes[2];        // projected AABB diameter per unit half extent, pivot allowance
 } u;
 
@@ -326,6 +326,17 @@ void emit_page_request(uint asset_id, uint page_id, uint seen_slot, float priori
     }
 }
 
+uvec2 live_candidate(uint idx) {
+    uint shift = u.raster_size.z;
+    if (shift == 0u) return candidates[idx];
+    uint at = (idx >> shift) * 2u;
+    uvec2 run = candidates[at];
+    if (run.y == 0u) return candidates[run.x + (idx & ((1u << shift) - 1u))];
+    uint offset = idx - run.x;
+    uint instance = offset / run.y;
+    return candidates[at + 1u] + uvec2(instance, offset - instance * run.y);
+}
+
 void main() {
     uint idx = gl_GlobalInvocationID.x;
     uint lane = gl_LocalInvocationIndex;
@@ -358,7 +369,7 @@ void main() {
                 inst_idx = idx / clusters_per_mesh;
                 cluster_idx = idx % clusters_per_mesh;
             } else {
-                uvec2 cand = candidates[idx];
+                uvec2 cand = live_candidate(idx);
                 inst_idx = cand.x;
                 cluster_idx = cand.y;
             }

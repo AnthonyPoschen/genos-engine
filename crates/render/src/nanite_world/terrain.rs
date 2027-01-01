@@ -19,9 +19,7 @@ impl GpuInstanceTransform {
     }
 }
 
-use super::{
-    DrawKind, NANITE_INST_FLAG_STAT_TRACKED, ShapeSubmission, World, push_slice_candidates,
-};
+use super::{DrawKind, NANITE_INST_FLAG_STAT_TRACKED, ShapeSubmission, World};
 
 #[derive(Clone, Copy, Default, Debug)]
 pub(crate) struct FixedTerrainInstance {
@@ -67,7 +65,6 @@ impl ShapeSubmission {
         eye: [f32; 3],
         relative_z: f32,
         instances: &mut Vec<GpuInstanceTransform>,
-        candidates: &mut Vec<[u32; 2]>,
     ) -> usize {
         let placements = &world.scenery_index().instances;
         let mut tracked = 0;
@@ -89,9 +86,7 @@ impl ShapeSubmission {
                     transform.col3[axis] -= origin;
                 }
             }
-            let inst_idx = u32::try_from(instances.len()).unwrap_or(0);
             instances.push(transform);
-            push_slice_candidates(candidates, inst_idx, self.slice);
         }
         tracked
     }

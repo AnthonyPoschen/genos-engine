@@ -6,6 +6,7 @@
 //! once with multi-primitive deduplication, and merges them with explicit
 //! `world.nanite_batches` into a frame upload payload with geometry-hash caching.
 
+mod candidates;
 mod plants;
 mod terrain;
 pub(crate) use terrain::FixedTerrainInstance;
@@ -405,7 +406,7 @@ pub(crate) struct NaniteFrameUpload {
     pub instances_hash: u64,
     pub instances: Vec<GpuInstanceTransform>,
     pub materials: Vec<NaniteMaterialDesc>,
-    pub candidates: Vec<[u32; 2]>,
+    pub candidates: candidates::Candidates,
     pub voxel_bricks: Vec<GpuVoxelBrick>,
     pub bone_matrices: Vec<[f32; 16]>,
     pub grass_cover: Option<std::sync::Arc<[BoneDualQuat]>>,
@@ -1722,7 +1723,9 @@ impl NaniteWorldCompiler {
         out.instances.reserve(cap);
         out.materials.reserve(self.frame_materials.len().max(32));
         out.materials.extend_from_slice(&self.frame_materials);
-        out.candidates.reserve(total_cands);
+        let runs = self.frame_shapes.len() + self.frame_skinned.len()
+            + self.frame_cooked.len() + self.frame_plants.len();
+        out.candidates.reserve(total_cands, runs, exp_cands);
         if has_plants {
             out.bone_matrices
                 .extend_from_slice(&build_wind_bone_palettes(world.plant_wind));
@@ -1769,9 +1772,9 @@ impl NaniteWorldCompiler {
                 xform.col1[3] = f32::from_bits(prev | (NANITE_INST_FLAG_VIEWMODEL << 16));
             }
             instances.push(xform);
-            push_slice_candidates(candidates, inst_idx, sub.slice);
+            candidates.append(inst_idx, 1 + sub.copies.end - sub.copies.start, sub.slice);
             if sub.copies.start != sub.copies.end {
-                let tracked = sub.append_copies(world, &self.fixed_copies, eye, relative_z, instances, candidates);
+                let tracked = sub.append_copies(world, &self.fixed_copies, eye, relative_z, instances);
                 if tracked != 0 {
                     tracked_candidates = tracked_candidates.saturating_add(tracked);
                     self.frame_tracked_keys.insert(sub.cache_key);
@@ -1818,7 +1821,7 @@ impl NaniteWorldCompiler {
                 xform = xform.with_dyn_spheres(sphere_base, sub.slice.cluster_base);
             }
             instances.push(xform);
-            push_slice_candidates(candidates, inst_idx, sub.slice);
+            candidates.append(inst_idx, 1, sub.slice);
         }
 
         for sub in &self.frame_cooked {
@@ -1843,7 +1846,7 @@ impl NaniteWorldCompiler {
             } else {
                 materials.extend_from_slice(&sub.materials);
             }
-            push_slice_candidates(candidates, inst_idx, sub.slice);
+            candidates.append(inst_idx, 1, sub.slice);
         }
 
         let plant_flags_hi = (NANITE_INST_FLAG_TWO_SIDED
@@ -1861,8 +1864,9 @@ impl NaniteWorldCompiler {
             let mat_idx = intern_material(materials, &mut self.frame_material_map, sub.material);
 
             if !sub.tri_placements.is_empty() && meta.tri_slice.cluster_count > 0 {
+                let first = u32::try_from(instances.len()).unwrap_or(0);
+                candidates.append(first, sub.tri_placements.len(), meta.tri_slice);
                 for p in &sub.tri_placements {
-                    let inst_idx = u32::try_from(instances.len()).unwrap_or(0);
                     let model = plant_model_matrix(p.root, p.height, p.cos_yaw, p.sin_yaw);
                     let mut xform =
                         make_instance_transform(model, sub.object_id, true, eye, relative_z)
@@ -1873,7 +1877,6 @@ impl NaniteWorldCompiler {
                     let bucket = usize::try_from(p.wind_base).unwrap_or(0) / WIND_BONES_PER_CHAIN;
                     xform.meta[2..].copy_from_slice(if p.settled { &[0, 0] } else { &bounds[bucket] });
                     instances.push(xform);
-                    push_slice_candidates(candidates, inst_idx, meta.tri_slice);
                 }
             }
 
@@ -2005,6 +2008,7 @@ impl NaniteWorldCompiler {
             }
         }
 
+        debug_assert_eq!(candidates.len(), total_cands);
         let spare_delta = out.pool_delta_spare.take();
         let pool_delta = self.pending_writes.take_delta_recycling(
             self.cluster_alloc.high_water(),
@@ -2051,15 +2055,6 @@ impl NaniteWorldCompiler {
         out.page_reqs = self.stream.last_frame_requests();
         out.stream_bytes = stream_stats.resident_bytes;
         out
-    }
-}
-
-#[inline]
-fn push_slice_candidates(out: &mut Vec<[u32; 2]>, inst_idx: u32, slice: PoolSlice) {
-    let base = slice.cluster_base;
-    let end = base.saturating_add(slice.cluster_count);
-    for cid in base..end {
-        out.push([inst_idx, cid]);
     }
 }
 
