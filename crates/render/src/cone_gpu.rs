@@ -1766,7 +1766,8 @@ impl Gpu {
         let mut spread_push = push(0);
         spread_push[3] = pick;
         spread_push[11] = scale;
-        self.cone_dispatch(12, spread_push, pixels);
+        let offset = scale / 2;
+        self.cone_dispatch(12, spread_push, ((w + offset).div_ceil(8), (h + offset).div_ceil(8)));
         compute(self);
         let mut list_args = push(0);
         list_args[3] = 2;

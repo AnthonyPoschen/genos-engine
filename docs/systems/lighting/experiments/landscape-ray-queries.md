@@ -112,3 +112,59 @@ of potential sun blockers per 8 × 8 tile improved the street but slowed
 motion. A shorter lamp-ranking loop gave inconsistent results. Deferring
 the union of lamp lists until after surface matching left walk resolve
 at 4.26 ms and moved flight resolve from 3.25 to 3.26 ms.
+
+## Which shadow rays reach a surface?
+
+[Epic's 2025 MegaLights presentation](https://advances.realtimerendering.com/s2025/content/MegaLights_Stochastic_Direct_Lighting_2025.pdf)
+spends a bounded number of visibility rays on selected lights per pixel.
+Genos already ranks four lights for landscape receivers. Before trying a
+stochastic selection and denoiser, I checked which probes could use
+those rays.
+
+On returning to a dense Veyra street, 42,925 of 50,968 probes in one
+capture had no matching voxel face. The lamp request dispatch took
+7.46 ms. Tracing the requested map tiles took about 0.003 ms. In ranked
+mode the surface gathers its own lamp visibility, and the voxel pass
+rejects probes without a matching face. Skip the unmapped rays and
+irradiance for those probes. Keep requests for shadow map tiles and
+clear the probe's lamp IDs so the next frame cannot inherit invalid
+visibility if the probe finds a face. Unranked scenes keep their
+original path. The change adds no history of moving light or shadows.
+
+I also shifted the 8 × 8 resolve groups by half the gather spacing.
+The four samples around each receiver and the extra neighbours for
+filtering stay the same. At a two-pixel pitch the shared tile needs
+5 × 5 centres instead of 6 × 6. At four pixels it needs 3 × 3 instead
+of 4 × 4. The dispatch covers the last partial group. Threads outside
+the picture still participate in the shared-memory barriers.
+
+### Veyra measurements on 1 January 2027
+
+I compared release builds of the game editor against Genos `659b981c`
+with High lighting and an RTX 4070. I used the same route at 1920 × 1080
+twice and reversed the run order the second time. The updated build
+also includes the [latitude correction](E07-hex-probe-grid.md#renderer-trials-on-veyra).
+Each value is median total lighting time in ms over 85 frames.
+
+| View | First baseline | First updated | Repeat baseline | Repeat updated |
+|---|---:|---:|---:|---:|
+| Street | 13.60 | 13.57 | 13.66 | 13.55 |
+| Walk | 12.95 | 12.78 | 12.85 | 12.72 |
+| Flight | 12.53 | 12.11 | 12.33 | 12.28 |
+| Return flight | 12.74 | 12.05 | 12.26 | 12.21 |
+| Lounge | 11.96 | 11.48 | 12.02 | 11.99 |
+| Terminal | 13.04 | 12.16 | 12.81 | 11.72 |
+| Verge | 12.05 | 11.95 | 11.82 | 11.83 |
+| Street after visiting the terminal and verge | 21.20 | 12.31 | 20.35 | 13.37 |
+
+The last row measures the street about 183 frames after arriving. The
+lamp pass fell from 7.47 to 0.96 ms on the repeat. After another 180
+frames the total was 19.76 ms before and 13.86 ms after. During motion
+the gains were small. The return flight's 95th percentile went from
+15.17 to 22.16 ms in one run and 22.63 to 21.89 ms in the other.
+
+At 2420 × 1376 the street after the visits went from 14.90 to 15.47 ms.
+That baseline had no lamp spike. The updated resolve alone took
+3.21–4.69 ms across the route. The 8 ms ceiling remains out of reach.
+Check `gate_presented` for moving spotlights and removal of direct and
+bounced lamp light on the first frame, including with TAA enabled.

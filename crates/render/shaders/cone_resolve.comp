@@ -240,11 +240,12 @@ void main() {
     uvec2 cells = cone_gather_cells(scale);
     ivec2 cache_origin = ivec2(0);
     if (scale > 1u) {
-        vec2 wg_at = (vec2(gl_WorkGroupID.xy * CONE_RESOLVE_WG) - float(scale / 2u)) / float(scale);
-        cache_origin = ivec2(floor(wg_at));
+        // Align the first receiver to the previous gather centre. A group
+        // covers whole intervals and shares just one endpoint with its neighbour.
+        cache_origin = ivec2(gl_WorkGroupID.xy * (CONE_RESOLVE_WG / scale)) - 1;
         uint li = gl_LocalInvocationIndex;
         // One extra cell on each side keeps the filter identical where tiles meet.
-        uint interior = scale == 4u ? 4u : 6u;
+        uint interior = CONE_RESOLVE_WG / scale + 1u;
         uint side = interior;
         if (diffuse_grid) {
             cache_origin -= 1;
@@ -289,7 +290,7 @@ void main() {
             barrier();
         }
     }
-    uvec2 p = gl_GlobalInvocationID.xy;
+    uvec2 p = gl_GlobalInvocationID.xy - uvec2(scale / 2u);
     if (any(greaterThanEqual(p, pc.dims.xy))) {
         return;
     }

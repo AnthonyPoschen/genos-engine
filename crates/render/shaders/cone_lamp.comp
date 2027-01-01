@@ -88,7 +88,10 @@ void main() {
     vec3 way = cone_word3(r + 16u);
     vec3 start = seat + way * (CONE_LIFT * cone_size(CONE_FINEST));
     int lod = int(cwork.w[r + 1u]);
-    bool world = (cwork.w[r + CONE_PROBE_SEATED] & CONE_FLAG_WORLD) != 0u;
+    uint flags = cwork.w[r + CONE_PROBE_SEATED];
+    bool world = (flags & CONE_FLAG_WORLD) != 0u;
+    bool ranked = landscape_rank_lamps();
+    bool need_irradiance = !ranked || (flags & CONE_FLAG_SEATED) != 0u;
     uint list = cone_targets_of(0, i);
     // The probe's targets: the scene's point lamps that reach it, this
     // frame's (a sun has no range; lamp_light leaves out a lamp past its
@@ -100,14 +103,14 @@ void main() {
     bool needs_map = mapped != 0u;
     bool needs_ray = scene.lamp_count > mapped;
     if (pc.dims.w == 0u) {
-        if (landscape_rank_lamps()) {
+        if (ranked) {
             // Replace the inherited targets here. Only this invocation owns
             // the probe now, and the visibility pass reads this same list.
             uvec4 ids = landscape_lamp_ids(start, cone_axis(cone_key_face(cwork.w[r])), false);
             // IDs are one-based. Only probes asking for a map tile need
             // relative lamp shares. Only unmapped targets use prior rays.
             needs_map = any(lessThan(ids - 1u, uvec4(mapped)));
-            needs_ray = any(greaterThan(ids, uvec4(mapped)));
+            needs_ray = need_irradiance && any(greaterThan(ids, uvec4(mapped)));
             for (uint k = 0u; k < CONE_PIXEL_LAMPS; ++k) cwork.w[list + k] = ids[k];
             cwork.w[list + CONE_PIXEL_LAMPS] = 0u;
         } else {
@@ -151,7 +154,7 @@ void main() {
             break;
         }
         // Unmapped visibility was written by the first dispatch.
-        if (seeing && id > mapped) continue;
+        if ((seeing || !need_irradiance) && id > mapped) continue;
         Lamp lamp = scene_lamp(id - 1u);
         vec3 toward = lamp.pos.xyz - start;
         float far = length(toward);
@@ -232,6 +235,12 @@ void main() {
         cwork.w[cone_seen_of(i) + k] = floatBitsToUint(seen);
     }
     if (seeing) {
+        if (!need_irradiance) {
+            // Surface ranking ignores probe visibility. Unseated probes
+            // still request map tiles, but cannot light a voxel face.
+            for (uint k = 0u; k < CONE_PIXEL_LAMPS; ++k) cwork.w[list + k] = 0u;
+            return;
+        }
         // Precompute this probe's axis-facing bounce and direct-lamp irradiance
         // once per cascade-0 probe so cone_light.comp reads two packed words
         // instead of re-integrating every cone and lamp per voxel face.
