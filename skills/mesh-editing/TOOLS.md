@@ -228,3 +228,191 @@ A feature against a reference is a pipeline, not one tool: register the region â
 ## Cross-check against coverage notes
 
 `docs/systems/mesh-tool-coverage.md` is the map of *expert jobs*. Offset Edge Loop Cut is `select_loop_cut` with `offset` or `distance`. Solidify is `select_solidify`. The coverage note remains the map of jobs we still lack (boolean, dyntopo, scrape/fill as a first-class brush, snake hook, lattice, spin/screw, and a true Surface Smooth).
+
+## Registry
+
+Generated from the typed mesh command registry. `lint-mesh-tools` checks this table both ways.
+
+| Command | Kind | Doc |
+|---|---|---|
+| `group` | edit | Define, combine, grow, lock and stitch named vertex groups. |
+| `add_part` | create | Add a named part from vertices, faces, or the selection. |
+| `part_add_verts` | edit | Add vertices to a named part. |
+| `seam_add` | edit | Record a seam between two parts. |
+| `seam_remove` | edit | Remove a recorded part seam. |
+| `seam_check` | read | Check recorded part seams. |
+| `seam_select` | select | Select the vertices of a recorded part seam. |
+| `rename_part` | edit | Rename a part. |
+| `set_part_parent` | edit | Set a part's parent. |
+| `set_part_relation` | edit | Set a part relation: unique, mirror, or instance. |
+| `set_part_color` | edit | Set a part colour, or null to take the parent. |
+| `set_part_material` | edit | Set a part material recipe, or null to take the parent. |
+| `remove_part` | edit | Remove a named part. |
+| `parts` | read | List part names. |
+| `part` | read | Summarise one part. |
+| `inflate_part` | edit | Inflate a named part along its normals. |
+| `retopo` | edit | Retopologise the mesh or a part toward a face or edge target. |
+| `retopo_strip` | edit | Retopologise a strip of quads along a guide. |
+| `bake_maps` | read | Bake normal, AO and curvature maps from a high mesh. |
+| `build_game_mesh` | read | Write the game mesh and its maps. |
+| `add_bone` | create | Add a bone at rest. |
+| `set_bone_parent` | edit | Give a bone a new parent. |
+| `move_bone` | edit | Move a bone's rest position or tail. |
+| `rename_bone` | edit | Rename a bone and keep its weights. |
+| `set_weights` | edit | Set explicit skin weights. |
+| `transfer_weights` | edit | Transfer weights from one part to another. |
+| `auto_weights` | edit | Compute automatic skin weights. |
+| `smooth_weights` | edit | Smooth skin weights. |
+| `lock_part_bone` | edit | Lock a part to one bone. |
+| `add_twist_bones` | create | Add humanoid twist bones. |
+| `add_corrective_shape` | edit | Add a corrective shape. |
+| `record_slot_shape` | edit | Record a slot shape from a sculpt. |
+| `correctives` | read | List corrective shapes and their drivers. |
+| `sockets` | read | List resolved sockets, optionally posed by a clip. |
+| `fit_to_layer` | edit | Fit named parts to a worn layer. |
+| `contact_check` | read | Measure contact between parts and a layer. |
+| `project_all` | edit | Project a part onto a target mesh. |
+| `polish_features` | edit | Polish feature edges while keeping creases. |
+| `reference_overlay` | read | Write a photo overlay of a region. |
+| `reference_compare` | read | Compare a region against its photo. |
+| `import_parts` | create | Copy named parts from a saved document. |
+| `add_landmarks` | edit | Add landmarks on a region. |
+| `feature_compare` | read | Compare feature measurements. |
+| `landmark_marks` | edit | Cast landmark marks onto the mesh. |
+| `voxel_remesh` | edit | Remesh a scope onto a voxel grid. |
+| `select_mode` | select | select mode. |
+| `select` | select | select. |
+| `select_skin` | select | select skin. |
+| `region_set` | create | region set. |
+| `landmark_set` | edit | landmark set. |
+| `landmark_get` | read | landmark get. |
+| `landmark_clear` | edit | landmark clear. |
+| `pixel_to_world` | read | pixel to world. |
+| `world_to_pixel` | read | world to pixel. |
+| `subject_set` | edit | subject set. |
+| `subject_get` | read | subject get. |
+| `region_tick` | edit | region tick. |
+| `region_list` | read | region list. |
+| `focus` | read | focus. |
+| `select_outline_loop` | select | select outline loop. |
+| `select_loop_profile` | read | select loop profile. |
+| `select_smooth_curve` | edit | select smooth curve. |
+| `checkpoint` | edit | checkpoint. |
+| `checkpoint_revert` | edit | checkpoint revert. |
+| `checkpoint_prune` | edit | checkpoint prune. |
+| `checkpoint_list` | read | checkpoint list. |
+| `select_outline` | select | select outline. |
+| `selection_save` | select | selection save. |
+| `selection_load` | select | selection load. |
+| `selection_inspect` | read | selection inspect. |
+| `select_move` | edit | select move. |
+| `select_scale` | edit | select scale. |
+| `select_taper` | edit | select taper. |
+| `select_mirror` | edit | select mirror. |
+| `select_rotate` | edit | select rotate. |
+| `select_extrude` | create | select extrude. |
+| `select_inset` | edit | select inset. |
+| `select_bevel` | edit | select bevel. |
+| `select_loop_cut` | edit | select loop cut. |
+| `select_fill` | edit | select fill. |
+| `select_delete` | edit | select delete. |
+| `symmetrize` | edit | symmetrize. |
+| `select_duplicate` | create | select duplicate. |
+| `select_separate` | create | select separate. |
+| `select_shrink_fatten` | edit | select shrink fatten. |
+| `select_smooth` | edit | select smooth. |
+| `lid_open` | create | lid open. |
+| `select_push_toward` | edit | select push toward. |
+| `rim_rings` | edit | rim rings. |
+| `loop_bridge` | edit | loop bridge. |
+| `region_remesh` | edit | region remesh. |
+| `loop_report` | read | loop report. |
+| `junk_report` | read | junk report. |
+| `select_subdivide` | edit | select subdivide. |
+| `select_weld` | edit | select weld. |
+| `select_dissolve` | edit | select dissolve. |
+| `recalculate_normals` | edit | recalculate normals. |
+| `select_triangulate` | edit | select triangulate. |
+| `select_tris_to_quads` | edit | select tris to quads. |
+| `outline_patch` | create | outline patch. |
+| `loop_to_outline` | create | loop to outline. |
+| `outline_trace` | read | outline trace. |
+| `outline_fit` | read | outline fit. |
+| `outline_deviation` | read | outline deviation. |
+| `outline_extract` | read | outline extract. |
+| `conform_warp` | edit | conform warp. |
+| `ripple_report` | read | ripple report. |
+| `outline_snap` | read | outline snap. |
+| `pole_report` | read | pole report. |
+| `feature_mark` | edit | feature mark. |
+| `nostril_cut` | create | nostril cut. |
+| `layer_along` | create | layer along. |
+| `select_slide` | edit | select slide. |
+| `select_knife` | edit | select knife. |
+| `select_knife_project` | edit | select knife project. |
+| `select_bisect` | edit | select bisect. |
+| `select_shrinkwrap` | edit | select shrinkwrap. |
+| `select_cast` | edit | select cast. |
+| `select_solidify` | edit | select solidify. |
+| `select_shear` | edit | select shear. |
+| `select_randomize` | edit | select randomize. |
+| `select_array` | create | select array. |
+| `surface_quality` | read | surface quality. |
+| `mask_selection` | edit | mask selection. |
+| `mask_invert` | edit | mask invert. |
+| `mask_blur` | edit | mask blur. |
+| `mask_clear` | edit | mask clear. |
+| `mask_info` | read | mask info. |
+| `reference_set` | edit | reference set. |
+| `reference_check` | read | reference check. |
+| `reference_detail` | read | reference detail. |
+| `reference_score` | read | reference score. |
+| `multires_add` | edit | multires add. |
+| `multires_level` | edit | multires level. |
+| `multires_info` | read | multires info. |
+| `multires_apply` | edit | multires apply. |
+| `brush_stroke` | edit | brush stroke. |
+| `save` | read | save. |
+| `import_document` | create | import document. |
+| `load` | edit | load. |
+| `probe` | read | probe. |
+| `render_view` | read | render view. |
+| `set_slot` | edit | set slot. |
+| `remove_slot` | edit | remove slot. |
+| `set_active` | edit | set active. |
+| `slots` | read | slots. |
+| `set_option_effects` | edit | set option effects. |
+| `worn` | read | worn. |
+| `layer_check` | read | layer check. |
+| `push_inside` | edit | push inside. |
+| `links` | read | Read the document's asset links. |
+| `set_skeleton` | edit | Set the skeleton asset link. |
+| `set_anim` | edit | Set the animation asset link. |
+| `set_clip_sets` | edit | Set the clip-set asset links. |
+| `set_action` | edit | Add or replace a named action. |
+| `remove_action` | edit | Remove a named action. |
+| `set_socket` | edit | Add or replace a named socket. |
+| `remove_socket` | edit | Remove a named socket. |
+| `check` | read | Run topology, UV, skin, pose and budget checks. |
+| `evaluate` | read | Score rig fit, deformation, clothing and skin integrity. |
+| `project_uvs` | edit | Assign UVs by planar or box projection. |
+| `mark_seams` | edit | Mark or clear UV seams on edges or a preset. |
+| `seams` | read | List the edges still marked as seams. |
+| `islands` | read | Group faces into UV islands cut by seams. |
+| `unwrap_uvs` | edit | Unwrap islands; within is false, true, or stretch and density limits. |
+| `pack_uvs` | edit | Pack UV islands into the unit square. |
+| `set_clip` | edit | Write a named animation clip. |
+| `remove_clip` | edit | Remove a named animation clip. |
+| `clips` | read | List animation clips. |
+| `sample_clip` | read | Sample a clip at a time. |
+| `add_primitive` | create | Add a primitive mesh. |
+| `add_template` | create | Add a named template mesh. |
+| `describe` | read | Describe the open document. |
+| `read` | read | Read the document as JSON. |
+| `set_texture` | edit | Set the document or part texture. |
+| `add_feature` | create | Add a named feature. |
+| `flip_faces` | edit | Flip selected or named faces. |
+| `subdivide` | edit | Subdivide the mesh or named parts. |
+| `mesh_settings` | read | Read mesh settings. |
+| `set_mesh_settings` | edit | Write mesh settings. |
+| `command_schema` | read | List registered commands, or one command's schema. |

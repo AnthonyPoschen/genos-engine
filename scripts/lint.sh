@@ -29,6 +29,7 @@ cargo run -q -p genos-tools --bin lint-clippy-fixture --
 
 cargo deny check
 cargo run -q -p genos-tools --bin lint-clippy --
+cargo run -q -p genos-tools --bin lint-mesh-tools --
 cargo run -q -p genos-tools --bin check-terms -- --self-test
 cargo run -q -p genos-tools --bin check-terms --
 # Asset references (ADR 0047): a missing, ambiguous or wrong-kind reference,

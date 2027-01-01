@@ -5,6 +5,15 @@ use genos_meshkernel::document::registry::{self, Kind, SCOPE_KEY};
 use genos_meshkernel::document::Documents;
 use genos_meshkernel::primitives;
 
+/// Build a command object. Unknown and culled names panic.
+fn cmd(name: &str) -> String {
+    if let Some(culled) = registry::culled(name) {
+        unreachable!("{name} is culled; use {}", culled.instead);
+    }
+    assert!(registry::get(name).is_some(), "{name} is not a native command");
+    format!(r#"{{"command":"{name}"}}"#)
+}
+
 fn run(docs: &mut Documents, command: &str) -> Result<Value, String> {
     docs.execute("g", "agent", &parse(command).unwrap_or(Value::Null), None)
         .map(|r| r.get("reply").cloned().unwrap_or(r))
@@ -67,7 +76,8 @@ fn unwrap_uvs_within_is_any_and_check_runs() {
     let unwrap = registry::get("unwrap_uvs").expect("unwrap_uvs");
     let within = unwrap.params.iter().find(|p| p.name == "within").expect("within");
     assert_eq!(within.ty, genos_meshkernel::document::registry::ParamType::Any);
-    assert_eq!(registry::schema().len(), 180);
+    assert_eq!(registry::schema().len(), 181);
+    assert!(registry::get("command_schema").is_some());
     assert!(registry::get("links").is_some());
     assert!(registry::get("set_socket").is_some());
     assert!(registry::get("add_bone").is_some());
@@ -82,7 +92,7 @@ fn unwrap_uvs_within_is_any_and_check_runs() {
     assert!(registry::is_light("select"));
     assert!(registry::is_selecting("select_mode"));
     assert_eq!(registry::get("save").map(|c| c.history), Some(registry::History::Save));
-    assert_eq!(registry::schema().len(), 180);
+    assert_eq!(registry::schema().len(), 181);
     assert!(registry::get("inflate_part").is_some());
     assert!(registry::get("retopo_strip").is_some());
     assert_eq!(registry::get("bake_maps").map(|c| c.lock), Some(registry::LockRule::Exempt));
@@ -112,4 +122,63 @@ fn group_stitch_is_the_only_lock_subject_op() {
         r#"{"command":"group","op":"set","name":"held","from":{"selection":true}}"#
     )
     .is_ok());
+}
+
+#[test]
+fn command_schema_lists_the_registry() {
+    let mut docs = docs();
+    let reply = run(&mut docs, &cmd("command_schema")).unwrap_or(Value::Null);
+    let lines = reply.get("commands").and_then(Value::as_array).expect("commands");
+    assert_eq!(lines.len(), registry::schema().len());
+    let one = run(&mut docs, r#"{"command":"command_schema","name":"select"}"#).unwrap_or(Value::Null);
+    assert_eq!(one.get("commands").and_then(Value::as_array).map(<[Value]>::len), Some(1));
+}
+
+#[test]
+fn the_checked_builder_rejects_culled_and_unknown_names() {
+    assert!(cmd("select").contains("select"));
+    let culled = std::panic::catch_unwind(|| cmd("delete_faces"));
+    assert!(culled.is_err());
+    let unknown = std::panic::catch_unwind(|| cmd("not_a_command"));
+    assert!(unknown.is_err());
+}
+
+#[test]
+fn every_edit_respects_the_lock() {
+    for name in registry::names() {
+        let Some(entry) = registry::get(name) else { continue };
+        if entry.kind != Kind::Edit {
+            continue;
+        }
+        if entry.lock == registry::LockRule::Exempt {
+            continue;
+        }
+        let mut docs = docs();
+        run(
+            &mut docs,
+            r#"{"command":"group","op":"set","name":"top","from":{"box":{"min":[-1,0.1,-1],"max":[1,1,1]}}}"#,
+        )
+        .ok();
+        run(&mut docs, r#"{"command":"select_mode","mode":"vertex"}"#).ok();
+        run(&mut docs, r#"{"command":"select","by":"all"}"#).ok();
+        run(&mut docs, r#"{"command":"group","op":"lock","names":["top"]}"#).ok();
+        let before = docs.value("g").cloned().unwrap_or_default();
+        let body = if name == "group" {
+            r#"{"command":"group","op":"stitch","name":"top"}"#.to_owned()
+        } else {
+            cmd(name)
+        };
+        let _ = run(&mut docs, &body);
+        let after = docs.value("g").cloned().unwrap_or_default();
+        for (v, p) in &before.model.vertices {
+            let locked = before.groups.get("top").and_then(|g| g.get(v)).copied().unwrap_or(0.0) <= 0.0;
+            if locked {
+                assert_eq!(
+                    after.model.vertices.get(v).map(|q| q.map(f64::to_bits)),
+                    Some(p.map(f64::to_bits)),
+                    "{name}: locked vertex {v} moved"
+                );
+            }
+        }
+    }
 }
