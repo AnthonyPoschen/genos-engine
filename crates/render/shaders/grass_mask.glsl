@@ -1,6 +1,8 @@
 // Even-odd fill with the same inward material fade as the circular brush.
 // Work relative to the sampled point to retain precision on large maps.
 float polygon_inset(vec2 point, uint start, uint end) {
+    vec4 bounds = uintBitsToFloat(cover_index.nodes[end - 1u].links);
+    if (any(lessThan(point, bounds.xy)) || any(greaterThan(point, bounds.zw))) return -1.;
     bool inside = false;
     float nearest = 1e30;
     uint count = end - start;

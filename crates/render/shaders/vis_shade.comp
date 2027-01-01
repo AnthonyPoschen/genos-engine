@@ -601,6 +601,18 @@ void main() {
     vec2 center = vec2(float(px_x) + 0.5, float(px_y) + 0.5);
 
     vec3 bary = perspective_bary(c0, c1, c2, pixel_to_ndc(center, dims));
+    vec3 from_eye = q0 * bary.x + q1 * bary.y + q2 * bary.z - u.cam_pos_and_pad.xyz;
+    float distance_m = (u.view_forward_and_ortho.w > 0.0)
+        ? max(dot(from_eye, u.view_forward_and_ortho.xyz), 1.0e-6)
+        : max(length(from_eye), 1.0e-6);
+    if (u.cam_pos_and_pad.w > 0.0 && distance_m > u.cam_pos_and_pad.w) {
+        return;
+    }
+    uint prev_bits = gbuf.words[base + 0u];
+    if (prev_bits != ~0u && uintBitsToFloat(prev_bits) <= distance_m * 1.001) {
+        return;
+    }
+
     vec3 bary_dx = perspective_bary(c0, c1, c2, pixel_to_ndc(center + vec2(1.0, 0.0), dims));
     vec3 bary_dy = perspective_bary(c0, c1, c2, pixel_to_ndc(center + vec2(0.0, 1.0), dims));
 
@@ -625,7 +637,6 @@ void main() {
     vec3 vertex_color = vc0 * bary.x + vc1 * bary.y + vc2 * bary.z;
 
     bool two_sided = ((low_flags & 128u) != 0u) || ((nanite_inst_flags(inst) & 1u) != 0u);
-    vec3 from_eye = q0 * bary.x + q1 * bary.y + q2 * bary.z - u.cam_pos_and_pad.xyz;
     vec3 to_eye = (u.view_forward_and_ortho.w > 0.0) ? -u.view_forward_and_ortho.xyz : -from_eye;
     vec3 face = cross(p1 - p0, p2 - p0);
     if (dot(face, to_eye) < 0.0) {
@@ -803,17 +814,6 @@ void main() {
                 }
             }
         }
-    }
-
-    float distance_m = (u.view_forward_and_ortho.w > 0.0)
-        ? max(dot(from_eye, u.view_forward_and_ortho.xyz), 1.0e-6)
-        : max(length(from_eye), 1.0e-6);
-    if (u.cam_pos_and_pad.w > 0.0 && distance_m > u.cam_pos_and_pad.w) {
-        return;
-    }
-    uint prev_bits = gbuf.words[base + 0u];
-    if (prev_bits != ~0u && uintBitsToFloat(prev_bits) <= distance_m * 1.001) {
-        return;
     }
 
     float film = 0.0;

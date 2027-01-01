@@ -271,8 +271,14 @@ fn write_tree(discs: &mut [Disc<'_>], nodes: &mut Vec<BoneDualQuat>) -> [f32; 4]
         } else {
             (right, left)
         };
-        write_tree(first, nodes);
-        write_tree(second, nodes);
+        let a = write_tree(first, nodes);
+        let b = write_tree(second, nodes);
+        extent = [
+            a[0].min(b[0]),
+            a[1].min(b[1]),
+            a[2].max(b[2]),
+            a[3].max(b[3]),
+        ];
         extent
     };
     // Polygon leaves carry their edges inline. The same skip link jumps over
@@ -282,14 +288,23 @@ fn write_tree(discs: &mut [Disc<'_>], nodes: &mut Vec<BoneDualQuat>) -> [f32; 4]
         _ => None,
     };
     if let Some(points) = polygon {
+        extent = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
         for (a, b) in points.iter().zip(points.iter().cycle().skip(1)) {
+            for axis in 0..2 {
+                extent[axis] = extent[axis].min(a[axis]);
+                extent[axis + 2] = extent[axis + 2].max(a[axis]);
+            }
             nodes.push(BoneDualQuat {
                 real: [a[0], a[1], b[0], b[1]],
                 dual: [0.; 4],
             });
         }
+        let edges = &mut nodes[start + 1..];
+        material_cache::index_edges(edges);
+        // The strip table uses the first record plus eight per 32
+        // edges for polygons of 16 or more points. The last is free.
+        edges[points.len() - 1].dual = extent;
     }
-    if polygon.is_some() { material_cache::index_edges(&mut nodes[start + 1..]); }
     let (material, flags) = match discs {
         [d] => write_ground(d, nodes),
         _ => (0., 0),
@@ -401,6 +416,34 @@ mod tests {
                 assert_eq!(world.grass_cover.nodes[0].dual[2], expected);
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn narrow_paint_uploads_at_the_edges_but_skips_unpainted_patches() -> Result<(), String> {
+        let history = genos_json::parse(
+            r#"{
+            "terrains":{"soil":{"ground":"dirt","mix":[{"mesh":"fern","weight":1}]}},
+            "templates":{"Bank":[{"terrain":"soil","weight":1,"clump":[3,8]}]},
+            "strokes":[
+                {"template":"Bank","polygon":[[-200,-3],[200,-3],[200,3],[-200,3]],"density":100,"length":[1,1],"width":0.01,"seed":123},
+                {"center":[0,8],"radius":1,"density":100,"length":[1,1],"width":0.01,"seed":124}
+            ]}"#,
+        )?;
+        let field = Grass::terrain_from_json(&history, Vec3::ZERO, |_, _| None)?;
+        let cover = GrassCover::new(field.strokes(), Some(&field));
+        let painted = |x, z| {
+            cover
+                .for_patch(&Bounds {
+                    center: [x, 0., z],
+                    half: [0.5; 3],
+                })
+                .is_some()
+        };
+        assert!(painted(-200., -3.));
+        assert!(painted(200., 3.));
+        assert!(painted(0., 9.));
+        assert!(!painted(0., 11.));
         Ok(())
     }
 
