@@ -52,6 +52,10 @@ const float COS_T_FLOOR = 0.05;
 // The opaque pass can see either a seabed or the sky behind this water.
 // Neither supplies the colour of the air between the eye and the waves.
 vec4 water_air(vec3 ray, float range) {
+    if (coastal_surface() && !sea_cached) {
+        float transmission = exp(-0.001*range*water.sunlight.w);
+        return vec4(water.ambient.rgb*(1.0-transmission),transmission);
+    }
     vec4 lighting;
     vec4 depth;
     if (sea_cached) { depth = sea_view; lighting = sea_view_light; }
@@ -333,13 +337,16 @@ float shore_break(float column, float range) {
     float strength = smoothstep(0.02, 0.16, length(v_albedo.xy) + abs(v_uv.x));
     float breaker = smoothstep(0.016, 0.115, v_uv.x);
     float fringe = 1.0 - smoothstep(0.015, 0.19, column);
-    float wash = max(breaker * shoal, fringe * 0.86);
-    vec2 drift = 0.32 * v_albedo.xy;
+    float wash = max(max(breaker, v_river.y) * shoal, fringe * 0.88);
+    if (wash*strength <= 0.015) return 0.;
+    vec2 drift = 0.42 * v_albedo.xy + 0.095 * sin(1.32*water.surface.x + 0.63*p.yx);
     float patches = froth_noise(0.52 * p - drift);
-    vec2 froth = froth_patch(p - drift + 0.18 * patches);
-    float grains = mix(froth.y, 0.5, smoothstep(6.0, 28.0, range));
-    float lace = smoothstep(0.32, 0.76, 0.4 * patches + 0.36 * froth.x + 0.24 * grains);
-    return strength * wash * (0.15 + 0.84 * lace) * (1.0 - smoothstep(72.0, 180.0, range));
+    vec2 bubbles = p - drift + 0.18 * patches;
+    float clumps = froth_noise(2.85*bubbles);
+    float grains = 0.5;
+    if (range < 28.) grains = mix(froth_noise(17.8*bubbles),0.5,smoothstep(6.,28.,range));
+    float lace = smoothstep(0.32, 0.76, 0.4 * patches + 0.36 * clumps + 0.24 * grains);
+    return strength * wash * (0.095 + 0.9 * lace) * (1.0 - smoothstep(72.0, 180.0, range));
 }
 
 vec3 sampled_surface(vec2 uv, float depth, bool below) {

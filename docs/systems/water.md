@@ -155,7 +155,7 @@ Run `cargo test -p genos-water controls` to check steering, pause, view and scen
 
 ### Ocean geometry
 
-The [renderer](renderer.md#water-in-a-perspective-view) evaluates a lone ocean of up to eight waves on the GPU. Boats, wakes and the camera still query water on the CPU at the same simulation time. Run `cargo test -p genos-render --lib water_mesh` to check that zero and eight waves upload six vertices and a ninth wave keeps the full sampled surface.
+The [renderer](renderer.md#water-in-a-perspective-view) evaluates up to eight ocean waves on the GPU when local overrides lie outside the view square. Boats, wakes and the camera still query water on the CPU at the same simulation time. Run `cargo test -p genos-render --lib water_mesh` to check that zero and eight waves upload six vertices and a ninth wave keeps the full sampled surface.
 
 ### Tides and surf
 
@@ -169,9 +169,19 @@ At high water the surface and depth both rise by the amplitude, plus local wave 
 The bed stays fixed. The sample includes the vertical speed of the tide.
 Run `cargo test -p genos-scene-lib --lib tide_moves` to check both extremes and the lake override.
 
-The renderer uses wave compression and visible water depth to place foam near shore.
-This effect does not change buoyancy. The waves retain their authored direction across the shelf.
-Opaque objects near the surface can also produce foam.
+Terrain scenes supply a 256 m square of seabed heights at 4 m intervals.
+The patch moves in 32 m steps and updates when resident terrain changes.
+Within it, the wave phase follows depth contours. The slope turns the wave toward the beach.
+The effect fades into the authored swell between 1 and 4 m of depth and near the patch edge.
+This is a local approximation. It does not solve wave transport around headlands.
+Gameplay queries outside the patch use the original swell. Independent cameras can therefore sample different transitions.
+Networked hull simulation needs a common patch or authoritative samples.
+
+The GPU uses a shared cross section along each crest. It varies the depth where the crest tips over.
+It interpolates foam strength between vertices and adds fine detail only inside the wash.
+The folded lip and foam are visual. Buoyancy uses the underlying single-valued height.
+The model follows the wavefront approach in [Malan, SIGGRAPH 2022](https://advances.realtimerendering.com/s2022/SIGGRAPH2022-Advances-Water-Malan.pdf#page=12).
+Genos computes the shape analytically. It does not use a baked fluid simulation.
 
 ### Wind at sea
 
@@ -244,7 +254,7 @@ The water clock advances once per physics step. `World::origin` offsets the loca
 ## Limits
 
 River sections are straight with round ends. The direction can change abruptly at a bend.
-Lakes use an even-odd polygon. Depth is authored. There is no terrain query or world-cell cook.
+Lakes use an even-odd polygon. Authored depth sets the water column. Local terrain steers the surf and clips its visible edge.
 The sampler searches resident regions and river segments in order. One box uses 16 queries per tick.
 The force model ignores variation across the width of a column and along its tilted axis.
 The current and ambient waves remain prescribed. River wakes follow the

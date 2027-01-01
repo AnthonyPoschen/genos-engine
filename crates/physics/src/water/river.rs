@@ -57,6 +57,12 @@ impl Water {
 const SEGMENTS: usize = 6;
 
 impl Channel {
+    pub(super) fn overlaps(&self, eye: WidePos, r: f64) -> bool {
+        self.bounds.iter().any(|&[x, z, e, s]| {
+            x <= eye.x + r && z <= eye.z + r && e >= eye.x - r && s >= eye.z - r
+        })
+    }
+
     pub(super) fn new(points: Vec<RiverPoint>) -> Self {
         let bounds = (0..points.len() - 1)
             .step_by(SEGMENTS)

@@ -632,6 +632,11 @@ impl Stream {
             keep
         });
         if !changed.is_empty() {
+            if let Some(level) = world.scene.water.sea_level() {
+                world.scene.water.follow_coast(self.eye, true, |x, z| {
+                    self.ground.terrain_height([x, genos_math::f32_from_f64(level), z])
+                });
+            }
             self.foliage.reproject(&self.ground, world, &changed)?;
         }
         // Switch the parent and all of its children in the same frame.
@@ -701,6 +706,11 @@ impl Stream {
             scenery.update(eye, &mut world.objects[self.base - self.models..self.base])?;
         }
         self.advance(eye, world)?;
+        if let Some(level) = world.scene.water.sea_level() {
+            world.scene.water.follow_coast(eye, false, |x, z| {
+                self.ground.terrain_height([x, genos_math::f32_from_f64(level), z])
+            });
+        }
         self.foliage.follow(eye, &self.ground, world)?;
         self.blend(eye, world);
         Ok(())

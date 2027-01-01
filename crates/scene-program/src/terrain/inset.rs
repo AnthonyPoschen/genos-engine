@@ -183,7 +183,12 @@ impl Grid {
 }
 
 impl Ground {
-    pub(crate) fn height(&self, [x, y, z]: [f32; 3]) -> Option<f32> {
+    pub(crate) fn height(&self, eye: [f32; 3]) -> Option<f32> {
+        let terrain = self.terrain_height(eye)?;
+        Some(self.obstacles.support_height(Vec3::new(eye[0], eye[1], eye[2]), terrain))
+    }
+
+    pub(super) fn terrain_height(&self, [x, y, z]: [f32; 3]) -> Option<f32> {
         if ![x, y, z].iter().all(|v| v.is_finite()) {
             return None;
         }
@@ -204,7 +209,7 @@ impl Ground {
                         .grading
                         .height(u, v)
                         .unwrap_or_else(|| grid.surface(x / spacing - ox, z / spacing - oz));
-                return Some(self.obstacles.support_height(Vec3::new(x, y, z), terrain));
+                return Some(terrain);
             }
         }
         None

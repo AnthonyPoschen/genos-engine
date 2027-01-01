@@ -1066,9 +1066,24 @@ Call `Renderer::draw_water_frame` on the window thread with the latest complete 
 
 Run `cargo test -p genos-render --test gate_presented prepared_water_matches_a_serial_draw_with_a_changing_overlay` on a compositor. The presented river below the deck and the ocean from both sides of the surface must match the serial picture outside the UI strip, with and without an overlay. Run with `--features knockout` and `GENOS_KNOCKOUT=prepared_water` to omit the prepared vertices and make the comparison fail.
 
-`water_mesh.rs` builds two grid axes. Spacing starts at 0.5 m and doubles with distance. For a lone ocean with at most eight wave components, the renderer uploads six vertices and 2,304 bytes of grid and wave data. Each cell draws one instance. In `water_surface.vert`, the vertex shader reconstructs the same two triangles per cell and evaluates the waves at each corner. It uses the existing reflection pass and needs no tessellation shader or extra render target. The host reduces the phase at the eye in double precision. The shader solves for the horizontal displacement in camera-relative meters and applies the same shallow-water limit as physics.
+For up to eight waves, the renderer uses the GPU ocean path when no river or lake bounds intersect the view square.
+The square extends one camera far distance along each horizontal axis.
+A distant river used to force the CPU to evaluate every ocean vertex, including those behind the camera.
+The renderer now sends one six-vertex template and draws instances for the visible ocean.
+The host reduces the phase at the eye in double precision.
 
-With more waves or any local regions, the CPU samples the grid and sends camera-relative triangles. At a region boundary, the renderer searches along each crossing edge. Separate triangles keep a high lake from sloping down to the ocean. A narrow channel or island can disappear between samples. The grid grows to cover the camera view distance, up to 17 levels. Water vertices and frustum checks follow the same curvature as the terrain. Wave sampling, wakes and buoyancy use the original map coordinates. The surface normal follows the local slope of the curved sea even after distant ripples fade.
+For a terrain coast, `water_mesh.rs` selects 8 × 8 cell tiles in concentric rings.
+The nearest cells start at 25 cm. Spacing doubles at each ring and increases with camera altitude.
+The CPU tests each tile against four view planes with room for curvature and displaced crests.
+An unprojected snapshot retains all directions. The outer edge of each ring joins the next at alternate vertices.
+The shader fades wave displacement between 130 and 280 m and keeps the curved horizon.
+Above the surface, the shader reuses sky samples for near water and shortens the first air path.
+Where the cache misses, it estimates lighting from the sky and extinction instead of tracing each ray.
+The coast buffer holds at most 880 tiles and a 65 × 65 height patch.
+See [tides and surf](water.md#tides-and-surf) for physics and limitations.
+
+Without a terrain patch, the GPU uses two grid axes with spacing from 0.5 m.
+With more waves or a local water override in reach, the CPU samples the grid and sends camera-relative triangles. At a region boundary, the renderer searches along each crossing edge. Separate triangles keep a high lake from sloping down to the ocean. A narrow channel or island can disappear between samples. The grid grows to cover the camera view distance, up to 17 levels. Water vertices and frustum checks follow the same curvature as the terrain. Wave sampling, wakes and buoyancy use the original map coordinates. The surface normal follows the local slope of the curved sea even after distant ripples fade.
 
 Run `cargo test -p genos-render --test reflections_parity -- --nocapture` on lavapipe to compare height, normal and horizontal velocity to the CPU solver. The absolute error limit is 1e-5. On a compositor, run `cargo test -p genos-render --test gate_presented the_gpu_ocean_matches_the_sampled_waterline -- --nocapture` to compare the presented image against CPU geometry. This caught ripple drift at 24 km when the GPU interpolated absolute positions. The fragment shader now adds the eye after interpolation. Use `--features knockout` with `GENOS_KNOCKOUT=ocean_waves` to flatten the GPU waves and make the picture check fail.
 

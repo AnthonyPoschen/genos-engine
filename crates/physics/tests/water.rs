@@ -304,3 +304,44 @@ fn wind_and_fetch_build_a_directional_sea_with_bounded_steepness() -> Result<(),
     }
     Ok(())
 }
+
+#[test]
+fn crests_follow_opposing_banks_and_the_same_patch_survives_a_step() -> Result<(), String> {
+    for sign in [-1., 1.] {
+        let mut water = Water::new();
+        water.add_ocean(0., 60., vec![swell()])?;
+        water.follow_coast([0., 2., 0.], false, |_, z| Some(sign * z * 0.04 - 0.6));
+        water.follow_coast([1., 2., 2.], false, |_, _| {
+            panic!("resampled unchanged terrain")
+        });
+        let height = |z, t| water.sample(WidePos::new(0., 0., z), t).unwrap().surface_y;
+        let mut toward = 0.;
+        let mut away = 0.;
+        for tick in 1..=50 {
+            let t = f32::from(tick as u16) * 0.2;
+            let at = height(0., t);
+            let next = 2. * f64::from(sign);
+            toward += (at - height(next, t + 0.6)).powi(2);
+            away += (at - height(next, t - 0.6)).powi(2);
+        }
+        assert!(toward < away, "waves must move up the slope");
+        let mut open = Water::new();
+        open.add_ocean(0., 60., vec![swell()])?;
+        let far = WidePos::new(700., 0., 0.);
+        assert_eq!(water.sample(far, 1.), open.sample(far, 1.));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_local_water_override_selects_the_mixed_surface_only_in_reach() -> Result<(), String> {
+    let mut water = Water::new();
+    water.add_lake(vec![[100., 0.], [150., 0.], [150., 40.]], 4., 10.)?;
+    let sea = water.add_ocean(0., 60., vec![swell()])?;
+    let (region, ..) = water
+        .ocean_in_view(WidePos::ZERO, 90., 0.)
+        .ok_or("missing sea")?;
+    assert_eq!(region, sea);
+    assert!(water.ocean_in_view(WidePos::ZERO, 100., 0.).is_none());
+    Ok(())
+}

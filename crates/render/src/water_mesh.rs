@@ -60,9 +60,12 @@ impl WaterMotion {
 // Cover up to 360 km without changing the near-wave spacing. The single-ocean
 // upload has 25 nodes, 14 per outer level and up to 3 lens nodes (water_data.glsl).
 const AXIS_LEVELS: usize = 17;
-const AXIS_CAP: usize = 25 + (AXIS_LEVELS - 1) * 14 + 3;
+const AXIS_CAP: usize = 252;
 const WAVE_CAP: usize = 8;
-pub(crate) const OCEAN_BLOCKS: usize = 2 + WAVE_CAP * 2 + AXIS_CAP / 2;
+const BED_AT: usize = 2 + WAVE_CAP * 2 + AXIS_CAP / 2;
+const BED_SIDE: usize = genos_scene::water::BED_SIDE;
+const TILES_AT: usize = BED_AT + 1 + (BED_SIDE * BED_SIDE).div_ceil(4);
+pub(crate) const OCEAN_BLOCKS: usize = TILES_AT + 64 + 17 * 48;
 
 #[derive(Clone)]
 pub(crate) struct OceanGrid {
@@ -251,9 +254,12 @@ impl MeshInput {
         let moving = grid.water.has_river_motion();
         let xs = axis(grid.eye.x, self.far, lens[3], moving);
         let zs = axis(grid.eye.z, self.far, lens[3], moving);
-        let ocean = grid.ocean(&xs, &zs);
-        if ocean.is_some() {
-            let (weights, clarity) = grid.appearance(0);
+        let view = grid
+            .water
+            .ocean_in_view(grid.eye, f64::from(self.far), self.seconds);
+        let ocean = view.and_then(|ocean| grid.ocean(&xs, &zs, self.far, ocean));
+        if let (Some(_), Some((region, ..))) = (&ocean, view) {
+            let (weights, clarity) = grid.appearance(region);
             // One two-triangle template per instance. Keep the CPU path's diagonal.
             vertices.extend(
                 [[0., 0.], [0., 1.], [1., 1.], [0., 0.], [1., 1.], [1., 0.]].map(|[x, z]| {
@@ -261,7 +267,7 @@ impl MeshInput {
                         pos: [x, 0., z],
                         albedo: [0.; 3],
                         normal: [0.; 3],
-                        shade: -1.,
+                        shade: region_shade(region),
                         uv: [0.0, clarity],
                         joints: [0; 4],
                         weights,
@@ -377,8 +383,62 @@ impl Grid<'_> {
         ([r, g, b, river], appearance.clarity)
     }
 
-    fn ocean(&self, xs: &[f64], zs: &[f64]) -> Option<OceanGrid> {
-        let (level, depth, waves) = self.water.ocean_only_at(self.seconds)?;
+    fn coast_tiles(&self, tiles: &mut [[f32; 4]], far: f32, y: f32, amplitude: f32) -> u16 {
+        let mut count = 0u16;
+        let mut step = 0.25;
+        while step * 64. < y.abs() && step < 64. {
+            step *= 2.;
+        }
+        let center = [self.eye.x, self.eye.z].map(|x| f32_from_f64((x * 4.).round() * 0.25 - x));
+        for ring in 0..18 {
+            for row in -4i16..4 {
+                for col in -4i16..4 {
+                    if ring > 0 && (-2..2).contains(&row) && (-2..2).contains(&col) {
+                        continue;
+                    }
+                    let x = center[0] + f32::from(col) * 8. * step;
+                    let z = center[1] + f32::from(row) * 8. * step;
+                    let cx = x + 4. * step;
+                    let cz = z + 4. * step;
+                    let drop = if self.curved {
+                        genos_scene::curvature::drop_m(cx, cz)
+                    } else {
+                        0.
+                    };
+                    let half = 4. * step;
+                    let crest = 1.5 * amplitude + 0.8;
+                    if self.sides.is_some_and(|planes| {
+                        planes.iter().any(|[a, b, c, _]| {
+                            let extent = (a.abs() + c.abs()) * (half + crest)
+                                + b.abs() * (crest + half * 0.15);
+                            a * cx + b * (y - drop) + c * cz < -extent
+                        })
+                    }) {
+                        continue;
+                    }
+                    let mask = u8::from(col == -4)
+                        | (u8::from(col == 3) << 1)
+                        | (u8::from(row == -4) << 2)
+                        | (u8::from(row == 3) << 3);
+                    tiles[usize::from(count)] = [x, z, step, f32::from(mask)];
+                    count += 1;
+                }
+            }
+            if step * 32. >= far + 1. {
+                break;
+            }
+            step *= 2.;
+        }
+        count
+    }
+
+    fn ocean(
+        &self,
+        xs: &[f64],
+        zs: &[f64],
+        far: f32,
+        (region, level, depth, waves): (usize, f64, f32, &[genos_scene::water::GerstnerWave]),
+    ) -> Option<OceanGrid> {
         if waves.len() > WAVE_CAP || xs.len().max(zs.len()) > AXIS_CAP {
             return None;
         }
@@ -396,7 +456,23 @@ impl Grid<'_> {
             f32::from(components),
             genos_math::optics::SHORE_CAP,
         ];
-        blocks[1] = [f32_from_f64(level - self.eye.y), depth, region_shade(0), 0.0];
+        blocks[1] = [
+            f32_from_f64(level - self.eye.y),
+            depth,
+            region_shade(region),
+            waves.iter().map(|w| w.amplitude).sum(),
+        ];
+        if let Some(bed) = self.water.seabed() {
+            blocks[BED_AT] = [
+                bed.origin[0] - f32_from_f64(self.eye.x),
+                bed.origin[1] - f32_from_f64(self.eye.z),
+                genos_scene::water::BED_STEP,
+                f32_from_f64(level),
+            ];
+            for (slot, heights) in blocks[BED_AT + 1..].iter_mut().zip(bed.heights.chunks(4)) {
+                slot[..heights.len()].copy_from_slice(heights);
+            }
+        }
         for (i, wave) in waves.iter().enumerate() {
             let ([dx, dz], k, phase) = wave.phase_at([self.eye.x, self.eye.z], self.seconds);
             blocks[2 + 2 * i] = [dx, dz, k, phase % std::f64::consts::TAU].map(f32_from_f64);
@@ -409,10 +485,16 @@ impl Grid<'_> {
                 axes[i / 2][2 * (i % 2) + channel] = f32_from_f64(x - eye);
             }
         }
-        Some(OceanGrid {
-            blocks,
-            cells: u32::from(cols) * u32::from(rows),
-        })
+        let cells = if self.water.seabed().is_some() {
+            let [y, _, _, amplitude] = blocks[1];
+            let count = self.coast_tiles(&mut blocks[TILES_AT..], far, y, amplitude);
+            blocks[0][0] = 64.;
+            blocks[0][1] = f32::from(count);
+            u32::from(count) * 64
+        } else {
+            u32::from(cols) * u32::from(rows)
+        };
+        Some(OceanGrid { blocks, cells })
     }
 
     fn append_cells(&self, vertices: &mut Vec<GpuVertex>, xs: &[f64], zs: &[f64]) {
@@ -612,6 +694,49 @@ mod tests {
                 .max_by(|a, b| slope(*a).total_cmp(&slope(*b))).unwrap_or_default();
             assert!((32_000.0..40_000.0).contains(&distance));
         }
+    }
+
+    #[test]
+    fn coastal_draw_discards_offscreen_tiles_before_evaluating_waves() -> Result<(), String> {
+        let mut scene = Scene::empty(Floor {
+            position: Vec3::ZERO,
+            half_x: 50.,
+            half_z: 50.,
+            color: [1.; 3],
+        });
+        scene
+            .water
+            .add_lake(vec![[10_000., 0.], [10_020., 0.], [10_020., 20.]], 4., 10.)?;
+        scene.water.add_ocean(
+            0.,
+            100.,
+            vec![GerstnerWave {
+                direction: [0., 1.],
+                amplitude: 0.4,
+                wavelength: 26.,
+                speed: 6.,
+                steepness: 0.8,
+            }],
+        )?;
+        scene
+            .water
+            .follow_coast([0., 5., 0.], false, |_, z| Some(z * 0.03));
+        let world = crate::World::from_scene(scene);
+        let mut camera = Camera::new(0., 5., 0.);
+        camera.position.y = 5.;
+        camera.far = 4000.;
+        let mut input = MeshInput::capture(&world, &camera, 0., 1.).ok_or("water")?;
+        let full = input.append(&mut Vec::new()).ocean.ok_or("ocean")?.cells;
+        input.clip_to_view(&genos_scene::view_proj(&camera, 1.));
+        let mut vertices = Vec::new();
+        let visible = input
+            .append(&mut vertices)
+            .ocean
+            .ok_or("clipped sea")?
+            .cells;
+        assert!(visible > 0 && visible < full, "visible {visible} of {full}");
+        assert_eq!(vertices.len(), 6);
+        Ok(())
     }
 
     #[test]

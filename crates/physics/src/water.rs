@@ -4,6 +4,8 @@ use crate::buoyancy::prefetch::Queue;
 use std::sync::{Arc, Mutex, Weak};
 
 mod river;
+mod surf;
+pub use surf::{Seabed, BED_SIDE, BED_STEP};
 mod thread;
 mod trail;
 use river::Channel;
@@ -129,6 +131,7 @@ pub struct Water {
     columns: Option<Arc<Columns>>,
     appearances: Vec<WaterAppearance>,
     trail: Option<Arc<Trail>>,
+    bed: Option<Arc<Seabed>>,
 }
 
 impl PartialEq for Water {
@@ -146,6 +149,7 @@ impl Water {
             columns: None,
             appearances: Vec::new(),
             trail: None,
+            bed: None,
         }
     }
 
@@ -157,7 +161,7 @@ impl Water {
     /// Compare region geometry, flow and waves independently of appearance.
     #[must_use]
     pub fn same_columns(&self, other: &Self) -> bool {
-        self.shares_columns(other) || self.regions() == other.regions()
+        self.shares_columns(other) || (self.bed == other.bed && self.regions() == other.regions())
     }
 
     fn regions(&self) -> &[Region] {
@@ -165,6 +169,9 @@ impl Water {
     }
 
     pub(crate) fn shares_columns(&self, other: &Self) -> bool {
+        if self.bed != other.bed {
+            return false;
+        }
         match (&self.columns, &other.columns) {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
             (None, None) => true,
@@ -459,15 +466,22 @@ impl Water {
             velocity.y = 0.0;
         }
         velocity.y += rate;
-        Some((
-            WaterSample {
-                normal,
-                velocity,
-                displacement: offset,
-                ..WaterSample::still(region, point, level + f64::from(offset), depth + offset)
-            },
-            compression,
-        ))
+        let mut sample = WaterSample {
+            normal,
+            velocity,
+            displacement: offset,
+            ..WaterSample::still(region, point, level + f64::from(offset), depth + offset)
+        };
+        if let Some(bed) = &self.bed {
+            bed.shoal(
+                point,
+                seconds,
+                level,
+                waves.iter().map(|w| w.amplitude).sum(),
+                &mut sample,
+            );
+        }
+        Some((sample, compression))
     }
 }
 
