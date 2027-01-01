@@ -11,10 +11,6 @@
     reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
 )]
 #![expect(
-    clippy::manual_is_multiple_of,
-    reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
-)]
-#![expect(
     clippy::undocumented_unsafe_blocks,
     reason = "TODO(lint-2026-10-14): Vulkan or OS FFI; add a SAFETY comment. docs/LINT_RULES.md"
 )]
@@ -122,7 +118,7 @@ mod alsa {
         }
 
         fn write(&mut self, interleaved: &[i16]) -> Result<(), &'static str> {
-            if self.pcm.is_null() || interleaved.len() % 2 != 0 {
+            if self.pcm.is_null() || !interleaved.len().is_multiple_of(2) {
                 return Err("xrun");
             }
             let frames = interleaved.len() / 2;
