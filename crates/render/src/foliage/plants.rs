@@ -255,7 +255,7 @@ pub(super) fn replant_groups(world: &mut World, groups: &[(usize, &[Plant])]) {
         lanes[i % workers].push(job);
     }
     thread_local! {
-        static REPLANT: std::cell::RefCell<crate::pack::workers::Team> = Default::default();
+        static REPLANT: std::cell::RefCell<crate::pack::workers::Team> = std::cell::RefCell::default();
     }
     REPLANT.with_borrow_mut(|team| {
         let objects = &world.objects;
