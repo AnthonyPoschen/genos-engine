@@ -51,7 +51,7 @@ uint land_point(uint id) {
     return land_columns() + 7u * land_side() * land_side() + (id - 1u) * 10u;
 }
 // Ground::append_visibility stores the next sample in the low half
-// and the TLAS instance custom index in the high half. Zero has no owner.
+// and the 16-bit TLAS surface owner in the high half. Zero has no owner.
 uint land_next(uint point) {
     return land_word(point + 9u) & 0xffffu;
 }

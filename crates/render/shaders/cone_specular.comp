@@ -79,7 +79,7 @@ bool cone_reflection_query(uint pixel, ConeMetal m, vec3 ray, float width, out v
     vec3 point = offset + ray * t;
     if (cone_reflected_diffuse(point, ray, t * width, light)) return true;
     if (pc.dims.w == 0u) return false;
-    uint owner = uint(rayQueryGetIntersectionInstanceCustomIndexEXT(query, true));
+    uint owner = uint(rayQueryGetIntersectionInstanceCustomIndexEXT(query, true)) & 0xffffu;
     return land_reflected(scene.eye.xyz + point, ray, owner, light);
 }
 #endif

@@ -3,7 +3,7 @@
 #ifdef GENOS_RAY_QUERY
 // The instance transforms and rays share a camera-near anchor. Keep the
 // surface offset separate until after subtracting large world coordinates.
-bool landscape_ray(vec3 eye, vec3 offset, vec3 direction, float reach, uint mask) {
+bool landscape_ray(vec3 eye, vec3 offset, vec3 direction, float reach, uint mask, bool check_trim, out bool trim) {
     const uint at = CONE_HEADER_WORDS - 5u;
     uvec2 handle = uvec2(cwork.w[at], cwork.w[at + 1u]);
     vec3 anchor = cone_word3(at + 2u);
@@ -12,7 +12,18 @@ bool landscape_ray(vec3 eye, vec3 offset, vec3 direction, float reach, uint mask
     rayQueryInitializeEXT(ray, accelerationStructureEXT(handle),
         gl_RayFlagsTerminateOnFirstHitEXT, mask, from, LANDSCAPE_START, direction, reach);
     while (rayQueryProceedEXT(ray)) {}
-    return rayQueryGetIntersectionTypeEXT(ray, true) != gl_RayQueryCommittedIntersectionNoneEXT;
+    trim = false;
+    if (rayQueryGetIntersectionTypeEXT(ray, true) == gl_RayQueryCommittedIntersectionNoneEXT) return false;
+    if (check_trim) {
+        const uint TRIM_BIT = 1u << 16u;
+        trim = (uint(rayQueryGetIntersectionInstanceCustomIndexEXT(ray, true)) & TRIM_BIT) != 0u;
+    }
+    return true;
+}
+
+bool landscape_ray(vec3 eye, vec3 offset, vec3 direction, float reach, uint mask) {
+    bool unused;
+    return landscape_ray(eye, offset, direction, reach, mask, false, unused);
 }
 #endif
 
@@ -124,9 +135,11 @@ float landscape_lamp_visibility(uint id, vec3 from, vec3 target, bool mapped) {
     // The software forest visits structural geometry before trim. Within
     // the trim fade interval an opaque wall still wins behind a trim hit.
     vec3 ray = -toward / limit;
-    if (landscape_ray(target, vec3(0), ray, limit, fade <= 0.0 ? 3u : 1u)) return 0.0;
-    if (fade > 0.0 && fade < 1.0 && landscape_ray(target, vec3(0), ray, limit, 2u)) return fade;
-    return 1.0;
+    bool trim;
+    if (!landscape_ray(target, vec3(0), ray, limit, fade >= 1.0 ? 1u : 3u,
+            fade > 0.0 && fade < 1.0, trim)) return 1.0;
+    if (!trim || landscape_ray(target, vec3(0), ray, limit, 1u)) return 0.0;
+    return fade;
 #else
 #ifdef CONE_GATHER_STARTS
     if (id < CONE_INDEXED_LAMPS && landscape_near_hit(id, target, -toward / limit, limit)) return 0.0;

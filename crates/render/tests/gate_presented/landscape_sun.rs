@@ -95,7 +95,10 @@ fn panel_scene_at(
         // The trim is independent of the collision panel. Hiding just
         // the solid opens the distant path while close shadows keep trim.
         model.instances[1].node_name = Some("wall.solid".into());
-        let mut trim = instance(1, above_view);
+        // Pairing requires identical node transforms. Offset the vertices
+        // towards the light so the ray meets the trim before the solid.
+        model.meshes.push(mesh(panel(0., 0.1, 0.1, 0.4).to_vec(), vec![0, 1, 2, 0, 2, 3]));
+        let mut trim = instance(2, above_view);
         trim.node_name = Some("wall".into());
         model.instances.push(trim);
         // A breakable pane collides with bodies but is transparent to light.
@@ -108,7 +111,7 @@ fn panel_scene_at(
             ..PbrMaterial::default()
         });
         model.meshes.push(pane);
-        let mut window = instance(2, above_view);
+        let mut window = instance(3, above_view);
         window.node_name = Some("pane.glass.solid".into());
         model.instances.push(window);
     }
@@ -156,6 +159,10 @@ fn panel_shadow(point: bool) {
         camera.view_tan *= 2.;
         let partial = sample(&world, &camera, None, None)[1];
         assert!(partial > clear * 0.1 && partial < clear * 0.9, "trim transition: {partial}");
+        world.objects[caster].hidden = false;
+        let wall = sample(&world, &camera, None, None)[1];
+        assert!(wall < clear * 0.1, "wall behind fading trim leaked light: {wall}");
+        world.objects[caster].hidden = true;
         camera.set_pose(centre + Vec3::new(0., 0., 3.), 0., 0.);
         camera.view_tan *= 25.;
         let trim = sample(&world, &camera, None, None)[1];

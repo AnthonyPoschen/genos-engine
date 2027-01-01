@@ -20,6 +20,8 @@ const VERTEX_BYTES: u64 = 12;
 const TRIANGLES: u32 = 0;
 const INSTANCES: u32 = 2;
 const OPAQUE: u32 = 1;
+const TRIM_MASK: u8 = 2;
+const TRIM_BIT: u32 = 1 << 16;
 const DISABLE_FACING_CULL: u32 = 1;
 const PREFER_FAST_TRACE: u32 = 4;
 const R32G32B32_SFLOAT: u32 = 106;
@@ -543,9 +545,10 @@ fn prepare(gpu: &Gpu, built: &mut Built, scene: &RayScene) -> Result<(), String>
             .addresses
             .get(index)
             .ok_or("missing ray mesh")?;
+        let custom_index = u32::from(owner) | if mask == TRIM_MASK { TRIM_BIT } else { 0 };
         packed.push(Instance {
             transform,
-            index_mask: (u32::from(mask) << 24) | u32::from(owner),
+            index_mask: (u32::from(mask) << 24) | custom_index,
             offset_flags: DISABLE_FACING_CULL << 24,
             reference,
         });
