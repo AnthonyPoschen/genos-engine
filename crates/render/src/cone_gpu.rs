@@ -226,7 +226,10 @@ const CONE_GATHER_WORDS: u64 = 5;
 /// Directional starts in cone_lamp_starts.comp. Larger scenes fall back
 /// to the original root for lamps beyond this table.
 const CONE_INDEXED_LAMPS: u32 = 2048;
-const CONE_START_WORDS: u64 = CONE_INDEXED_LAMPS as u64 * 8;
+// Two words per directional blocker (instance and triangle), plus eight starts.
+const CONE_BLOCKERS: u32 = 16 * 16;
+const CONE_START_GROUP: u32 = 32;
+const CONE_START_WORDS: u64 = CONE_INDEXED_LAMPS as u64 * (8 + 2 * CONE_BLOCKERS as u64);
 /// Unpacked irradiance and four shares for the exact gather pixel.
 const CONE_REUSE_WORDS: u64 = 7;
 
@@ -323,7 +326,9 @@ fn cone_layout(theta: u32, count: u32, pixels: u64, probe_px: u32, screen: ConeS
     at += l.half_words;
     l.sun_at = at;
     at += screen.pixels();
-    at += CONE_START_WORDS;
+    if ranked {
+        at += CONE_START_WORDS;
+    }
     l.gather_at = at;
     at += screen.cells() * CONE_GATHER_WORDS;
     if ranked && screen.scale > 1 {
@@ -1598,7 +1603,7 @@ impl Gpu {
         // the barrier below. Read current transforms, including moving roots.
         if cone.direct_lamps && u64::from(self.cone.scene_lights) > CONE_TARGETS {
             let lights = self.cone.scene_lights.min(CONE_INDEXED_LAMPS);
-            self.cone_dispatch(7, push(0), (lights.div_ceil(4), 1));
+            self.cone_dispatch(7, push(0), (lights * (CONE_BLOCKERS / CONE_START_GROUP), 1));
         }
         self.cone_dispatch(0, push(0), pixels);
         compute(self);
@@ -1986,6 +1991,7 @@ mod cone_field_tests {
             let screen = ConeScreen::new([1921, 1081, 0, 0], scale);
             let first = cone_layout(2, 5, screen.pixels(), 12, screen, true, CONE_WORLD_CAP);
             let small = cone_layout(2, 5, screen.pixels(), 12, screen, false, CONE_WORLD_CAP);
+            assert_eq!(small.sun_at + screen.pixels(), small.gather_at);
             assert_eq!(small.fill_at - small.gather_at, screen.cells() * CONE_GATHER_WORDS);
             let second = first.shifted(first.half_words);
             assert_eq!(first.seen_at + first.cap[0] * CONE_TARGETS, second.hash_at[0]);

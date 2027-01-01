@@ -34,6 +34,12 @@ against landscape meshes, analytic blockers and moving objects each frame.
 A blocked candidate still occupies a slot, so four brighter lights behind
 a wall can hide a weaker one. Vehicle beams have their own pass.
 
+For direct shadows, each indexed lamp suggests a nearby opaque triangle
+for the ray direction. The renderer rebuilds these suggestions from current
+geometry every frame. A [finite ray test](experiments/nearby-lamp-blockers.md)
+must confirm the hit. On a miss the original tree walk still tests distant
+walls, trim and moving geometry.
+
 For diffuse surfaces the resolve pass shares incoming light across a
 gather cell. It sums the incoming direction weighted by visible intensity
 in each colour channel. Each pixel projects those three vectors onto its
@@ -394,6 +400,7 @@ E-numbered entries (E01-E25) come from the Engine chat and cover work with no S-
 
 | ID | Date | Idea | Result | Commit / patch |
 |---|---|---|---|---|
+| [Nearby lamp blockers](experiments/nearby-lamp-blockers.md) | 2026-12-28 | Test one nearby structural triangle before the landscape walk | Keep the exact segment test and refresh every frame | [Lamp starts](../../../crates/render/shaders/cone_lamp_starts.comp) |
 | [ROOM shadow contacts](experiments/ROOM-shadow-contacts.md) | 2026-12-16 | Follow the lamp through floor contacts and crossing shadows | Keep both outlines on the floor and [where a wall shades a box](experiments/ROOM-shadow-contacts.md#when-the-wall-shadow-reaches-the-green-box). | [Motion test](experiments/ROOM-shadow-contacts.md#regression-test) |
 | [ROOM shadow corners](experiments/ROOM-shadow-corners.md) | 2026-12-16 | Filter the projected box edges together where they meet | All four corners lost their steps and spikes during the box and lamp drags. | [Corner test](experiments/ROOM-shadow-corners.md#regression-test) |
 | [ROOM shadow lines](experiments/ROOM-shadow-lines.md) | 2026-12-16 | Keep the far depth local when a lamp shadow edge extends into a lit cell | Isolated dark pixels beyond the red box shadow fell from 70 to zero. | [Floor test](experiments/ROOM-shadow-lines.md#regression-test) |

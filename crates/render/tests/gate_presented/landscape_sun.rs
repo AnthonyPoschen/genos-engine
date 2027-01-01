@@ -258,20 +258,29 @@ pub(super) fn a_near_lamp_survives_a_crowded_landscape_and_still_casts_shadows()
         direction: Vec3::ZERO,
         color: [2.; 3],
     });
-    let mut sample = |world: &World, camera: &Camera| {
-        let view = DebugView {
-            mode: ViewMode::Direct,
-            ..DebugView::default()
-        };
-        let frame = settled(&mut owner.window, &mut owner.device, world, camera, view);
-        let width = usize::try_from(owner.device.width()).expect("width");
-        let height = usize::try_from(owner.device.height()).expect("height");
-        let mid = (height / 2) * width + width / 2;
-        let light = frame.luma();
-        let band = &light[mid - width / 16..=mid + width / 16];
-        (band.iter().copied().fold(f64::MAX, f64::min), light[mid])
+    // Warm the field once. Each change below must show on the first frame.
+    let view = DebugView {
+        mode: ViewMode::Direct,
+        ..DebugView::default()
     };
-    let (_, blocked) = sample(&world, &camera);
+    let reference = settled(&mut owner.window, &mut owner.device, &world, &camera, view).luma();
+    let width = usize::try_from(owner.device.width()).expect("width");
+    let mid = reference.len() / 2 + width / 2;
+    let row = mid - width / 2..mid + width / 2;
+    let mut sample = |world: &World, camera: &Camera| {
+        let frame = super::PresentedFrame::from_draw(&mut owner.window, &mut owner.device, world, camera);
+        let light = frame.luma();
+        (light[mid], light[row.clone()].to_vec())
+    };
+    let blocked = reference[mid];
+    let original = world.scene.light(lamp_index).position;
+    world.scene.light_mut(lamp_index).position.x += 2.;
+    let (shifted, _) = sample(&world, &camera);
+    world.scene.light_mut(lamp_index).position = original;
+    let (restored, edge) = sample(&world, &camera);
+    assert!(shifted > 40. && restored < 6., "lamp moved {shifted}, restored {restored}");
+    let change = reference[row.clone()].iter().zip(edge).map(|(a, b)| (a - b).abs()).fold(0., f64::max);
+    assert!(change <= 1., "returning lamp changed the shadow edge by {change} luma codes");
     // Promote the panel to the moving tree, then bring it back through the
     // indexed lamp's neighbourhood. Both stale and missed shadows matter.
     for (dx, in_shadow) in [(24.0, false), (-24.0, true)] {
@@ -279,15 +288,25 @@ pub(super) fn a_near_lamp_survives_a_crowded_landscape_and_still_casts_shadows()
             unreachable!("panel is a mesh")
         };
         pose[12] += dx;
-        let (_, center) = sample(&world, &camera);
+        let (center, _) = sample(&world, &camera);
         assert!(if in_shadow { center < 6.0 } else { center > 60.0 }, "moving panel at {dx}, light {center}");
     }
     world.objects[caster].hidden = true;
-    let (low, clear) = sample(&world, &camera);
+    let minimum = |line: &[f64]| {
+        line[width / 2 - width / 16..=width / 2 + width / 16].iter().copied().fold(f64::MAX, f64::min)
+    };
+    let (clear, line) = sample(&world, &camera);
+    let low = minimum(&line);
     assert!(clear > 60. && blocked < clear * 0.1, "blocked {blocked}, clear {clear} (guard {})", genos_render::LANDSCAPE_SUN);
     assert!(low > clear * 0.9, "dark patch {low}, centre {clear}");
+    world.scene.light_mut(lamp_index).color = [0.; 3];
+    let (off, _) = sample(&world, &camera);
+    world.scene.light_mut(lamp_index).color = [2.; 3];
+    let (on, _) = sample(&world, &camera);
+    assert!(off < 6. && on > clear * 0.9, "switch off {off}, on {on}, clear {clear}");
     camera.set_pose(centre + Vec3::new(0., 0., 8.), 0., 0.);
-    let (moved, _) = sample(&world, &camera);
+    let (_, line) = sample(&world, &camera);
+    let moved = minimum(&line);
     assert!(moved > clear * 0.9, "after moving {moved}, before {clear}");
 
     // The same offscreen panel must block a diagonal ray inside the
@@ -297,9 +316,9 @@ pub(super) fn a_near_lamp_survives_a_crowded_landscape_and_still_casts_shadows()
         lamp.position = centre + Vec3::new(0., 3.6 * scale, 3.6 * scale);
         lamp.color = [2. * scale * scale; 3];
         world.objects[caster].hidden = false;
-        let (_, dark) = sample(&world, &camera);
+        let (dark, _) = sample(&world, &camera);
         world.objects[caster].hidden = true;
-        let (_, lit) = sample(&world, &camera);
+        let (lit, _) = sample(&world, &camera);
         assert!(lit > 60. && dark < lit * 0.1, "lamp scale {scale}, blocked {dark}, clear {lit}");
     }
 }

@@ -5,7 +5,8 @@
 // Walk both levels in one loop so adjacent rays can test boxes together
 // even when only some have entered a mesh. Keep the world cursor parked
 // at the next instance until the current mesh runs out of nodes.
-bool landscape_lamp_blocked(uint id, bool structural, vec3 lamp, vec3 ray, float limit, out bool trim) {
+bool landscape_lamp_blocked(uint id, bool structural, vec3 lamp, vec3 ray, float limit, out bool trim, out uvec2 blocker) {
+    blocker = uvec2(0u);
     uint root = mesh_field.words[4];
     uint split = root + mesh_field.words[root];
     uint end = structural ? split : root + mesh_field.words[root + 1u];
@@ -56,7 +57,10 @@ bool landscape_lamp_blocked(uint id, bool structural, vec3 lamp, vec3 ray, float
             node = after + count * LANDSCAPE_TRIANGLE;
             vec3 normal = vec3(0);
             [[dont_unroll]] for (uint i = 0u; i < count; i++, after += LANDSCAPE_TRIANGLE) {
-                if (landscape_hit(after, eye, vec3(0.0), dir, false, limit, normal)) return true;
+                if (landscape_hit(after, eye, vec3(0.0), dir, false, limit, normal)) {
+                    blocker = uvec2(cursor - LANDSCAPE_INSTANCE, after);
+                    return true;
+                }
             }
         } else {
             cursor = after;
@@ -65,6 +69,24 @@ bool landscape_lamp_blocked(uint id, bool structural, vec3 lamp, vec3 ray, float
     }
     return false;
 }
+
+#ifdef CONE_GATHER_STARTS
+// A direction only predicts the blocker. Intersect the actual finite ray
+// against that triangle in instance space before skipping the full walk.
+bool landscape_near_hit(uint id, vec3 lamp, vec3 ray, float limit) {
+    vec2 uv = ray.xy / dot(abs(ray), vec3(1.0));
+    if (ray.z < 0.0) uv = (1.0 - abs(uv.yx)) * mix(vec2(-1), vec2(1), greaterThanEqual(uv, vec2(0)));
+    uvec2 cell = min(uvec2((uv * 0.5 + 0.5) * float(CONE_SIDE)), uvec2(CONE_SIDE - 1u));
+    uint slot = cone_blocker_at(id, cell);
+    uint item = cwork.w[slot];
+    if (item == 0u) return false;
+    mat3 rotation = transpose(mat3(landscape_point(item + 1u),
+        landscape_point(item + 5u), landscape_point(item + 9u)));
+    vec3 translation = vec3(mf_f(item + 4u), mf_f(item + 8u), mf_f(item + 12u));
+    vec3 unused = vec3(0);
+    return landscape_hit(cwork.w[slot + 1u], landscape_local(rotation, lamp, translation), vec3(0), rotation * ray, false, limit, unused);
+}
+#endif
 
 float landscape_lamp_visibility(uint id, vec3 from, vec3 target, bool mapped) {
     if (mesh_field.words[4] == 0u) return 1.0;
@@ -76,9 +98,13 @@ float landscape_lamp_visibility(uint id, vec3 from, vec3 target, bool mapped) {
     const float TRIM_FADE_START = 50.0;
     const float TRIM_FADE_END = 100.0;
     float fade = mapped ? 0.0 : smoothstep(TRIM_FADE_START, TRIM_FADE_END, distance(scene.eye.xyz, from));
+#ifdef CONE_GATHER_STARTS
+    if (id < CONE_INDEXED_LAMPS && landscape_near_hit(id, target, -toward / limit, limit)) return 0.0;
+#endif
     bool trim;
+    uvec2 unused;
     // Start at the light so nearby receivers traverse the same branches.
-    if (!landscape_lamp_blocked(id, fade >= 1.0, target, -toward / limit, limit, trim)) return 1.0;
+    if (!landscape_lamp_blocked(id, fade >= 1.0, target, -toward / limit, limit, trim, unused)) return 1.0;
     return trim ? fade : 0.0;
 }
 

@@ -621,6 +621,14 @@ uint cone_fill_at() {
 uint cone_starts_at() {
     return cone_gather_at() - CONE_INDEXED_LAMPS * 8u;
 }
+// An octahedral direction map precedes the starts. Each entry names one
+// instance and triangle in the current mesh field. See cone_gpu.rs.
+const uint CONE_SIDE = 16u;
+const uint CONE_BLOCKERS = CONE_SIDE * CONE_SIDE;
+uint cone_blocker_at(uint id, uvec2 cell) {
+    return cone_starts_at() - CONE_INDEXED_LAMPS * CONE_BLOCKERS * 2u
+        + 2u * (id * CONE_BLOCKERS + cell.y * CONE_SIDE + cell.x);
+}
 #include "cone_gather_layout.glsl"
 // The sun list (cone_resolve.comp fills it, cone_sun.comp reads it).
 uint cone_sun_at() {
