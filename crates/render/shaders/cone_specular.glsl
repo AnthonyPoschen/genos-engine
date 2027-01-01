@@ -24,8 +24,6 @@
 const uint CONE_SPECULAR_FLAG = 256u;
 // Header word (cleared each frame): pixels listed for the specular pass.
 const uint CONE_SPECULAR_COUNT = 53u;
-// Header word of the specular list's offset: a pixel index a word.
-const uint CONE_SPECULAR_LAYOUT = 104u;
 // Under half of one G-buffer code of metallic a pixel has no metal.
 const float CONE_SPECULAR_METAL_MIN = 0.5 / 255.0;
 // At and over this roughness the specular light is the gathered light; the

@@ -1,7 +1,7 @@
 #version 450
 // Cone-traced cascades, pass 6b, after the merge: the lamps of each
 // cascade-0 probe. Run twice. First (push dims.w 0) the probe takes its
-// targets (cone_common.glsl CONE_TARGETS: the scene's point lamps that
+// targets (the scene's point lamps that
 // reach it) and asks for the tiles of each one's map about its place
 // (cone_common.glsl, Lamp maps). After the tiles are traced
 // (cone_map_trace.comp), the second run (dims.w 1) keeps the share of each
@@ -91,6 +91,8 @@ void main() {
     uint flags = cwork.w[r + CONE_PROBE_SEATED];
     bool world = (flags & CONE_FLAG_WORLD) != 0u;
     bool ranked = landscape_rank_lamps();
+    uint slots = cone_target_slots();
+    uint seen_at = cone_seen_of(i);
     bool need_irradiance = !ranked || (flags & CONE_FLAG_SEATED) != 0u;
     uint list = cone_targets_of(0, i);
     // The probe's targets: the scene's point lamps that reach it, this
@@ -100,19 +102,22 @@ void main() {
     // which follow the view, the lamps a place was lit by differed after a
     // turn of the camera away and back (gate D).
     uint mapped = cone_map_lamps();
+    if (!need_irradiance && mapped == 0u) {
+        if (pc.dims.w == 0u) {
+            for (uint k = 0u; k < CONE_PIXEL_LAMPS; ++k) cwork.w[list + k] = 0u;
+        }
+        return;
+    }
     bool needs_map = mapped != 0u;
     bool needs_ray = scene.lamp_count > mapped;
     if (pc.dims.w == 0u) {
         if (ranked) {
-            // Replace the inherited targets here. Only this invocation owns
-            // the probe now, and the visibility pass reads this same list.
             uvec4 ids = landscape_lamp_ids(start, cone_axis(cone_key_face(cwork.w[r])), false);
             // IDs are one-based. Only probes asking for a map tile need
             // relative lamp shares. Only unmapped targets use prior rays.
             needs_map = any(lessThan(ids - 1u, uvec4(mapped)));
             needs_ray = need_irradiance && any(greaterThan(ids, uvec4(mapped)));
             for (uint k = 0u; k < CONE_PIXEL_LAMPS; ++k) cwork.w[list + k] = ids[k];
-            cwork.w[list + CONE_PIXEL_LAMPS] = 0u;
         } else {
             for (uint k = 0u; k < scene.lamp_count; k++) {
                 Lamp each = scene_lamp(k);
@@ -126,7 +131,7 @@ void main() {
     // of it casts a faint shadow, whose edge may be softer.
     bool seeing = pc.dims.w == 1u;
     float all = 0.0;
-    for (uint k = 0u; k < CONE_TARGETS && !seeing && needs_map; k++) {
+    for (uint k = 0u; k < slots && !seeing && needs_map; k++) {
         uint id = cwork.w[list + k];
         if (id == 0u) {
             break;
@@ -148,11 +153,13 @@ void main() {
         }
     }
     uint frame = cwork.w[CONE_MAP_HEAD + 3u];
-    for (uint k = 0u; k < CONE_TARGETS; k++) {
+    for (uint k = 0u; k < slots; k++) {
         uint id = cwork.w[list + k];
         if (id == 0u) {
             break;
         }
+        // A rejected candidate must never inherit a previous probe's visibility.
+        if (ranked && !seeing) cwork.w[seen_at + k] = 0u;
         // Unmapped visibility was written by the first dispatch.
         if ((seeing || !need_irradiance) && id > mapped) continue;
         Lamp lamp = scene_lamp(id - 1u);
@@ -186,7 +193,7 @@ void main() {
                 if (seen <= 0.0 && cone_map_deep_occluded(id - 1u, uv, far, margin, true)) {
                     seen = CONE_OCCLUDED_MARK;
                 }
-                cwork.w[cone_seen_of(i) + k] = floatBitsToUint(seen);
+                cwork.w[seen_at + k] = floatBitsToUint(seen);
                 continue;
             }
             if (cone_map_deep_occluded(id - 1u, uv, far, margin, false)) {
@@ -220,7 +227,7 @@ void main() {
             continue;
         }
         if (prior != CONE_NO_BRICK && cwork.w[cone_prev_targets_of(0, prior) + k] == id) {
-            cwork.w[cone_seen_of(i) + k] = cwork.w[pc.lamp.w + prior * CONE_TARGETS + k];
+            cwork.w[seen_at + k] = cwork.w[pc.lamp.w + prior * slots + k];
             continue;
         }
         // A lamp past the mapped ones: a ray from the probe.
@@ -232,7 +239,7 @@ void main() {
         // much, and at its own size (25 cm voxels for most probes, read by
         // their faces' planes alone) an arch's shadow lost its edge.
         float seen = 1.0 - cone_ray_blocked(start, lamp.pos.xyz, clamp(lod - 1, CONE_FINEST, CONE_COARSEST));
-        cwork.w[cone_seen_of(i) + k] = floatBitsToUint(seen);
+        cwork.w[seen_at + k] = floatBitsToUint(seen);
     }
     if (seeing) {
         if (!need_irradiance) {
@@ -265,11 +272,10 @@ void main() {
         vec3 bounce_irr = weight > 0.0 ? sum * (CONE_PI / weight) : vec3(0.0);
         cwork.w[r + CONE_PROBE_BOUNCE] = lighting_pack_rgb9e5(max(bounce_irr, vec3(0.0)));
         vec3 lamp_irr = vec3(0.0);
-        uint seen_at = cone_seen_of(i);
         uint write_k = 0u;
         vec3 from_face = cone_word3(r + 8u) + n_face * (CONE_LIFT * cone_size(CONE_FINEST));
         bool direct_on = cone_direct_lamps_on();
-        for (uint k = 0u; k < CONE_TARGETS; k++) {
+        for (uint k = 0u; k < slots; k++) {
             uint id = cwork.w[list + k];
             if (id == 0u) {
                 break;
@@ -296,7 +302,7 @@ void main() {
                 lamp_irr += incident * share;
             }
         }
-        if (write_k < CONE_TARGETS) {
+        if (write_k < slots) {
             cwork.w[list + write_k] = 0u;
         }
         cwork.w[r + CONE_PROBE_LAMPS] = lighting_pack_rgb9e5(max(lamp_irr, vec3(0.0)));

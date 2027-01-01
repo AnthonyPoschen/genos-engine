@@ -89,8 +89,13 @@ void main() {
     // The chain determines the origin shared by all bins, including
     // the four child directions of the widest terrain cones.
     bool world = (cwork.w[r + CONE_PROBE_SEATED] & CONE_FLAG_WORLD) != 0u;
-    if (cone_last_interval(c, int(cwork.w[r + 1u]), world) && cone_sky_on()) {
-        vec3 start = cone_word3(r + 12u) + cone_word3(r + 16u) * CONE_LIFT * cone_size(CONE_FINEST);
+    bool last = cone_last_interval(c, int(cwork.w[r + 1u]), world);
+    vec3 start = cone_word3(r + 12u) + cone_word3(r + 16u) * CONE_LIFT * cone_size(CONE_FINEST);
+    float t0 = uintBitsToFloat(pc.lamp.y) * cone_spacing(int(cwork.w[r + 3u]), 0);
+    float reach = last ? CONE_REACH : t0 * pow(CONE_GROWTH, float(c));
+    vec3 separation = max(cone_word3(CONE_FIELD_MIN) - start, start - cone_word3(CONE_FIELD_MAX));
+    cwork.w[r + CONE_PROBE_EMPTY] = uint(any(greaterThan(separation, vec3(reach))));
+    if (last && cone_sky_on()) {
         cwork.w[r + CONE_PROBE_LUNAR] = floatBitsToUint(lunar_visibility(start));
     }
 }

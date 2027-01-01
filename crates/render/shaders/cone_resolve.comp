@@ -18,7 +18,7 @@
 // sun's highlights and the rough band's gathered light here, and it is
 // listed for the specular pass (cone_specular.comp), which adds its cone.
 #extension GL_GOOGLE_include_directive : require
-layout(local_size_x = 8, local_size_y = 8) in;
+layout(local_size_x = 8, local_size_y = 8, local_size_x_id = 0, local_size_y_id = 0) in;
 #include "lighting_common.glsl"
 #include "leaf_light.glsl"
 #include "cone_common.glsl"
@@ -46,9 +46,8 @@ const float CONE_DBG_BRIGHT = 1.5;
 const float CONE_DBG_MID = 0.6;
 const float CONE_DBG_LOW = 0.15;
 const float CONE_DBG_TILE_LINE = 0.08;
-// Gather-grid tile cached in shared memory per 8x8 workgroup (fits scale 2..4).
-const uint CONE_RESOLVE_WG = 8u;
-const uint CONE_RESOLVE_CACHE_SIDE = CONE_RESOLVE_WG / 2u + 3u;
+// Four intervals, the shared endpoint, and the two filter neighbours.
+const uint CONE_RESOLVE_CACHE_SIDE = 7u;
 const uint CONE_RESOLVE_CACHE = CONE_RESOLVE_CACHE_SIDE * CONE_RESOLVE_CACHE_SIDE;
 
 shared uint sh_word[CONE_RESOLVE_CACHE];
@@ -272,41 +271,46 @@ uint cache_index(uint lane, uint side) {
     return lane + row * (CONE_RESOLVE_CACHE_SIDE - side);
 }
 
-// Classify the actual shifted receivers, including the last partial tile.
-// A missing gather centre cannot tell us whether a thin edge needs fill.
 shared uint receivers;
-const uint TWO_SIDED = 1u;
-const uint ONE_SIDED = 2u;
+
+uint receiver_flags() {
+    uvec2 tile = gl_WorkGroupID.xy * (gl_WorkGroupSize.x / CONE_TILE);
+    uint flags = cone_tile(tile);
+    if (gl_WorkGroupSize.x > CONE_TILE) {
+        flags |= cone_tile(tile + uvec2(1, 0)) | cone_tile(tile + uvec2(0, 1)) | cone_tile(tile + 1u);
+    }
+    return flags;
+}
 
 void main() {
     uint scale = max(pc.lamp.w, 1u);
+    uint types = scale == CONE_GRID_SCALE ? receiver_flags() : 0u;
+    if (scale == CONE_GRID_SCALE && types == 0u) return;
     uvec2 p = gl_GlobalInvocationID.xy - uvec2(scale / 2u);
     uint pixel = p.y * pc.dims.x + p.x;
     uvec4 g = uvec4(0u);
     if (all(lessThan(p, pc.dims.xy))) g = gbuf_load4(pixel);
     bool valid = uintBitsToFloat(g.x) > 0.0;
     bool diffuse_grid = scale > 1u && landscape_rank_lamps();
-    bool filter_flux = false;
-    if (scale > 1u) {
+    if (scale > 1u && scale != CONE_GRID_SCALE) {
         if (gl_LocalInvocationIndex == 0u) receivers = 0u;
         barrier();
-        if (valid) atomicOr(receivers, (g.z & (1u << 24u)) != 0u ? TWO_SIDED : ONE_SIDED);
+        if (valid) atomicOr(receivers, (g.z & (1u << 24u)) != 0u ? CONE_TWO_SIDED : CONE_ONE_SIDED);
         barrier();
-        if (receivers == 0u) return;
-        // Two-sided leaves need individual lamp directions. Keep the same
-        // receiver geometry and lamp lists but skip the diffuse filter halo.
-        filter_flux = diffuse_grid && (receivers & ONE_SIDED) != 0u;
+        types = receivers;
+        if (types == 0u) return;
     }
+    bool filter_flux = diffuse_grid && (types & CONE_ONE_SIDED) != 0u;
     uint shift = uint(findLSB(scale));
     uvec2 cells = (pc.dims.xy + scale - 1u) >> shift;
     ivec2 cache_origin = ivec2(0);
     if (scale > 1u) {
         // Align the first receiver to the previous gather centre. A group
         // covers whole intervals and shares just one endpoint with its neighbour.
-        cache_origin = ivec2(gl_WorkGroupID.xy * (CONE_RESOLVE_WG >> shift)) - 1;
+        cache_origin = ivec2(gl_WorkGroupID.xy * (gl_WorkGroupSize.x >> shift)) - 1;
         uint li = gl_LocalInvocationIndex;
         // One extra cell on each side keeps the filter identical where tiles meet.
-        uint interior = (CONE_RESOLVE_WG >> shift) + 1u;
+        uint interior = (gl_WorkGroupSize.x >> shift) + 1u;
         uint side = interior;
         if (filter_flux) {
             cache_origin -= 1;
@@ -404,6 +408,11 @@ void main() {
     uint patch_base = (gl_LocalInvocationID.y >> shift) * CONE_RESOLVE_CACHE_SIDE +
         (gl_LocalInvocationID.x >> shift) + (filter_flux ? CONE_RESOLVE_CACHE_SIDE + 1u : 0u);
     uint flags = filter_flux ? sh_patch[patch_base] : 0u;
+    if (scale > 1u && !filter_flux) {
+        uint next = patch_base + CONE_RESOLVE_CACHE_SIDE;
+        uint present = sh_lamps[patch_base].x | sh_lamps[patch_base + 1u].x | sh_lamps[next].x | sh_lamps[next + 1u].x;
+        if (present == 0u) flags = NO_LAMPS;
+    }
     // Moving beams are evaluated separately on the actual receiver.
     bool merge_lamps = want_lamps && (flags & NO_LAMPS) == 0u &&
         !(use_flux && (flags & FLUX_ONLY) != 0u);

@@ -29,7 +29,8 @@ void main() {
     uint slot = cone_grid_slot(cell, cells);
     vec3 pos;
     vec3 n;
-    if (!lighting_pos_normal(p, pos, n)) {
+    if ((scale == CONE_GRID_SCALE && cone_tile((p + scale / 2u) / CONE_TILE) == 0u)
+        || !lighting_pos_normal(p, pos, n)) {
         cwork.w[slot] = CONE_GATHER_NONE;
         return;
     }

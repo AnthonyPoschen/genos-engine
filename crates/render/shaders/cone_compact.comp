@@ -56,6 +56,25 @@ void cone_unbury_corner_seat(ivec3 cell, float spacing, int face, float lift, in
     mean += offset;
 }
 
+// Use every resident level, including fine clips during a field handover.
+// A final step may overshoot its interval and sample the adjacent voxel.
+void field_extent() {
+    vec3 low = vec3(CONE_FAR);
+    vec3 high = -low;
+    for (int level = CONE_FINEST; level <= CONE_COARSEST; level++) {
+        int k = 2 * (level - CONE_FINEST);
+        ivec3 origin = ctab.lv[k].xyz;
+        ivec3 size = ctab.lv[k + 1].xyz;
+        if (any(lessThanEqual(size, ivec3(0)))) continue;
+        float step = float(CONE_BRICK) * cone_size(level);
+        low = min(low, vec3(origin) * step);
+        high = max(high, vec3(origin + size) * step);
+    }
+    float pad = 2.0 * cone_size(CONE_COARSEST);
+    cone_put3(CONE_FIELD_MIN, low - pad);
+    cone_put3(CONE_FIELD_MAX, high + pad);
+}
+
 void main() {
     // Recreate the padded atlas once when a packed terrain clip goes live.
     // The directory and landscape data start after these words.
@@ -73,6 +92,7 @@ void main() {
     if (pc.dims.w == 1u) {
         if (gl_GlobalInvocationID.x == 0u) {
             int c = int(pc.params.x);
+            if (c == 0) field_extent();
             uint probes = min(cwork.w[CONE_COUNTS + uint(c)], cone_cap(c));
             cone_write_indirect(CONE_IND_PROBES + uint(c) * 3u, probes);
             cone_write_indirect(CONE_IND_CONES + uint(c) * 3u, probes * cone_dirs(c));

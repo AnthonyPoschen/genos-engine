@@ -1,10 +1,6 @@
 // In crowded landscapes the probes' target lists can be full of lamps
 // inside a different building. Rank at each bounce probe and
 // each direct sample independently, before tracing shadows.
-bool landscape_rank_lamps() {
-    return mesh_field.words[4] != 0u && scene.lamp_count > CONE_TARGETS;
-}
-
 uvec4 landscape_lamp_candidates(vec3 from, vec3 normal, bool two_sided, bool allow_retry, out uint reserve) {
     reserve = 0u;
     float reserve_score = 0.0;

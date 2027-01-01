@@ -2,11 +2,8 @@
 // Probe word 21 is free between compaction and the merge weight pass.
 // All directions leaving this probe have the same ray to the moon.
 const uint CONE_PROBE_LUNAR = 21u;
-
-bool cone_last_interval(int c, int lod, bool world) {
-    return c + 1 == int(pc.params.z) || (world && c + 1 == CONE_WORLD_CASCADES)
-        || lod + c >= CONE_COARSEST;
-}
+// Free until merge weights are written. One test covers every direction.
+const uint CONE_PROBE_EMPTY = 22u;
 
 // Sky light for the uncovered part of a cone. Include after cone_common.glsl.
 bool cone_sky_on() {

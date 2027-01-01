@@ -400,8 +400,10 @@ vec3 cone_pixel_gather(uint pixel, vec3 pos, vec3 n, vec3 surface_n, bool two_si
     int lo;
     int hi;
     float w_hi;
-    cone_pixel_levels(pos, lo, hi, w_hi);
     bool picked = pick && pc.dims.w != 0u && pixel + 1u == pc.dims.w;
+    vec4 landscape = landscape_irradiance(pos, surface_n);
+    bool probes = landscape.w < 1.0 || !landscape_rank_lamps() || picked || cone_probe_view();
+    if (probes) cone_pixel_levels(pos, lo, hi, w_hi);
     if (picked) {
         for (uint k = 1u; k < CONE_PICK_HEAD + 2u * CONE_PICK_LEVEL; k++) {
             cwork.w[CONE_PICK + k] = 0u;
@@ -414,10 +416,8 @@ vec3 cone_pixel_gather(uint pixel, vec3 pos, vec3 n, vec3 surface_n, bool two_si
         cwork.w[CONE_PICK + 10u] = uint(cone_face(n));
         cone_pick_at = CONE_PICK + CONE_PICK_HEAD;
     }
-    bool two = lo != hi && w_hi < 1.0;
+    bool two = probes && lo != hi && w_hi < 1.0;
     gather_lamps_clear();
-    vec4 landscape = landscape_irradiance(pos, surface_n);
-    bool probes = landscape.w < 1.0 || !landscape_rank_lamps() || picked || cone_probe_view();
     vec3 irradiance = probes ? level_irradiance(hi, pos, n, two ? w_hi : 1.0) : vec3(0.0);
     float read_weight = shade_weight;
     float least_weight = shade_weight;

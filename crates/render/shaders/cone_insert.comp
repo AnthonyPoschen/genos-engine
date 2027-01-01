@@ -14,6 +14,7 @@ layout(local_size_x = 8, local_size_y = 8) in;
 #include "lighting_common.glsl"
 #include "cone_common.glsl"
 
+shared uint receivers;
 shared uvec4 requests[gl_WorkGroupSize.x * gl_WorkGroupSize.y];
 
 uvec2 probe_request(int lod, vec3 pos, vec3 n) {
@@ -85,7 +86,12 @@ void put_level(int lod, vec3 pos, vec3 n, bool counted) {
 void main() {
     uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
     cone_wall_bounds(group * gl_WorkGroupSize.x * gl_WorkGroupSize.y + gl_LocalInvocationIndex);
-    uvec2 p = gl_GlobalInvocationID.xy;
+    bool classify = pc.lamp.w == CONE_GRID_SCALE;
+    if (classify) {
+        if (gl_LocalInvocationIndex == 0u) receivers = 0u;
+        barrier();
+    }
+    uvec2 p = gl_GlobalInvocationID.xy - (classify ? CONE_GRID_SCALE / 2u : 0u);
     vec3 pos;
     vec3 n;
     int lo;
@@ -95,6 +101,10 @@ void main() {
     bool blend = false;
     uvec4 key = uvec4(CONE_EMPTY);
     if (valid) {
+        if (classify) {
+            uint colour = gbuf_word(p.y * pc.dims.x + p.x, 2u);
+            atomicOr(receivers, (colour & (1u << 24u)) != 0u ? CONE_TWO_SIDED : CONE_ONE_SIDED);
+        }
         cone_pixel_levels(pos, lo, hi, w_hi);
         key.xy = probe_request(hi, pos, n);
         blend = lo != hi && w_hi < 1.0;
@@ -103,6 +113,7 @@ void main() {
     uint lane = gl_LocalInvocationIndex;
     requests[lane] = key;
     barrier();
+    if (classify && lane == 0u) cwork.w[cone_tile_at(gl_WorkGroupID.xy)] = receivers;
     if (!valid) return;
 
     uvec4 left = gl_LocalInvocationID.x == 0u ? uvec4(CONE_EMPTY) : requests[lane - 1u];

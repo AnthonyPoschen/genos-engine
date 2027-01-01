@@ -116,10 +116,13 @@ const uint CONE_TARGET_DROPPED = 52u; // lamps a probe's target list had no room
 // lamp threw through an arch was blurred over a metre or two and lost its
 // edge (Anthony, 26 Nov 2026). The cones find the lamp; the finest probes
 // aim at it.
-// A probe's list: CONE_TARGETS lamp indices plus one (0: empty). The lists'
-// word offsets, one a cascade, are in the header at CONE_TARGET_LAYOUT.
+// Ranked landscapes store only the finest probes' four current candidates.
+// Other scenes keep a full list per cascade. Zero marks an empty slot.
 const uint CONE_TARGETS = 16u;
 const uint CONE_TARGET_LAYOUT = 98u;
+const uint CONE_TARGET_STRIDE = 105u;
+const uint CONE_FIELD_MIN = 106u;
+const uint CONE_FIELD_MAX = 109u;
 // What each cascade-0 probe's ray saw of each of its targets (a float a
 // target, beside its list): the share of the lamp the probe sees. A pixel
 // computes a lamp's light itself, from its own distance and angle to the
@@ -312,6 +315,10 @@ const vec2 CONE_WORLD_FADE = vec2(88.0, 120.0);
 const float CONE_WORLD_FAR_REACH = 128.0;
 const int CONE_WORLD_CASCADES = 2;
 const uint CONE_WORLD_SHARE = 8u;
+bool cone_last_interval(int c, int lod, bool world) {
+    return c + 1 == int(pc.params.z) || (world && c + 1 == CONE_WORLD_CASCADES)
+        || lod + c >= CONE_COARSEST;
+}
 // No cell: a cone_weights `own` that matches none.
 const ivec3 CONE_NO_CELL = ivec3(-2147483647);
 uint cone_probe(int c, uint i) {
@@ -659,9 +666,15 @@ bool cone_lamp_about(int level, ivec3 base) {
     uint key = cone_lamp_key(level, base);
     return key == CONE_EMPTY || cone_lamp_slot(key, false) != CONE_NO_BRICK;
 }
+uint cone_target_slots() {
+    return cwork.w[CONE_TARGET_STRIDE];
+}
+bool landscape_rank_lamps() {
+    return cone_target_slots() == CONE_PIXEL_LAMPS;
+}
 // Where cascade 0's probe keeps what its rays saw of its targets.
 uint cone_seen_of(uint probe) {
-    return cwork.w[CONE_SEEN_LAYOUT] + probe * CONE_TARGETS;
+    return cwork.w[CONE_SEEN_LAYOUT] + probe * cone_target_slots();
 }
 #include "cone_lamp_word.glsl"
 // Last frame's probe of cascade c at `lod`, `cell` and `face` (its index in
@@ -721,11 +734,11 @@ uint cone_prev_cones_at(int c) {
     return cwork.w[CONE_PREV_LAYOUT + 5u * uint(c) + 3u];
 }
 uint cone_prev_targets_of(int c, uint probe) {
-    return cwork.w[CONE_PREV_LAYOUT + 5u * uint(c) + 4u] + probe * CONE_TARGETS;
+    return cwork.w[CONE_PREV_LAYOUT + 5u * uint(c) + 4u] + probe * cone_target_slots();
 }
 // The target list of cascade c's probe (word offset).
 uint cone_targets_of(int c, uint probe) {
-    return cwork.w[CONE_TARGET_LAYOUT + uint(c)] + probe * CONE_TARGETS;
+    return cwork.w[CONE_TARGET_LAYOUT + uint(c)] + probe * cone_target_slots();
 }
 // Put lamp `id` (index plus one) in the list at `list`, once. Counted when
 // the list is full: that lamp's light is then missing at that probe.

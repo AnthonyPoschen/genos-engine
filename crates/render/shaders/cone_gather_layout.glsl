@@ -22,3 +22,19 @@ uvec2 cone_gather_cells(uint scale) {
 uvec2 cone_gather_pixel(uvec2 cell, uint scale) {
     return min(cell * scale + scale / 2u, pc.dims.xy - 1u);
 }
+
+// Classify the final G-buffer in the same shifted coordinates as resolve.
+// One word covers an 8x8 tile, including slivers that miss every gather centre.
+const uint CONE_SPECULAR_LAYOUT = 104u;
+const uint CONE_TWO_SIDED = 1u;
+const uint CONE_ONE_SIDED = 2u;
+const uint CONE_TILE = 8u;
+const uint CONE_GRID_SCALE = 4u;
+uint cone_tile_at(uvec2 tile) {
+    uint stride = (pc.dims.x + CONE_GRID_SCALE / 2u + CONE_TILE - 1u) / CONE_TILE;
+    return cwork.w[CONE_SPECULAR_LAYOUT] + 3u * pc.dims.x * pc.dims.y + tile.y * stride + tile.x;
+}
+uint cone_tile(uvec2 tile) {
+    if (any(greaterThanEqual(tile * CONE_TILE, pc.dims.xy + CONE_GRID_SCALE / 2u))) return 0u;
+    return cwork.w[cone_tile_at(tile)];
+}

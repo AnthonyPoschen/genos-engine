@@ -73,7 +73,7 @@ void main() {
                 if (cone_visibility_reused) {
                     cone_visibility_store();
                 }
-                if (bin == 0u) {
+                if (bin == 0u && !landscape_rank_lamps()) {
                     uint theirs = cone_prev_targets_of(c, before);
                     uint own = cone_targets_of(c, probe);
                     for (uint k = 0u; k < CONE_TARGETS; k++) {
@@ -119,6 +119,12 @@ void main() {
     // cascade does.
     int probe_lod = int(cwork.w[r + 1u]);
     bool last = cone_last_interval(c, probe_lod, world);
+    bool empty = cwork.w[r + CONE_PROBE_EMPTY] != 0u;
+    if (empty && (!last || !cone_sky_on())) {
+        cone_put_kind(at, vec3(0.0), last ? 0.0 : 1.0, vec3(0.0), world);
+        atomicAdd(cwork.w[CONE_TRACED + uint(c)], 1u);
+        return;
+    }
     float end = last ? CONE_REACH : t0 * pow(CONE_GROWTH, float(c));
     float theta0 = float(pc.params.y);
     float width = sqrt(CONE_SPHERE / (CONE_HALVES * theta0 * theta0)) / float(1 << c);
@@ -157,7 +163,7 @@ void main() {
         cone_horizon_on = dot(ray, way) > 0.0;
         float covered = 0.0;
         vec3 radiance = vec3(0.0);
-        cone_march_least(start, ray, width, cone_size(least_level), from, end, covered, radiance);
+        if (!empty) cone_march_least(start, ray, width, cone_size(least_level), from, end, covered, radiance);
         if (last && cone_sky_on()) {
             radiance += cone_environment(ray.y, 0.0) * visibility * (1.0 - covered);
         }

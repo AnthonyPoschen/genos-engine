@@ -22,6 +22,15 @@ void main() {
     }
     uint r = cone_probe(c, i);
     int lod = int(cwork.w[r + 1u]);
+    // The last field interval goes to the sky. It has no parent weights,
+    // even when the dispatch also covers probes in finer intervals.
+    uint flags = cwork.w[r + CONE_PROBE_SEATED];
+    bool world = (flags & CONE_FLAG_WORLD) != 0u;
+    if (cone_last_interval(c, lod, world)) {
+        for (uint k = 0u; k < 8u; ++k) cwork.w[r + 20u + k] = CONE_NO_BRICK;
+        cwork.w[r + 28u] = 0u;
+        return;
+    }
     int face = cone_key_face(cwork.w[r]);
     ivec3 cell = ivec3(int(cwork.w[r + 4u]), int(cwork.w[r + 5u]), int(cwork.w[r + 6u]));
     vec3 centre = (vec3(cell) + CONE_HALF) * cone_spacing(lod, c);
@@ -30,12 +39,11 @@ void main() {
     // A probe the field had no seat for (a mover) reads its parent alone,
     // which it put there itself (cone_spread.comp); the trilinear read skips
     // unseated probes, and the mover's probes read no coarser cascade.
-    bool unseated = (cwork.w[r + CONE_PROBE_SEATED] & CONE_FLAG_SEATED) == 0u;
+    bool unseated = (flags & CONE_FLAG_SEATED) == 0u;
     // A world probe too: its coarser probes are metres off, the test to
     // each walks all that way at the fine levels, and it comes one frame in
     // four. The pass ran as long as the few world probes' tests took: 2.3 ms
     // with them, 1.5 without.
-    bool world = (cwork.w[r + CONE_PROBE_SEATED] & CONE_FLAG_WORLD) != 0u;
     if (c + 1 >= CONE_PARENT_ONLY || unseated || world) {
         // The parent, which this probe put there (cone_spread.comp).
         vec3 at = (vec3(cell) + CONE_HALF) * cone_spacing(lod, c);
