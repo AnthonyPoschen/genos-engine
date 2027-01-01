@@ -29,13 +29,23 @@ fn store_shape(column: &mut [u8], shape: f32) {
 impl World {
     fn replace_weather(&mut self, next: Option<Arc<[u8]>>) {
         use std::hash::{Hash, Hasher};
-        // Cloud shadows change the sunlight reflected by terrain. Hash the
-        // packed field once per upload so draws only compare a single word.
-        self.weather_light_key = next.as_deref().map_or(0, |bytes| {
+        // The packed weather grids affect reflected sunlight. Runoff and
+        // paving affect the displayed surface only. Hash the grids once,
+        // preserving the child count in the low byte of the trailer offset.
+        let (bounce, presented) = next.as_deref().map_or((0, 0), |bytes| {
+            let descriptor = word(bytes, 28);
+            let offset = usize::try_from(descriptor >> 8).unwrap_or_default() * 16;
+            let end = if offset == 0 { bytes.len() } else { offset };
             let mut key = std::collections::hash_map::DefaultHasher::new();
-            bytes.hash(&mut key);
-            key.finish()
+            bytes[..28].hash(&mut key);
+            (descriptor & 255).hash(&mut key);
+            bytes[32..end].hash(&mut key);
+            let bounce = key.finish();
+            bytes[end..].hash(&mut key);
+            (bounce, key.finish())
         });
+        self.weather_bounce_key = bounce;
+        self.weather_light_key = presented;
         if next.is_none() {
             self.reset_cloud_motion();
         }

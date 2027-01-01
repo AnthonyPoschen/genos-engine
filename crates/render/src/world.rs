@@ -640,6 +640,7 @@ pub struct World {
     // A reused object slot must not inherit an effect's history policy.
     transient_meshes: std::collections::HashMap<usize, std::sync::Weak<Vec<[f32; 3]>>>,
     pub(crate) weather_light_key: u64,
+    pub(crate) weather_bounce_key: u64,
     pub(crate) weather: Option<std::sync::Arc<[u8]>>,
     cloud_motion: weather::CloudMotion,
     cloud_drift: Option<([f32; 2], f32)>,
@@ -915,6 +916,7 @@ impl World {
         Self {
             transient_meshes: Default::default(),
             weather_light_key: 0,
+            weather_bounce_key: 0,
             weather: None,
             cloud_motion: Default::default(),
             cloud_drift: None,

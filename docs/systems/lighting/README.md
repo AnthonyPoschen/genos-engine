@@ -876,6 +876,20 @@ segment to a point lamp or the ray to the sun against it. Both structural
 geometry and trim cast shadows. The software tree provides the same
 check while hardware tracing is unavailable. The directional links
 still use the software tree to find the nearest face and its normal.
+Each exchange and filter can process independent regions together.
+A barrier separates the stages so all receivers see the completed pass.
+
+The [lighting key](../../../crates/render/src/cone_gpu/light_key.rs)
+includes the atmospheric grids. The runoff window travels with the
+camera and affects only the presented material. Slow daytime changes
+use the existing probe rotation while the landscape updates in batches.
+This includes small changes in local air extinction up to 0.001 per km
+when the sun is high enough and the weather grids are unchanged.
+Lamp edits interrupt that work, even when daylight changes in the
+same frame. Changes to mesh or analytic blockers invalidate the point
+contributions and force the resident solve. Moving occluder proxies
+update during the gather. Rebuilding geometric links for a new field
+still takes time.
 
 The initial field fills progressively over 16 frames, with eight rays
 per near sample and four per distant sample each frame. During flight

@@ -16,7 +16,7 @@ pub(super) fn cone_sun_key(scene: &genos_scene::Scene) -> u64 {
     h.finish()
 }
 
-/// Point shadow rays are independent of sun direction and light colour.
+/// The stored point contribution includes colour and is independent of daylight.
 pub(super) fn point_positions(world: &World) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -42,6 +42,7 @@ struct BounceSun {
     phase: u32,
     inputs: u64,
     direction: genos_scene::Vec3,
+    air: f32,
 }
 
 /// Only changes to cached lighting should flush the field. Direct shadow
@@ -73,10 +74,11 @@ pub(super) fn cone_light_key(
                 direction = genos_scene::Vec3::ZERO;
             }
         }
+        let place = scene.light_translation(i);
         [
-            light.position.x.to_bits(),
-            light.position.y.to_bits(),
-            light.position.z.to_bits(),
+            place.x.to_bits(),
+            place.y.to_bits(),
+            place.z.to_bits(),
             direction.x.to_bits(),
             direction.y.to_bits(),
             direction.z.to_bits(),
@@ -93,10 +95,9 @@ pub(super) fn cone_light_key(
         .hash(&mut h);
     (world.terrain_horizon_m > 0.0).hash(&mut h);
     settings.ambient.ground.map(f32::to_bits).hash(&mut h);
-    world.weather_light_key.hash(&mut h);
+    world.weather_bounce_key.hash(&mut h);
     let phase = world.cloud_bounce_step();
     settings.clouds.map(f32::to_bits).hash(&mut h);
-    settings.atmosphere_per_km.to_bits().hash(&mut h);
     settings.sky_ambient_scale().map(f32::to_bits).hash(&mut h);
     [
         settings.sky,
@@ -108,19 +109,29 @@ pub(super) fn cone_light_key(
     step.small = false;
     if let Some(direction) = sun {
         let inputs = h.finish();
+        let air = settings.atmosphere_per_km;
         // Slow frames can skip cloud steps. A different weather grid, lamp
         // or sky color still requires an immediate update.
         if let Some(old) = &step.previous {
             let distance = (old.direction - direction).length_squared();
-            step.small = inputs == old.inputs
+            // Local humidity changes the air along a moving view. Allow
+            // the same gradual update as daylight only for a small optical
+            // depth change. A switch to or from vacuum is a full refresh.
+            let drift = (air - old.air).abs();
+            // At one kilometre this bounds the change in transmission
+            // to one part per thousand.
+            const MAX_AIR_STEP: f32 = 0.001;
+            let gradual = air == old.air || (air > 0. && old.air > 0. && drift <= MAX_AIR_STEP);
+            step.small = inputs == old.inputs && gradual
                 && phase >= old.phase
-                && (phase > old.phase || distance > 0.)
+                && (phase > old.phase || distance > 0. || drift > 0.)
                 && distance < 0.12_f32.to_radians().powi(2);
         }
         step.previous = Some(BounceSun {
             phase,
             inputs,
             direction,
+            air,
         });
         [
             direction.x.to_bits(),
@@ -131,6 +142,7 @@ pub(super) fn cone_light_key(
     } else {
         step.previous = None;
     }
+    settings.atmosphere_per_km.to_bits().hash(&mut h);
     phase.hash(&mut h);
     h.finish()
 }
@@ -192,6 +204,18 @@ fn weather_changes_bounce_but_preserves_shadow_geometry() -> Result<(), String> 
     let grid = WeatherGrid::new([0.; 2], [1, 1], 512., vec![column])?;
     world.set_weather(Some(&grid))?;
     let clear = key(&world);
+    let presented = world.weather_light_key;
+    use genos_scene::weather::RunoffPatch;
+    let mut patch = RunoffPatch {
+        origin: [0.; 2],
+        cells: vec![None; RunoffPatch::SIDE.pow(2)],
+    };
+    for x in [0., 64.] {
+        patch.origin[0] = x;
+        world.set_weather_with_runoff(&grid, [], Some(&patch))?;
+        assert_ne!(presented, world.weather_light_key);
+        assert_eq!(clear, key(&world));
+    }
     world.set_weather(Some(&grid))?;
     assert_eq!(clear, key(&world));
     let mut cloud = Column::new(0., 12., 4., [0.; 2]);
@@ -244,7 +268,12 @@ fn spread_only_small_solar_turns_in_stable_weather() -> Result<(), String> {
         direction: -Vec3::Y,
         color: [1.; 3],
     };
-    let mut world = World::from_scene(Scene::from_lists(floor, vec![], vec![], vec![sun]));
+    let lamp = Light {
+        position: Vec3::Y,
+        direction: Vec3::ZERO,
+        color: [1.; 3],
+    };
+    let mut world = World::from_scene(Scene::from_lists(floor, vec![], vec![], vec![sun, lamp]));
     let mut step = SunStep::default();
     let mut sample = |w: &mut World, elevation| {
         w.scene.light_mut(0).direction = sun_direction(225., elevation, 1.);
@@ -262,11 +291,23 @@ fn spread_only_small_solar_turns_in_stable_weather() -> Result<(), String> {
     assert!(!sample(&mut world, 30.05));
     assert!(sample(&mut world, 30.075));
     assert!(!sample(&mut world, 30.075));
+    world.scene.lighting.atmosphere_per_km = 0.1;
+    sample(&mut world, 30.075);
+    world.scene.lighting.atmosphere_per_km = 0.1002;
+    assert!(sample(&mut world, 30.075));
+    world.scene.lighting.atmosphere_per_km = 0.3;
+    assert!(!sample(&mut world, 30.075));
+    world.scene.lighting.atmosphere_per_km = 0.3001;
     world.set_weather(Some(&field(0.2)?))?;
     assert!(!sample(&mut world, 30.1));
     world.scene.light_mut(0).color = [2.; 3];
     assert!(!sample(&mut world, 30.125));
     assert!(sample(&mut world, 30.15));
+    // A gradual daylight change on the same frame must never defer a lamp.
+    world.scene.light_mut(1).position = Vec3::X;
+    assert!(!sample(&mut world, 30.16));
+    world.scene.light_mut(1).color = [0.; 3];
+    assert!(!sample(&mut world, 30.17));
     assert!(!sample(&mut world, 32.));
     assert!(!sample(&mut world, 5.));
     assert!(!sample(&mut world, 5.025));

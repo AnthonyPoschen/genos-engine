@@ -53,8 +53,11 @@ uint land_point(uint id) {
 uint land_count() {
     return land_word(land_base()+3u);
 }
+uint land_value_offset(uint id) {
+    return (id-1u) * 8u;
+}
 uint land_values(uint id) {
-    return land_point(land_count()+1u) + (id-1u) * 8u;
+    return land_point(land_count()+1u) + land_value_offset(id);
 }
 // Keep the point sum outside the two alternating exchange slots and
 // the last published irradiance. The gather still reads eight-word records.

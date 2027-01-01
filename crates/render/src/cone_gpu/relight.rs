@@ -95,7 +95,7 @@ impl Gpu {
             if first < last {
                 pass[5] = level;
                 pass[3] = (first - base) * 64;
-                self.solve_landscape(
+                self.dispatch_landscape(
                     pass,
                     (last - first) * 64,
                     if reuse { LANDSCAPE_SUN_ONLY } else { 1 },
@@ -103,16 +103,13 @@ impl Gpu {
             }
             base = stop;
         }
+        if !batch.groups.is_empty() {
+            self.memory_barrier(0x800, 0x800, 0x40, 0x20 | 0x40);
+        }
         self.cone_stamp(RELIGHT_START + 1);
         pass[3] = 0;
-        for (level, n) in (0..).zip(regions()) {
-            if n == 0 {
-                continue;
-            }
-            pass[5] = level;
-            for &stage in batch.stages {
-                self.solve_landscape(pass, n, stage);
-            }
+        for &stage in batch.stages {
+            self.solve_landscape_stage(pass, stage, (0..).zip(regions()).filter(|&(_, n)| n != 0));
         }
         self.cone_stamp(RELIGHT_START + 2);
         let passes = u32::try_from(batch.stages.len()).unwrap_or(0);

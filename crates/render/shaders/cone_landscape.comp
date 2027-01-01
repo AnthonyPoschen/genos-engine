@@ -105,11 +105,11 @@ vec3 direction(vec3 n, vec3 tangent, float phase, uint j) {
     return n*sqrt(1.0-radius2) + sqrt(radius2)*(tangent*cos(phi)+cross(n,tangent)*sin(phi));
 }
 
-vec3 received(uint link, uint src, vec3 sky, vec3 ground) {
+vec3 received(uint link, uint source, vec3 sky, vec3 ground) {
     if (link == LAND_SKY) return sky;
     if (link == LAND_GROUND) return ground;
     if (link == 0u) return vec3(0.0);
-    return lighting_unpack_rgb9e5(land_word(land_values(link)+src));
+    return lighting_unpack_rgb9e5(land_word(source+land_value_offset(link)));
 }
 
 // In dense scenes several lanes share a surface. Keep the full lamp
@@ -271,12 +271,13 @@ void main() {
     vec3 sum = vec3(0.0);
     uint first = land_links(id);
     uint stride = land_count();
+    uint source = land_values(1u)+src;
     // Initial relights follow four steps. Replacements finish all steps
     // before the first exchange, so every block has the same pair count.
     uint pairs = land_level == 0u ? pc.lamp.w : pc.lamp.w / 2u;
     [[dont_unroll]] for (uint i=0u; i<pairs; ++i) {
         uint pair = land_word(first+i*stride);
-        sum += received(pair & 65535u,src,sky,ground) + received(pair >> 16u,src,sky,ground);
+        sum += received(pair & 65535u,source,sky,ground) + received(pair >> 16u,source,sky,ground);
     }
     vec3 mean = sum / float(2u*pairs);
     vec3 direct = lighting_unpack_rgb9e5(land_word(values));

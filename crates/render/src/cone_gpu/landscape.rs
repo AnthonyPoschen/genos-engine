@@ -412,7 +412,7 @@ impl Gpu {
         self.cone_dispatch(21, pass, cone_line(u64::from(samples) * u64::from(lanes)));
     }
 
-    fn solve_landscape(&self, mut pass: [u32; 12], samples: u32, stage: u32) {
+    fn dispatch_landscape(&self, mut pass: [u32; 12], samples: u32, stage: u32) {
         if stage == 1 {
             self.direct_landscape(pass, samples);
         } else {
@@ -421,6 +421,20 @@ impl Gpu {
                 pass[11] = 1; // One lane per surface for the short sun list.
             }
             self.cone_dispatch(21, pass, cone_line(u64::from(samples)));
+        }
+    }
+
+    // Links and filter taps stay inside one region. Order stages across
+    // all regions, including the final filter before the gather reads it.
+    fn solve_landscape_stage(
+        &self,
+        mut pass: [u32; 12],
+        stage: u32,
+        regions: impl Iterator<Item = (u32, u32)>,
+    ) {
+        for (level, samples) in regions {
+            pass[5] = level;
+            self.dispatch_landscape(pass, samples, stage);
         }
         self.memory_barrier(0x800, 0x800, 0x40, 0x20 | 0x40);
     }
@@ -501,8 +515,7 @@ impl Gpu {
                 work.points = None;
             }
             done = work.advance(next, inputs, changed, |level, samples, stage| {
-                pass[5] = level;
-                self.solve_landscape(pass, samples, stage);
+                self.solve_landscape_stage(pass, stage, std::iter::once((level, samples)));
             });
             self.cone.preparation = work;
         }

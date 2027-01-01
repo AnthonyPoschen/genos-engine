@@ -183,7 +183,7 @@ const CONE_PREV_EYE_AT: u64 = 92;
 /// ([`CONE_KEEP_FRAMES`]). Voxels themselves update immediately (`toward = 1.0`)
 /// with no exponential history lag.
 const CONE_KEEP_WINDOW: f32 = 0.1;
-/// Frames after any light or sky change during which kept cones are bypassed
+/// Frames after lamp edits or abrupt sky changes when kept cones are bypassed
 /// (`period = 1`) and all world-layer probes refresh each frame so multi-bounce
 /// light settles in a few frames instead of waiting on cached cones or
 /// one-in-eight world turns.
@@ -948,7 +948,13 @@ impl Gpu {
             self.cone.light_key_set = true;
         } else if light_key != self.cone.light_key {
             self.cone.light_key = light_key;
-            self.cone.light_flush = CONE_LIGHT_FLUSH_FRAMES;
+            // The landscape already follows gradual changes in daylight in
+            // batches. Leave the normal probe rotation running under those
+            // changes. A lamp edit still forces every probe, even if a cloud
+            // also moved, and an ongoing flush always finishes.
+            if !self.cone.sun_step.small {
+                self.cone.light_flush = CONE_LIGHT_FLUSH_FRAMES;
+            }
         }
         // A map for each of the scene's lights (a sun's is never asked for).
         let mapped = if cone.lamp_map_tiles == 0 { 0 } else { (world.scene.light_len() as u64).max(16).next_power_of_two().min(CONE_MAP_LAMPS) };
@@ -1408,7 +1414,8 @@ impl Gpu {
             | if turning { 0x4000_0000 } else { 0 }
             | if prev_world_full { 0x2000_0000 } else { 0 };
         let inputs = (self.cone.light_key, self.cone.map_field);
-        let relight = self.cone.light_flush == CONE_LIGHT_FLUSH_FRAMES || (fresh && flushing);
+        let relight = geometry_changed || self.cone.sun_step.small
+            || self.cone.light_flush == CONE_LIGHT_FLUSH_FRAMES || (fresh && flushing);
         let prepared = self.cone.prepared.take() == Some(inputs) && !geometry_changed;
         self.field_stamp(0);
         if !self.cone.next.is_empty() && self.cone.pending.is_empty() && !self.cone.next_full {
@@ -1440,7 +1447,7 @@ impl Gpu {
         }
         let reuse_points = self.cone.landscape_points == points;
         let resident = !fresh && cone.bounce && start == LANDSCAPE_PAIRS;
-        let incremental = resident && (!relight || self.cone.sun_step.small);
+        let incremental = resident && !geometry_changed && (!relight || self.cone.sun_step.small);
         if let Some(log) = &mut self.profile {
             use std::fmt::Write;
             let regions = self.cone.dispatch.distant.regions.len();
@@ -1477,29 +1484,31 @@ impl Gpu {
                 self.cone.landscape_points = points;
             }
             let distant = &self.cone.dispatch.distant;
-            for (level, samples) in (0..).zip(std::iter::once(surfaces).chain(distant.regions.iter().map(|r| r.samples))) {
-                if samples == 0 || !cone.bounce || (prepared && !relight) || !(fresh || start < LANDSCAPE_PAIRS || relight) {
-                    continue;
-                }
-                // Reused regions still hold their filtered irradiance. Moving the
-                // local clip alone does not change their light or visibility.
-                if level != 0 && start == LANDSCAPE_PAIRS && !relight && !geometry_changed
-                    && distant.regions[usize::try_from(level - 1).unwrap_or(0)].reused
-                {
-                    continue;
-                }
+            // All exchanges stay inside one region. Reused regions already
+            // hold the filtered result when only the local clip moved.
+            let include_reused = start < LANDSCAPE_PAIRS || relight;
+            let regions = || {
+                let counts = distant.regions.iter().map(|r| {
+                    if include_reused || !r.reused { r.samples } else { 0 }
+                });
+                (0..).zip(std::iter::once(surfaces).chain(counts)).filter(|&(_, n)| n != 0)
+            };
+            if cone.bounce && (!prepared || relight) && (fresh || start < LANDSCAPE_PAIRS || relight)
+                && regions().next().is_some()
+            {
                 let mut pass = push(0);
-                pass[5] = level;
-                // Only the initial field has no predecessor to light the scene.
                 if start < LANDSCAPE_PAIRS {
-                    self.cone.visibility_pairs = self.trace_landscape(pass, samples, start, 4);
+                    for (level, samples) in regions() {
+                        pass[5] = level;
+                        self.cone.visibility_pairs = self.trace_landscape(pass, samples, start, 4);
+                    }
                     self.memory_barrier(0x800, 0x800, 0x40, 0x20 | 0x40);
                 }
                 pass[10] = ground;
                 pass[11] = self.cone.visibility_pairs;
                 for &stage in stages {
                     let kind = if stage == 1 && reuse_points { LANDSCAPE_SUN_ONLY } else { stage };
-                    self.solve_landscape(pass, samples, kind);
+                    self.solve_landscape_stage(pass, kind, regions());
                 }
             }
         }
