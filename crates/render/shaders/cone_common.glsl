@@ -139,7 +139,8 @@ const uint CONE_PIXEL_LAMPS = 4u;
 const uint CONE_GATHER_WORDS = 5u;
 const uint CONE_POSITION = 3u + CONE_PIXEL_LAMPS;
 const uint CONE_NORMAL = CONE_POSITION + 3u;
-const uint CONE_REUSE_WORDS = CONE_NORMAL + 3u;
+const uint CONE_GRADIENT = CONE_NORMAL + 3u;
+const uint CONE_REUSE_WORDS = CONE_GRADIENT + 1u;
 const uint CONE_INDEXED_LAMPS = 2048u;
 // Only the octant lookup is bounded. Longer rays walk from the world root.
 const float CONE_START_REACH = 64.0;

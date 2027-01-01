@@ -67,8 +67,10 @@ const uint SAME_LIGHT = 4u;
 const uint SAME_NORMAL = 8u;
 const uint SAME_PLANE = 16u;
 const uint SHADOW_EDGE = 32u;
+const uint FLAT_LIGHT = 64u;
 shared uint sh_patch[CONE_RESOLVE_CACHE];
 shared vec3 sh_light[CONE_RESOLVE_CACHE];
+shared uint sh_gradient[CONE_RESOLVE_CACHE];
 
 // A filtered sample with no lamp and no shadow edge also has zero
 // incident lamp flux. Any neighbouring lamp would have marked the edge.
@@ -79,6 +81,7 @@ uint corner_flags(uint index, uint first) {
     // plane distances, even after rounding at large world coordinates.
     vec3 delta = sh_pos[index] - sh_pos[first];
     if (delta * sh_n[first] == vec3(0.0)) flags |= SAME_PLANE;
+    if (sh_gradient[index] == 0u) flags |= FLAT_LIGHT;
     uint mode = sh_mode[index];
     if ((mode & NO_LAMPS) != 0u && sh_word[index] == sh_word[first]) flags |= SAME_LIGHT;
     return flags | (mode & (FLUX_ONLY | NO_LAMPS));
@@ -320,6 +323,7 @@ void main() {
             li = cache_index(li, side);
             ivec2 cell = cache_origin + ivec2(int(li % CONE_RESOLVE_CACHE_SIDE), int(li / CONE_RESOLVE_CACHE_SIDE));
             uint word = CONE_GATHER_NONE;
+            uint gradient = 0u;
             vec3 cpos = vec3(0.0);
             vec3 cn = vec3(0.0);
             if (all(greaterThanEqual(cell, ivec2(0))) && all(lessThan(cell, ivec2(cells)))) {
@@ -331,6 +335,7 @@ void main() {
                     sh_lamps[li] = cone_grid_lamps(slot, count);
                     if (diffuse_grid) {
                         uint cache = cone_reuse_at(uvec2(cell), cells);
+                        gradient = cwork.w[cache + CONE_GRADIENT * count];
                         for (uint c = 0u; c < 3u; ++c) {
                             cpos[c] = uintBitsToFloat(cwork.w[cache + (CONE_POSITION + c) * count]);
                             cn[c] = uintBitsToFloat(cwork.w[cache + (CONE_NORMAL + c) * count]);
@@ -348,6 +353,7 @@ void main() {
             if (word == CONE_GATHER_NONE) sh_lamps[li] = uvec4(0u);
             sh_word[li] = word;
             sh_light[li] = lighting_unpack_rgb9e5(word);
+            sh_gradient[li] = gradient;
             sh_pos[li] = cpos;
             sh_n[li] = cn;
         }
@@ -465,7 +471,11 @@ void main() {
         // reconstruct exactly the same colour. Keep the edge path for
         // thin, two-sided and metal surfaces and for varying lighting.
         uint nearest = patch_base + uint(f.x > CONE_HALF) + CONE_RESOLVE_CACHE_SIDE * uint(f.y > CONE_HALF);
-        bool uniform_match = use_flux && (flags & SAME_LIGHT) != 0u
+        // Reproject only a smooth mapped receiver's diffuse term. The
+        // visibility test, direct lights, thin surfaces and metals are native.
+        bool mapped = diffuse_grid && (flags & FLAT_LIGHT) == 0u && !shiny && !two_sided && (receiver.material & 0x007f0000u) != 0u
+            && !cone_probe_view();
+        bool uniform_match = !mapped && use_flux && (flags & SAME_LIGHT) != 0u
             && dot(match_n, sh_n[nearest]) >= CONE_MATCH_FACING_FULL
             && abs(dot(sh_pos[nearest] - pos, match_n)) <= tolerance * CONE_HALF;
         vec4 lamp_weights = vec4(0.0);
@@ -488,7 +498,13 @@ void main() {
                 float plane = same_plane ? common_plane :
                     1.0 - clamp(abs(dot(sh_pos[ci] - pos, match_n)) / tolerance, 0.0, 1.0);
                 float w = (near.x * near.y + CONE_MATCH_LEAST) * facing * plane;
-                light += sh_light[ci] * w;
+                float gain = 1.0;
+                if (mapped && sh_gradient[ci] != 0u) {
+                    const float MAX_RELIEF = 0.06;
+                    vec3 slope = unpackSnorm4x8(sh_gradient[ci]).xyz;
+                    gain += clamp(dot(slope, n), -MAX_RELIEF, MAX_RELIEF);
+                }
+                light += sh_light[ci] * (w * gain);
                 weight += w;
                 if (project_flux && w > 0.0 && (sh_mode[ci] & FLUX_ONLY) != 0u) {
                     uint mode = sh_mode[ci];

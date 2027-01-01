@@ -263,8 +263,8 @@ const CONE_START_GROUP: u32 = 32;
 // Five diffuse hits per beam. Each holds a position, normal, flux and squared footprint.
 const BEAM_WORDS: u64 = 5 * 8 * crate::pack::MAX_LAMPS as u64;
 const CONE_START_WORDS: u64 = CONE_INDEXED_LAMPS as u64 * (8 + 2 * CONE_BLOCKERS as u64);
-/// Exact gather light, lamp shares, world position and geometric normal.
-const CONE_REUSE_WORDS: u64 = 13;
+/// Exact gather light, lamp shares, position, geometric normal and packed slope.
+const CONE_REUSE_WORDS: u64 = 14;
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 struct ConeScreen {
@@ -1273,6 +1273,7 @@ impl Gpu {
         } else {
             u32::MAX
         };
+        let spacing = self.cone_trace_spacing(screen, spacing);
         let push = |c: u32| [w, h, finest, 0, c, theta, count, spacing, flags, CONE_T0.to_bits(), radius, 0];
         self.record_ray_scene();
         if !self.cone.ready {
@@ -1901,12 +1902,7 @@ impl Gpu {
     /// Pixels the resolve listed for the specular pass last frame (pixels
     /// with metal under the rough band). Waits for that frame.
     pub(crate) fn cone_specular_pixels(&mut self) -> Result<u32, String> {
-        if !self.cone.has_probe_data() {
-            return Ok(0);
-        }
-        self.idle_device();
-        let raw = self.copy_device_range(self.cone.work.buffer, CONE_SPECULAR_COUNT_AT * 4, 4)?;
-        Ok(u32_words(&raw).first().copied().unwrap_or(0))
+        Ok(self.cone_shading_counts()?[3])
     }
 
     /// Cascade `c`'s probes as last frame wrote them. Waits for that frame.

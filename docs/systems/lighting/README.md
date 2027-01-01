@@ -156,6 +156,14 @@ At 2420 × 1376 with a four-pixel grid these use another 4.76 MiB.
 Overlapping [resolve tiles](../../../crates/render/shaders/cone_resolve.comp)
 read those planes instead of decoding the same G-buffer samples again.
 The exact fill path keeps the unrounded light and lamp shares.
+One additional word per grid cell stores the irradiance gradient
+(0.79 MiB at this size). Resolve uses it to restore diffuse relief on
+normal-mapped surfaces. The gradient comes from the current gather.
+
+On High, large landscapes on the four-pixel grid with more than 16 lights
+fit their probe density inside 1920 × 1080 while retaining native camera
+rays. The [measurement notes](experiments/native-shading.md) explain
+how to count native edge repairs separately from the shared samples.
 
 Every valid gather sample writes its first lamp slot each frame.
 An empty first slot ends the list. On a patch without lamps or shadow
@@ -562,6 +570,7 @@ E-numbered entries (E01-E25) come from the Engine chat and cover work with no S-
 
 | ID | Date | Idea | Result | Commit / patch |
 |---|---|---|---|---|
+| [Native shading and a 1080p lighting budget](experiments/native-shading.md) | 2027-01-02 | Trace a bounded probe density and reconstruct normal detail from current lighting | Keep full-resolution edges and measure additional gathers | [Gather](../../../crates/render/shaders/cone_gather.glsl) |
 | [Share visible surface work](experiments/shared-receivers.md) | 2027-01-02 | Reuse receiver classification and skip provably empty work | Keep the portable material path and current-frame visibility | [Resolve](../../../crates/render/shaders/cone_resolve.comp) |
 | [Landscape ray queries](experiments/landscape-ray-queries.md) | 2027-01-01 | Test current shadow rays against instanced meshes | Use hardware traversal when available and share regional sky lighting with glass | [Scene lifetime](../../../crates/render/src/gpu/ray.rs) |
 | [Nearby lamp blockers](experiments/nearby-lamp-blockers.md) | 2026-12-28 | Test one nearby structural triangle before the landscape walk | Keep the exact segment test and refresh every frame | [Lamp starts](../../../crates/render/shaders/cone_lamp_starts.comp) |

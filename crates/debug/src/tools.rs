@@ -1701,7 +1701,7 @@ impl Tools {
                     .collect();
                 let lamp_dropped = ctx.renderer.cone_lamp_drops()?;
                 let map_tiles = ctx.renderer.cone_map_tiles()?;
-                let specular_pixels = ctx.renderer.cone_specular_pixels()?;
+                let [cells, fills, reuse, specular_pixels, step] = ctx.renderer.cone_shading_counts()?;
                 let passes = ctx.renderer.cone_pass_ms();
                 let total: f64 = passes.iter().map(|(_, ms)| ms).sum();
                 let mut pass_ms: Vec<(&str, Value)> = passes.iter().map(|(name, ms)| (*name, num(*ms))).collect();
@@ -1712,6 +1712,10 @@ impl Tools {
                     ("lamp_dropped", num(f64::from(lamp_dropped))),
                     ("map_tiles_asked", list(map_tiles[0].iter().map(|n| num(f64::from(*n))).collect())),
                     ("map_tiles_traced", list(map_tiles[1].iter().map(|n| num(f64::from(*n))).collect())),
+                    ("gather_cells", num(cells.into())),
+                    ("fill_pixels", num(fills.into())),
+                    ("reuse_pixels", num(reuse.into())),
+                    ("probe_px", num(step.into())),
                     ("specular_pixels", num(f64::from(specular_pixels))),
                     ("field", text(ctx.renderer.cone_field_report())),
                 ]))

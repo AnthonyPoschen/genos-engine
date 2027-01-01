@@ -206,7 +206,46 @@ impl ConeBuilt {
     }
 }
 
+// Fit the continuous probe field inside a 1080p frame without changing
+// camera rays, native depth, edge fills or the hash capacity for thin detail.
+fn landscape_probe_spacing([width, height]: [u32; 2], spacing: u32) -> u32 {
+    let scaled = |pixels: u32, limit: u32| spacing.saturating_mul(pixels).div_ceil(limit);
+    spacing.max(scaled(width, 1920)).max(scaled(height, 1080))
+}
+
+impl Renderer {
+    /// Last frame's maximum grid gathers, extra native gathers, exact
+    /// same-frame fills, specular pixels and effective probe spacing.
+    pub fn cone_shading_counts(&mut self) -> Result<[u32; 5], String> {
+        self.gpu.cone_shading_counts()
+    }
+}
+
 impl Gpu {
+    fn cone_trace_spacing(&self, screen: ConeScreen, spacing: u32) -> u32 {
+        if screen.scale == CONE_GRID_SCALE && self.cone.work_shape.4 == ConeLampLayout::Ranked
+            && !self.preview_materials
+            && self.lighting.settings.preset == genos_scene::LightingPreset::High
+        {
+            landscape_probe_spacing(screen.dims, spacing)
+        } else {
+            spacing
+        }
+    }
+
+    fn cone_shading_counts(&mut self) -> Result<[u32; 5], String> {
+        if !self.cone.has_probe_data() {
+            return Ok([0; 5]);
+        }
+        self.idle_device();
+        // Header words 51..54 are fresh fill, dropped targets, specular, exact fill.
+        let raw = self.copy_device_range(self.cone.work.buffer, (CONE_SPECULAR_COUNT_AT - 2) * 4, 16)?;
+        let counts = u32_words(&raw);
+        let (_, _, screen, spacing, ..) = self.cone.work_shape;
+        let cells = u32::try_from(screen.cells()).unwrap_or(u32::MAX);
+        Ok([cells, counts[0], counts[3], counts[2], self.cone_trace_spacing(screen, spacing)])
+    }
+
     fn cone_grid(&self) -> (ConeScreen, u32) {
         let settings = &self.lighting.settings;
         let mut screen = ConeScreen::new(self.lighting.dims, settings.cone.shade_scale);
@@ -529,6 +568,17 @@ impl Gpu {
 #[cfg(test)]
 mod landscape_preparation_tests {
     use super::{ConeFieldDispatch, LandscapePreparation, LandscapeRegion, LANDSCAPE_STAGES, landscape_ahead};
+
+    #[test]
+    fn full_hd_caps_probe_density_without_downscaling_small_views() {
+        use super::landscape_probe_spacing;
+        for (dims, step) in [
+            ([1280, 720], 16), ([1920, 1080], 16), ([2420, 1376], 21),
+            ([3440, 1440], 29), ([3840, 2160], 32),
+        ] {
+            assert_eq!(landscape_probe_spacing(dims, 16), step);
+        }
+    }
 
     #[test]
     fn nearby_light_stays_readable_until_its_replacement_is_ready() {

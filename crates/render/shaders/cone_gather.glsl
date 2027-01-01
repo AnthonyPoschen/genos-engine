@@ -17,6 +17,9 @@ const float CONE_VIEW_GREY = 0.25;
 // What the last level_irradiance read, for the debug views: its probes'
 // total weight, and the share of the directions facing the pixel that held
 // no light.
+// First derivative of irradiance luminance with respect to the shading
+// normal. The fill pass consumes only the exact integral and drops this.
+vec3 shade_gradient = vec3(0.0);
 float shade_weight = 0.0;
 float shade_dark = 0.0;
 float shade_sight_ratio = 0.0;
@@ -231,6 +234,8 @@ vec3 level_irradiance(int lod, vec3 pos, vec3 n, float share) {
     uint dirs = cone_dirs(0);
     uint merged_base = cwork.w[CONE_MERGED_LAYOUT];
     vec3 sum = vec3(0.0);
+    vec3 incident = vec3(0.0);
+    vec3 support = vec3(0.0);
     float weight = 0.0;
     for (uint bin = 0u; bin < dirs; bin++) {
         vec3 d = cone_bin_dir(bin, theta);
@@ -264,15 +269,25 @@ vec3 level_irradiance(int lod, vec3 pos, vec3 n, float share) {
         float held = length(m);
         float y = dot(v, CONE_LUMA);
         float lit = cosine;
+        vec3 axis = d;
         if (held > CONE_TINIER && y > CONE_TINIER) {
             float spread = min(held / y, 1.0);
-            lit = max(dot(m / held, n), 0.0) * spread + cosine * (1.0 - spread);
+            vec3 mean = m / held;
+            float facing = dot(mean, n);
+            lit = max(facing, 0.0) * spread + cosine * (1.0 - spread);
+            axis = (facing > 0.0 ? mean * spread : vec3(0.0)) + d * (1.0 - spread);
         }
+        incident += y * axis;
+        support += d;
         sum += v * lit;
         weight += cosine;
     }
     shade_dark = faced > 0.0 ? unlit / faced : 1.0;
-    return weight > 0.0 ? sum * (CONE_PI / weight) : vec3(0.0);
+    if (weight <= 0.0) return vec3(0.0);
+    // Differentiate the denominator too. Uniform illumination must be
+    // independent of normal and the gradient tangent to the sample.
+    shade_gradient += (incident - support * (dot(sum, CONE_LUMA) / weight)) * (share * CONE_PI / weight);
+    return sum * (CONE_PI / weight);
 }
 
 #include "cone_landscape.glsl"
@@ -452,6 +467,7 @@ vec3 cone_pixel_gather(uint pixel, vec3 pos, vec3 n, vec3 surface_n, bool two_si
         }
         if (next < CONE_PIXEL_LAMPS) gather_lamp[next] = 0u;
     }
+    shade_gradient *= 1.0 - landscape.w;
     irradiance = landscape.rgb + irradiance * (1.0 - landscape.w);
     if (cone_bounce_on() && beam_count() != 0u && cone_view() != CONE_VIEW_DIRECT) {
         irradiance += beam_bounce(pos, n, surface_n, two_sided);

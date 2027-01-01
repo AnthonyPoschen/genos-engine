@@ -46,6 +46,15 @@ void main() {
             cwork.w[cache + (CONE_POSITION + c) * count] = floatBitsToUint(pos[c]);
             cwork.w[cache + (CONE_NORMAL + c) * count] = floatBitsToUint(surface_n[c]);
         }
+        // The slope contains only light from the probe integral. Normalize
+        // against this receiver's total to dilute it under local beam light.
+        // Lamp selection elsewhere must never change a surface's relief.
+        float luma = dot(raw, CONE_LUMA);
+        vec3 slope = vec3(0.0);
+        if (!two_sided && !cone_probe_view() && luma > CONE_TINIER) {
+            slope = shade_gradient / max(luma, length(shade_gradient));
+        }
+        cwork.w[cache + CONE_GRADIENT * count] = packSnorm4x8(vec4(slope, 0.0));
         for (uint k = 0u; k < CONE_PIXEL_LAMPS; ++k) {
             if (gather_lamp[k] != 0u && gather_seen[k] != 1.0) {
                 cwork.w[cache + (3u + k) * count] = floatBitsToUint(gather_seen[k]);

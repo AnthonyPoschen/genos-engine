@@ -351,7 +351,7 @@ impl Gpu {
         f.pending = self.cone.pending.len();
         f.next_buffers = self.cone.next.len();
         f.scale = self.cone.work_shape.2.scale;
-        f.probe_px = self.cone.work_shape.3;
+        f.probe_px = self.cone_trace_spacing(self.cone.work_shape.2, self.cone.work_shape.3);
         f.work_bytes = self.cone.work.size;
         f.field_buffer = self.cone.table.buffer as usize;
     }
