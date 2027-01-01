@@ -324,7 +324,7 @@ vec4 land_detail(vec3 local, vec3 pos, vec3 n) {
                     vec3 incident = lighting_unpack_rgb9e5(land_word(land_values(id)+3u));
                     light += vec4(incident,1.0)*weight*(DETAIL_MIN_WEIGHT+align);
                 }
-                id = land_word(point+9u);
+                id = land_next(point);
             }
         }
     }

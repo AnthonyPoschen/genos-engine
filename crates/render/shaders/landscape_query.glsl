@@ -1,6 +1,6 @@
 // Stackless traversal of landscape.rs trees in the resident mesh field.
 const uint LANDSCAPE_NODE = 8u;
-const uint LANDSCAPE_INSTANCE = 13u;
+const uint LANDSCAPE_INSTANCE = 14u;
 const uint LANDSCAPE_TRIANGLE = 9u;
 const float LANDSCAPE_PARALLEL = 1e-12;
 const float LANDSCAPE_LIFT = 0.003;
@@ -69,8 +69,9 @@ bool landscape_mesh(uint root, vec3 eye, vec3 origin, vec3 dir, bool nearest, in
 
 // Shadow queries mesh_end at any blocker. Diffuse visibility needs the first
 // triangle and its normal facing the ray origin, including on thin walls.
-bool landscape_query(vec3 eye, vec3 origin, vec3 toward, bool nearest, inout float limit, out vec3 normal) {
+bool landscape_query(vec3 eye, vec3 origin, vec3 toward, bool nearest, inout float limit, out vec3 normal, out uint instance) {
     normal = vec3(0.0);
+    instance = 0u;
     uint root = mesh_field.words[4];
     if (root == 0u) return false;
     vec3 inv = landscape_inverse(toward);
@@ -96,8 +97,14 @@ bool landscape_query(vec3 eye, vec3 origin, vec3 toward, bool nearest, inout flo
                                rotation * origin, rotation * toward, nearest, limit, local)) {
                 if (!nearest) return true;
                 normal = local * rotation;
+                instance = at;
             }
         }
     }
     return limit < before;
+}
+
+bool landscape_query(vec3 eye, vec3 origin, vec3 toward, bool nearest, inout float limit, out vec3 normal) {
+    uint unused;
+    return landscape_query(eye, origin, toward, nearest, limit, normal, unused);
 }

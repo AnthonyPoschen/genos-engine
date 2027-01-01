@@ -1699,6 +1699,13 @@ impl Gpu {
         // the specular light off none is listed and the pass is not run.
         if specular {
             let mut specular_push = push(0);
+            // Read published diffuse samples only while geometry, blockers
+            // and lamp revisions agree. Beams depend on this picture's aim.
+            specular_push[3] = u32::from(
+                surfaces != 0 && start == LANDSCAPE_PAIRS && cone.bounce
+                    && !geometry_changed && self.cone.landscape_points == points
+                    && !self.cone.resident_relight.active() && self.cone.beams == 0,
+            );
             specular_push[10] = ground;
             specular_push[11] = self.reflection.rays;
             self.cone_dispatch_indirect(18, specular_push, CONE_IND_SPECULAR_AT);

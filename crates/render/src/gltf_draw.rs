@@ -383,6 +383,7 @@ impl World {
         &mut self, scene: &GltfScene, stream: bool, batch: bool,
     ) -> impl Iterator<Item = (usize, usize)> {
         let mode = if stream { Import::Stream } else { Import::Resident };
+        let first_surface = self.surfaces.len();
         let parts = self.import_parts(scene, &crate::world::identity_pose(), false, None, None, mode);
         if batch {
             self.dormant = None;
@@ -418,13 +419,17 @@ impl World {
             .max(1);
         let batch = parts.len().div_ceil(workers).max(1);
         let world = &*self;
+        let tile = |s: Surface| (s.color, s.material_flags & MAT_ALPHA_METAL, s.metallic.to_bits());
+        let means: HashMap<_, _> = self.surfaces[first_surface..].iter()
+            .map(|&s| (tile(s), std::sync::OnceLock::new())).collect();
+        let texture_mean = |s| *means[&tile(s)].get_or_init(|| world.color_atlas.diffuse_mean(s));
         // Build independent triangle trees in parallel. Commit in draw order
         // so the caster list still matches the source nodes and poses.
         std::thread::scope(|scope| {
             let build = |(inputs, outputs): (&[GltfPart], &mut [Option<crate::landscape::Caster>])| {
                 for (part, output) in inputs.iter().zip(outputs) {
                     if part.source.is_none() {
-                        *output = world.landscape_caster(part.object);
+                        *output = world.landscape_caster_with(part.object, texture_mean);
                     }
                 }
             };
@@ -594,8 +599,7 @@ impl World {
                 let base = material.map_or([1.0; 3], |m| {
                     [m.base_color[0], m.base_color[1], m.base_color[2]]
                 });
-                // Landscape callers only keep object IDs. A textured draw reads
-                // its colour from the atlas and needs no diffuse average.
+                // The landscape import reduces each shared tile once after packing.
                 let (mean, glow) = material.map_or((base, [0.0; 3]), |m| {
                     if max_extent.is_none()
                         && textured

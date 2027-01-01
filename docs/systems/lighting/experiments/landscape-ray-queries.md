@@ -75,6 +75,23 @@ totalled about 143 MiB resident and 271 MiB during construction,
 including staging. These figures exclude the existing software trees,
 lighting field, driver allocations and worker memory.
 
+## Shared surface lighting
+
+Glass and metal reflections check the current transform ID as well as
+depth and orientation when filtering finished diffuse pixels. A hardware
+reflection that misses screen colour can use a completed near-grid
+surface. The hit must agree with one front-facing plane, its clipping
+edges and the instance owner. The point’s next link uses the low 16 bits.
+The high half holds the same object slot plus one as the TLAS instance.
+This identity lasts for the geometry revision. Slot 65,535 and above,
+terrain and plants use owner zero and skip this lookup.
+
+The direct surface value already includes diffuse reflectance. Multiply
+the indirect irradiance by albedo divided by π once. The lookup stays
+off while the solve is incomplete, during a relight, on a geometry or
+lamp mismatch, and while beams are active. The existing cone trace
+covers misses. No previous screen colour or beam illumination survives.
+
 ## Regression checks
 
 Run on a ray-query device and check the software path as well.

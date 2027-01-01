@@ -131,6 +131,62 @@ impl World {
 }
 
 #[test]
+fn replanted_crowns_keep_their_colors_for_voxels_and_beam_hits() -> Result<(), String> {
+    use crate::{
+        cache_probe::unpack_rgb9e5,
+        foliage::{Plant, PlantMesh},
+        nanite_world::{NanitePlantInput, NaniteWorldCompiler},
+    };
+    use genos_math::Vec3;
+    let mut world = World::from_scene(genos_scene::Scene::empty(genos_scene::Floor {
+        position: Vec3::ZERO, half_x: 1., half_z: 1., color: [0.; 3],
+    }));
+    let vertices = [
+        [0., 0., 0.], [0.25, 0., 0.], [0., 0., 1.],
+        [0., 1., 0.], [0.75, 1., 0.], [0., 1., 1.],
+    ].repeat(128);
+    let red = [1., 0., 0.];
+    let green = [0., 1., 0.];
+    let mesh = PlantMesh {
+        normals: vec![[0., 1., 0.]; vertices.len()],
+        colors: [red, red, red, green, green, green].repeat(128),
+        vertices,
+    };
+    let index = world.objects.len();
+    let mut plant = Plant { root: Vec3::ZERO, height: 1., yaw: 0. };
+    world.add_terrain_plants(mesh, &[plant])?;
+    plant.root.z = 1000.;
+    world.replant_terrain_plants(index, &[plant]);
+
+    let scene = super::Landscape { world: &world, parts: &world.landscape };
+    let mut trees = super::InstanceTrees::default();
+    let (_, geometry) = trees.keys(scene, 1);
+    let mut words = Vec::new();
+    trees.update(scene, geometry, true, |at, data| {
+        words.resize(words.len().max(at + data.len()), 0);
+        words[at..at + data.len()].copy_from_slice(data);
+    });
+    let beam_albedo = words[2 + super::NODE_WORDS + 13];
+    assert_eq!(unpack_rgb9e5(beam_albedo), [0.25, 0.75, 0.]);
+
+    let mut compiler = NaniteWorldCompiler::default();
+    compiler.begin_frame();
+    let record = batch(&world, &world.objects[index]).unwrap().index.plants[0].record;
+    compiler.push_plant_batch(&world, &NanitePlantInput {
+        magnification: 1., focal_px: 500., key: 1, object_id: 1,
+        color: [1.; 3], emission: [0.; 3], roughness: 0.9, metallic: 0.,
+        material_flags: 0, obj_index: Some(index), placements: &[record],
+        branches: Default::default(), eye: [0.; 3],
+    });
+    let frame = compiler.finish_frame(&world, [0.; 3], 0., 0., [0., 0., 1.], None);
+    let material = usize::try_from(frame.voxel_bricks[0].meta[1]).unwrap();
+    let flags = frame.materials[material].extra_flags;
+    assert_eq!(unpack_rgb9e5(flags[2]), red);
+    assert_eq!(unpack_rgb9e5(flags[3]), green);
+    Ok(())
+}
+
+#[test]
 fn preview_shadows_follow_tall_plants_and_retire_hidden_batches() -> Result<(), String> {
     use super::Landscape;
     use crate::{foliage::Plant, world::transform_pose};

@@ -24,7 +24,8 @@ void beam_hit(uint i) {
     bool solid = scene_ray(lamp.pos.xyz, dir, LANDSCAPE_START, lamp.color.w, hit);
     float reach = hit.t;
     vec3 normal;
-    bool mesh = landscape_query(lamp.pos.xyz, vec3(0), dir, true, reach, normal);
+    uint instance;
+    bool mesh = landscape_query(lamp.pos.xyz, vec3(0), dir, true, reach, normal, instance);
     if (!mesh && !solid) return;
     vec3 n = mesh ? normalize(normal) : hit.normal;
     vec3 point = lamp.pos.xyz + dir * reach;
@@ -33,9 +34,7 @@ void beam_hit(uint i) {
     vec3 direct = lamp_light(lamp, point, n, false, target);
     if (!any(greaterThan(direct, vec3(0)))) return;
     direct *= cone_moving_visibility(from, n, -dir, true, reach);
-    vec3 albedo = mesh ? vec3(0.35) : hit.albedo;
-    // A mesh shadow triangle has no material. Prefer the current surface
-    // colour if the projected depth and normal agree with the ray hit.
+    vec3 albedo = mesh ? lighting_unpack_rgb9e5(mesh_field.words[instance + LANDSCAPE_INSTANCE - 1u]) : hit.albedo;
     vec3 rel = point - scene.eye.xyz;
     float z = dot(rel, scene.view_forward.xyz);
     if (mesh && z > 0.0 && scene.view_up.w == 0.0) {

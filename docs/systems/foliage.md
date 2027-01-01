@@ -88,6 +88,17 @@ the details become smaller than a pixel. The shader infers leaf tissue from
 green pigment. Brown stems, dried leaves and distant voxel crowns keep their
 existing finish. This heuristic can miss red foliage or include green stems.
 
+Genos weights each vertex colour by triangle area when it registers a plant.
+Each half of a distant voxel crown uses its own colour. The upper and
+lower halves share one material, so this adds no draw calls. An off-screen
+beam hit uses the mean colour of the entire plant. Both use the same
+[albedo calculation](../../crates/render/src/foliage/plants/albedo.rs).
+Each fork variant uses the vertex range and height of its own voxel
+brick. The preview shadow tree still includes both forks, so its beam
+colour represents the combined mesh. Only the material persists. Every
+beam tests the current geometry and light on each frame. Run `cargo test -p genos-render --lib replanted_crowns`
+to check both uploads after a placement change.
+
 A coarse grid estimates overhead cover from each specimen's projected area.
 It cannot capture shade from neighbouring plants. Direct sun and hemisphere
 lighting use separate front reflection and back transmission responses.

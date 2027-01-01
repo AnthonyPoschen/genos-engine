@@ -20,6 +20,7 @@ layout(local_size_x = 64) in;
 
 #ifdef GENOS_RAY_QUERY
 #include "landscape_query.glsl"
+#include "cone_landscape.glsl"
 
 bool cone_reflected_diffuse(vec3 point, vec3 ray, float footprint, out vec3 light) {
     const float min_alignment = 0.95;
@@ -41,6 +42,7 @@ bool cone_reflected_diffuse(vec3 point, vec3 ray, float footprint, out vec3 ligh
         uint pixel = p.y * gbuf.header.x + p.x;
         float d = uintBitsToFloat(gbuf_word(pixel, 0u));
         vec3 n;
+        if (i != 0 && !cone_same_owner(uint(center.y) * gbuf.header.x + uint(center.x), pixel)) return false;
         if (!(d > 0.0) || !cone_screen_diffuse(pixel, ray, n)) return false;
         if (i == 0) normal = n;
         vec3 delta = lighting_surface_offset(p, d) - point;
@@ -74,7 +76,11 @@ bool cone_reflection_query(uint pixel, ConeMetal m, vec3 ray, float width, out v
     vec3 from = scene.eye.xyz + offset;
     if ((!occ_grid_empty() && scene_segment_blocked(from, from + ray * t))
         || cone_moving_visibility(from, n, ray, true, t) < 1.0) return false;
-    return cone_reflected_diffuse(offset + ray * t, ray, t * width, light);
+    vec3 point = offset + ray * t;
+    if (cone_reflected_diffuse(point, ray, t * width, light)) return true;
+    if (pc.dims.w == 0u) return false;
+    uint owner = uint(rayQueryGetIntersectionInstanceCustomIndexEXT(query, true));
+    return land_reflected(scene.eye.xyz + point, ray, owner, light);
 }
 #endif
 

@@ -328,8 +328,28 @@ With bounce enabled, five rays sample the centre and main lobe of each
 beam every frame. The first surfaces return diffuse light to receivers
 within 8 m, with a smooth cutoff over the last 2 m. A visible mesh hit
 uses the current surface colour when depth and normal agree. Other mesh
-hits use a neutral reflectance of 0.35. Analytic hits supply their own
-colour. Small reflectors can fall between rays. The broad headlight spill
+hits use the diffuse colour stored with the landscape instance. This
+adds one RGB9E5 word per software instance. Flat surfaces use their
+assigned colour. Meshes with vertex colours use the mean weighted by
+triangle area. [Distant plants](../foliage.md#leaf-surfaces-and-lighting)
+share this calculation. Analytic hits supply their own colour.
+
+The landscape importer averages each RGBA tile once, in linear light.
+It removes the metallic share before averaging. The beam uses the
+tinted average for off-screen hits. The distant GI grid can use it on
+fixed, uniformly tinted meshes where a complete texture repeat fits
+one sample. A narrow strip still reads its texture. The visible material
+keeps its mip chain, normal map and roughness. For compressed blocks
+without CPU texels, beam colour uses 0.35 times the tint and diffuse
+share. A mean can miss local variations such as a stripe.
+
+The software tree checks live tint, surface and atlas changes along with
+poses. A change refreshes the beam colour independently of the hardware
+mesh. The distant grid checks the source before reusing the imported
+average. Check with `checkerboard_reflects_linear_light_without_neighbor_bleed`
+and `cached_landscape_keys_follow_live_edits_and_visibility`.
+
+Small reflectors can fall between rays. The broad headlight spill
 contributes to direct lighting. Fog and particles still use point lamps.
 
 Beam samples never enter the retained multi-bounce field. The first

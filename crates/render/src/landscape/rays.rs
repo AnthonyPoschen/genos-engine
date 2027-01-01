@@ -1,9 +1,9 @@
 //! Use the same placement revisions, shared meshes and rest poses as the
 //! software shadow trees. Only the hardware representation is optional.
-use super::{inverse_rows, InstanceTrees, Tree, NODE_WORDS};
+use super::{inverse_rows, Caster, InstanceTrees, Tree, NODE_WORDS};
 use std::{collections::HashMap, ops::Range, sync::Arc};
 
-pub(crate) type Placement = ([f32; 12], usize, u8);
+pub(crate) type Placement = ([f32; 12], usize, u8, u16);
 type MeshIndices = Arc<HashMap<usize, usize>>;
 
 pub(crate) struct RayScene {
@@ -13,6 +13,19 @@ pub(crate) struct RayScene {
     pub(crate) vertices: Vec<[f32; 3]>,
     pub(crate) placements: Vec<Placement>,
     pub(crate) anchor: [f32; 3],
+}
+
+impl Caster {
+    // The fine grid reserves zero for surfaces without a unique mesh owner.
+    pub(crate) fn surface_owner(&self) -> u16 {
+        if self.plant.is_some() {
+            return 0;
+        }
+        u16::try_from(self.object)
+            .ok()
+            .and_then(|i| i.checked_add(1))
+            .unwrap_or(0)
+    }
 }
 
 impl InstanceTrees {
@@ -44,7 +57,7 @@ impl InstanceTrees {
                 None => Arc::new(unpack(trees, base, &mut vertices, &mut meshes)?),
             };
             let mut placements = Vec::with_capacity(poses.len());
-            for (pose, root, trim) in poses {
+            for (pose, root, trim, owner) in poses {
                 let Some(&index) = indices.get(&root) else {
                     continue;
                 };
@@ -62,7 +75,7 @@ impl InstanceTrees {
                 if rows.iter().any(|x| !x.is_finite()) {
                     return None;
                 }
-                placements.push((rows, index, if trim { 2 } else { 1 }));
+                placements.push((rows, index, if trim { 2 } else { 1 }, owner));
             }
             (!placements.is_empty()).then_some(RayScene {
                 geometry,

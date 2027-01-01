@@ -13,6 +13,13 @@ bool cone_screen_diffuse(uint pixel, vec3 ray, out vec3 normal) {
     return dot(normal, ray) < -0.25;
 }
 
+// This frame's transform identifies the contributing object (or skin
+// attachment). Zero has no owner, so the plane tests still apply. Never
+// borrow a lit neighbour from a different object just because it is flat.
+bool cone_same_owner(uint a, uint b) {
+    return gbuf_word(a, 5u) == gbuf_word(b, 5u);
+}
+
 bool cone_screen_light(vec3 offset, vec3 ray, float width, out vec3 light) {
     const float max_range = 32.0;
     const float max_width = 0.16;
@@ -72,7 +79,8 @@ bool cone_screen_light(vec3 offset, vec3 ray, float width, out vec3 light) {
         uint other = k < 0 ? hit - radius : hit + radius;
         float depth = uintBitsToFloat(gbuf_word(other, 0u));
         vec3 n;
-        if (!(abs(depth - d) <= 2.0 * span) || !cone_screen_diffuse(other, ray, n)
+        if (!(abs(depth - d) <= 2.0 * span) || !cone_same_owner(hit, other)
+            || !cone_screen_diffuse(other, ray, n)
             || dot(normal, n) < 0.95) return false;
         sum += lighting_unpack_rgb9e5(gbuf_word(other, 3u));
     }

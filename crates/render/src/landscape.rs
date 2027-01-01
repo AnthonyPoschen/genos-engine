@@ -9,11 +9,13 @@ use genos_mesh::{Aabb, Bvh};
 use crate::{mesh_field::inverse_rows, DrawKind, World};
 
 const NODE_WORDS: usize = 8;
-const INSTANCE_WORDS: usize = 13;
+const INSTANCE_WORDS: usize = 14;
 
 #[derive(Clone, Debug)]
 pub(crate) struct Caster {
     pub(crate) object: usize,
+    pub(crate) albedo: u32,
+    source: u64,
     pub(crate) plant: Option<u16>,
     pub(crate) key: u64,
     pub(crate) roof: std::sync::OnceLock<crate::cone_field::RoofArea>,
@@ -21,6 +23,12 @@ pub(crate) struct Caster {
     tree_key: u64,
     triangles: Arc<Tree>,
     roots: Arc<[(usize, Aabb)]>,
+}
+
+impl Caster {
+    pub(crate) fn imported_albedo(&self, world: &World) -> Option<u32> {
+        (self.plant.is_some() || self.source == world.albedo_source(self.object)).then_some(self.albedo)
+    }
 }
 
 fn word(value: usize) -> u32 {
@@ -187,6 +195,50 @@ impl World {
     }
 
     pub(crate) fn landscape_caster(&self, object: usize) -> Option<Caster> {
+        self.landscape_caster_with(object, |surface| self.color_atlas.diffuse_mean(surface))
+    }
+
+    // Public mesh tints and material slots can change between pictures.
+    // A plant batch has immutable vertex colours for its placement revision.
+    pub(crate) fn albedo_source(&self, object: usize) -> u64 {
+        let Some(DrawKind::Mesh { color, surface, texcoords, .. }) =
+            self.objects.get(object).map(|o| &o.kind) else { return 0 };
+        let mut key = DefaultHasher::new();
+        color.map(f32::to_bits).hash(&mut key);
+        if let Some(s) = surface.filter(|_| !texcoords.is_empty()) {
+            let material = self.surfaces[s];
+            material.color.hash(&mut key);
+            material.metallic.to_bits().hash(&mut key);
+            (material.material_flags & crate::MAT_ALPHA_METAL).hash(&mut key);
+            if material.color[2] != 0 { self.color_atlas.key.hash(&mut key); }
+        }
+        key.finish()
+    }
+
+    fn caster_albedo(
+        &self, object: usize, texture_mean: impl FnOnce(crate::Surface) -> [f32; 3],
+    ) -> u32 {
+        let DrawKind::Mesh { vertices, surface, texcoords, colors, color, .. } =
+            &self.objects[object].kind else { return 0 };
+        let tint = if let Some(batch) = plants::batch(self, &self.objects[object]) {
+            batch.albedo.mean
+        } else if colors.is_empty() {
+            *color
+        } else {
+            crate::foliage::plants::Albedo::from_faces(vertices, colors).mean
+        };
+        let diffuse = if let Some(s) = surface.filter(|_| !texcoords.is_empty()) {
+            let mean = texture_mean(self.surfaces[s]);
+            std::array::from_fn(|i| tint[i] * mean[i])
+        } else {
+            tint
+        };
+        crate::mesh_field::pack_rgb9e5(diffuse)
+    }
+
+    pub(crate) fn landscape_caster_with(
+        &self, object: usize, texture_mean: impl FnOnce(crate::Surface) -> [f32; 3],
+    ) -> Option<Caster> {
         let DrawKind::Mesh {
             vertices, surface, texcoords, colors, ..
         } = &self.objects[object].kind
@@ -228,8 +280,12 @@ impl World {
         for vertex in vertices.iter() { vertex.map(f32::to_bits).hash(&mut hash); }
         for uv in texcoords.iter() { uv.map(f32::to_bits).hash(&mut hash); }
         for tint in colors.iter() { tint.map(f32::to_bits).hash(&mut hash); }
+        let albedo = self.caster_albedo(object, texture_mean);
+        albedo.hash(&mut hash);
         Some(Caster {
             object,
+            albedo,
+            source: self.albedo_source(object),
             plant: None,
             key: hash.finish(),
             roof: std::sync::OnceLock::new(),
@@ -362,6 +418,7 @@ impl<'a> Landscape<'a> {
         &self,
         indices: impl Iterator<Item = usize>,
         roots_at: &[usize],
+        colors: &[u32],
         mut owners: Option<&mut [Vec<(u32, u32)>; 2]>,
     ) -> [Vec<u32>; 2] {
         let dynamic = owners.is_none();
@@ -405,7 +462,7 @@ impl<'a> Landscape<'a> {
                 }
                 let layer = usize::from(part.detail);
                 boxes[layer].push(world);
-                instances[layer].push((word(root + node), rows, word(index)));
+                instances[layer].push((word(root + node), rows, index));
             }
         }
         std::array::from_fn(|layer| {
@@ -414,15 +471,16 @@ impl<'a> Landscape<'a> {
                 return Vec::new();
             }
             let emit = |data: &mut Vec<u32>, i: usize| {
-                let (root, rows, _) = instances[layer][i];
+                let (root, rows, owner) = instances[layer][i];
                 data.push(root);
                 data.extend(rows.into_iter().flatten().map(f32::to_bits));
+                data.push(colors[owner]);
             };
             if let Some(owners) = owners.as_mut() {
                 let entries = &mut owners[layer];
                 entries.clear();
                 encode(&boxes[layer], None, None, |data, i| {
-                    entries.push((word(data.len()), instances[layer][i].2));
+                    entries.push((word(data.len()), word(instances[layer][i].2)));
                     emit(data, i);
                 })
             } else {
@@ -531,7 +589,7 @@ impl InstanceTrees {
         let capacity = self.capacity;
         let changed = rebuild || self.changes.count() != 0;
         if changed {
-            self.dynamic = landscape.trees(self.movers.iter().copied(), &self.roots_at, None);
+            self.dynamic = landscape.trees(self.movers.iter().copied(), &self.roots_at, &self.changes.colors, None);
         }
         let dynamic = &self.dynamic;
         // A moving instance gets a new box in the dynamic tree. Invalidate its
@@ -541,7 +599,7 @@ impl InstanceTrees {
         rebuild |= required > capacity;
         if rebuild {
             self.fixed = landscape.trees(
-                (0..parts.len()).filter(|&i| !self.moving[i]), &self.roots_at, Some(&mut self.owners),
+                (0..parts.len()).filter(|&i| !self.moving[i]), &self.roots_at, &self.changes.colors, Some(&mut self.owners),
             );
         }
         let mut ends = [0; 2];
@@ -588,6 +646,8 @@ impl InstanceTrees {
 fn repeated_casters_share_only_identical_triangle_words() {
     let caster = |object, triangles: &[u32]| Caster {
         object,
+        albedo: 0,
+        source: 0,
         plant: None,
         key: u64::from(word(object)),
         tree_key: 7,
@@ -665,10 +725,16 @@ fn cached_landscape_keys_follow_live_edits_and_visibility() {
             assert!(rays.vertices.is_empty() && rays.meshes.is_empty());
         }
         resident_meshes = Some((rays.geometry, rays.indices));
+        // The material bound for a ray hit must follow live tint edits,
+        // independent of geometry and placement revisions.
+        if let DrawKind::Mesh { color, .. } = &world.objects[index].kind {
+            assert_eq!(crate::cache_probe::unpack_rgb9e5(trees.changes.colors[0]), *color);
+        }
         let mut instances = rays.placements.iter();
         for caster in scene.parts {
             if let Some(pose) = scene.pose(caster) {
-                let (rows, mesh, mask) = instances.next().expect("visible instance");
+                let (rows, mesh, mask, owner) = instances.next().expect("visible instance");
+                assert_eq!(usize::from(*owner), caster.object + 1);
                 assert_eq!(*mesh, 0);
                 assert_eq!(*mask, if caster.detail { 2 } else { 1 });
                 assert_eq!([rows[3], rows[7], rows[11]], [pose[12] - 15., -2., -1.]);
@@ -683,6 +749,12 @@ fn cached_landscape_keys_follow_live_edits_and_visibility() {
     };
     let original = sync(&world, 1);
     assert_ne!(sync(&world, 2), original);
+    for tint in [[1., 0., 0.], [0., 0., 1.], [1.; 3]] {
+        if let DrawKind::Mesh { color, .. } = &mut world.objects[index].kind {
+            *color = tint;
+        }
+        assert_eq!(sync(&world, 1) == original, tint == [1.; 3]);
+    }
     for x in [5., 9., 0.] {
         if let DrawKind::Mesh { pose, .. } = &mut world.objects[index].kind {
             pose[12] = x;

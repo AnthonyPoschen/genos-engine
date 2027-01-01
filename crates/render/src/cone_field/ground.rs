@@ -26,6 +26,12 @@ struct Vertex {
     uv: [f32; 2],
 }
 
+#[derive(Clone, Copy)]
+enum SampleSource {
+    Terrain,
+    Mesh(u16),
+}
+
 #[derive(Default)]
 pub(crate) struct Ground {
     pub(super) omit_floor: bool,
@@ -33,7 +39,7 @@ pub(crate) struct Ground {
     origin: V3,
     distant: bool,
     samples: Vec<FieldPoint>,
-    terrain: Vec<bool>,
+    sources: Vec<SampleSource>,
     pub(crate) lower_samples: usize,
     pub(crate) side_samples: usize,
     pub(crate) underside_samples: usize,
@@ -44,7 +50,7 @@ pub(crate) struct GroundRaster {
     omit_floor: bool,
     origin: V3,
     distant: bool,
-    hits: Vec<(Column, FieldPoint, bool)>,
+    hits: Vec<(Column, FieldPoint, SampleSource)>,
 }
 
 // Keep opposing faces in different columns, even on a thin sheet. The
@@ -106,11 +112,13 @@ struct Reflector {
 }
 
 struct GroundInstance {
+    owner: u16,
     bounds: crate::Bounds,
     pose: [f32; 16],
     color: V3,
     mesh: Arc<Reflector>,
     material: Option<Surface>,
+    uniform_albedo: Option<u32>,
 }
 
 // The stream may replace any tile immediately after submission. Copy only
@@ -175,11 +183,15 @@ impl GroundSnapshot {
                 }))
             });
             Some(GroundInstance {
+                owner: caster.surface_owner(),
                 bounds: o.bounds,
                 pose: *pose,
                 color: *color,
                 mesh: Arc::clone(mesh),
                 material: surface.map(|i| world.surfaces[i]),
+                uniform_albedo: (colors.is_empty() && !texcoords.is_empty()
+                    && world.fixed_scenery.get(caster.object).is_some_and(Option::is_some))
+                    .then(|| caster.imported_albedo(world)).flatten(),
             })
         }).collect();
         if !distant.is_empty() {
@@ -310,11 +322,11 @@ impl GroundRaster {
                                 uv: [0.0; 2],
                             }
                         });
-                        grid.triangle(vertices, None, false);
+                        grid.triangle(vertices, None, SampleSource::Terrain);
                     }
                 }
                 DrawKind::Mesh { vertices, colors, texcoords, pose, color, .. } => {
-                    grid.mesh((vertices, colors, texcoords), pose, *color, None, false);
+                    grid.mesh((vertices, colors, texcoords), pose, *color, None, SampleSource::Terrain);
                 }
                 DrawKind::Fixed(_) | DrawKind::SkinnedMesh { .. }
                 | DrawKind::Particles { .. } | DrawKind::Shader { .. } => {}
@@ -327,9 +339,11 @@ impl GroundRaster {
                 atlas: &input.atlas,
                 surface,
                 linear: &linear,
+                distant_mean: obj.uniform_albedo.filter(|_| distant && surface.color[2] != 0),
             });
             let mesh = &obj.mesh;
-            grid.mesh((&mesh.vertices, &mesh.colors, &mesh.texcoords), &obj.pose, obj.color, texture, all_faces);
+            let source = if all_faces { SampleSource::Mesh(obj.owner) } else { SampleSource::Terrain };
+            grid.mesh((&mesh.vertices, &mesh.colors, &mesh.texcoords), &obj.pose, obj.color, texture, source);
         }
         grid
     }
@@ -340,7 +354,7 @@ impl GroundRaster {
         pose: &[f32; 16],
         color: V3,
         texture: Option<Texture<'_>>,
-        all_faces: bool,
+        source: SampleSource,
     ) {
         for (i, tri) in vertices.as_chunks::<3>().0.iter().enumerate() {
             let face = std::array::from_fn(|j| {
@@ -351,11 +365,12 @@ impl GroundRaster {
                     uv: texcoords.get(index).copied().unwrap_or_default(),
                 }
             });
-            self.triangle(face, texture, all_faces);
+            self.triangle(face, texture, source);
         }
     }
 
-    fn triangle(&mut self, face: [Vertex; 3], texture: Option<Texture<'_>>, all_faces: bool) {
+    fn triangle(&mut self, face: [Vertex; 3], texture: Option<Texture<'_>>, source: SampleSource) {
+        let all_faces = matches!(source, SampleSource::Mesh(_));
         let side = grid_side(self.distant);
         let step = spacing(self.distant);
         let half = f32::from(side) * step * 0.5;
@@ -388,6 +403,9 @@ impl GroundRaster {
             self.hits.reserve(usize::from(side).pow(2));
         }
         let centre = |index: u16| (f32::from(index) + 0.5) * step;
+        let mean = texture.and_then(|tex| tex.distant_mean)
+            .filter(|_| tile_fits_sample(face, ab, ac, [horizontal, vertical], step))
+            .map(crate::cache_probe::unpack_rgb9e5);
         for row in zs {
             let dz = centre(row) - start[vertical];
             for column in xs.clone() {
@@ -408,12 +426,12 @@ impl GroundRaster {
                 local[vertical] = centre(row);
                 let at = add(self.origin, local);
                 let weights = [w, u, v];
-                let mut color =
-                    std::array::from_fn(|i| dot(weights, face.map(|vert| vert.color[i])));
-                if let Some(tex) = texture {
+                let color = mean.unwrap_or_else(|| {
+                    let tint = std::array::from_fn(|i| dot(weights, face.map(|vert| vert.color[i])));
+                    let Some(tex) = texture else { return tint };
                     let uv = std::array::from_fn(|i| dot(weights, face.map(|vert| vert.uv[i])));
-                    color = tex.diffuse(uv, color);
-                }
+                    tex.diffuse(uv, tint)
+                });
                 let edge = local
                     .into_iter()
                     .map(|v| v.min(2.0 * half - v))
@@ -426,14 +444,14 @@ impl GroundRaster {
                     negative: facing < 0.,
                     cell: row * side + column,
                 };
-                self.hits.push((key, (at, normal, area, color), !all_faces));
+                self.hits.push((key, (at, normal, area, color), source));
                 if all_faces && texture.is_some_and(|t| t.surface.two_sided) {
                     let opposite = Column {
                         negative: !key.negative,
                         ..key
                     };
                     self.hits
-                        .push((opposite, (at, normal.map(|n| -n), area, color), false));
+                        .push((opposite, (at, normal.map(|n| -n), area, color), source));
                 }
             }
         }
@@ -455,7 +473,7 @@ impl GroundRaster {
             ..Ground::default()
         };
         let mut previous = None;
-        for (column, point, terrain) in self.hits.into_iter().rev() {
+        for (column, point, source) in self.hits.into_iter().rev() {
             let depth = column.depth(point.0);
             if let Some((last, outer)) = previous {
                 if last == column {
@@ -472,7 +490,7 @@ impl GroundRaster {
                 ground.underside_samples += 1;
             }
             ground.samples.push(point);
-            ground.terrain.push(terrain);
+            ground.sources.push(source);
         }
         if ground.distant && ground.samples.len() > MAX_SURFACES {
             ground.keep_sheltered_ground();
@@ -509,16 +527,16 @@ impl Ground {
                 }
             }
         }
-        let mut terrain = self.terrain.iter().copied();
+        let mut sources = self.sources.iter().copied();
         let mut retained = Vec::new();
         self.samples.retain(|&(at, normal, ..)| {
             let [x, z] = tile(at);
             let keep = normal[1] < MIN_UP || covered[z * width + x];
-            let ground = terrain.next().unwrap_or(false);
-            if keep { retained.push(ground); }
+            let source = sources.next().unwrap_or(SampleSource::Mesh(0));
+            if keep { retained.push(source); }
             keep
         });
-        self.terrain = retained;
+        self.sources = retained;
     }
 
     // Only trim crowded local grids. Legacy scenes drop complete outer
@@ -580,7 +598,7 @@ impl Ground {
         // A negative inset or positive radius travels with the field.
         // The old field can still be drawn while its replacement builds.
         words[6] = (radius_squared.sqrt() - inset).to_bits();
-        for (&(at, normal, _, color), &terrain) in self.samples.iter().zip(&self.terrain) {
+        for (&(at, normal, _, color), &source) in self.samples.iter().zip(&self.sources) {
             if (inset > 0. && self.edge_distance(at) < inset)
                 || (radius_squared > 0. && self.distance_squared(at) >= radius_squared) {
                 continue;
@@ -595,18 +613,23 @@ impl Ground {
             let orientation = 2 * axis + usize::from(normal[axis] < 0.);
             let offset = cell(v) * usize::from(side) + cell(u);
             let column = HEADER + plane * orientation + offset;
-            if terrain {
-                words[HEADER + 6 * plane + offset] = id;
-                let half = 0.5 * step * (normal[0].abs() + normal[2].abs()) / normal[1];
-                low = low.min(at[1] - half);
-                high = high.max(at[1] + half);
-            }
+            let owner = match source {
+                SampleSource::Mesh(owner) => owner,
+                SampleSource::Terrain => {
+                    words[HEADER + 6 * plane + offset] = id;
+                    let half = 0.5 * step * (normal[0].abs() + normal[2].abs()) / normal[1];
+                    low = low.min(at[1] - half);
+                    high = high.max(at[1] + half);
+                    0
+                }
+            };
             let prev = words[column];
             words[column] = id;
             words.extend(at.map(f32::to_bits));
             words.extend(normal.map(f32::to_bits));
             words.extend(color.map(f32::to_bits));
-            words.push(prev);
+            // MAX_SURFACES leaves the upper half free for the TLAS owner.
+            words.push(prev | (u32::from(owner) << 16));
         }
         let Ok(surfaces) = usize::try_from(count) else { return 0 };
         if surfaces == 0 || surfaces > MAX_SURFACES {
@@ -667,6 +690,52 @@ struct Texture<'a> {
     surface: Surface,
     atlas: &'a MaterialAtlas,
     linear: &'a [f32],
+    distant_mean: Option<u32>,
+}
+
+// Project one full UV repeat into the ground grid. Keep point samples
+// for small charts and for strips that still resolve along either axis.
+fn tile_fits_sample(face: [Vertex; 3], ab: V3, ac: V3, axes: [usize; 2], step: f32) -> bool {
+    let delta = |v: Vertex| [v.uv[0] - face[0].uv[0], v.uv[1] - face[0].uv[1]];
+    let [u1, v1] = delta(face[1]);
+    let [u2, v2] = delta(face[2]);
+    let det = (u1 * v2 - u2 * v1).abs();
+    det >= 1. && axes.into_iter().all(|i| {
+        (ab[i] * v2 - ac[i] * v1).abs() + (ac[i] * u1 - ab[i] * u2).abs() <= step * det
+    })
+}
+
+impl MaterialAtlas {
+    pub(crate) fn diffuse_mean(&self, surface: Surface) -> V3 {
+        static LINEAR: std::sync::OnceLock<Vec<f32>> = std::sync::OnceLock::new();
+        let [x, y, width, height] = surface.color;
+        if width == 0 || height == 0 { return [1.; 3]; }
+        let constant = 1. - surface.metallic.clamp(0., 1.);
+        let fallback = [0.35 * constant; 3];
+        if self.rgba.is_empty() || width > self.width.saturating_sub(x)
+            || height > self.height.saturating_sub(y) {
+            return fallback;
+        }
+        let linear = LINEAR.get_or_init(crate::gltf_draw::srgb_lut);
+        let mapped = surface.material_flags & MAT_ALPHA_METAL != 0;
+        let mut sum = [0.0_f64; 3];
+        let stride = usize::try_from(self.width).unwrap_or(0);
+        let left = usize::try_from(x).unwrap_or(0);
+        let span = usize::try_from(width).unwrap_or(0);
+        let pixels = self.rgba.as_chunks::<4>().0;
+        for row in y..y + height {
+            let from = usize::try_from(row).unwrap_or(0) * stride + left;
+            let Some(line) = pixels.get(from..from + span) else { return fallback };
+            for pixel in line {
+                let diffuse = if mapped { 1. - f32::from(pixel[3]) / 255. } else { constant };
+                for i in 0..3 {
+                    sum[i] += f64::from(linear[usize::from(pixel[i])] * diffuse);
+                }
+            }
+        }
+        let count = f64::from(width) * f64::from(height);
+        sum.map(|v| genos_math::f32_from_f64(v / count))
+    }
 }
 
 impl Texture<'_> {
@@ -756,6 +825,7 @@ pub(crate) fn geometry_key(world: &World, eye: Option<V3>, distant: &[V3]) -> u6
         } = &object.kind
         {
             caster.key.hash(&mut hash);
+            caster.surface_owner().hash(&mut hash);
             pose.map(f32::to_bits).hash(&mut hash);
             color.map(f32::to_bits).hash(&mut hash);
             if let Some(index) = surface {
@@ -803,10 +873,78 @@ pub(crate) fn geometry_key(world: &World, eye: Option<V3>, distant: &[V3]) -> u6
 
 #[cfg(test)]
 mod tests {
-    use super::{GroundRaster, Vertex};
+    use super::{GroundRaster, SampleSource, Vertex};
     use crate::cone_field::{FieldVoxels, WHOLE_FINEST};
     use crate::{Bounds, DrawKind, Object, Surface, World, MAT_TERRAIN};
     use genos_scene::{Floor, Scene, Vec3};
+
+    #[test]
+    fn stacked_surfaces_keep_disjoint_owner_and_link_indices() {
+        let mut raster = GroundRaster::default();
+        for (depth, owner) in [(1., 7), (2., u16::MAX)] {
+            let face = [[0., 0.], [0.5, 0.], [0., 0.5]].map(|[x, y]| Vertex {
+                pos: [x, y, depth],
+                color: [1.; 3],
+                uv: [0.; 2],
+            });
+            raster.triangle(face, None, SampleSource::Mesh(owner));
+        }
+        let mut bytes = Vec::new();
+        let count = raster.resolve().append_visibility(&mut bytes);
+        assert!(count >= 2);
+        let word = |i: usize| u32::from_le_bytes(std::array::from_fn(|j| bytes[i * 4 + j]));
+        let plane = 128 * 128;
+        let head = word(7 + 4 * plane);
+        let record = |id: u32| {
+            assert!((1..=count).contains(&id));
+            7 + 7 * plane + 10 * usize::try_from(id - 1).unwrap_or_default()
+        };
+        let near = record(head);
+        assert_eq!(word(near + 2), 1_f32.to_bits());
+        assert_eq!(word(near + 9) >> 16, 7);
+        let far = record(word(near + 9) & 0xffff);
+        assert_eq!(word(far + 2), 2_f32.to_bits());
+        assert_eq!(word(far + 9), 0xffff_0000);
+    }
+
+    #[test]
+    fn checkerboard_reflects_linear_light_without_neighbor_bleed() {
+        let mut pixels = Vec::new();
+        for y in 0..8 {
+            pixels.extend([255, 0, 0, 255]);
+            for x in 0..8 {
+                let v = if (x + y) % 2 == 0 { 255 } else { 0 };
+                pixels.extend([v, v, v, v]);
+            }
+            pixels.extend([0, 255, 0, 255]);
+        }
+        let atlas = crate::MaterialAtlas::from_rgba(10, 8, pixels);
+        let mut tile = Surface {
+            color: [1, 0, 8, 8], metallic: 0.25, ..Surface::default()
+        };
+        let mean = atlas.diffuse_mean(tile);
+        assert_eq!(mean.map(f32::to_bits), [0.375_f32.to_bits(); 3]);
+        let linear = crate::gltf_draw::srgb_lut();
+        let texture = super::Texture {
+            surface: tile,
+            atlas: &atlas,
+            linear: &linear,
+            distant_mean: Some(crate::mesh_field::pack_rgb9e5(mean)),
+        };
+        for (width, expected) in [(1., 0.375_f32), (2., 0.75_f32)] {
+            let mut raster = GroundRaster { distant: true, ..GroundRaster::default() };
+            let face = [[0., 0.], [0., 2.], [2., 0.]].map(|[x, z]| Vertex {
+                pos: [x, 0., z],
+                color: [1.; 3],
+                uv: [x / width, z],
+            });
+            raster.triangle(face, Some(texture), SampleSource::Mesh(1));
+            let (_, (_, _, _, sample), _) = raster.hits[0];
+            assert_eq!(sample.map(f32::to_bits), [expected.to_bits(); 3]);
+        }
+        tile.material_flags |= crate::MAT_ALPHA_METAL;
+        assert_eq!(atlas.diffuse_mean(tile).map(f32::to_bits), [0; 3]);
+    }
 
     #[test]
     fn crowded_visibility_keeps_nearest_surfaces_in_either_draw_order() {
@@ -826,7 +964,7 @@ mod tests {
                     let at = super::add(centre, [offset(x), f32::from(deck) * 2., offset(z)]);
                     let up = if deck < 0 { 1. } else { -1. };
                     ground.samples.push((at, [0., up, 0.], 1., [1.; 3]));
-                    ground.terrain.push(false);
+                    ground.sources.push(SampleSource::Mesh(0));
                 }
             }
         }
@@ -893,7 +1031,7 @@ mod tests {
                             uv: [0.; 2],
                         }
                     });
-                    raster.triangle(face, None, true);
+                    raster.triangle(face, None, SampleSource::Mesh(1));
                 }
             }
             let ground = raster.resolve();
@@ -932,7 +1070,7 @@ mod tests {
                     color: [y + 0.1; 3],
                     uv: [0.; 2],
                 });
-                raster.triangle(face, None, false);
+                raster.triangle(face, None, SampleSource::Terrain);
             }
             let ground = raster.resolve();
             assert_eq!(ground.lower_samples, 2);
@@ -982,6 +1120,20 @@ mod tests {
         });
         let eye = [center[0], center[1] + 1.6, center[2]];
         (world, eye)
+    }
+
+    #[test]
+    fn foliage_and_oversized_object_indices_do_not_alias_other_reflectors() {
+        let (mut world, _) = regional_ground();
+        world.register_landscape(1);
+        let caster = &mut world.landscape[0];
+        for (index, expected) in [(0, 1), (65_534, u16::MAX), (65_535, 0), (65_536, 0)] {
+            caster.object = index;
+            assert_eq!(caster.surface_owner(), expected);
+        }
+        caster.object = 0;
+        caster.plant = Some(1);
+        assert_eq!(caster.surface_owner(), 0);
     }
 
     #[test]
@@ -1060,6 +1212,7 @@ mod tests {
         let first = &input.casters[0];
         let second = &input.casters[1];
         assert!(std::sync::Arc::ptr_eq(&first.mesh, &second.mesh));
+        assert_eq!([first.owner, second.owner], [2, 3]);
         assert_ne!(first.pose.map(f32::to_bits), second.pose.map(f32::to_bits));
         assert_ne!(first.color.map(f32::to_bits), second.color.map(f32::to_bits));
         assert!(first.material.is_some() && second.material.is_none());

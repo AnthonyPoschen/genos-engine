@@ -50,6 +50,11 @@ uint land_columns() { return land_base() + 7u; }
 uint land_point(uint id) {
     return land_columns() + 7u * land_side() * land_side() + (id - 1u) * 10u;
 }
+// Ground::append_visibility stores the next sample in the low half
+// and the TLAS instance custom index in the high half. Zero has no owner.
+uint land_next(uint point) {
+    return land_word(point + 9u) & 0xffffu;
+}
 uint land_count() {
     return land_word(land_base()+3u);
 }
@@ -111,7 +116,47 @@ uint land_match(ivec2 uv, int ax, vec3 pos, vec3 n) {
         vec3 delta = pos-land_vec(t);
         if (dot(n,normal) > LAND_MIN_ALIGNMENT && abs(dot(delta,normal)) < tolerance &&
             land_connected(id,delta)) return id;
-        id = land_word(t+9u);
+        id = land_next(t);
     }
     return 0u;
+}
+
+// A hardware ray supplies a position, but no geometric normal. Only
+// accept a unique front-facing sample from the fine surface grid. Reject
+// seams, silhouettes and competing planes rather than choosing a side.
+// The caller only enables this on a completed, current lighting solve.
+bool land_reflected(vec3 pos, vec3 ray, uint owner, out vec3 light) {
+    if (owner == 0u) return false;
+    const float min_facing = 0.25;
+    land_level = 0u;
+    uint grid = land_base();
+    if (grid == 0u) return false;
+    vec3 local = pos - land_vec(grid);
+    float size = land_step();
+    vec3 cells = local / size;
+    if (any(lessThan(cells, vec3(0))) || any(greaterThanEqual(cells, vec3(land_side())))) return false;
+    uint chosen = 0u;
+    for (int ax = 0; ax < 3; ++ax) {
+        ivec2 uv = ivec2(land_uv(cells, ax));
+        for (uint side = 0u; side < 2u; ++side) {
+            uint id = land_column(uv, uint(2*ax) + side);
+            while (id != 0u) {
+                uint point = land_point(id);
+                vec3 n = land_vec(point + 3u);
+                vec3 delta = pos - land_vec(point);
+                if (dot(n, ray) < -min_facing && abs(dot(n, delta)) < LAND_PLANE_TOLERANCE &&
+                    dot(delta, delta) <= size * size && land_connected(id, delta)) {
+                    if (chosen != 0u || (land_word(point + 9u) >> 16u) != owner) return false;
+                    chosen = id;
+                }
+                id = land_next(point);
+            }
+        }
+    }
+    if (chosen == 0u) return false;
+    uint values = land_values(chosen);
+    vec3 direct = lighting_unpack_rgb9e5(land_word(values));
+    vec3 bounce = lighting_unpack_rgb9e5(land_word(values + 3u));
+    light = direct + land_vec(land_point(chosen) + 6u) * (bounce / CONE_PI);
+    return true;
 }

@@ -577,6 +577,7 @@ fn a_visible_reserve_lamp_replaces_four_blocked_lamps_without_history() {
 
 #[test]
 fn beam_bounce_follows_the_floor_hit_and_clears_on_the_next_picture() {
+    use genos_render::foliage::{Plant, PlantMesh};
     use genos_scene::{Light, Scene, Vec3};
     let (_gpu, mut owner) = open();
     let mut world = super::ground_bounce_scene(0., 0., super::BounceScene::Open);
@@ -594,6 +595,19 @@ fn beam_bounce_follows_the_floor_hit_and_clears_on_the_next_picture() {
     let id = world.scene.light_len();
     let mut camera = Camera::opening();
     camera.set_pose(Vec3::new(0., 1., 3.), 0., -0.27);
+    let [a, b, c, d] = panel(0., 0.5, 0., 0.5);
+    world.add_terrain_plants(
+        PlantMesh {
+            vertices: vec![a, c, b, a, d, c],
+            normals: vec![[0., 0., -1.]; 6],
+            colors: vec![[0.02, 0.8, 0.02]; 6],
+        },
+        &[Plant {
+            root: camera.position + Vec3::Z * 0.25,
+            height: 2.,
+            yaw: 0.,
+        }],
+    ).expect("green reflector behind the camera");
     let window = &mut *owner.window;
     let renderer = &mut *owner.device;
     renderer.set_antialias(genos_render::Antialias::Taa);
@@ -624,6 +638,20 @@ fn beam_bounce_follows_the_floor_hit_and_clears_on_the_next_picture() {
             let blocked = read(&world);
             world.moving_occluders.clear();
             let clear = read(&world);
+            assert!(aim(&mut world.scene, id, Vec3::Z, 18., 10.));
+            let behind = read(&world);
+            for _ in 0..8 {
+                read(&world);
+            }
+            let held_behind = read(&world);
+            world.moving_occluders.push(genos_render::MovingOccluder {
+                pose: genos_scene::Mat4::from_translation(Vec3::new(0., 2., 2.3)).cols,
+                half: [1., 1., 0.1],
+                cylinder: false,
+            });
+            let covered = read(&world);
+            world.moving_occluders.clear();
+            let revealed = read(&world);
             assert!(aim(&mut world.scene, id, Vec3::Y, 18., 10.));
             let away = read(&world);
             assert!(aim(&mut world.scene, id, -Vec3::Y, 18., 10.));
@@ -636,15 +664,28 @@ fn beam_bounce_follows_the_floor_hit_and_clears_on_the_next_picture() {
             let gone = read(&world);
             let later = read(&world);
             eprintln!("{label} {mode:?} dark {dark:?}, on {on:?}, held {lit:?}, blocked {blocked:?}, clear {clear:?}, \
+                behind {behind:?} held {held_behind:?}, covered {covered:?}, revealed {revealed:?}, \
                 away {away:?}, back {back:?}, off {off:?}, again {again:?}, destroyed {gone:?} then {later:?}");
             assert!(lit[0] > dark[0] + 15, "missing floor bounce (guard {})", genos_render::BOUNCE_IN_COMPOSE);
+            let [red, green, blue] = held_behind;
+            assert!(
+                green > red.max(blue).max(dark[1]) + 10,
+                "{label} {mode:?} lost the offscreen green bounce (guard {})",
+                genos_render::BOUNCE_IN_COMPOSE
+            );
+            for first in [behind, revealed] {
+                assert!(
+                    first.into_iter().zip(held_behind).all(|(a, b)| a.abs_diff(b) <= 2),
+                    "{label} {mode:?} offscreen bounce {first:?}, held {held_behind:?}"
+                );
+            }
             if mode == ViewMode::Bounce {
                 assert!(lit[0] > lit[1] + 10 && blocked[0].abs_diff(dark[0]) <= 2, "{label} leaked through blocker");
             }
             for first in [on, back, clear, again] {
                 assert!(first[0].abs_diff(lit[0]) <= 2, "{label} took more than one frame to brighten");
             }
-            for sample in [away, off, gone, later] {
+            for sample in [covered, away, off, gone, later] {
                 assert!(sample.into_iter().zip(dark).all(|(a, b)| a.abs_diff(b) <= 2), "{label} left a glow");
             }
         }

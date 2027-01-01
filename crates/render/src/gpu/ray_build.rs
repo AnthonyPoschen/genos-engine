@@ -537,7 +537,7 @@ fn prepare(gpu: &Gpu, built: &mut Built, scene: &RayScene) -> Result<(), String>
         }
     }
     let mut packed = Vec::with_capacity(placements.len());
-    for &(transform, index, mask) in placements {
+    for &(transform, index, mask, owner) in placements {
         let reference = *built
             .meshes
             .addresses
@@ -545,7 +545,7 @@ fn prepare(gpu: &Gpu, built: &mut Built, scene: &RayScene) -> Result<(), String>
             .ok_or("missing ray mesh")?;
         packed.push(Instance {
             transform,
-            index_mask: u32::from(mask) << 24,
+            index_mask: (u32::from(mask) << 24) | u32::from(owner),
             offset_flags: DISABLE_FACING_CULL << 24,
             reference,
         });

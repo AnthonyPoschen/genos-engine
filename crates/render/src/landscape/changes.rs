@@ -39,6 +39,27 @@ fn placement(index: usize, pose: &Pose) -> u64 {
     hash.finish()
 }
 
+fn material(index: usize, source: u64) -> u64 {
+    if source == 0 { return 0; }
+    let mut hash = DefaultHasher::new();
+    (index, source).hash(&mut hash);
+    hash.finish()
+}
+
+// Several instances can share a tile whose atlas revision just changed.
+// Reduce it once during the update, even when the old tint no longer applies.
+type TileMeans = std::collections::HashMap<([u32; 4], u32, u32), [f32; 3]>;
+
+fn current_color(scene: Landscape<'_>, part: &super::Caster, tiles: &mut TileMeans) -> u32 {
+    let world = scene.world;
+    part.imported_albedo(world).unwrap_or_else(|| {
+        world.caster_albedo(part.object, |s| {
+            let id = (s.color, s.material_flags & crate::MAT_ALPHA_METAL, s.metallic.to_bits());
+            *tiles.entry(id).or_insert_with(|| world.color_atlas.diffuse_mean(s))
+        })
+    })
+}
+
 fn combined(fields: u64, geometry: u64, placements: u64) -> (u64, u64) {
     let mut hash = DefaultHasher::new();
     (fields, geometry, placements).hash(&mut hash);
@@ -47,14 +68,19 @@ fn combined(fields: u64, geometry: u64, placements: u64) -> (u64, u64) {
 
 #[derive(Default)]
 pub(super) struct Changes {
-    layout: Vec<(u64, bool)>,
+    layout: Vec<(u64, bool, u16)>,
     scenery_revision: Arc<()>,
+    atlas: u64,
     live: Vec<Run>,
     refresh: bool,
     checked: usize,
     poses: Vec<Pose>,
     placements: u64,
-    pending: Vec<(usize, Pose)>,
+    pending: Vec<(usize, Pose, u64)>,
+    sources: Vec<u64>,
+    pub(super) colors: Vec<u32>,
+    materials: u64,
+    next_materials: u64,
     next: u64,
 }
 
@@ -63,10 +89,10 @@ impl Changes {
         self.placements
     }
 
-    pub(super) fn ray_poses(&self, roots: &[usize]) -> Vec<([f32; 16], usize, bool)> {
+    pub(super) fn ray_poses(&self, roots: &[usize]) -> Vec<([f32; 16], usize, bool, u16)> {
         self.poses.iter().zip(roots).zip(&self.layout)
-            .filter_map(|((pose, &root), &(_, trim))| {
-                pose.map(|bits| (bits.map(f32::from_bits), root, trim))
+            .filter_map(|((pose, &root), &(_, trim, owner))| {
+                pose.map(|bits| (bits.map(f32::from_bits), root, trim, owner))
             })
             .collect()
     }
@@ -81,6 +107,7 @@ impl Changes {
 
     fn watch(&mut self, scene: Landscape<'_>) {
         self.scenery_revision = scene.world.scenery_revision.clone();
+        self.atlas = scene.world.color_atlas.key;
         self.live.clear();
         self.refresh = false;
         for (i, part) in scene.parts.iter().enumerate() {
@@ -113,7 +140,9 @@ impl Changes {
             return self.repack(scene, fields);
         }
         self.next = self.placements;
-        let same = std::sync::Arc::ptr_eq(&self.scenery_revision, &scene.world.scenery_revision);
+        self.next_materials = self.materials;
+        let same = self.atlas == scene.world.color_atlas.key
+            && std::sync::Arc::ptr_eq(&self.scenery_revision, &scene.world.scenery_revision);
         self.refresh = !same;
         self.checked = 0;
         // A batch shares one immutable placement index. Wind never moves its rest shadows.
@@ -124,14 +153,16 @@ impl Changes {
             self.refresh |= scene.parts[index].plant.is_some();
             let part = &scene.parts[index];
             let old = &self.poses[index];
-            if (part.key, part.detail) != self.layout[index] {
+            if (part.key, part.detail, part.surface_owner()) != self.layout[index] {
                 return self.repack(scene, fields);
             }
             let pose = scene.pose(part).map(|p| p.map(f32::to_bits));
-            if &pose != old {
+            let source = if part.plant.is_some() { 0 } else { scene.world.albedo_source(part.object) };
+            if &pose != old || source != self.sources[index] {
+                self.next_materials ^= material(index, source) ^ material(index, self.sources[index]);
                 // Indexing each term distinguishes swapped transforms on different meshes.
                 self.next ^= placement(index, old) ^ placement(index, &pose);
-                self.pending.push((index, pose));
+                self.pending.push((index, pose, source));
             }
         }
         // On replacement, even fixed poses may have changed. Reuse the
@@ -139,37 +170,53 @@ impl Changes {
         if self.refresh && self.pending.is_empty() {
             self.watch(scene);
         }
-        combined(fields, geometry, self.next)
+        combined(fields ^ self.next_materials, geometry, self.next)
     }
 
     fn repack(&mut self, scene: Landscape<'_>, fields: u64) -> (u64, u64) {
         self.pending.clear();
         self.checked = scene.parts.len();
         self.next = 0;
+        self.next_materials = 0;
         let mut layout = DefaultHasher::new();
         for (index, part) in scene.parts.iter().enumerate() {
-            (part.key, part.detail).hash(&mut layout);
+            (part.key, part.detail, part.surface_owner()).hash(&mut layout);
             let pose = scene.pose(part).map(|p| p.map(f32::to_bits));
             self.next ^= placement(index, &pose);
-            self.pending.push((index, pose));
+            let source = if part.plant.is_some() { 0 } else { scene.world.albedo_source(part.object) };
+            self.next_materials ^= material(index, source);
+            self.pending.push((index, pose, source));
         }
-        combined(fields, layout.finish() | 1, self.next)
+        combined(fields ^ self.next_materials, layout.finish() | 1, self.next)
     }
 
     pub(super) fn reset(&mut self, scene: Landscape<'_>) {
         self.watch(scene);
-        self.layout = scene.parts.iter().map(|p| (p.key, p.detail)).collect();
-        self.poses = self.pending.iter().map(|(_, pose)| *pose).collect();
+        self.layout = scene.parts.iter().map(|p| (p.key, p.detail, p.surface_owner())).collect();
+        self.poses = self.pending.iter().map(|(_, pose, _)| *pose).collect();
+        self.sources = self.pending.iter().map(|&(_, _, source)| source).collect();
+        let mut tiles = TileMeans::new();
+        self.colors = scene.parts.iter().map(|part| current_color(scene, part, &mut tiles)).collect();
+        self.materials = self.next_materials;
         self.placements = self.next;
     }
 
-    pub(super) fn apply(&mut self, scene: Landscape<'_>) -> impl Iterator<Item = usize> + '_ {
+    pub(super) fn apply<'a>(&'a mut self, scene: Landscape<'a>) -> impl Iterator<Item = usize> + 'a {
         if self.refresh {
             self.watch(scene);
         }
         self.placements = self.next;
-        self.pending.iter().map(|&(index, pose)| {
-            self.poses[index] = pose;
+        self.materials = self.next_materials;
+        let mut tiles = TileMeans::new();
+        let sources = &mut self.sources;
+        let colors = &mut self.colors;
+        let poses = &mut self.poses;
+        self.pending.iter().map(move |&(index, pose, source)| {
+            if sources[index] != source {
+                sources[index] = source;
+                colors[index] = current_color(scene, &scene.parts[index], &mut tiles);
+            }
+            poses[index] = pose;
             index
         })
     }
