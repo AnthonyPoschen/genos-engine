@@ -94,7 +94,7 @@ shared bool s_is_masked;
 shared float s_mat_cutoff;
 shared vec4 s_mat_color_rect;
 shared uint s_far_exceeded;
-shared vec4 s_clip_pos[128];
+shared float s_clip_w[128];
 shared vec3 s_world_pos[128];
 shared vec2 s_screen_pos[128];
 shared vec2 s_uv[128];
@@ -107,6 +107,70 @@ float edge_fn(vec2 a, vec2 b, vec2 p) {
 bool is_top_left_i(ivec2 a, ivec2 b) {
     ivec2 e = b - a;
     return (e.y < 0) || (e.y == 0 && e.x > 0);
+}
+
+void sample_pixel(ivec2 pixel, vec2 weights, uvec3 ids, uint vis_id) {
+    if (nanite_scope_reject(vec2(pixel) + 0.5, u.circle_mask)) return;
+    float w0 = weights.x;
+    float w1 = weights.y;
+    float w2 = 1.0 - w0 - w1;
+    float z = w0 * s_depth[ids.x] + w1 * s_depth[ids.y] + w2 * s_depth[ids.z];
+    if (!(z > 0.0 && z <= 1.0)) return;
+    uint64_t packed = (uint64_t(floatBitsToUint(z)) << 32ul) | uint64_t(vis_id);
+    uint index = uint(pixel.y) * u.viewport_and_count.x + uint(pixel.x);
+    if (packed <= vis_buffer[index]) return;
+
+    bool portal = s_is_viewmodel != 0u && u.circle_mask.w == 0.0 && shade_u.scope_portal_a.w > 0.0;
+    if (portal || s_far_exceeded != 0u || s_is_masked) {
+        float pw0 = w0 * (1.0 / s_clip_w[ids.x]);
+        float pw1 = w1 * (1.0 / s_clip_w[ids.y]);
+        float pw2 = w2 * (1.0 / s_clip_w[ids.z]);
+        float inv_pw = 1.0 / max(pw0 + pw1 + pw2, 1e-12);
+        if (portal || s_far_exceeded != 0u) {
+            vec3 wp = (s_world_pos[ids.x] * pw0 + s_world_pos[ids.y] * pw1 + s_world_pos[ids.z] * pw2) * inv_pw;
+            if (portal && nanite_scope_portal_cuts(
+                wp + shade_u.world_origin_and_pad.xyz, s_is_viewmodel, u.circle_mask,
+                shade_u.scope_portal_a, shade_u.scope_portal_b, shade_u.scope_portal_c
+            )) return;
+            if (s_far_exceeded != 0u) {
+                vec3 from_eye = wp - shade_u.cam_pos_and_pad.xyz;
+                float dist_m = (shade_u.view_forward_and_ortho.w > 0.0)
+                    ? dot(from_eye, shade_u.view_forward_and_ortho.xyz)
+                    : length(from_eye);
+                if (dist_m > shade_u.cam_pos_and_pad.w) return;
+            }
+        }
+        if (s_is_masked) {
+            vec2 uv = (s_uv[ids.x] * pw0 + s_uv[ids.y] * pw1 + s_uv[ids.z] * pw2) * inv_pw;
+            if (nanite_alpha_clipped(
+                material_color, shade_u.atlas_grids.xy, shade_u.mesh_and_atlas.z,
+                shade_u.atlas_bases.x, shade_u.atlas_bases.z, s_mat_color_rect, s_mat_cutoff, uv
+            )) return;
+        }
+    }
+    atomicMax(vis_buffer[index], packed);
+}
+
+// Very large projected triangles can occur on forced software draws or near the eye.
+int64_t wide_edge(ivec2 a, ivec2 b, ivec2 p) {
+    return int64_t(b.x - a.x) * int64_t(p.y - a.y) - int64_t(b.y - a.y) * int64_t(p.x - a.x);
+}
+
+void raster_wide(ivec2 a, ivec2 b, ivec2 c, ivec3 bias, ivec2 lo, ivec2 hi, uvec3 ids, uint vis_id) {
+    int64_t det = wide_edge(a, b, c);
+    if (det <= 0l) return;
+    float inv_area = 1.0 / float(det);
+    for (int py = lo.y; py <= hi.y; ++py) {
+        for (int px = lo.x; px <= hi.x; ++px) {
+            ivec2 p = ivec2(px, py) * 16 + 8;
+            int64_t e0 = wide_edge(b, c, p);
+            int64_t e1 = wide_edge(c, a, p);
+            int64_t e2 = wide_edge(a, b, p);
+            if (((e0 + bias.x) | (e1 + bias.y) | (e2 + bias.z)) >= 0l) {
+                sample_pixel(ivec2(px, py), vec2(float(e0), float(e1)) * inv_area, ids, vis_id);
+            }
+        }
+    }
 }
 
 void main() {
@@ -206,7 +270,7 @@ void main() {
             }
         }
         vec4 clip = u.view_proj * vec4(world_pos, 1.0);
-        s_clip_pos[lane] = clip;
+        s_clip_w[lane] = clip.w;
         if (clip.w > 1e-6) {
             float inv_w = 1.0 / clip.w;
             s_screen_pos[lane] = (clip.xy * inv_w * 0.5 + 0.5) * vec2(wf, hf);
@@ -228,10 +292,7 @@ void main() {
             continue;
         }
 
-        vec4 c0 = s_clip_pos[li0];
-        vec4 c1 = s_clip_pos[li1];
-        vec4 c2 = s_clip_pos[li2];
-        if (c0.w <= 1e-6 || c1.w <= 1e-6 || c2.w <= 1e-6) {
+        if (s_clip_w[li0] <= 1e-6 || s_clip_w[li1] <= 1e-6 || s_clip_w[li2] <= 1e-6) {
             continue;
         }
 
@@ -254,144 +315,49 @@ void main() {
         vec2 v0 = s0;
         vec2 v1 = (area > 0.0) ? s1 : s2;
         vec2 v2 = (area > 0.0) ? s2 : s1;
-        float z0 = s_depth[li0];
-        float z1 = (area > 0.0) ? s_depth[li1] : s_depth[li2];
-        float z2 = (area > 0.0) ? s_depth[li2] : s_depth[li1];
-        vec3 wp0 = s_world_pos[li0];
-        vec3 wp1 = (area > 0.0) ? s_world_pos[li1] : s_world_pos[li2];
-        vec3 wp2 = (area > 0.0) ? s_world_pos[li2] : s_world_pos[li1];
-        vec2 uv0 = s_is_masked ? s_uv[li0] : vec2(0.0);
-        vec2 uv1 = s_is_masked ? ((area > 0.0) ? s_uv[li1] : s_uv[li2]) : vec2(0.0);
-        vec2 uv2 = s_is_masked ? ((area > 0.0) ? s_uv[li2] : s_uv[li1]) : vec2(0.0);
-        float iw0 = 1.0 / c0.w;
-        float iw1 = 1.0 / ((area > 0.0) ? c1.w : c2.w);
-        float iw2 = 1.0 / ((area > 0.0) ? c2.w : c1.w);
-        bool need_portal = (s_is_viewmodel != 0u) && (u.circle_mask.w == 0.0) && (shade_u.scope_portal_a.w > 0.0);
-        bool need_far_clip = (s_far_exceeded != 0u);
-        bool need_persp = need_portal || need_far_clip || s_is_masked;
         // Snap screen coordinates to 28.4 fixed-point (1/16 px subpixel) for
         // watertight hardware-matching top-left rasterization with zero diagonal cracks.
         ivec2 iv0 = ivec2(floor(v0 * 16.0 + 0.5));
         ivec2 iv1 = ivec2(floor(v1 * 16.0 + 0.5));
         ivec2 iv2 = ivec2(floor(v2 * 16.0 + 0.5));
-        int64_t i_area = int64_t(iv1.x - iv0.x) * int64_t(iv2.y - iv0.y)
-            - int64_t(iv1.y - iv0.y) * int64_t(iv2.x - iv0.x);
-        if (i_area <= 0l) {
-            continue;
-        }
-        float inv_area = 1.0 / float(i_area);
-
-        // Sub-pixel, off-screen, and scissor bounding-box culling.
+        // Fixed-point pixel centres are 16*n+8. Cull before reading attributes
+        // or setting up edge equations for triangles with no candidate sample.
         ivec2 bb_min = min(iv0, min(iv1, iv2));
         ivec2 bb_max = max(iv0, max(iv1, iv2));
-        int x_lo = max(int(ceil((float(bb_min.x) - 8.0) * (1.0 / 16.0))), sc_x0);
-        int x_hi = min(int(floor((float(bb_max.x) - 8.0) * (1.0 / 16.0))), sc_x1);
-        int y_lo = max(int(ceil((float(bb_min.y) - 8.0) * (1.0 / 16.0))), sc_y0);
-        int y_hi = min(int(floor((float(bb_max.y) - 8.0) * (1.0 / 16.0))), sc_y1);
-        if (x_lo > x_hi || y_lo > y_hi) {
+        ivec2 lo = max((bb_min + 7) >> 4, ivec2(sc_x0, sc_y0));
+        ivec2 hi = min((bb_max - 8) >> 4, ivec2(sc_x1, sc_y1));
+        if (any(greaterThan(lo, hi))) {
             continue;
         }
 
-        int64_t bias0 = is_top_left_i(iv1, iv2) ? 0l : -1l;
-        int64_t bias1 = is_top_left_i(iv2, iv0) ? 0l : -1l;
-        int64_t bias2 = is_top_left_i(iv0, iv1) ? 0l : -1l;
-
-        int64_t dx0 = int64_t(iv2.x - iv1.x);
-        int64_t dy0 = int64_t(iv2.y - iv1.y);
-        int64_t dx1 = int64_t(iv0.x - iv2.x);
-        int64_t dy1 = int64_t(iv0.y - iv2.y);
-        int64_t dx2 = int64_t(iv1.x - iv0.x);
-        int64_t dy2 = int64_t(iv1.y - iv0.y);
-
-        int64_t step_x0 = -dy0 * 16l;
-        int64_t step_x1 = -dy1 * 16l;
-        int64_t step_x2 = -dy2 * 16l;
-        int64_t step_y0 = dx0 * 16l;
-        int64_t step_y1 = dx1 * 16l;
-        int64_t step_y2 = dx2 * 16l;
-
-        int64_t start_px = int64_t(x_lo) * 16l + 8l;
-        int64_t start_py = int64_t(y_lo) * 16l + 8l;
-        int64_t e0_row = dx0 * (start_py - int64_t(iv1.y)) - dy0 * (start_px - int64_t(iv1.x)) + bias0;
-        int64_t e1_row = dx1 * (start_py - int64_t(iv2.y)) - dy1 * (start_px - int64_t(iv2.x)) + bias1;
-        int64_t e2_row = dx2 * (start_py - int64_t(iv0.y)) - dy2 * (start_px - int64_t(iv0.x)) + bias2;
-
+        uvec3 ids = (area > 0.0) ? uvec3(li0, li1, li2) : uvec3(li0, li2, li1);
         uint vis_id = (vis_slot << 8u) | (tri & 0x7Fu);
-
-        for (int py = y_lo; py <= y_hi; ++py) {
-            int64_t e0 = e0_row;
-            int64_t e1 = e1_row;
-            int64_t e2 = e2_row;
-            for (int px = x_lo; px <= x_hi; ++px) {
-                if ((e0 | e1 | e2) >= 0l) {
-                    vec2 p = vec2(float(px) + 0.5, float(py) + 0.5);
-                    if (!nanite_scope_reject(p, u.circle_mask)) {
-                        float w0 = float(e0 - bias0) * inv_area;
-                        float w1 = float(e1 - bias1) * inv_area;
-                        float w2 = 1.0 - w0 - w1;
-                        float z = w0 * z0 + w1 * z1 + w2 * z2;
-                        if (z > 0.0 && z <= 1.0) {
-                            uint64_t packed = (uint64_t(floatBitsToUint(z)) << 32ul) | uint64_t(vis_id);
-                            uint pixel_idx = uint(py) * width + uint(px);
-                            if (packed > vis_buffer[pixel_idx]) {
-                                bool keep = true;
-                                if (need_persp) {
-                                    float pw0 = w0 * iw0;
-                                    float pw1 = w1 * iw1;
-                                    float pw2 = w2 * iw2;
-                                    float inv_pw = 1.0 / max(pw0 + pw1 + pw2, 1e-12);
-                                    if (need_portal || need_far_clip) {
-                                        vec3 wp = (wp0 * pw0 + wp1 * pw1 + wp2 * pw2) * inv_pw;
-                                        if (need_portal && nanite_scope_portal_cuts(
-                                            wp + shade_u.world_origin_and_pad.xyz,
-                                            s_is_viewmodel,
-                                            u.circle_mask,
-                                            shade_u.scope_portal_a,
-                                            shade_u.scope_portal_b,
-                                            shade_u.scope_portal_c
-                                        )) {
-                                            keep = false;
-                                        }
-                                        if (keep && need_far_clip) {
-                                            vec3 from_eye = wp - shade_u.cam_pos_and_pad.xyz;
-                                            float dist_m = (shade_u.view_forward_and_ortho.w > 0.0)
-                                                ? dot(from_eye, shade_u.view_forward_and_ortho.xyz)
-                                                : length(from_eye);
-                                            if (dist_m > shade_u.cam_pos_and_pad.w) {
-                                                keep = false;
-                                            }
-                                        }
-                                    }
-                                    if (keep && s_is_masked) {
-                                        vec2 uv = (uv0 * pw0 + uv1 * pw1 + uv2 * pw2) * inv_pw;
-                                        if (nanite_alpha_clipped(
-                                            material_color,
-                                            shade_u.atlas_grids.xy,
-                                            shade_u.mesh_and_atlas.z,
-                                            shade_u.atlas_bases.x,
-                                            shade_u.atlas_bases.z,
-                                            s_mat_color_rect,
-                                            s_mat_cutoff,
-                                            uv
-                                        )) {
-                                            keep = false;
-                                        }
-                                    }
-                                }
-                                if (keep) {
-                                    atomicMax(vis_buffer[pixel_idx], packed);
-                                }
-                            }
-                        }
-                    }
+        ivec3 bias = ivec3(is_top_left_i(iv1, iv2), is_top_left_i(iv2, iv0), is_top_left_i(iv0, iv1)) - 1;
+        // Every edge product uses differences within the triangle box.
+        // 2*32767^2 + 1 fits a signed word, including the top-left bias.
+        if (any(greaterThan(uvec2(bb_max) - uvec2(bb_min), uvec2(32767u)))) {
+            raster_wide(iv0, iv1, iv2, bias, lo, hi, ids, vis_id);
+            continue;
+        }
+        ivec3 dx = ivec3(iv2.x, iv0.x, iv1.x) - ivec3(iv1.x, iv2.x, iv0.x);
+        ivec3 dy = ivec3(iv2.y, iv0.y, iv1.y) - ivec3(iv1.y, iv2.y, iv0.y);
+        int det = dx.z * (iv2.y - iv0.y) - dy.z * (iv2.x - iv0.x);
+        if (det <= 0) {
+            continue;
+        }
+        float inv_area = 1.0 / float(det);
+        ivec2 start = lo * 16 + 8;
+        ivec3 row = dx * (start.y - ivec3(iv1.y, iv2.y, iv0.y))
+                  - dy * (start.x - ivec3(iv1.x, iv2.x, iv0.x)) + bias;
+        for (int py = lo.y; py <= hi.y; ++py) {
+            ivec3 e = row;
+            for (int px = lo.x; px <= hi.x; ++px) {
+                if ((e.x | e.y | e.z) >= 0) {
+                    sample_pixel(ivec2(px, py), vec2(e.xy - bias.xy) * inv_area, ids, vis_id);
                 }
-                e0 += step_x0;
-                e1 += step_x1;
-                e2 += step_x2;
+                e -= dy * 16;
             }
-            e0_row += step_y0;
-            e1_row += step_y1;
-            e2_row += step_y2;
+            row += dx * 16;
         }
     }
 }

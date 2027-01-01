@@ -497,3 +497,55 @@ fn nanite_full_gpu_pipeline_cull_raster_classify_shade_and_stream() {
     let outcome = pool.complete_upload(1, tasks[0].key, tasks[0].generation, checksum, checksum);
     assert_eq!(outcome, UploadOutcome::GroupActivated { group_id: 1 });
 }
+
+#[test]
+fn software_raster_keeps_shared_edges_at_subpixel_and_wide_spans() -> Result<(), String> {
+    let mut renderer = Renderer::open_offscreen(128, 128)?;
+    let instance = GpuInstanceRecord::new(
+        [0, 0], [0., 0., -4.], [0., 0., 0., 1.], 1.,
+        PipelineBin::Opaque, true, false, 0, 0, 1., 1, 0,
+    );
+    let sphere = [0., 0., 0., 1.5];
+    let cluster = GpuClusterRecord {
+        bounds_center_radius: sphere,
+        self_group_bounds_center_radius: sphere,
+        parent_bounds_center_radius: sphere,
+        cone_apex_self_error: [0.; 4],
+        cone_axis_cutoff: [0.; 4],
+        parent_error: f32::MAX,
+        page_id: 0,
+        child_group_id: INVALID_GPU_ID,
+        material_id: 0,
+        vertex_offset: 0,
+        index_offset: 0,
+        tri_and_vert_count: 2 | (4 << 16),
+        asset_and_mip: 0,
+    };
+    // The diagonal passes through pixel centres. The last two projections
+    // straddle the 32-bit edge accumulator limit, clipped to the same view.
+    for (span, expected) in [(0.75, 0), (2., 4), (32., 1024), (2047., 16384), (2048., 16384)] {
+        let mut projection = perspective_reversed_z(90_f32.to_radians(), 1., 0.1);
+        projection[0] = span / 32.;
+        projection[5] = span / 32.;
+        let vertices = [[-1., -1.], [1., -1.], [1., 1.], [-1., 1.]]
+            .map(|[x, y]| NaniteClusterVertex::new([x, y, 0.], [0., 0., 1.], [0.; 2]));
+        let report = renderer.run_nanite_full_gpu(&NaniteFullFrameInput {
+            width: 128,
+            height: 128,
+            instances: &[instance],
+            clusters: &[cluster],
+            vertices: &vertices,
+            indices: &[0, 1, 2, 0, 2, 3],
+            materials: &[],
+            color_atlas_rgba: None,
+            view_proj: projection,
+            eye: [0.; 3],
+            lod_error_px: 1.,
+            sw_raster_tri_px: 1.0e9,
+            readback_gbuf: false,
+        }, 1)?;
+        assert_eq!(report.sw_cluster_count, 1);
+        assert_eq!(report.visible_pixels, expected, "projected span {span}");
+    }
+    Ok(())
+}

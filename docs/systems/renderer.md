@@ -1289,6 +1289,14 @@ after the flight fence, so the last frames can lack GPU results.
 Run the profile check on a supported Vulkan device with
 `cargo test --locked --release -p genos-render --test nanite_presented standard_world_room_renders_exclusively_through_nanite -- -- --performance-profile`.
 
+For distant views compare `sw` and `shade` at the same visible cluster count.
+The [software rasterizer](../../crates/render/shaders/cluster_sw_raster.comp)
+skips triangles whose bounds contain no pixel centres. It evaluates edges
+in 32 bits for spans up to 32,767 sixteenths of a pixel and switches to
+64 bits above that limit. Run
+`cargo test -p genos-render --test nanite_gpu software_raster_keeps_shared_edges`
+to check coverage on both sides of that threshold.
+
 ## Warm geometry before a turn
 
 In a terrain world, Nanite scans nearby objects in all directions at rest.
