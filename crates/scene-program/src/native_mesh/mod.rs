@@ -171,7 +171,7 @@ fn packed_surface(world: &mut SurfaceBatch<'_>, snapshot: &MeshSnapshot, materia
         Some(copy(normal)),
         material.roughness.clamp(MIN_ROUGHNESS, 1.0),
         material.metallic.clamp(0.0, 1.0),
-        MAT_BASE | MAT_PBR | MAT_ALPHA_METAL | MAT_NORMAL_ROUGH,
+        MAT_BASE | MAT_PBR | MAT_ALPHA_METAL | MAT_NORMAL_ROUGH | genos_render::MAT_BAKED_VISIBILITY,
     )
 }
 
@@ -503,6 +503,7 @@ fn add_lit_pbr_surface(
         let nr_pixels = usize::try_from(u64::from(nw) * u64::from(nh)).ok()?;
         let mut nr_rgba = vec![0_u8; nr_pixels * 4];
         let min_rough_byte = quantize_u8(MIN_ROUGHNESS);
+        let factor = quantize_u8(roughness);
         for y in 0..nh {
             for x in 0..nw {
                 let dst = usize::try_from((y * nw + x) * 4).unwrap_or(0);
@@ -510,21 +511,25 @@ fn add_lit_pbr_surface(
                     .normal
                     .as_ref()
                     .map_or([128, 128, 255], |nm| sample_nearest_rgb(nm, x, y, nw, nh));
-                nr_rgba[dst] = n[0];
-                nr_rgba[dst + 1] = n[1];
-                nr_rgba[dst + 2] = n[2];
-                nr_rgba[dst + 3] = maps
+                let rough = maps
                     .roughness
                     .as_ref()
-                    .map_or(255, |rm| sample_nearest_r(rm, x, y, nw, nh).max(min_rough_byte));
+                    .map_or(factor, |rm| sample_nearest_r(rm, x, y, nw, nh).max(min_rough_byte));
+                let texel = if maps.normal.is_some() {
+                    let ao = maps.ao.as_ref().map_or(255, |map| sample_nearest_r(map, x, y, nw, nh));
+                    genos_render::pack_visible_normal([n[0], n[1]], ao, rough)
+                } else {
+                    [128, 128, 255, rough]
+                };
+                nr_rgba[dst..dst + 4].copy_from_slice(&texel);
             }
         }
         if maps.normal.is_none() {
             flags |= MAT_FLAT_NORMAL;
+        } else {
+            flags |= genos_render::MAT_BAKED_VISIBILITY;
         }
-        if maps.roughness.is_some() {
-            flags |= MAT_NORMAL_ROUGH;
-        }
+        flags |= MAT_NORMAL_ROUGH;
         Some((nw, nh, nr_rgba))
     } else {
         None
@@ -677,7 +682,13 @@ mod tests {
             assert_eq!([rgba[0], rgba[4]], [0, 255], "{channel:?}");
             if channel == ViewChannel::Lit {
                 assert_eq!([rgba[3], rgba[7]], [17, 61]);
-                assert_eq!(world.normal_atlas.rgba[..8], [127, 128, 255, 10, 127, 128, 255, 160]);
+                assert_eq!(surface.material_flags & genos_render::MAT_BAKED_VISIBILITY, genos_render::MAT_BAKED_VISIBILITY);
+                let normals = &world.normal_atlas.rgba;
+                assert_eq!([normals[2], normals[6]], [255, 0], "blocked and open");
+                for (texel, roughness) in normals[..8].as_chunks::<4>().0.iter().zip([10., 160.]) {
+                    assert_eq!(texel[..2], [127, 128]);
+                    assert!((1.125 * f32::from(texel[3]) - roughness).abs() < 1.);
+                }
             }
         }
         std::fs::remove_dir_all(dir).expect("remove texture directory");

@@ -111,7 +111,7 @@ pub(super) fn packed_maps(paths: [&str; 3], preview: (u32, u32)) -> Option<Packe
     {
         apply_ao(&mut rgb[..3], ao);
         rgb[3] = metal;
-        xyz[3] = rough.max(min_rough);
+        *xyz = genos_render::pack_visible_normal([xyz[0], xyz[1]], ao, rough.max(min_rough));
     }
     let maps = [color, normal];
     cache().insert(Entry::Packed { sources, maps: maps.clone() });

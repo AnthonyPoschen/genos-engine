@@ -62,7 +62,7 @@ mod wire;
 mod world;
 
 pub use aa::Antialias;
-pub use gltf_draw::{PreparedSurfaces, SurfaceBatch};
+pub use gltf_draw::{pack_visible_normal, PreparedSurfaces, SurfaceBatch, MAT_BAKED_VISIBILITY};
 pub use budget::{FrameMemory, ImageAdmit};
 pub use cache_probe::{offer_origin, CacheQuery, StoredCell};
 pub use cascade::{CascadeTimes, Level0Voxel};

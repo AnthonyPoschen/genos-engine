@@ -493,6 +493,7 @@ fn rerun_shader_pieces() {
         "glass.frag",
         "depth_mask.frag",
         "material_atlas.glsl",
+        "material_moments.glsl",
         "nanite_atlas.glsl",
         "gbuffer_layout.glsl",
         "wire.vert",

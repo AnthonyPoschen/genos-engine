@@ -1451,6 +1451,15 @@ fn landscape_props_block_the_sun_until_hidden() {
 
 #[test]
 fn a_landscape_occlusion_map_only_attenuates_bounce() {
+    check_landscape_visibility(false);
+}
+
+#[test]
+fn a_shared_landscape_occlusion_map_only_attenuates_bounce() {
+    check_landscape_visibility(true);
+}
+
+fn check_landscape_visibility(shared: bool) {
     use genos_load::{
         GltfMesh, GltfScene, Image, MeshInstance, PbrMaterial, Primitive, Sampler, TextureSlot,
     };
@@ -1468,8 +1477,9 @@ fn a_landscape_occlusion_map_only_attenuates_bounce() {
     });
     let mut camera = Camera::opening();
     camera.set_pose(Vec3::new(0.0, 2.0, 3.0), 0.0, 0.0);
-    let uv = vec![[0.75, 0.5]; 4];
     let chart = vec![[0.0, 0.5], [1.0, 0.5], [1.0, 0.5], [0.0, 0.5]];
+    let uv = if shared { chart.clone() } else { vec![[0.75, 0.5]; 4] };
+    let slot = |image| TextureSlot { image, texcoord: 0, scale: 1.0, sampler: Sampler::default() };
     world.add_landscape(&GltfScene {
         meshes: vec![GltfMesh {
             primitives: vec![Primitive {
@@ -1493,15 +1503,16 @@ fn a_landscape_occlusion_map_only_attenuates_bounce() {
             width: 2,
             height: 1,
             pixels: vec![0, 255, 255, 255, 255, 255, 255, 255],
+        }, Image {
+            width: 2, height: 1, pixels: [128, 128, 255, 255].repeat(2),
+        }, Image {
+            width: 2, height: 1, pixels: vec![255; 8],
         }],
         materials: vec![PbrMaterial {
             metallic: 0.0,
-            occlusion_texture: Some(TextureSlot {
-                image: 0,
-                texcoord: 1,
-                scale: 1.0,
-                sampler: Sampler::default(),
-            }),
+            base_color_texture: shared.then(|| slot(2)),
+            normal_texture: shared.then(|| slot(1)),
+            occlusion_texture: Some(TextureSlot { texcoord: if shared { 0 } else { 1 }, ..slot(0) }),
             ..PbrMaterial::default()
         }],
         ..GltfScene::default()

@@ -39,6 +39,7 @@ layout(location = 0) out vec4 out_color;
 #include "beach.glsl"
 #include "lighting_pack.glsl"
 #include "material_atlas.glsl"
+#include "material_moments.glsl"
 #include "gbuffer_layout.glsl"
 #include "scope_portal.glsl"
 
@@ -402,6 +403,7 @@ void main() {
         }
     }
     uint surface_normal = 0u;
+    uint material_occlusion = 0u;
     float rough = v_rough;
     float metal = v_metal;
     bool textured = v_uv.x >= 0.0 && v_atlas.z > 0.5;
@@ -439,6 +441,7 @@ void main() {
             if (want_normal || want_rough) {
                 vec4 norm_tex = filtered_material(material_normal, atlas_mode.normal_grid, atlas_mode.normal_lod,
                     atlas_mode.normal_last_lod, v_normal_atlas * exp2(-float(atlas_mode.normal_base)), uv, uv_dx, uv_dy);
+                material_occlusion = material_moments(norm_tex, v_mat);
                 if (want_normal) {
                     // ADR 0035: Z is rebuilt from RG on the RGBA8 path and the BC5 path.
                     vec2 xy = norm_tex.xy * kSnormToSigned - 1.0;
@@ -503,6 +506,7 @@ void main() {
         stored_albedo = vec3(0.0);
     }
     uint color = packUnorm4x8(vec4(stored_albedo, two_sided ? 1.0 / 255.0 : 0.0));
+    color |= material_occlusion;
     if (v_occlusion_rect.z > 0.0) {
         float visibility = material_normal_fetch(v_occlusion_rect, fract(v_occlusion_uv)).r;
         float strength = float((v_mat >> 8u) & 255u) / GBUF_UNORM_BYTE;

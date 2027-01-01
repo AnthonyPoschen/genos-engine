@@ -668,7 +668,7 @@ mod tests {
         let surf = vw.world().surfaces[surface.expect("surface")];
         assert_eq!(
             surf.material_flags,
-            MAT_BASE | MAT_PBR | MAT_ALPHA_METAL | MAT_NORMAL_ROUGH
+            MAT_BASE | MAT_PBR | MAT_ALPHA_METAL | MAT_NORMAL_ROUGH | genos_render::MAT_BAKED_VISIBILITY
         );
         assert!(surf.color[2] == 2 && surf.color[3] == 2);
         assert!(surf.normal[2] == 2 && surf.normal[3] == 2);
@@ -677,8 +677,12 @@ mod tests {
         // Color atlas RGB is AO-darkened (< 200) and alpha holds metallic (~210).
         assert!(vw.world().color_atlas.rgba[0] < 180, "AO darkened red: {}", vw.world().color_atlas.rgba[0]);
         assert_eq!(vw.world().color_atlas.rgba[3], 210, "metallic stored in color alpha");
-        // Normal atlas RGB holds tangent-space normal and alpha holds roughness (~90).
-        assert_eq!(&vw.world().normal_atlas.rgba[..4], &[128, 192, 255, 90]);
+        let texel = &vw.world().normal_atlas.rgba[..4];
+        assert_eq!(texel[2], 127, "half occluded");
+        let [x, y] = [texel[0], texel[1]].map(|v| (f32::from(v) - 127.5) / 0.75);
+        assert!(x.abs() < 1.0 && (y - 64.5).abs() < 1.0, "tangent tilt");
+        let roughness = 1.125 * f32::from(texel[3]) - 0.125 * 0.75 * (0.5 * 0.5) * 255.0;
+        assert!((roughness - 90.0).abs() < 1.0, "{roughness}");
 
         // Test channel inspection modes on the same PBR snapshot.
         for (channel, expected_rgb) in [

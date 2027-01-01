@@ -19,6 +19,7 @@
 #include "lighting_pack.glsl"
 #include "nanite_common.glsl"
 #include "nanite_atlas.glsl"
+#include "material_moments.glsl"
 #include "grass_palette.glsl"
 
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
@@ -710,6 +711,7 @@ void main() {
         vec3 cover = vec3(v0.color_skin.x >> 24u, v1.color_skin.x >> 24u, v2.color_skin.x >> 24u);
         albedo *= dot(cover, bary) / 255.;
     }
+    uint material_occlusion = 0u;
     uint surface_normal = green && (mat.extra_flags.y & 2u) != 0u ? lighting_pack_leaf(transmission) : 0u;
     if (is_terrain) {
         PatchMap patches = PatchMap(uvec2(0), vec2(0.), 0., 0., -1., 0.);
@@ -799,6 +801,7 @@ void main() {
                     ddx_uv,
                     ddy_uv
                 );
+                material_occlusion = material_moments(norm_tex, world_flags);
                 if (want_normal) {
                     vec2 xy = norm_tex.xy * 2.0 - 1.0;
                     float z = sqrt(max(0.0, 1.0 - dot(xy, xy)));
@@ -847,6 +850,7 @@ void main() {
     gbuf.words[base + 0u] = floatBitsToUint(distance_m);
     gbuf.words[base + 1u] = weather_normal(lighting_pack_normal(shading_normal), film);
     uint color_word = packUnorm4x8(vec4(stored_albedo, two_sided ? (1.0 / 255.0) : 0.0));
+    color_word |= material_occlusion;
     if (mat.occlusion_atlas_rect.z > 0.5 && (world_flags & MAT_OCCLUSION) != 0u) {
         vec2 occ_uv0 = uintBitsToFloat(v0.color_skin.yz);
         vec2 occ_uv1 = uintBitsToFloat(v1.color_skin.yz);

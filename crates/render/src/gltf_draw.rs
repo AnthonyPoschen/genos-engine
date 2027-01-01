@@ -558,7 +558,9 @@ impl World {
                         built.glass = Some(crate::Glass::pane(m.base_color[3]));
                         built.cutoff = 0.0;
                     }
-                    let slot = m.occlusion_texture.filter(|s| cooked.is_none() && s.scale > 0.0);
+                    let slot = m.occlusion_texture.filter(|s| {
+                        cooked.is_none() && s.scale > 0.0 && built.material_flags & WEIGHTED_MOMENTS == 0
+                    });
                     let chart = slot.map(|_| (instance.mesh, part));
                     *surfaces.entry((index, chart, pavement)).or_insert_with(|| {
                         if let Some(drain) = pavement {
@@ -1026,6 +1028,61 @@ fn is_pavement(node: Option<&str>, material: Option<&PbrMaterial>) -> bool {
     material.and_then(|m| m.name.as_deref()).and_then(|s| s.split_whitespace().next()).is_some_and(paved)
 }
 
+// The occlusion-strength byte is free on surfaces without a separate chart.
+const NORMAL_MOMENTS: u32 = 1 << 8;
+const WEIGHTED_MOMENTS: u32 = 1 << 9;
+/// The base colour already includes visibility. Use it only to weight normal directions.
+pub const MAT_BAKED_VISIBILITY: u32 = NORMAL_MOMENTS | WEIGHTED_MOMENTS | (1 << 10);
+
+/// Encode a normal-atlas texel for a surface with [`MAT_BAKED_VISIBILITY`].
+#[must_use]
+#[inline]
+pub fn pack_visible_normal(xy: [u8; 2], visibility: u8, roughness: u8) -> [u8; 4] {
+    const VARIATION: f32 = 0.125;
+    let [x, y] = xy.map(|v| f32::from(v) * (2.0 / 255.0) - 1.0);
+    let second = (x * x + y * y).min(1.0);
+    let weight = 0.5 + 0.5 * f32::from(visibility) / 255.0;
+    let roughness = f32::from(roughness) / 255.0;
+    [
+        quantize_u8(0.5 + 0.5 * x * weight),
+        quantize_u8(0.5 + 0.5 * y * weight),
+        255 - visibility,
+        quantize_u8((roughness + VARIATION * weight * second) / (1.0 + VARIATION)),
+    ]
+}
+
+fn normal_moments(material: &PbrMaterial, images: &[Image], image: &mut RgbaImage) -> u32 {
+    let (w, h, pixels) = image;
+    let Some(normal) = material.normal_texture else { return 0 };
+    let occlusion = material.occlusion_texture.filter(|s| s.scale > 0.0 && crate::gate::guard(crate::GLTF_OCCLUSION));
+    let aligned = if let Some(slot) = occlusion {
+        let Some(map) = images.get(slot.image) else { return 0 };
+        if normal.texcoord != 0 || slot.texcoord != 0 || normal.sampler != slot.sampler
+            || (map.width, map.height) != (*w, *h) || map.pixels.len() < pixels.len()
+        {
+            return 0;
+        }
+        Some((map.pixels.as_chunks::<4>().0, slot.scale.clamp(0.0, 1.0)))
+    } else {
+        None
+    };
+    let factor = quantize_u8(material.roughness);
+    for (i, texel) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        if material.metallic_roughness_texture.is_none() {
+            texel[3] = factor;
+        }
+        if let Some((ao, strength)) = aligned {
+            let blocked = (1.0 - f32::from(ao[i][0]) / 255.0) * strength;
+            *texel = pack_visible_normal([texel[0], texel[1]], quantize_u8(1.0 - blocked), texel[3]);
+        } else {
+            let x = f32::from(texel[0]) * (2.0 / 255.0) - 1.0;
+            let y = f32::from(texel[1]) * (2.0 / 255.0) - 1.0;
+            texel[2] = quantize_u8(x * x + y * y);
+        }
+    }
+    NORMAL_MOMENTS | MAT_NORMAL_ROUGH | if aligned.is_some() { WEIGHTED_MOMENTS } else { 0 }
+}
+
 fn build_surface(
     m: &PbrMaterial,
     images: &[Image],
@@ -1036,9 +1093,13 @@ fn build_surface(
     let store_height = opaque && m.height_in_base_alpha && m.metallic == 0.0;
     let store_metal = opaque && !store_height && m.metallic_roughness_texture.is_some();
     let color_rect = place_image(color, bake_diffuse(m, images, store_metal));
-    let (normal_image, flat_normal, rough_in_alpha) = bake_normal_rough(m, images);
+    let (mut normal_image, flat_normal, rough_in_alpha) = bake_normal_rough(m, images);
+    // Cutouts keep their own visibility chart. Transparent neighbours
+    // cannot vote on the coverage of an opaque texel at a coarser mip.
+    let moments = normal_image.as_mut().filter(|_| opaque && !flat_normal && color_rect[2] > 0)
+        .map_or(0, |image| normal_moments(m, images, image));
     let normal_rect = place_image(normal, normal_image);
-    let mut flags = MAT_PBR;
+    let mut flags = MAT_PBR | moments;
     if color_rect[2] > 0 {
         flags |= MAT_BASE;
         if store_height {
@@ -1703,6 +1764,61 @@ mod tests {
             skin: None,
         });
         scene
+    }
+
+    #[test]
+    fn aligned_visibility_survives_minification_and_biases_the_normal_toward_the_open_texel() {
+        let mut scene = textured_quad(0.0, AlphaMode::Opaque);
+        let slot = scene.materials[0].base_color_texture.unwrap();
+        scene.images.extend([
+            Image { width: 2, height: 1, pixels: vec![51, 128, 230, 255, 204, 128, 230, 255] },
+            Image { width: 2, height: 1, pixels: vec![0, 102, 0, 255, 255, 102, 0, 255] },
+        ]);
+        scene.materials[0].normal_texture = Some(genos_load::TextureSlot { image: 1, ..slot });
+        let orm = genos_load::TextureSlot { image: 2, ..slot };
+        scene.materials[0].metallic_roughness_texture = Some(orm);
+        scene.materials[0].occlusion_texture = Some(orm);
+        let mut world = empty_world();
+        let id = world.add_gltf(&scene, &identity_pose(), false)[0];
+        assert!(world.mesh_occlusion(&world.objects[id].kind).is_none(), "no second AO lookup");
+        assert_eq!(&world.color_atlas.rgba[..3], &[255, 0, 0], "direct red stays open");
+        let mip = crate::material_stream::downsample(2, 1, &world.normal_atlas.rgba[..8]);
+        let [x, _, blocked, rough] = mip.rgba.as_chunks::<4>().0[0].map(|v| f32::from(v) / 255.0);
+        assert!((blocked - 0.5).abs() < 0.01);
+        let tilt = (2.0 * x - 1.0) / 0.75;
+        assert!((tilt - 0.2).abs() < 0.01, "{tilt}");
+        let filtered = 1.125 * rough - 0.125 * tilt * tilt * 0.75;
+        assert!((filtered - 0.43).abs() < 0.005, "{filtered}");
+
+        scene.materials[0].alpha_mode = AlphaMode::Mask(0.5);
+        let mut leaves = empty_world();
+        let id = leaves.add_gltf(&scene, &identity_pose(), false)[0];
+        assert!(leaves.mesh_occlusion(&leaves.objects[id].kind).is_some(), "cutout chart");
+
+        scene.materials[0].alpha_mode = AlphaMode::Opaque;
+        scene.materials[0].occlusion_texture = Some(genos_load::TextureSlot { texcoord: 1, ..orm });
+        let mut chart = empty_world();
+        let id = chart.add_gltf(&scene, &identity_pose(), false)[0];
+        assert!(chart.mesh_occlusion(&chart.objects[id].kind).is_some(), "independent UV chart");
+    }
+
+    #[test]
+    fn opposite_normals_retain_more_variation_than_a_flat_surface_at_the_same_mean() {
+        let mut scene = textured_quad(0.0, AlphaMode::Opaque);
+        let slot = scene.materials[0].base_color_texture.unwrap();
+        scene.materials[0].normal_texture = Some(genos_load::TextureSlot { image: 1, ..slot });
+        scene.materials[0].roughness = 0.4;
+        scene.images.push(Image {
+            width: 4,
+            height: 1,
+            pixels: vec![51, 128, 230, 255, 204, 128, 230, 255, 127, 128, 255, 255, 128, 128, 255, 255],
+        });
+        let mut world = empty_world();
+        world.add_gltf(&scene, &identity_pose(), false);
+        let mip = crate::material_stream::downsample(4, 1, &world.normal_atlas.rgba[..16]);
+        assert_eq!(&mip.rgba[..2], &mip.rgba[4..6]);
+        assert_eq!([mip.rgba[2], mip.rgba[6]], [92, 0]);
+        assert_eq!([mip.rgba[3], mip.rgba[7]], [102, 102]);
     }
 
     #[test]

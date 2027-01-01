@@ -739,6 +739,12 @@ A sharp texture near the camera can keep the entire atlas at full resolution. A 
 
 When an RGBA colour or normal page changes, the graphics queue builds smaller levels for that atlas. Each linear blit reads the previous level. Transfer barriers order the clear, publication and blits.
 
+For opaque RGBA8 materials the glTF importer stores tangent XY and its squared length in the normal atlas. The mip filter averages both. The difference between the mean squared length and the squared mean measures normal variation. The shader adds one eighth of that variation to roughness. A uniform slope keeps its original roughness.
+
+When an opaque glTF visibility map shares the normal map's first UV set, sampler and dimensions, both fit in one lookup. The blue byte holds blocked light. Open texels contribute twice the weight of fully blocked texels to the average direction. The alpha byte combines roughness with the weighted squared length. Both G-buffer paths decode the average direction and the variation after filtering. Cone resolve and fill read visibility from the existing seven G-buffer bits. Separate UV charts and alpha cutouts retain their own lookup. Transparent neighbours must not reduce an opaque leaf's visibility. Native mesh colours already include occlusion, so their visibility only weights the normal. Cooked BC5 maps and finish layers keep their original formats.
+
+Run `cargo test -p genos-render --lib gltf_draw::tests` to check opposing normals, filtered visibility and the independent chart fallback. Run `cargo test -p genos-scene-program --features mesh --lib packed_occlusion` for native map packing. Run `cargo test -p genos-render --test gate_presented landscape_occlusion_map -- --test-threads=1` to check that direct light stays constant on both packed and independent charts while bounce changes.
+
 The shader filters opaque colour, terrain grain and packed normal, roughness and occlusion maps. It estimates the long and short axes of each pixel in texture space, including diagonal views. It blends adjacent mip levels across the short axis and samples along the long axis. Each tap stays within the material rectangle. Filtering stops before the shorter side of the rectangle drops below four texels.
 
 `MaterialSettings::anisotropy` limits the sample count. Choose 4, 8 or 16. The default is 8. Block-compressed images still have only the resident level. Height tracing and alpha coverage use the resident level so depth and shading agree.
