@@ -57,6 +57,18 @@ pub fn build_foliage_clusters(
     colors: &[[f32; 3]],
     material_id: u32,
 ) -> CachedFoliageMesh {
+    let uv = super::blade::coordinates(positions, colors);
+    with_coordinates(positions, positions, normals, colors, &uv, material_id)
+}
+
+fn with_coordinates(
+    source_positions: &[[f32; 3]],
+    positions: &[[f32; 3]],
+    normals: &[[f32; 3]],
+    colors: &[[f32; 3]],
+    uv: &[[f32; 2]],
+    material_id: u32,
+) -> CachedFoliageMesh {
     if positions.is_empty() {
         return CachedFoliageMesh {
             clusters: Vec::new(),
@@ -79,17 +91,16 @@ pub fn build_foliage_clusters(
         };
     }
 
-    let uv = super::blade::coordinates(positions, colors);
     let (mut clusters, mut vertices, indices) =
-        build_runtime_clusters(positions, normals, &uv, colors, &[], material_id, 0);
+        build_runtime_clusters(positions, normals, uv, colors, &[], material_id, 0);
 
     // Foliage is two-sided: disable cluster backface cone culling.
     for rec in &mut clusters {
         rec.cone_axis_cutoff[3] = 1.0;
     }
 
-    let cover = super::blade::Cover::new(positions);
-    prepare_blades(positions, &mut vertices, &cover);
+    let cover = super::blade::Cover::new(source_positions);
+    prepare_blades(source_positions, &mut vertices, &cover);
 
     // Build distant 4x4x4 voxel brick & average canopy albedo.
     let seq_indices: Vec<u32> = (0..positions.len())
@@ -362,6 +373,39 @@ fn prepare_blades(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grass_reuses_three_templates_and_keeps_each_surviving_tip() {
+        let Some(mesh) = crate::foliage::bundle_preview("grass:dense:2") else {
+            panic!("missing dense grass fixture");
+        };
+        let points = &mesh.vertices;
+        let full = build_foliage_clusters(points, &mesh.normals, &mesh.colors, 0);
+        let tips = |mesh: &CachedFoliageMesh| {
+            mesh.vertices
+                .iter()
+                .filter(|v| v.pos_u[1] > 0.)
+                .map(|v| (v.pos_u.map(f32::to_bits), (v.normal_v[3].to_bits(), v.color_skin)))
+                .collect::<std::collections::HashMap<_, _>>()
+        };
+        let source = tips(&full);
+        assert_eq!(source.len() * 3, points.len());
+        for crown in points.chunks_exact(21) {
+            let bands = crown.chunks_exact(3).map(|tri| {
+                let [x, y, z] = tri[2];
+                source[&[x, y, z, 0.].map(f32::to_bits)].0
+            });
+            assert_eq!(bands.collect::<std::collections::HashSet<_>>().len(), 3);
+        }
+        for (far, retained) in [(false, 3), (true, 1)] {
+            let lower = reduced::infill(points, &mesh.normals, &mesh.colors, far);
+            let visible = tips(&lower);
+            assert_eq!(visible.len(), retained * points.len() / 21);
+            for (point, detail) in visible {
+                assert_eq!(source.get(&point), Some(&detail));
+            }
+        }
+    }
 
     #[test]
     fn foliage_clusters_assign_bottom_up_skeletal_wind_weights_and_voxel_brick() {

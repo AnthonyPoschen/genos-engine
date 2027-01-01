@@ -1,0 +1,77 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+#include "detail_height.glsl"
+#define BLADE_BAKE
+#include "blade.glsl"
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(rgba8, binding = 0) uniform image2D templates;
+layout(push_constant) uniform Bake { int level; } pc;
+
+void blade_material(int band, vec2 at, out vec4 color, out vec4 surface) {
+    bool grass = band % 3 == 1;
+    bool folded = band % 3 == 2;
+    float x = at.x * 2. - 1.;
+    float width = abs(x);
+    float t = at.y;
+    vec2 metres = grass ? vec2(0.014, 0.16) : vec2(0.16, 0.34);
+    vec3 p = vec3(at * metres, 0.) + vec3(0.37, 0.17, 0.29) * float(band + 1);
+    vec4 stain = terrain_noise(p * 24.);
+    const float cell_frequency = 132.;
+    const float stain_warp = 0.43;
+    vec4 cells = terrain_noise(p * cell_frequency + stain_warp * stain.w);
+    vec4 pores = terrain_noise(p * 510.);
+    float sweep = 1.05 + 1.25 * width;
+    float phase = grass ? x * 3. : t * (6.4 + 1.1*t) - width*sweep + sign(x)*0.09;
+    phase += 0.10 * stain.w + 0.035 * cells.w;
+    float rib = fract(phase + 0.5) - 0.5;
+    float radius = grass ? 0.085 : mix(0.095, 0.023, width);
+    float veins = 1. - smoothstep(0., radius, abs(rib));
+    if (!grass) {
+        float fork = max(0., width - 0.32 - 0.12*stain.w);
+        float split = abs(rib + fork*0.62);
+        veins += 0.47 * smoothstep(0., 0.12, fork) * (1. - smoothstep(0., 0.046, split));
+        veins *= smoothstep(0., 0.16, t) * (1. - smoothstep(0.76, 1., width));
+        if (folded) {
+            float mainRib = 1. - smoothstep(0., mix(0.057, 0.009, t), width);
+            float rim = smoothstep(0.95, 1., width);
+            veins = max(veins, 1.55*mainRib + 0.57*rim);
+        }
+    }
+    float flecks = smoothstep(0.51, 0.88, cells.w + 0.33 * stain.w);
+    float age = clamp(0.4 + 0.55 * stain.w + 0.27 * cells.w, 0., 1.);
+    float tone = 0.18 * stain.w + 0.105 * cells.w + 0.065 * pores.w;
+    vec3 pigment = vec3(0.83, 0.93, 1.12) + vec3(0.29, 0.09, -0.13) * age
+        + tone + vec3(0.38, 0.27, 0.12) * veins + vec3(0.26, -0.13, -0.22) * flecks;
+    vec3 relief = stain.xyz * 0.046 + cells.xyz * 0.066 + pores.xyz * 0.07;
+    float rough = clamp(0.55 + 0.14 * stain.w + 0.08 * cells.w + 0.09 * veins, 0.38, 0.82);
+    float transmission = clamp((grass ? 0.86 : 0.72) - 0.32 * veins - 0.15 * cells.w, 0.18, 1.);
+    color = vec4(pigment * 0.5, transmission);
+    surface = vec4(relief + 0.5, rough);
+}
+
+vec4 reduce_tile(ivec2 src) {
+    return 0.25 * (imageLoad(templates, src) + imageLoad(templates, src + ivec2(1, 0))
+        + imageLoad(templates, src + ivec2(0, 1)) + imageLoad(templates, src + ivec2(1)));
+}
+
+void main() {
+    int band = int(gl_GlobalInvocationID.z);
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 extent = imageSize(templates);
+    ivec2 tile = extent / BLADE_GRID;
+    if (any(greaterThanEqual(pixel, tile >> pc.level))) return;
+    ivec2 surface_offset = ivec2(0, extent.y / 2);
+    ivec2 dst = blade_origin(tile, band, pc.level) + pixel;
+    vec4 color, surface;
+    if (pc.level == 0) {
+        blade_material(band, (vec2(pixel) + 0.5) / vec2(tile), color, surface);
+    } else {
+        ivec2 src = blade_origin(tile, band, pc.level - 1) + pixel * 2;
+        color = reduce_tile(src);
+        surface = reduce_tile(src + surface_offset);
+    }
+    imageStore(templates, dst, color);
+    imageStore(templates, dst + surface_offset, surface);
+}

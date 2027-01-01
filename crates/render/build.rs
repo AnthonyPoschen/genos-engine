@@ -317,6 +317,7 @@ fn write_shader_glue(
         "nanite_shade_args.comp",
         "nanite_post_args.comp",
         "vis_shade.comp",
+        "blade_templates.comp",
         "cluster_sw_raster.comp",
         "cluster_voxel_raster.comp",
         "cluster_task.task",

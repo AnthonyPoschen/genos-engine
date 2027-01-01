@@ -18,6 +18,9 @@ pub(super) const USAGE_INDIRECT: u32 = 0x100;
 pub(super) const MAX_PAGE_REQUESTS: u32 = 4096;
 pub(super) const DRAW_INDIRECT_BYTES: u64 = 20;
 pub(super) const GBUF_HEADER_BYTES: u64 = 16;
+pub(super) const BLADE_WIDTH: u32 = 128;
+pub(super) const BLADE_HEIGHT: u32 = 256;
+pub(super) const BLADE_BANDS: u32 = 9;
 
 pub(super) fn software_queue_bytes(slots: u64, max_storage_range: u32) -> u64 {
     let visible_slots = slots.min(0x00ff_ffff);
@@ -289,6 +292,9 @@ pub(super) struct PersistentBuffers {
     pub(super) color_ready: bool,
     pub(super) normal_image: Image,
     pub(super) normal_ready: bool,
+    pub(super) blade_image: Image,
+    pub(super) blade_sampler: Handle,
+    pub(super) blades_ready: bool,
     pub(super) sampler: Handle,
     pub(super) filtered_sampler: Handle,
     pub(super) filtered_formats: Option<([i32; 2], bool)>,
@@ -358,6 +364,7 @@ impl Default for PersistentBuffers {
             hiz_ready: false, hiz_populated: false, prev_view_proj: None,
             color_image: Image::empty(), color_dims: (0, 0), color_ready: false,
             normal_image: Image::empty(), normal_ready: false, sampler: null_mut(),
+            blade_image: Image::empty(), blade_sampler: null_mut(), blades_ready: false,
             filtered_sampler: null_mut(), filtered_formats: None,
             pool_epoch: 0, pool_cluster_bytes: 0, pool_vertex_bytes: 0, pool_index_bytes: 0,
             pool_residency_filled_bytes: 0,
@@ -382,6 +389,9 @@ impl PersistentBuffers {
             if !self.filtered_sampler.is_null() {
                 (gpu.fns.destroy_sampler)(gpu.device, self.filtered_sampler, null());
             }
+            if !self.blade_sampler.is_null() {
+                (gpu.fns.destroy_sampler)(gpu.device, self.blade_sampler, null());
+            }
             for view in self.hiz_mip_views.drain(..) {
                 if !view.is_null() {
                     (gpu.fns.destroy_image_view)(gpu.device, view, null());
@@ -391,6 +401,7 @@ impl PersistentBuffers {
         gpu.destroy_image(&mut self.hiz_image);
         gpu.destroy_image(&mut self.color_image);
         gpu.destroy_image(&mut self.normal_image);
+        gpu.destroy_image(&mut self.blade_image);
         for slot in &mut self.retired_pool {
             for mut buf in slot.drain(..) {
                 gpu.destroy_buffer(&mut buf);
@@ -641,6 +652,12 @@ pub(super) fn stage_nanite_textures(
     bufs: &mut PersistentBuffers,
     color_atlas_rgba: Option<(&[u8], u32, u32)>,
 ) -> Result<StagedTextures, String> {
+    if bufs.blade_image.image.is_null() {
+        bufs.blade_image = gpu.make_image(37, 0x4 | 0x8, 1, BLADE_WIDTH * BLADE_BANDS, BLADE_HEIGHT * 3)?;
+    }
+    if bufs.blade_sampler.is_null() {
+        bufs.blade_sampler = gpu.make_atlas_sampler(true)?;
+    }
     let white_px: [u8; 4] = [255, 255, 255, 255];
     let flat_normal: [u8; 4] = [128, 128, 255, 255];
     let (color_bytes, cw, ch, force_color) = match color_atlas_rgba {

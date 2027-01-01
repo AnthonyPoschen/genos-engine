@@ -39,23 +39,24 @@ pub(super) fn coordinates(vertices: &[[f32; 3]], colors: &[[f32; 3]]) -> Vec<[f3
             }
         }
     }
-    let mut groups = HashMap::<usize, Vec<usize>>::new();
+    let mut groups = HashMap::new();
     for i in active {
-        groups
+        let next = [0., 6., 12.][groups.len() % 3];
+        let (_, ids) = groups
             .entry(root(&mut parents, i))
-            .or_default()
-            .extend(3 * i..3 * i + 3);
+            .or_insert_with(|| (next, Vec::new()));
+        ids.extend(3 * i..3 * i + 3);
     }
     let p = |i: usize| point(vertices[i]);
-    for ids in groups.values() {
+    for (offset, ids) in groups.values() {
         if ids.len() == 3 {
-            // A grass triangle has two root corners and a single tip.
-            for (&i, coord) in ids.iter().zip([[-1., 2.], [1., 2.], [0., 3.]]) {
+            let base = 2. + offset;
+            for (&i, coord) in ids.iter().zip([[-1., base], [1., base], [0., base + 1.]]) {
                 uv[i] = coord;
             }
             continue;
         }
-        if folded(ids, vertices, &mut uv) {
+        if folded(ids, vertices, &mut uv, *offset) {
             continue;
         }
         let far = |a: Vec3| {
@@ -87,7 +88,7 @@ pub(super) fn coordinates(vertices: &[[f32; 3]], colors: &[[f32; 3]]) -> Vec<[f3
         let along = axis / (b - a).length();
         for &i in ids {
             let d = p(i) - a;
-            uv[i] = [d.dot(across), d.dot(along)];
+            uv[i] = [d.dot(across), offset + d.dot(along).clamp(0., 1.)];
         }
     }
     uv
@@ -160,7 +161,7 @@ impl Cover {
 // A folded blade has two triangles at each pole and four per interval.
 // Check the shared edges before using the middle column as the vein.
 // Measuring arc length keeps the texture attached on curled leaves.
-fn folded(ids: &[usize], vertices: &[[f32; 3]], uv: &mut [[f32; 2]]) -> bool {
+fn folded(ids: &[usize], vertices: &[[f32; 3]], uv: &mut [[f32; 2]], offset: f32) -> bool {
     if ids.len() < 24 || !ids.len().is_multiple_of(12) {
         return false;
     }
@@ -219,12 +220,34 @@ fn folded(ids: &[usize], vertices: &[[f32; 3]], uv: &mut [[f32; 2]]) -> bool {
         return false;
     }
     coords.insert(key(end[2]), [0., length]);
-    // The 4..5 band signals a blade with known margins to blade_finish.
     for &i in ids {
         let [x, y] = coords[&key(i)];
-        uv[i] = [x, 4. + y / length];
+        uv[i] = [x, offset + 4. + y / length];
     }
     true
+}
+
+#[test]
+fn leaves_at_one_bud_keep_separate_continuous_patterns() {
+    let bud = [0.; 3];
+    let mut points = Vec::new();
+    for dir in [[1., 0.], [-1., 0.], [0., 1.]] {
+        let [x, z] = dir;
+        let tip = [x, 2., z];
+        let left = [0.5 * x - z, 1., 0.5 * z + x];
+        let right = [0.5 * x + z, 1., 0.5 * z - x];
+        points.extend([bud, right, tip, tip, left, bud]);
+    }
+    let uv = coordinates(&points, &[[0., 1., 0.]; 18]);
+    let mut variants = std::collections::HashSet::new();
+    for leaf in uv.chunks_exact(6) {
+        assert_eq!(leaf[0].map(f32::to_bits), leaf[5].map(f32::to_bits));
+        assert_eq!(leaf[2].map(f32::to_bits), leaf[3].map(f32::to_bits));
+        let base = leaf[0][1];
+        assert!(leaf.iter().all(|[_, t]| (base..=base + 1.).contains(t)));
+        variants.insert(base.to_bits());
+    }
+    assert_eq!(variants.len(), 3);
 }
 
 #[test]

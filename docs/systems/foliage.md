@@ -82,11 +82,23 @@ clusters. Each connected blade gets coordinates along and across its surface.
 Two leaves that meet at a bud keep separate coordinates. A single triangle
 represents a grass blade with two root corners followed by the tip.
 
-Genos shades green plant surfaces with veins, pigment variation and fine
-relief. The pattern follows the undeformed mesh through wind and fades as
-the details become smaller than a pixel. The shader infers leaf tissue from
-green pigment. Brown stems and dried leaves keep their existing finish.
-This heuristic can miss red foliage or include green stems.
+Genos bakes three patterns each for grass, broad leaves and folded leaves
+when it allocates the [blade atlas](../../crates/render/shaders/blade_templates.comp).
+The 3.375 MiB image holds colour, transmission, relief and roughness at
+eight resolutions. A seven-blade grass crown shares three patterns. Each
+blade still has its own shape, tint, wind weights and lighting. The pattern
+follows the undeformed mesh through wind. Blades that survive a change of
+detail keep their surface coordinates and sky exposure.
+
+The shader filters between adjacent resolutions and fades the fine detail
+as the pixel footprint grows. It infers leaf tissue from green pigment.
+Brown stems and dried leaves keep their existing finish. This heuristic
+can miss red foliage or include green stems.
+
+Run `cargo test -p genos-render --lib grass_reuses_three_templates` to check
+the seven blades and both coarse levels. Use
+`cargo test -p genos-render --test gate_presented -- small_leaves_have_surface_detail leaves_transmit_backlight --test-threads=1`
+to check the surface and transmission in the presented image.
 
 Genos weights each vertex colour by triangle area when it registers a plant.
 Each half of a distant voxel crown uses its own colour. The upper and

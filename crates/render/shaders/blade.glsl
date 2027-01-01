@@ -1,60 +1,47 @@
-// UVs follow a connected blade before the wind palette moves its vertices.
-// Keep the centre rib supplied by the artist. The lateral veins sweep
-// toward the tip, and the finest forks fade first as the blade recedes.
-float blade_finish(vec3 p, vec2 uv, vec2 dx, vec2 dy, float span, mat3 basis,
-                   inout vec3 pigment, inout vec3 normal, inout float rough) {
-    const float folded_uv_threshold = 3.5;
-    bool folded = uv.y > folded_uv_threshold;
-    const float grass_uv_threshold = 1.5;
-    bool grass = !folded && uv.y > grass_uv_threshold;
-    float t = uv.y - (folded ? 4. : grass ? 2. : 0.);
-    float width = abs(uv.x);
-    float near = 1. - smoothstep(0.006, 0.025, span);
-    float fine = 1. - smoothstep(0.0005, 0.0035, span);
-    vec4 stain = nanite_terrain_noise(p * 24.);
-    const float cell_frequency = 132.;
-    const float stain_warp = 0.43;
-    vec4 cells = nanite_terrain_noise(p * cell_frequency + stain_warp * stain.w);
-    vec4 pores = fine > 0. ? nanite_terrain_noise(p * 510.) : vec4(0.);
-    // Slightly stagger the two sides. The main veins turn toward the tip,
-    // thinning at the margin. A fork joins its parent part way across.
-    float side = sign(uv.x);
-    float sweep = 1.05 + 1.25 * width;
-    float phase = t * (6.4 + 1.1*t) - width*sweep + side*0.09;
-    vec2 rate = vec2(-side*(1.05 + 2.5*width), 6.4 + 2.2*t);
-    if (grass) {
-        phase = uv.x * 3.;
-        rate = vec2(3.,0.);
-    }
-    float footprint = max(abs(dot(dx,rate)),abs(dot(dy,rate)));
-    float visible = 1. - smoothstep(0.12,0.48,footprint);
-    phase += 0.10 * stain.w + 0.035 * cells.w;
-    float rib = fract(phase + 0.5) - 0.5;
-    float radius = grass ? 0.085 : mix(0.095,0.023,width);
-    float veins = (1. - smoothstep(0.,radius + footprint*0.42,abs(rib))) * visible;
-    if (!grass) {
-        float fork = max(0.,width - 0.32 - 0.12*stain.w);
-        float split = abs(rib + fork*0.62);
-        veins += 0.47 * smoothstep(0.,0.12,fork) * visible *
-                 (1. - smoothstep(0.,0.046 + footprint*0.35,split));
-        veins *= smoothstep(0.,0.16,t) * (1.-smoothstep(0.76,1.,width));
-        if (folded) {
-            float pixel = max(abs(dx.x),abs(dy.x));
-            float mid = mix(0.057,0.009,t);
-            float mainRib = (1.-smoothstep(0.,mid+pixel*0.55,width)) *
-                            (1.-smoothstep(0.018,0.14,pixel));
-            float rim = smoothstep(0.95-pixel*0.4,1.,width) * (1.-smoothstep(0.02,0.11,pixel));
-            veins = max(veins, 1.55*mainRib + 0.57*rim);
-        }
-    }
-    float flecks = smoothstep(0.51,0.88,cells.w + 0.33 * stain.w);
-    float age = clamp(0.4 + 0.55 * stain.w + 0.27 * cells.w,0.,1.);
-    float tone = 0.18 * stain.w + 0.105 * cells.w + 0.065 * pores.w * fine;
-    pigment *= mix(vec3(1.),vec3(0.83,0.93,1.12) + vec3(0.29,0.09,-0.13) * age
-                  + tone + vec3(0.38,0.27,0.12) * veins + vec3(0.26,-0.13,-0.22)*flecks,near);
-    if (grass) pigment *= mix(0.61,1.06,smoothstep(0.,0.88,t));
-    vec3 relief = basis * (stain.xyz*0.046 + cells.xyz*0.066 + pores.xyz*0.07*fine);
-    normal = normalize(normal + near * (relief - normal * dot(normal,relief)));
-    rough = clamp(0.55 + 0.14 * stain.w + 0.08 * cells.w + 0.09 * veins,0.38,0.82);
-    return clamp((grass ? 0.86 : 0.72) - near * (0.32 * veins + 0.15 * cells.w),0.18,1.);
+const ivec2 BLADE_GRID = ivec2(9, 3);
+
+ivec2 blade_origin(ivec2 tile, int band, int level) {
+    ivec2 origin = ivec2(band * tile.x, 0);
+    if (level != 0) origin += ivec2(tile.x - (tile.x >> (level - 1)), tile.y);
+    return origin;
 }
+
+#ifndef BLADE_BAKE
+layout(binding = 19) uniform sampler2D blade_templates;
+
+vec2 blade_sample_at(ivec2 tile, int band, int level, vec2 at) {
+    vec2 size = vec2(tile >> level);
+    vec2 pixel = clamp(at * size, vec2(0.5), size - 0.5);
+    return (vec2(blade_origin(tile, band, level)) + pixel) / vec2(tile * BLADE_GRID);
+}
+
+float blade_finish(int band, vec2 uv, vec2 dx, vec2 dy, float span, mat3 basis,
+                   inout vec3 pigment, inout vec3 normal, inout float rough) {
+    vec2 at = vec2(uv.x * 0.5 + 0.5, uv.y - float(band * 2));
+    bool grass = band % 3 == 1;
+    if (grass) pigment *= mix(0.61, 1.06, smoothstep(0., 0.88, at.y));
+    float transmission = grass ? 0.86 : 0.72;
+    float near = 1. - smoothstep(0.006, 0.025, span);
+    if (near == 0.) {
+        rough = 0.55;
+        return transmission;
+    }
+    ivec2 tile = textureSize(blade_templates, 0) / BLADE_GRID;
+    vec2 rate = vec2(tile) * vec2(0.5, 1.);
+    vec2 x = dx * rate, y = dy * rate;
+    int last = findMSB(tile.x);
+    float lod = min(float(last), 0.5 * log2(max(1., max(dot(x,x), dot(y,y)))));
+    int level = int(lod);
+    vec2 a = blade_sample_at(tile, band, level, at);
+    vec2 b = blade_sample_at(tile, band, min(level + 1, last), at);
+    vec4 color = mix(textureLod(blade_templates, a, 0.), textureLod(blade_templates, b, 0.), fract(lod));
+    const vec2 surface_offset = vec2(0., 0.5);
+    vec4 surface = mix(textureLod(blade_templates, a + surface_offset, 0.),
+                       textureLod(blade_templates, b + surface_offset, 0.), fract(lod));
+    pigment *= mix(vec3(1.), color.rgb * 2., near);
+    vec3 relief = basis * (surface.rgb - 0.5);
+    normal = normalize(normal + near * (relief - normal * dot(normal, relief)));
+    rough = mix(0.55, surface.a, near);
+    return mix(transmission, color.a, near);
+}
+#endif

@@ -106,6 +106,7 @@ pub(super) struct PersistentPipelines {
     pub(super) classify: ComputeStage,
     pub(super) shade_args: ComputeStage,
     pub(super) shade: ComputeStage,
+    pub(super) blade_bake: ComputeStage,
     pub(super) vis_to_hiz: ComputeStage,
     pub(super) hiz_reduce: ComputeStage,
     pub(super) hiz_reduce_sets: Vec<Handle>,
@@ -130,6 +131,7 @@ impl Default for PersistentPipelines {
             classify: ComputeStage::default(),
             shade_args: ComputeStage::default(),
             shade: ComputeStage::default(),
+            blade_bake: ComputeStage::default(),
             vis_to_hiz: ComputeStage::default(),
             hiz_reduce: ComputeStage::default(),
             hiz_reduce_sets: Vec::new(),
@@ -173,6 +175,7 @@ impl PersistentPipelines {
         self.classify.destroy(gpu);
         self.shade_args.destroy(gpu);
         self.shade.destroy(gpu);
+        self.blade_bake.destroy(gpu);
         self.vis_to_hiz.destroy(gpu);
         self.hiz_reduce.destroy(gpu);
         *self = Self::default();
@@ -452,6 +455,10 @@ pub(super) fn ensure_full_pipelines(
         ];
         pipes.shade_args = build_stage(gpu, &bindings, 8, NANITE_SHADE_ARGS_SPV, "nanite shade args")?;
     }
+    if pipes.blade_bake.pipeline.is_null() {
+        let spv = include_bytes!(concat!(env!("OUT_DIR"), "/blade_templates.comp.spv"));
+        pipes.blade_bake = build_stage(gpu, &[binding(0, DESC_STORAGE_IMAGE)], 4, spv, "nanite blade templates")?;
+    }
     if pipes.shade.pipeline.is_null() {
         let bindings = [
             binding(0, DESC_STORAGE_BUFFER),
@@ -473,6 +480,7 @@ pub(super) fn ensure_full_pipelines(
             binding(16, DESC_STORAGE_BUFFER),
             binding(17, DESC_STORAGE_BUFFER),
             binding(18, DESC_STORAGE_BUFFER),
+            binding(19, DESC_COMBINED_SAMPLER),
         ];
         let (stage, _) = build_stage_n(gpu, &bindings, 4, vis_shade_spv(), 2, "nanite vis shade")?;
         pipes.shade = stage;
@@ -702,6 +710,7 @@ pub(super) fn update_flight_skin_descriptors(
     );
 
     let shade_set = pipes.shade.desc_sets[flight];
+    write_sampler_binding(gpu, shade_set, 19, bufs.blade_sampler, bufs.blade_image.view);
     write_storage_bindings_from(gpu, shade_set, 0, &[bufs.vis_buffer.buffer])?;
     write_ubo_binding(gpu, shade_set, 1, bufs.shade_ubo.buffer);
     write_storage_bindings_from(

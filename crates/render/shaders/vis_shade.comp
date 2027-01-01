@@ -691,10 +691,10 @@ void main() {
     }
     if (detail && near_plant) {
         float height = length(inst.col1.xyz);
-        vec3 p = (v0.pos_u.xyz * bary.x + v1.pos_u.xyz * bary.y + v2.pos_u.xyz * bary.z) * height;
+        int band = clamp(int(uv0.y * 0.5), 0, BLADE_GRID.x - 1);
         float span = max(length(ddx_pos), length(ddy_pos));
         mat3 basis = mat3(inst.col0.xyz, inst.col1.xyz, inst.col2.xyz) / max(height,0.001);
-        transmission = blade_finish(p,uv,ddx_uv,ddy_uv,span,basis,albedo,shading_normal,roughness);
+        transmission = blade_finish(band,uv,ddx_uv,ddy_uv,span,basis,albedo,shading_normal,roughness);
     }
     // Sample the undeformed mesh so bark and leaf grain follow the wind.
     // Ignore short ground cover. Fade each octave as its footprint goes subpixel.

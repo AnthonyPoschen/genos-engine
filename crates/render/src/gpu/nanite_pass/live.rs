@@ -1589,6 +1589,7 @@ impl Gpu {
             );
             bufs.hiz_ready = true;
         }
+        super::execute::bake_blades(self, cmd, pipes, bufs);
         if let Some((off, w, h)) = d.upload_color {
             cmd_image_layout(self, cmd, bufs.color_image.image, 0, 7, TOP_OF_PIPE_STAGE, TRANSFER_STAGE, 0, TRANSFER_WRITE);
             cmd_copy_buffer_to_image(self, cmd, bufs.tex_staging.buffer, off, bufs.color_image.image, w, h);
@@ -2160,7 +2161,7 @@ fn compute_flight_desc_key(
     }
     bufs.hiz_image.view.addr().hash(&mut h);
     bufs.sampler.addr().hash(&mut h);
-    for handle in [atlas.color_view, atlas.normal_view, atlas.sampler] {
+    for handle in [atlas.color_view, atlas.normal_view, atlas.sampler, bufs.blade_image.view, bufs.blade_sampler] {
         handle.addr().hash(&mut h);
     }
     atlas.color_layout.hash(&mut h);

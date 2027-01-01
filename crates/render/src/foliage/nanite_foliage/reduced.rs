@@ -1,6 +1,7 @@
 //! Cache reduced triangle meshes per species. No placement or camera-facing
 //! geometry is baked into a shrub level.
-use super::{build_foliage_clusters, CachedFoliageMesh};
+use super::super::blade;
+use super::{build_foliage_clusters, with_coordinates, CachedFoliageMesh};
 use genos_math::Vec3;
 use std::collections::HashMap;
 
@@ -184,6 +185,8 @@ pub(crate) fn infill(
 ) -> CachedFoliageMesh {
     // The mown tuft has seven triangles per crown. Merge their base widths
     // into one or three representative blades without moving the crown.
+    let uv = blade::coordinates(points, colors);
+    let mut coords = Vec::new();
     let mut positions = Vec::new();
     let mut directions = Vec::new();
     let mut tints = Vec::new();
@@ -200,11 +203,12 @@ pub(crate) fn infill(
             };
             positions.extend([widen(a), widen(b), tip]);
             let start = index * 21 + offset;
+            coords.extend_from_slice(&uv[start..start + 3]);
             directions.extend_from_slice(&normals[start..start + 3]);
             tints.extend_from_slice(&colors[start..start + 3]);
         }
     }
-    build_foliage_clusters(&positions, &directions, &tints, 0)
+    with_coordinates(points, &positions, &directions, &tints, &coords, 0)
 }
 
 #[test]

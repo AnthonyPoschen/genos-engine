@@ -84,6 +84,33 @@ pub(super) fn bind_compute(gpu: &Gpu, cmd: Handle, stage: &super::pipelines::Com
     bind_compute_set(gpu, cmd, stage, stage.desc_set);
 }
 
+pub(super) fn bake_blades(gpu: &Gpu, cmd: Handle, pipes: &PersistentPipelines, bufs: &mut PersistentBuffers) {
+    use super::buffers::{BLADE_BANDS, BLADE_HEIGHT, BLADE_WIDTH};
+    if bufs.blades_ready {
+        return;
+    }
+    let bake = &pipes.blade_bake;
+    let image = bufs.blade_image.image;
+    super::vk_ops::write_storage_image_binding(gpu, bake.desc_set, 0, bufs.blade_image.view);
+    let access = SHADER_READ | SHADER_WRITE;
+    cmd_image_layout(gpu, cmd, image, 0, 1, TOP_OF_PIPE_STAGE, COMPUTE_STAGE, 0, access);
+    bind_compute(gpu, cmd, bake);
+    for level in 0..=BLADE_WIDTH.ilog2() {
+        if level > 0 {
+            cmd_image_layout(gpu, cmd, image, 1, 1, COMPUTE_STAGE, COMPUTE_STAGE, access, access);
+        }
+        let groups_x = (BLADE_WIDTH >> level).div_ceil(8);
+        let groups_y = (BLADE_HEIGHT >> level).div_ceil(8);
+        // SAFETY: The pipeline takes one u32. Each dispatch reads only the preceding mip.
+        unsafe {
+            (gpu.fns.cmd_push)(cmd, bake.pipe_layout, 0x20, 0, 4, from_ref(&level).cast());
+            (gpu.fns.cmd_dispatch)(cmd, groups_x, groups_y, BLADE_BANDS);
+        }
+    }
+    cmd_image_layout(gpu, cmd, image, 1, 5, COMPUTE_STAGE, COMPUTE_STAGE, access, SHADER_READ);
+    bufs.blades_ready = true;
+}
+
 pub(super) fn raster_software(
     gpu: &Gpu,
     cmd: Handle,
@@ -217,6 +244,7 @@ pub(super) fn record_and_submit_full(
         cmd_image_layout_range(gpu, cmd, bufs.hiz_image.image, 0, 5, TOP_OF_PIPE_STAGE, COMPUTE_STAGE, 0, SHADER_READ, 0, bufs.hiz_mips.max(1));
         bufs.hiz_ready = true;
     }
+    bake_blades(gpu, cmd, pipes, bufs);
     if let Some((off, w, h)) = p.upload_color {
         cmd_image_layout(gpu, cmd, bufs.color_image.image, 0, 7, TOP_OF_PIPE_STAGE, TRANSFER_STAGE, 0, TRANSFER_WRITE);
         cmd_copy_buffer_to_image(gpu, cmd, bufs.tex_staging.buffer, off, bufs.color_image.image, w, h);
