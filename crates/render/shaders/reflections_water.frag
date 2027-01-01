@@ -326,6 +326,22 @@ float lens_depth(vec3 view) {
     return water.surface.w * water.lens.y - water.lens.w * dot(view, water.lens.xyz);
 }
 
+float shore_break(float column, float range) {
+    float shoal = 1.0 - smoothstep(0.22, 1.45, column);
+    if (shoal <= 0.0 || range > 180.0) return 0.0;
+    vec2 p = water.eye.xz + v_pos.xz;
+    float strength = smoothstep(0.02, 0.16, length(v_albedo.xy) + abs(v_uv.x));
+    float breaker = smoothstep(0.016, 0.115, v_uv.x);
+    float fringe = 1.0 - smoothstep(0.015, 0.19, column);
+    float wash = max(breaker * shoal, fringe * 0.86);
+    vec2 drift = 0.32 * v_albedo.xy;
+    float patches = froth_noise(0.52 * p - drift);
+    vec2 froth = froth_patch(p - drift + 0.18 * patches);
+    float grains = mix(froth.y, 0.5, smoothstep(6.0, 28.0, range));
+    float lace = smoothstep(0.32, 0.76, 0.4 * patches + 0.36 * froth.x + 0.24 * grains);
+    return strength * wash * (0.15 + 0.84 * lace) * (1.0 - smoothstep(72.0, 180.0, range));
+}
+
 vec3 sampled_surface(vec2 uv, float depth, bool below) {
     vec3 incident = normalize(v_pos);
     float range = length(v_pos);
@@ -431,6 +447,10 @@ vec3 sampled_surface(vec2 uv, float depth, bool below) {
             if (v_river.x <= GRADE_HALF) light += (1.0 - unresolved) * crest_light(incident, normal);
             background = caustic_receiver(background, bent, v_pos.y);
             transmission = through_water(background, path, 0.0, transmitted, light);
+        }
+        if (!below && water.sea.z < 0.0 && abs(v_shade - water.sea.z) < GRADE_HALF) {
+            foam = max(foam, shore_break(column, range));
+            fresnel *= smoothstep(0.0, 0.075, column);
         }
         if (v_river.x > GRADE_HALF && !below) {
             const float shoreline = 0.09;

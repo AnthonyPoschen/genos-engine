@@ -52,6 +52,7 @@ meters, with Y up. Speed is in meters per second.
 | Row | Geometry |
 |---|---|
 | `water ocean LEVEL DEPTH [DX DZ AMPLITUDE WAVELENGTH SPEED STEEPNESS]...` | One sea at its mean level. Omit all waves for a flat surface. Each group adds a Gerstner wave along the given XZ direction. |
+| `water tide AMPLITUDE PERIOD ELAPSED` | After the ocean, set the rise above mean level in meters, the full cycle in seconds and the initial time in seconds. See [Tides and surf](water.md#tides-and-surf). |
 | `water ocean LEVEL DEPTH wind MPS DEG FETCH` | Generate [wind waves](water.md#wind-at-sea) instead of listing components. For example, `water ocean 3 3 wind 19 90 6500` blows toward +Z at 19 m/s over 6,500 m of open water. |
 | `water lake LEVEL DEPTH X Z X Z X Z ...` | At least three vertices outline a polygon at a constant level. The last vertex connects to the first. |
 | `water river X Y Z WIDTH DEPTH SPEED X Y Z WIDTH DEPTH SPEED ...` | At least two surface points in downstream order. Each segment interpolates the level, full width, depth and speed. Ends are round. |

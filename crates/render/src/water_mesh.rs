@@ -73,6 +73,7 @@ pub(crate) struct OceanGrid {
 #[derive(Clone, Default)]
 pub(crate) struct WaterDraw {
     pub ocean: Option<OceanGrid>,
+    pub ocean_shade: f32,
     pub light: WaterLight,
     pub wakes: [Wake; WAKE_CAP],
     pub first: u32,
@@ -284,6 +285,7 @@ impl MeshInput {
         }
         WaterDraw {
             ocean,
+            ocean_shade: grid.water.ocean_region().map_or(0.0, region_shade),
             light: self.light.clone(),
             wakes,
             first,
@@ -296,6 +298,10 @@ impl MeshInput {
             far: self.far,
         }
     }
+}
+
+fn region_shade(region: usize) -> f32 {
+    -1.0 - u16::try_from(region).map_or(65_536.0, f32::from)
 }
 
 fn axis(eye: f64, far: f32, lens: f32, moving: bool) -> Vec<f64> {
@@ -372,7 +378,7 @@ impl Grid<'_> {
     }
 
     fn ocean(&self, xs: &[f64], zs: &[f64]) -> Option<OceanGrid> {
-        let (level, depth, waves) = self.water.ocean_only()?;
+        let (level, depth, waves) = self.water.ocean_only_at(self.seconds)?;
         if waves.len() > WAVE_CAP || xs.len().max(zs.len()) > AXIS_CAP {
             return None;
         }
@@ -390,7 +396,7 @@ impl Grid<'_> {
             f32::from(components),
             genos_math::optics::SHORE_CAP,
         ];
-        blocks[1] = [f32_from_f64(level - self.eye.y), depth, 0.0, 0.0];
+        blocks[1] = [f32_from_f64(level - self.eye.y), depth, region_shade(0), 0.0];
         for (i, wave) in waves.iter().enumerate() {
             let ([dx, dz], k, phase) = wave.phase_at([self.eye.x, self.eye.z], self.seconds);
             blocks[2 + 2 * i] = [dx, dz, k, phase % std::f64::consts::TAU].map(f32_from_f64);
@@ -440,7 +446,7 @@ impl Grid<'_> {
                         albedo: [s.velocity.x, s.velocity.z, s.depth],
                         normal: [s.normal.x, s.normal.y, s.normal.z],
                         // Negative values distinguish region triangles from legacy quads.
-                        shade: -1.0 - u16::try_from(s.region).map_or(65_536.0, f32::from),
+                        shade: region_shade(s.region),
                         uv: [if weights[3] > 0 { s.foam } else { compression }, clarity],
                         joints: [0; 4],
                         weights,

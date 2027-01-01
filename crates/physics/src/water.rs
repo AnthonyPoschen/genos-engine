@@ -90,7 +90,23 @@ enum Region {
         level: f64,
         depth: f32,
         waves: Vec<GerstnerWave>,
+        tide: Option<Tide>,
     },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Tide {
+    amplitude: f32,
+    period: f32,
+    elapsed: f32,
+}
+
+impl Tide {
+    fn motion(self, seconds: f32) -> (f32, f32) {
+        let omega = std::f32::consts::TAU / self.period;
+        let (sin, cos) = ((seconds % self.period + self.elapsed) * omega).sin_cos();
+        (self.amplitude * sin, self.amplitude * omega * cos)
+    }
 }
 
 #[derive(Debug, Default)]
@@ -202,6 +218,53 @@ impl Water {
         })
     }
 
+    /// Apply a sinusoidal tide, starting at mean level on the flood plus elapsed seconds.
+    ///
+    /// # Errors
+    /// Requires an ocean, a submerged bed and a finite period of at least one second.
+    pub fn set_tide(&mut self, amplitude: f32, period: f32, elapsed: f32) -> Result<(), String> {
+        let index = self.ocean_region().ok_or("tide requires an ocean")?;
+        let columns = self.columns.as_mut().ok_or("missing water")?;
+        let Region::Ocean { depth, tide, .. } = &mut Arc::make_mut(columns).regions[index] else {
+            return Err("missing ocean".into());
+        };
+        if !positive(amplitude)
+            || amplitude >= *depth
+            || !period.is_finite()
+            || period < 1.0
+            || !elapsed.is_finite()
+        {
+            return Err(
+                "tide needs amplitude below depth, period >= 1 s and finite elapsed time".into(),
+            );
+        }
+        *tide = Some(Tide {
+            amplitude,
+            period,
+            elapsed: elapsed % period,
+        });
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn ocean_region(&self) -> Option<usize> {
+        self.regions()
+            .iter()
+            .position(|r| matches!(r, Region::Ocean { .. }))
+    }
+
+    #[must_use]
+    pub fn ocean_only_at(&self, seconds: f32) -> Option<(f64, f32, &[GerstnerWave])> {
+        let (level, depth, waves) = self.ocean_only()?;
+        let offset = match self.regions() {
+            [Region::Ocean {
+                tide: Some(tide), ..
+            }] => tide.motion(seconds).0,
+            _ => 0.0,
+        };
+        Some((level + f64::from(offset), depth + offset, waves))
+    }
+
     /// Mean level, bed depth and components when the sea covers the whole scene.
     /// Any local override needs the normal bank and region queries.
     #[must_use]
@@ -211,6 +274,7 @@ impl Water {
                 level,
                 depth,
                 waves,
+                ..
             }] => Some((*level, *depth, waves)),
             _ => None,
         }
@@ -258,6 +322,7 @@ impl Water {
             level,
             depth,
             waves,
+            tide: None,
         }))
     }
 
@@ -373,12 +438,18 @@ impl Water {
                     level,
                     depth,
                     waves,
-                } => ocean = Some((region, *level, *depth, waves)),
+                    tide,
+                } => ocean = Some((region, *level, *depth, waves, tide)),
             }
         }
-        let (region, level, depth, waves) = ocean?;
+        let (region, level, depth, waves, tide) = ocean?;
+        let (rise, rate) = tide.map_or((0.0, 0.0), |t| t.motion(seconds));
+        let level = level + f64::from(rise);
+        let depth = depth + rise;
         if waves.is_empty() {
-            return Some((WaterSample::still(region, point, level, depth), 0.0));
+            let mut sample = WaterSample::still(region, point, level, depth);
+            sample.velocity.y = rate;
+            return Some((sample, 0.0));
         }
         let (height, mut normal, mut velocity, compression) =
             optics::gerstner_surface(waves, [point.x, point.z], seconds);
@@ -387,6 +458,7 @@ impl Water {
             normal = Vec3::Y;
             velocity.y = 0.0;
         }
+        velocity.y += rate;
         Some((
             WaterSample {
                 normal,

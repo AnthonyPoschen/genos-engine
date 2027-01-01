@@ -157,6 +157,22 @@ Run `cargo test -p genos-water controls` to check steering, pause, view and scen
 
 The [renderer](renderer.md#water-in-a-perspective-view) evaluates a lone ocean of up to eight waves on the GPU. Boats, wakes and the camera still query water on the CPU at the same simulation time. Run `cargo test -p genos-render --lib water_mesh` to check that zero and eight waves upload six vertices and a ninth wave keeps the full sampled surface.
 
+### Tides and surf
+
+Add `water tide 0.75 44712 0` after the ocean row to start at mean sea level on a rising tide.
+For matched views, set the last number to `11178` for high water or `33534` for low water.
+The water clock advances the tide and the waves together. Without a tide row the mean level stays fixed.
+The amplitude must stay below the ocean depth. The minimum period is 1 second.
+
+Use `Water::set_tide` for the same change at runtime. Sample the ocean outside a river or lake.
+At high water the surface and depth both rise by the amplitude, plus local wave motion.
+The bed stays fixed. The sample includes the vertical speed of the tide.
+Run `cargo test -p genos-scene-lib --lib tide_moves` to check both extremes and the lake override.
+
+The renderer uses wave compression and visible water depth to place foam near shore.
+This effect does not change buoyancy. The waves retain their authored direction across the shelf.
+Opaque objects near the surface can also produce foam.
+
 ### Wind at sea
 
 Select **Ocean** and choose **Calm**, **Chop** or **Rough**. The first has no waves. Chop uses 9 m/s over 2,500 m and Rough uses 19 m/s over 6,500 m. **Scene** returns to the authored waves. Changing wind or load restarts the trial. Wind controls apply only to the ocean. Adjust **Heading** to compare head seas (180° at launch), waves from the side (90°) and following seas (0°). Adjust **Fetch** to change how far the wind has travelled over open water.

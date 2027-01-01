@@ -6,6 +6,10 @@ fn number<T: std::str::FromStr>(word: &str) -> Result<T, String> {
 
 pub(super) fn add(water: &mut Water, words: &[&str]) -> Result<(), String> {
     match words {
+        ["tide", amplitude, period, elapsed] => {
+            water.set_tide(number(amplitude)?, number(period)?, number(elapsed)?)?;
+        }
+        ["tide", ..] => return Err("water tide needs amplitude period elapsed".into()),
         ["ocean", level, depth, "wind", speed, heading, fetch] => {
             let wind = WindSea {
                 speed: number(speed)?,
@@ -82,7 +86,7 @@ pub(super) fn add(water: &mut Water, words: &[&str]) -> Result<(), String> {
         }
         ["appearance", ..] => return Err("water appearance needs region r g b clarity".into()),
         ["ocean" | "lake", ..] => return Err("water needs a surface level and depth".into()),
-        _ => return Err("water needs ocean, lake, river, motion or appearance".into()),
+        _ => return Err("water needs ocean, tide, lake, river, motion or appearance".into()),
     }
     Ok(())
 }
@@ -90,6 +94,28 @@ pub(super) fn add(water: &mut Water, words: &[&str]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tide_moves_the_sea_above_a_fixed_bed_and_leaves_lakes_alone() -> Result<(), String> {
+        let entry = crate::parse_str(
+            "name bay\nkind stress\nwater ocean 3 25\nwater tide 0.75 40 10\n\
+             water lake 8 2 0 0 6 0 6 6 0 6\ncheckpoint open 0 1 0 yaw 0\ncheck open mean 1\n",
+        )?;
+        for (time, expected) in [(0., 3.75), (20., 2.25), (40., 3.75)] {
+            let sea = entry
+                .water
+                .sample(WidePos::new(-10., 3., 0.), time)
+                .ok_or("sea")?;
+            assert!((sea.surface_y - expected).abs() < 1e-5);
+            assert!((sea.surface_y - f64::from(sea.depth) + 22.).abs() < 1e-5);
+            let lake = entry
+                .water
+                .sample(WidePos::new(3., 8., 3.), time)
+                .ok_or("lake")?;
+            assert_eq!(lake.surface_y, 8.);
+        }
+        Ok(())
+    }
 
     #[test]
     fn river_motion_uses_existing_regions_and_wet_piers() -> Result<(), String> {

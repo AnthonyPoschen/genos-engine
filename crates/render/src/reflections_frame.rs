@@ -768,8 +768,9 @@ impl Gpu {
                 push4(&mut bytes, &mut at, block);
             }
         } else {
-            // A zero grid header selects the CPU mesh. No shader reads the remaining tail.
+            // A zero grid header selects the CPU mesh.
             at += 16;
+            push4(&mut bytes, &mut at, [0., 0., surface.ocean_shade, 0.]);
         }
         let dst = self.reflection.water_buf.buffer;
         // Multiple flights share this buffer. Order both consuming stages around the copy.
