@@ -63,7 +63,7 @@ that system's features. The agent rubric scores this.
 - `crates/debug` (`genos-debug`):
   - `tools.rs`: `Tools`. `scene_dt` (pause, step, fixed step), `before_draw` (runs
     commands, puts back light/object/camera edits, sets the view), `overlay`, `after_draw` (feeds waits, captures, flicker windows, references).
-  - `commands.rs`: every command and its arguments (the MCP descriptions).
+  - `commands.rs`: every command and its arguments (the MCP descriptions). Mesh tools live in `commands_mesh_*.rs` beside it, one file per family.
   - `reference.rs`: the path tracer (`render`, `render_cached`) and `compare`.
   - `image.rs`: captures, resampling, region luminance, diff, flicker.
   - `knobs.rs`: named knobs (`Knob`).
