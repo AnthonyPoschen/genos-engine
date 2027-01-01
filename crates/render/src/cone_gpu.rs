@@ -10,7 +10,7 @@
 /// six ways' and the lamps' light and area, occupancy, seat, albedo, each
 /// way's surface along its axis, each way's sun share (kept by the light
 /// pass; 0 here), and each way's front along its axis.
-const CONE_COARSE_VOXEL_WORDS: usize = 26;
+const CONE_COARSE_VOXEL_WORDS: usize = crate::cone_field::COARSE_WORDS;
 /// Bytes of the field uploaded each frame.
 const CONE_UPLOAD_STEP: usize = 64 << 20;
 /// The first interval's reach in cascade-0 probe spacings.
@@ -390,6 +390,7 @@ impl ConeLayout {
 /// Dispatch sizes travel with their field, including during a clip swap.
 #[derive(Default)]
 struct ConeFieldDispatch {
+    bricks: BrickUpload,
     // Fine-buffer index start and coarse words to expand before first use.
     expand: Option<(u32, u32)>,
     surfaces: u32,
@@ -1023,8 +1024,9 @@ impl Gpu {
         let share = self.light_families();
         if self.cone.ready && self.cone.next.is_empty() {
             // A field is resident and lighting: fill the new one beside it.
-            for b in &bytes {
-                let size = u64::try_from(b.len().max(16)).unwrap_or(16);
+            for (k, b) in bytes.iter().enumerate() {
+                let extra = if k == 1 { dispatch.bricks.bytes } else { 0 };
+                let size = u64::try_from((b.len() + extra).max(16)).unwrap_or(16);
                 let made = self.make_buffer_queues(size, 0x20 | 0x2 | 0x1, Memory::Device, &share)?;
                 self.cone.next.push(made);
             }
@@ -1104,6 +1106,7 @@ impl Gpu {
         pending.retain(|(_, bytes, cursor, _)| *cursor < bytes.len());
         self.cone.pending = pending;
         if self.cone.pending.is_empty() {
+            self.copy_resident_bricks();
             let field = &self.cone.next_dispatch.distant;
             self.memory_barrier(0x1000, 0x800, 0x1000, 0x20 | 0x40);
             if self.cone.next.is_empty() {
@@ -1964,7 +1967,7 @@ mod cone_field_tests {
         let room = genos_scene::load_str(include_str!("../../../examples/stress/scenes/room.rhai"))?;
         for fine in [false, true] {
             let field = FieldVoxels::around_eye(&room, None, [0.0, 6.0, -10.0], fine).brick();
-            let (bytes, dispatch) = super::cone_field_bytes(&field, false);
+            let (bytes, dispatch) = super::cone_field_bytes(&field, None, None);
             // The trace skips all six faces for an unseated voxel, aprons included.
             for (i, &seat) in field.coarse_seats.iter().enumerate() {
                 if seat & 0x8000_0000 == 0 {
@@ -2009,7 +2012,7 @@ mod cone_field_tests {
     #[test]
     fn room_field_fits_in_one_upload() -> Result<(), String> {
         let room = genos_scene::load_str(include_str!("../../../examples/stress/scenes/room.rhai"))?;
-        let field = cone_build(&room, None, [0.0, 6.0, -10.0], true, &crate::cone_field::Ground::default());
+        let field = cone_build(&room, None, [0.0, 6.0, -10.0], true, &crate::cone_field::Ground::default(), None);
         let bytes = field.bytes.iter().map(Vec::len).sum::<usize>();
         assert!(field.dispatch.light_voxels > 0 && field.dispatch.coarse_bricks > 0);
         assert_eq!(directory_widths(&field.bytes[0]), [0; FIELD_LEVELS]);
@@ -2027,7 +2030,7 @@ mod cone_field_tests {
             }
         }
         let scene = genos_scene::load_str(&script)?;
-        let field = cone_build(&scene, None, [0.0, 6.0, -10.0], true, &crate::cone_field::Ground::default());
+        let field = cone_build(&scene, None, [0.0, 6.0, -10.0], true, &crate::cone_field::Ground::default(), None);
         let bytes = field.bytes.iter().map(Vec::len).sum::<usize>();
         assert_eq!(field.dispatch.coarse_bricks, 484, "{}", field.report);
         let widths = directory_widths(&field.bytes[0]);

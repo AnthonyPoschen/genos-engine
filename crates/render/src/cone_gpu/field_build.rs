@@ -47,8 +47,101 @@ fn cone_light_indices(field: &crate::cone_field::ConeField, headers: &mut Vec<u8
     u64::from(count)
 }
 
+type BrickRecords = std::collections::HashMap<[i32; 4], (u64, crate::cone_field::PackedBrick)>;
+
+#[derive(Default)]
+struct BrickUpload {
+    records: std::sync::Arc<BrickRecords>,
+    copies: Vec<BufferCopy>,
+    reused: usize,
+    bytes: usize,
+}
+
+impl BrickUpload {
+    fn pack(
+        field: &crate::cone_field::ConeField,
+        bricks: Vec<crate::cone_field::PackedBrick>,
+        headers: &mut Vec<u8>,
+        resident: Option<&BrickRecords>,
+    ) -> Self {
+        let first = headers.len();
+        let volume = usize::try_from(crate::cone_field::PADDED.pow(3)).unwrap_or(0);
+        headers.reserve(field.occupancy.len() * 4);
+        for &occupied in &field.occupancy {
+            headers.extend(u32::from(occupied != 0).to_le_bytes());
+        }
+        let mut upload = Self::default();
+        let mut records = BrickRecords::with_capacity(bricks.len());
+        let mut unchanged = Vec::new();
+        for (slot, (origin, brick)) in field.coarse_origins.iter().copied().zip(bricks).enumerate() {
+            if brick.is_empty() {
+                continue;
+            }
+            let index = first + slot * volume * 4;
+            if let Some((src, _)) = resident.and_then(|old| old.get(&origin)).filter(|(_, old)| old == &brick) {
+                unchanged.push((index, origin, brick, *src));
+                continue;
+            }
+            let start = u64::try_from(headers.len()).unwrap_or(u64::MAX);
+            for (offset, words) in &brick {
+                let address = landscape_address(u64::try_from(headers.len()).unwrap_or(u64::MAX));
+                let at = index + offset * 4;
+                headers[at..at + 4].copy_from_slice(&address.to_le_bytes());
+                for word in words {
+                    headers.extend(word.to_le_bytes());
+                }
+            }
+            records.insert(origin, (start, brick));
+        }
+        // The unchanged payload follows all host writes. Only copy the read-only
+        // expansion source. The live atlas holds last frame's light and sun shares.
+        for (index, origin, brick, src) in unchanged {
+            let dst = u64::try_from(headers.len() + upload.bytes).unwrap_or(u64::MAX);
+            for (offset, _) in &brick {
+                let at = index + offset * 4;
+                let address = landscape_address(u64::try_from(headers.len() + upload.bytes).unwrap_or(u64::MAX));
+                headers[at..at + 4].copy_from_slice(&address.to_le_bytes());
+                upload.bytes += CONE_COARSE_VOXEL_WORDS * 4;
+            }
+            let size = u64::try_from(brick.len() * CONE_COARSE_VOXEL_WORDS * 4).unwrap_or(u64::MAX);
+            if let Some(last) = upload.copies.last_mut().filter(|last| last.src + last.size == src) {
+                last.size += size;
+            } else {
+                upload.copies.push(BufferCopy { src, dst, size });
+            }
+            upload.reused += 1;
+            records.insert(origin, (dst, brick));
+        }
+        upload.records = std::sync::Arc::new(records);
+        upload
+    }
+}
+
+impl Gpu {
+    fn copy_resident_bricks(&mut self) {
+        let copies = std::mem::take(&mut self.cone.next_dispatch.bricks.copies);
+        if copies.is_empty() { return; }
+        self.memory_barrier(0x1000, 0x1000, 0x1000, 0x800);
+        // SAFETY: Both buffers have transfer usage and live through this flight.
+        // The packed source and destination records are disjoint aligned ranges.
+        unsafe {
+            (self.fns.cmd_copy_buffer)(
+                self.cmd,
+                self.cone.fine.buffer,
+                self.cone.next[1].buffer,
+                u32::try_from(copies.len()).unwrap_or(0),
+                copies.as_ptr().cast(),
+            );
+        }
+    }
+}
+
 /// The table, fine headers and light indices, fine records, and coarse voxels.
-fn cone_field_bytes(field: &crate::cone_field::ConeField, pack: bool) -> ([Vec<u8>; 4], ConeFieldDispatch) {
+fn cone_field_bytes(
+    field: &crate::cone_field::ConeField,
+    packed: Option<Vec<crate::cone_field::PackedBrick>>,
+    previous: Option<&BrickRecords>,
+) -> ([Vec<u8>; 4], ConeFieldDispatch) {
     let mut table: Vec<u32> = vec![field.atlas[0], field.atlas[1], field.atlas[2], field.coarse_bricks];
     for level in &field.levels {
         table.extend(level.origin.map(|v| u32::from_ne_bytes(v.to_ne_bytes())));
@@ -73,13 +166,23 @@ fn cone_field_bytes(field: &crate::cone_field::ConeField, pack: bool) -> ([Vec<u
     let mut coarse = vec![0u8; cells * w * 4];
     let mut headers = cone_bytes(&field.fine_bricks);
     let light_voxels = cone_light_indices(field, &mut headers);
-    // Append a word per voxel to the light index buffer. Empty and halo
-    // cells need only their occupancy word. Other cells point at their
-    // exact 26-word record after the index. The resident atlas is unchanged.
-    let start = headers.len();
-    if pack {
-        headers.resize(start + cells * 4, 0);
+    let mut dispatch = ConeFieldDispatch {
+        light_voxels,
+        coarse_bricks: u64::from(coarse_count),
+        ..Default::default()
+    };
+    if let Some(bricks) = packed {
+        dispatch.expand = Some((landscape_address(u64::try_from(headers.len()).unwrap_or(u64::MAX)), landscape_address(u64::try_from(coarse.len()).unwrap_or(u64::MAX))));
+        dispatch.bricks = BrickUpload::pack(field, bricks, &mut headers, previous);
+    } else {
+        write_coarse(field, &mut coarse);
     }
+    ([cone_bytes(&table), headers, cone_bytes(&field.fine_voxels), coarse], dispatch)
+}
+
+fn write_coarse(field: &crate::cone_field::ConeField, coarse: &mut [u8]) {
+    let w = CONE_COARSE_VOXEL_WORDS;
+    let cells = field.occupancy.len();
     for i in 0..cells {
         let mut record = [0u32; CONE_COARSE_VOXEL_WORDS];
         for d in 0..7 {
@@ -100,28 +203,11 @@ fn cone_field_bytes(field: &crate::cone_field::ConeField, pack: bool) -> ([Vec<u
         for k in 0..3 {
             record[23 + k] = u32::from(f[2 * k]) | (u32::from(f[2 * k + 1]) << 16);
         }
-        let destination = if pack {
-            let mut code = record[14];
-            if record[..14].iter().chain(&record[15..]).any(|&v| v != 0) {
-                code = landscape_address(headers.len() as u64);
-            }
-            headers[start+i*4..start+(i+1)*4].copy_from_slice(&code.to_le_bytes());
-            if code <= 1 {
-                continue;
-            }
-            let at = headers.len();
-            headers.resize(at + w * 4, 0);
-            &mut headers[at..]
-        } else {
-            &mut coarse[i*w*4..(i+1)*w*4]
-        };
+        let destination = &mut coarse[i*w*4..(i+1)*w*4];
         for (dst,word) in destination.chunks_exact_mut(4).zip(record) {
             dst.copy_from_slice(&word.to_le_bytes());
         }
     }
-    let expand = pack.then(|| (landscape_address(start as u64), landscape_address(coarse.len() as u64)));
-    let dispatch = ConeFieldDispatch { surfaces: 0, expand, distant: DistantLandscape::default(), light_voxels, coarse_bricks: u64::from(coarse_count) };
-    ([cone_bytes(&table), headers, cone_bytes(&field.fine_voxels), coarse], dispatch)
 }
 
 /// The field for a scene around the eye, built off the frame thread: its
@@ -140,14 +226,14 @@ fn cone_without_solids(scene: &genos_scene::Scene, drop: &std::collections::BTre
     scene.replace_parts(walls, solids, scene.lights_cloned())
 }
 
-fn cone_build(scene: &genos_scene::Scene, gltf: Option<&crate::gltf_surface::GltfSurface>, eye: [f32; 3], fine: bool, ground: &crate::cone_field::Ground) -> ConeBuilt {
+fn cone_build(scene: &genos_scene::Scene, gltf: Option<&crate::gltf_surface::GltfSurface>, eye: [f32; 3], fine: bool, ground: &crate::cone_field::Ground, previous: Option<&BrickRecords>) -> ConeBuilt {
     let started = std::time::Instant::now();
-    let field = crate::cone_field::FieldVoxels::with_ground(scene, gltf, eye, fine, ground).brick();
-    // Bound the extra header storage. Enclosures use the ordinary upload
-    // because the private visibility solve can run before the first draw.
-    let pack = ground.count() != 0 && !ground.needs_visibility()
-        && (64_000..=2_000_000).contains(&field.occupancy.len());
-    let (mut bytes, mut dispatch) = cone_field_bytes(&field, pack);
+    // Private visibility reads the directory and surfaces after the atlas.
+    // The first active draw expands only the atlas prefix.
+    let terrain = ground.count() != 0;
+    let (field, packed) = crate::cone_field::FieldVoxels::with_ground(scene, gltf, eye, fine, ground)
+        .brick_for_upload(terrain);
+    let (mut bytes, mut dispatch) = cone_field_bytes(&field, packed, previous);
     let directory = bytes[3].len();
     // Near and distant surface addresses followed by the six-bit mask of
     // face directions with any static sun shadow. Rebuilds start unmarked.
@@ -171,14 +257,15 @@ fn cone_build(scene: &genos_scene::Scene, gltf: Option<&crate::gltf_surface::Glt
         field.fine_voxels.len() / crate::cone_field::FINE_RECORD,
         field.coarse_bricks,
         dispatch.light_voxels,
-        bytes.iter().map(Vec::len).sum::<usize>() >> 20,
+        (bytes.iter().map(Vec::len).sum::<usize>() + dispatch.bricks.bytes) >> 20,
         field.table.len() * 4,
         field.levels.iter().filter(|level| level.pages_x != 0).count(),
         started.elapsed().as_secs_f64()
     );
-    let report = if pack {
+    let report = if dispatch.expand.is_some() {
         let transfer = bytes.iter().map(Vec::len).sum::<usize>() - directory;
-        format!("{report}, {transfer} upload bytes")
+        format!("{report}, {transfer} upload bytes, {} reused coarse bricks, {} device copy bytes",
+            dispatch.bricks.reused, dispatch.bricks.bytes)
     } else { report };
     let mut clip = [0u32; 12];
     for (k, level) in field.levels.iter().take(3).enumerate() {
@@ -204,14 +291,62 @@ struct ConeBuilt {
 
 #[cfg(test)]
 mod upload_tests {
-    use super::{cone_field_bytes, u32_words, CONE_COARSE_VOXEL_WORDS};
+    use super::{cone_field_bytes, u32_words, BrickUpload, CONE_COARSE_VOXEL_WORDS};
+    use crate::cone_field::FieldVoxels;
 
     #[test]
     fn packed_upload_restores_every_coarse_word_including_occupancy_and_aprons() -> Result<(), String> {
         let room = genos_scene::load_str(include_str!("../../../../examples/stress/scenes/room.rhai"))?;
-        let field = crate::cone_field::FieldVoxels::around_eye(&room, None, [0., 6., -10.], true).brick();
-        let (plain, direct) = cone_field_bytes(&field, false);
-        let (packed, compact) = cone_field_bytes(&field, true);
+        let voxels = crate::cone_field::FieldVoxels::around_eye(&room, None, [0., 6., -10.], true);
+        round_trip(&voxels, None)?;
+        Ok(())
+    }
+
+    #[test]
+    fn incremental_upload_matches_a_fresh_field_after_travel_and_edits() -> Result<(), String> {
+        let mut previous = None;
+        for step in [0, 1, 2, 0] {
+            let mut voxels = FieldVoxels::default();
+            for x in -5_i16 + step..=5 + step {
+                for z in -3_i16..=3 {
+                    if x == 0 && z == 0 && step == 1 { continue; }
+                    let color = if x == 1 && z == -1 && step == 2 { [1., 0., 0.] } else { [0., 1., 0.] };
+                    let at = [2.*f32::from(x), 0., 2.*f32::from(z)];
+                    voxels.add_surface(at, [0., 1., 0.], 0.0625, color);
+                }
+            }
+            previous = Some(round_trip(&voxels, previous.as_ref())?);
+        }
+        Ok(())
+    }
+
+    fn round_trip(
+        voxels: &FieldVoxels,
+        previous: Option<&(Vec<u8>, BrickUpload)>,
+    ) -> Result<(Vec<u8>, BrickUpload), String> {
+        let started = std::time::Instant::now();
+        let field = voxels.brick();
+        let (plain, direct) = cone_field_bytes(&field, None, None);
+        let full_time = started.elapsed();
+        let started = std::time::Instant::now();
+        let (compact_field, bricks) = voxels.brick_for_upload(true);
+        let (mut packed, compact) = cone_field_bytes(&compact_field, bricks, previous.map(|(_, old)| &*old.records));
+        let build_time = started.elapsed();
+        let upload = &compact.bricks;
+        eprintln!("{} bricks, full {:?}, packed {:?}, {} bytes staged, {} bytes reused",
+            compact.coarse_bricks, full_time, build_time, packed[1].len(), upload.bytes);
+        if let Some((old, _)) = previous {
+            assert!(upload.bytes > 0, "no shared data across travel");
+            assert!(upload.reused < upload.records.len(), "no replacement for edited geometry");
+            let end = packed[1].len() + upload.bytes;
+            packed[1].resize(end, 0xcd);
+            for copy in &upload.copies {
+                let src = usize::try_from(copy.src).map_err(|e| e.to_string())?;
+                let dst = usize::try_from(copy.dst).map_err(|e| e.to_string())?;
+                let size = usize::try_from(copy.size).map_err(|e| e.to_string())?;
+                packed[1][dst..dst+size].copy_from_slice(&old[src..src+size]);
+            }
+        }
         assert_eq!(direct.light_voxels, compact.light_voxels);
         assert_eq!(packed[0], plain[0]);
         assert_eq!(packed[2], plain[2]);
@@ -232,6 +367,6 @@ mod upload_tests {
                 assert_eq!(original, &words[start..start + CONE_COARSE_VOXEL_WORDS], "surface voxel {i}");
             }
         }
-        Ok(())
+        Ok((std::mem::take(&mut packed[1]), compact.bricks))
     }
 }

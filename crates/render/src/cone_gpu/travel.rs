@@ -170,6 +170,10 @@ impl Gpu {
             if !local {
                 self.cone.ground_key = crate::cone_field::ground_key(world, eye, &distant.candidates);
             }
+            // A parallel job can finish after a different field takes the
+            // resident bindings. Only borrow records for an exclusive build.
+            let previous = (self.cone.ready && !new_world && !local && !parallel)
+                .then(|| std::sync::Arc::clone(&self.cone.dispatch.bricks.records));
             let handle = std::thread::Builder::new()
                 .name("cone-field".into())
                 .spawn(move || {
@@ -177,7 +181,7 @@ impl Gpu {
                     if local && (ground.count() == 0 || ground.needs_visibility()) {
                         return None;
                     }
-                    Some(cone_build(&scene, gltf.as_deref(), eye, fine, &ground).with_distant(distant, &input, hold))
+                    Some(cone_build(&scene, gltf.as_deref(), eye, fine, &ground, previous.as_deref()).with_distant(distant, &input, hold))
                 })
                 .map_err(|e| format!("cone field thread: {e}"))?;
             let job = FieldJob {

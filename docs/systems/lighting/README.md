@@ -30,10 +30,15 @@ need fresh visibility stay on the full build path. Only identical
 surface addresses can continue a sunlight sweep. Moving lights and
 blockers still update in the frame that changed them.
 
-For large terrain clips the CPU sends one index per coarse voxel and
-the full records of occupied cells with additional data. The GPU
-reconstructs all 26 words per cell before tracing. Check the round
-trip and the order of publication with
+For terrain clips with 64,000 to 2,000,000 coarse cells, the CPU
+packs occupied cells directly into sparse brick records. It still
+samples the current geometry and rebuilds the occupancy and index
+tables. An exclusive build can copy a resident brick on the GPU when
+the origin, every cell record and the overlapping border cells match.
+Concurrent builds can outlive those addresses and upload fresh records.
+The GPU reconstructs all 26 words per cell and relights the field
+before use. Other sizes keep the dense path. Check the round trip and
+the order of publication with
 `cargo test -p genos-render --lib -- upload_tests travel_tests`.
 
 Within each 8 × 8 tile, adjacent pixels share a probe request when

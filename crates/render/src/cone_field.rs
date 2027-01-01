@@ -25,6 +25,8 @@ use crate::cache_probe::floor_i32;
 use crate::{GltfSurface, SceneMesh};
 
 mod ground;
+mod packed;
+pub(crate) use packed::{PackedBrick, COARSE_WORDS};
 pub(crate) use ground::{geometry_key, ground_key, Ground, GroundMeshes, GroundRaster, GroundSnapshot, RoofArea};
 
 type V3 = [f32; 3];
@@ -711,6 +713,7 @@ impl Hasher for CellHasher {
     }
 }
 
+type CellSet = HashSet<[i32; 3], BuildHasherDefault<CellHasher>>;
 type Cells = HashMap<(u8, [i32; 3]), Voxel, BuildHasherDefault<CellHasher>>;
 
 /// Tasks a fine level's voxels are split over in [`FieldVoxels::from_surfaces`].
@@ -1018,12 +1021,15 @@ impl FieldVoxels {
 
     /// The bricks the GPU reads.
     #[must_use]
-    #[expect(clippy::too_many_lines, reason = "one pass over the levels; its steps share the atlas and the threads' results")]
     pub fn brick(&self) -> ConeField {
+        self.brick_for_upload(false).0
+    }
+
+    #[expect(clippy::too_many_lines, reason = "one pass over the levels; its steps share the atlas and the threads' results")]
+    pub(crate) fn brick_for_upload(&self, terrain: bool) -> (ConeField, Option<Vec<PackedBrick>>) {
         // The cells with a surface, and their neighbours; each level's bricks
         // (a coarse brick also where a voxel is one cell outside it, so its
         // apron is whole). One task a level.
-        type CellSet = HashSet<[i32; 3], BuildHasherDefault<CellHasher>>;
         let sets: Vec<(CellSet, CellSet)> = std::thread::scope(|scope| {
             let handles: Vec<_> = (FIELD_FINEST..=FIELD_COARSEST)
                 .map(|level| {
@@ -1099,6 +1105,8 @@ impl FieldVoxels {
         let slabs = coarse.max(1);
         let atlas = [ATLAS_BRICKS * padded, ATLAS_BRICKS * padded, slabs * padded];
         let voxels = usize::try_from(atlas[0] * atlas[1] * atlas[2]).unwrap_or(0);
+        let compact = terrain && (64_000..=2_000_000).contains(&voxels);
+        let dense = if compact { 0 } else { voxels };
         let mut field = ConeField {
             levels,
             table,
@@ -1106,17 +1114,41 @@ impl FieldVoxels {
             fine_voxels: Vec::new(),
             coarse_bricks: coarse,
             atlas,
-            faces: std::array::from_fn(|_| vec![0u16; voxels * 4]),
+            faces: std::array::from_fn(|_| vec![0u16; dense * 4]),
             occupancy: vec![0u8; voxels],
             coarse_seats: vec![0u32; voxels],
-            coarse_albedo: vec![0u16; voxels * 3],
-            coarse_planes: vec![0u16; voxels * 6],
-            coarse_fronts: vec![0u16; voxels * 6],
+            coarse_albedo: vec![0u16; dense * 3],
+            coarse_planes: vec![0u16; dense * 6],
+            coarse_fronts: vec![0u16; dense * 6],
             fine_origins: vec![[0; 4]; usize::try_from(fine).unwrap_or(0)],
             coarse_origins: vec![[0; 4]; usize::try_from(coarse).unwrap_or(0)],
             voxels: self.cells.len(),
             points: self.points,
         };
+        let packed = if compact {
+            Some(self.pack_bricks(&mut field, &near))
+        } else {
+            self.fill_coarse(&mut field, &placed, &near);
+            None
+        };
+        for &(level, b, s) in &placed {
+            let origin = [b[0], b[1], b[2], i32::from(level)];
+            let k = usize::try_from(s).unwrap_or(usize::MAX);
+            if level <= PLANE_COARSEST {
+                self.fill_fine(&mut field, level, b, s);
+                if let Some(o) = field.fine_origins.get_mut(k) {
+                    *o = origin;
+                }
+            } else if let Some(o) = field.coarse_origins.get_mut(k) {
+                *o = origin;
+            }
+        }
+        fill_blocks(&mut field, &placed);
+        (field, packed)
+    }
+
+    fn fill_coarse(&self, field: &mut ConeField, placed: &[(u8, [i32; 3], u32)], near: &[CellSet]) {
+        let padded = u32::try_from(PADDED).unwrap_or(0);
         // The coarse voxels are looked up on every core, a share of the
         // bricks each, then written in.
         let coarse_placed: Vec<(u8, [i32; 3], u32)> = placed.iter().copied().filter(|(l, _, _)| *l > PLANE_COARSEST).collect();
@@ -1124,7 +1156,6 @@ impl FieldVoxels {
         let chunk = coarse_placed.len().div_ceil(threads).max(1);
         let atlas = field.atlas;
         let flat = |t: [u32; 3]| usize::try_from((t[2] * atlas[1] + t[1]) * atlas[0] + t[0]).ok();
-        let near = &near;
         let voxels: Vec<Vec<PlacedVoxel>> = std::thread::scope(|scope| {
             let handles: Vec<_> = coarse_placed
                 .chunks(chunk)
@@ -1161,7 +1192,7 @@ impl FieldVoxels {
                 field.occupancy[i] = u8::MAX;
             }
             if let Some((voxel, seat, planes, fronts)) = voxel {
-                coarse_voxel(&mut field, i, &voxel);
+                coarse_voxel(field, i, &voxel);
                 field.coarse_seats[i] = seat;
                 let albedo = mean_albedo(&voxel);
                 field.coarse_albedo[i * 3..i * 3 + 3].copy_from_slice(&albedo.map(f32_to_half));
@@ -1169,20 +1200,6 @@ impl FieldVoxels {
                 field.coarse_fronts[i * 6..i * 6 + 6].copy_from_slice(&fronts);
             }
         }
-        for &(level, b, s) in &placed {
-            let origin = [b[0], b[1], b[2], i32::from(level)];
-            let k = usize::try_from(s).unwrap_or(usize::MAX);
-            if level <= PLANE_COARSEST {
-                self.fill_fine(&mut field, level, b, s);
-                if let Some(o) = field.fine_origins.get_mut(k) {
-                    *o = origin;
-                }
-            } else if let Some(o) = field.coarse_origins.get_mut(k) {
-                *o = origin;
-            }
-        }
-        fill_blocks(&mut field, &placed);
-        field
     }
 }
 
