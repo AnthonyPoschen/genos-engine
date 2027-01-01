@@ -396,6 +396,58 @@ fn a_rolling_wheel_keeps_its_shadow_and_leaves_no_trail() {
     for sun in [true, false] {
         check_wheel_shadow(sun);
     }
+    check_stacked_sun_shadow();
+}
+
+// The camera looks below these slabs. Only their shadows cross the floor.
+// Move them together so the replacement field sees the whole stack in the
+// sun path while the static geometry stays unchanged.
+fn check_stacked_sun_shadow() {
+    let (_gpu, mut owner) = open();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    let slabs = [2.0, 2.6, 3.2, 3.8].map(|y| Solid {
+        shape: Shape::Square,
+        position: Vec3::new(4.5, y, 0.0),
+        size: 1.6,
+        height: 0.15,
+        color: [0.6; 3],
+        absorption: 0.0,
+        reflectance: -1.0,
+        color_mix: -1.0,
+    });
+    let mut ground = Scene::from_lists(
+        Floor { position: Vec3::ZERO, half_x: 6., half_z: 6., color: [0.6; 3] },
+        vec![],
+        slabs.to_vec(),
+        vec![Light {
+            position: Vec3::new(0., 6., 0.),
+            color: [3.; 3],
+            direction: Vec3::new(0., -1., 0.),
+        }],
+    );
+    ground.ceiling = None;
+    ground.sky = None;
+    ground.lighting = LightingSettings::preset(LightingPreset::High);
+    ground.lighting.cone.sun = true;
+    ground.lighting.cone.bounce = false;
+    ground.hdr = genos_scene::HdrSettings::legacy_bytes();
+    let mut world = World::from_scene(ground);
+    resident(window, renderer, &world);
+    let clear = luma(&draw(window, renderer, &world));
+    for i in 0..4 {
+        world.scene.solid_mut(i).position.x = 0.0;
+    }
+    resident(window, renderer, &world);
+    let blocked = luma(&draw(window, renderer, &world));
+    let shadow: Vec<_> = clear.iter().zip(&blocked).map(|(a, b)| a - b > 30.).collect();
+    assert!(shadow.iter().filter(|&&on| on).count() > 150, "stack cast no floor shadow");
+    for i in 0..4 {
+        world.scene.solid_mut(i).position.x = 4.5;
+    }
+    let moved = luma(&draw(window, renderer, &world));
+    let error = mean_over(&shadow, &clear, &moved);
+    assert!(error < 2., "first frame after slabs moved left {error:.2} codes of shadow");
 }
 
 fn check_wheel_shadow(sun: bool) {

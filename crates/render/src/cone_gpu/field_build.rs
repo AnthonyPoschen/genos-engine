@@ -118,10 +118,13 @@ fn cone_build(scene: &genos_scene::Scene, gltf: Option<&crate::gltf_surface::Glt
     let field = crate::cone_field::FieldVoxels::with_ground(scene, gltf, eye, fine, ground).brick();
     let (mut bytes, mut dispatch) = cone_field_bytes(&field);
     let directory = bytes[3].len();
-    bytes[3].extend([0; 8]);
+    // Near and distant surface addresses followed by the six-bit mask of
+    // face directions with any static sun shadow. Rebuilds start unmarked.
+    const DIRECTORY_BYTES: usize = 12;
+    bytes[3].extend([0; DIRECTORY_BYTES]);
     dispatch.surfaces = ground.append_visibility(&mut bytes[3]);
     if dispatch.surfaces != 0 {
-        let base = landscape_address((directory + 8) as u64);
+        let base = landscape_address((directory + DIRECTORY_BYTES) as u64);
         bytes[3][directory..directory+4].copy_from_slice(&base.to_le_bytes());
     }
     let report = format!(

@@ -1,10 +1,19 @@
+// The third word of the landscape directory belongs to this field. A
+// direction stays marked until the field is replaced. A stale mark only
+// costs a lookup, including during a staggered sun turn.
+uint field_shadow_mask() {
+    return ctab.head.x * ctab.head.y * ctab.head.z * CONE_VOXEL + 2u;
+}
+
 // Interpolate the same face shares cone_light.comp uses for bounce.
 // Use the finest level with a matching face among the eight neighbours.
 // An empty field contributes no shadow. Landscape and mover tests still run.
 float field_sun(vec3 pos, vec3 n) {
     if (ctab.info.z == 0u && ctab.info.w == 0u) return 1.0;
     int face = cone_face(n);
-    for (int level = cone_held_level(CONE_FINEST, pos); level <= CONE_COARSEST; level++) {
+    if ((ccoarse.cw[field_shadow_mask()] & (1u << uint(face))) == 0u) return 1.0;
+    int start = ctab.info.z == 0u ? CONE_REFINE + 1 : CONE_FINEST;
+    for (int level = cone_held_level(start, pos); level <= CONE_COARSEST; level++) {
         float s = cone_size(level);
         vec3 g = (pos - n * (CONE_BEHIND * min(s, CONE_BEHIND))) / s - CONE_HALF;
         vec3 base = floor(g);

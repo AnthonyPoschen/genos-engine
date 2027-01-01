@@ -277,7 +277,6 @@ const float CONE_SUN_LIFT = 0.02;
 const float CONE_SUN_SKINS = 2.0;
 const float CONE_SUN_PAST = 0.01;
 const float CONE_SUN_MOVER_STEP = 0.02;
-const int CONE_SUN_MOVER_STEPS = 4;
 
 bool cone_mover_exit(vec3 origin, vec3 dir, float hit_t, out float exit_t) {
     uint count = min(cwork.w[CONE_MOVER_COUNT], CONE_MAX_MOVERS);
@@ -313,7 +312,10 @@ float sun_share(vec3 from, int level) {
     }
     vec3 toward = -normalize(sun.pos.xyz);
     float tmin = max(CONE_SUN_LIFT, CONE_SUN_SKINS * mf_skin() + CONE_SUN_PAST);
-    for (int step_ = 0; step_ < CONE_SUN_MOVER_STEPS; step_++) {
+    // Each skip advances past one mover. Test once more after the last
+    // exit so a line of vehicles cannot become a cached static shadow.
+    uint movers = min(cwork.w[CONE_MOVER_COUNT], CONE_MAX_MOVERS);
+    for (uint step_ = 0u; step_ <= movers; step_++) {
         SceneHit hit;
         if (!trace_ray(from, toward, tmin, CONE_REACH, hit)) {
             return 1.0;
@@ -443,6 +445,7 @@ void face_suns(int level, ivec3 cell, bool again, inout uint word0, inout uint w
     // Six sun shares supply direct light. The spare bits store landscape
     // shadows for bounce only. Direct light still tests the exact pixel.
     uint blocked = 0u;
+    uint shadowed = 0u;
     for (int d = 0; d < 6; d++) {
         vec3 seat;
         if (cone_seat_face(level, cell, d, seat)) {
@@ -452,6 +455,7 @@ void face_suns(int level, ivec3 cell, bool again, inout uint word0, inout uint w
             cone_horizon_n = cone_axis(d);
             vec3 from = seat + cone_axis(d) * (CONE_LIFT * cone_size(CONE_FINEST));
             shares[d] = sun_share(from, level);
+            if (shares[d] < 1.0) shadowed |= 1u << uint(d);
             Lamp sun;
             if (mesh_field.words[4] != 0u && shares[d] > 0.0 && the_sun(from, sun)
                 && landscape_occluded(from, vec3(0.0), -normalize(sun.pos.xyz))) {
@@ -460,6 +464,7 @@ void face_suns(int level, ivec3 cell, bool again, inout uint word0, inout uint w
             cone_horizon_on = false;
         }
     }
+    if (shadowed != 0u) atomicOr(ccoarse.cw[field_shadow_mask()], shadowed);
     word0 = packUnorm4x8(vec4(shares[0], shares[1], shares[2], shares[3]));
     word1 = packUnorm4x8(vec4(shares[4], shares[5], 0.0, 0.0)) | (blocked << 16u);
 }
