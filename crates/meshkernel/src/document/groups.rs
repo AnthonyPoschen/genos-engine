@@ -2,7 +2,42 @@
 
 #[allow(clippy::wildcard_imports, reason = "handlers share the parent's helpers")]
 use super::*;
+use super::registry::{Command, Kind, LockRule, Lookup, Param, ParamType};
 use std::collections::{BTreeMap, BTreeSet};
+
+const PARAMS: &[Param] = &[
+    Param { name: "command", ty: ParamType::Text, required: true },
+    Param { name: "op", ty: ParamType::Text, required: true },
+    Param { name: "name", ty: ParamType::Text, required: false },
+    Param { name: "from", ty: ParamType::Object, required: false },
+    Param { name: "weight", ty: ParamType::Number, required: false },
+    Param { name: "rings", ty: ParamType::Integer, required: false },
+    Param { name: "outward", ty: ParamType::Bool, required: false },
+    Param { name: "min_vertices", ty: ParamType::Integer, required: false },
+    Param { name: "to", ty: ParamType::Text, required: false },
+    Param { name: "names", ty: ParamType::Any, required: false },
+    Param { name: "axis", ty: ParamType::Text, required: false },
+    Param { name: "tolerance", ty: ParamType::Number, required: false },
+    Param { name: "keep", ty: ParamType::Text, required: false },
+    Param { name: "weld", ty: ParamType::Number, required: false },
+    Param { name: "vertices", ty: ParamType::Ids, required: false },
+    Param { name: "factor", ty: ParamType::Number, required: false },
+    Param { name: "repeat", ty: ParamType::Integer, required: false },
+];
+
+fn handle(mesh: &mut Mesh, _name: &str, command: &Value, _lookup: &Lookup<'_>) -> Result<Value, String> {
+    run_group(mesh, command)
+}
+
+/// `group`: vertex groups and the lock. Only `stitch` is lock-subject.
+pub(super) const COMMAND: Command = Command {
+    name: "group",
+    params: PARAMS,
+    kind: Kind::Edit,
+    lock: LockRule::SubjectWhenOp(&["stitch"]),
+    doc: "Define, combine, grow, lock and stitch named vertex groups.",
+    handler: handle,
+};
 
 fn names_of(command: &Value, key: &str) -> Result<Vec<String>, String> {
     match command.get(key) {
