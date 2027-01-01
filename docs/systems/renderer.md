@@ -1270,6 +1270,16 @@ Saved texture images can be evicted under pressure. Drawing a different
 root clears the geometry caches. Use the nested preview test in
 `material_stream` to check image reuse, pressure and root replacement.
 
+## Measure total lighting cost
+
+In `--performance-profile`, use `GPU_MS lighting_total` for the combined GPU
+budget. It sums `lighting` (including fog), `reflections`, `glass`,
+`weather_sky` and `weather_shadow` for the same frame. It includes sky
+and sun transmission from setup. It excludes the rain shelter pass.
+Do not add the total to `frame` or `nonlight`. Those older counters
+already include some or all of its components. Use `CONE_MS` with the
+same `collected_at` to break down the opaque lighting work.
+
 ## Trace Nanite in a packaged game
 
 Run with `--performance-profile`. The profile starts with `NANITE_CAPS`

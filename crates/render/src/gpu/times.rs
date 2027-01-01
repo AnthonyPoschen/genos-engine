@@ -196,6 +196,8 @@ pub(super) struct PassTimes {
     /// From the G-buffer through froxel processing or header release, included in lighting.
     pub(super) froxel: f64,
     pub(super) lighting: f64,
+    /// Includes sky and sun transmission from setup, plus reflections and glass.
+    pub(super) lighting_total: f64,
     pub(super) frame: f64,
 }
 
@@ -229,6 +231,7 @@ pub(super) fn pass_times(span: &[f64; FRAME_SPANS]) -> PassTimes {
         nonlight,
         froxel,
         lighting,
+        lighting_total: weather_sky + weather_shadow + lighting + reflections + glass,
         frame: nonlight + lighting,
     }
 }
@@ -432,6 +435,7 @@ mod pass_time_tests {
         let times = pass_times(&span);
         assert!((times.froxel - 0.75).abs() < 1e-9);
         assert!((times.lighting - 8.0).abs() < 1e-9);
+        assert!((times.lighting_total - 10.54).abs() < 1e-9);
         assert!((times.reflections - 2.0).abs() < 1e-9);
         assert!((times.glass - 0.40).abs() < 1e-9);
         assert!((times.overlay - 0.15).abs() < 1e-9);
