@@ -128,12 +128,17 @@ impl Seabed {
             return;
         }
         let direction = gradient.normalize();
-        let phase =
-            bed * 10. + 0.55 * (x * 0.081 + z * 0.046).sin() + 0.33 * (z * 0.143 - x * 0.025).sin()
-                - seconds * 1.32;
+        // Compress the last part of the wave into a single sheet of run-up.
+        // Integrating a linear phase gradient avoids a kink at either end.
+        let travel = ((depth - 0.42) / 0.44).clamp(0., 1.);
+        let phase_bed = bed - (0.42 - depth).max(0.) - 0.22 * (1. - travel).powi(2);
+        let phase = phase_bed * 10.
+            + 0.55 * (x * 0.081 + z * 0.046).sin()
+            + 0.33 * (z * 0.143 - x * 0.025).sin()
+            - seconds * 1.32;
         let (s, c) = phase.sin_cos();
         let (s2, c2) = (phase * 2. + 0.8).sin_cos();
-        let scale = amplitude.min(0.65) * (0.42 + 0.58 * ramp(-0.45, 0.85, depth));
+        let scale = amplitude.min(0.65) * (0.28 + 0.72 * ramp(0.42, 1.04, depth));
         let height = scale * (s - 0.29 * s2);
         let derivative = scale * (c - 0.58 * c2);
         let delta = (height - sample.displacement) * weight;
@@ -142,7 +147,7 @@ impl Seabed {
         sample.depth += delta;
         sample.displacement += delta;
         sample.normal = (sample.normal * (1. - weight)
-            + (Vec3::Y - gradient * (10. * derivative)) * weight)
+            + (Vec3::Y - gradient * (10. * travel * derivative)) * weight)
             .normalize();
         sample.velocity = sample.velocity * (1. - weight)
             + (direction * (scale * s * 1.6) - Vec3::Y * (1.32 * derivative)) * weight;

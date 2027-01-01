@@ -56,20 +56,23 @@ OceanSample shore_wave(inout vec2 xz) {
     if (weight < 1.) wave = ocean_sample(xz, int(water.grid.z), water.sea.y, water.grid.w);
     vec2 p = water.eye.xz+xz;
     vec2 dir = normalize(slope);
-    float phase = bed*10.+0.55*sin(dot(p,vec2(0.081,0.046)))+0.33*sin(dot(p,vec2(-0.025,0.143)))-water.surface.x*1.32;
+    // Match the phase slowdown and shallow run-up in Seabed::shoal.
+    float travel = clamp((depth-0.42)/0.44,0.,1.);
+    float phaseBed = bed-max(0.42-depth,0.)-0.22*(1.-travel)*(1.-travel);
+    float phase = phaseBed*10.+0.55*sin(dot(p,vec2(0.081,0.046)))+0.33*sin(dot(p,vec2(-0.025,0.143)))-water.surface.x*1.32;
     float s = sin(phase);
-    float scale = min(water.sea.w,0.65)*(0.42+0.58*smoothstep(-0.45,0.85,depth));
+    float scale = min(water.sea.w,0.65)*(0.28+0.72*smoothstep(0.42,1.04,depth));
     float height = scale*(s-0.29*sin(2.*phase+0.8));
     float derivative = scale*(cos(phase)-0.58*cos(2.*phase+0.8));
     wave.height = mix(wave.height,height,weight);
-    wave.normal = normalize(mix(wave.normal,vec3(-10.*slope.x*derivative,1.,-10.*slope.y*derivative),weight));
+    wave.normal = normalize(mix(wave.normal,vec3(-10.*slope.x*travel*derivative,1.,-10.*slope.y*travel*derivative),weight));
     wave.velocity = mix(wave.velocity,dir*(scale*s*1.6),weight);
     // One cross section follows the depth contour. A varying break depth
     // lets the lip tip progressively along a crest instead of all at once.
     float along = sin(dot(p,vec2(0.048,-0.093)))+0.5*sin(dot(p,vec2(0.157,0.061)));
     float age = 1.05 + 0.23*along - depth;
     float tip = smoothstep(-0.55,0.12,age);
-    float spill = smoothstep(0.05,0.82,age);
+    float spill = max(1.-travel,smoothstep(0.05,0.82,age));
     float crest = smoothstep(0.48,1.08,height/max(scale,0.001));
     float lip = weight * scale * tip * (1.-spill) * crest;
     float front = smoothstep(0.,0.66,-cos(phase));

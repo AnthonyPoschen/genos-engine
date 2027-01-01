@@ -345,3 +345,42 @@ fn a_local_water_override_selects_the_mixed_surface_only_in_reach() -> Result<()
     assert!(water.ocean_in_view(WidePos::ZERO, 100., 0.).is_none());
     Ok(())
 }
+
+#[test]
+fn broken_wave_has_one_moving_waterline() -> Result<(), String> {
+    for (level, amplitude) in [(0., 0.4), (-0.75, 0.65), (0.75, 0.65)] {
+        let mut water = Water::new();
+        water.add_ocean(
+            level,
+            60.,
+            vec![GerstnerWave {
+                amplitude,
+                ..swell()
+            }],
+        )?;
+        water.follow_coast([0., 2., 0.], false, |_, z| Some(z * 0.04));
+        let mut limits = (100, -100);
+        for tick in 0..=120 {
+            let mut dry = false;
+            let mut last = -201;
+            for step in -200..=100 {
+                let z = level / 0.04 + f64::from(step) * 0.2;
+                let sample = water
+                    .sample(WidePos::new(0., 0., z), tick as f32 * 0.04)
+                    .unwrap();
+                if sample.surface_y <= z * 0.04 {
+                    dry = true;
+                } else {
+                    assert!(!dry, "detached wash at {z} on tick {tick}");
+                    last = step;
+                }
+            }
+            limits = (limits.0.min(last), limits.1.max(last));
+        }
+        assert!(
+            limits.0 < -5 && limits.1 > 5,
+            "wash must advance and recede"
+        );
+    }
+    Ok(())
+}
