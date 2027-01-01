@@ -871,6 +871,12 @@ surface uses the same rotation on every visit. Each visibility step
 traces half as many pairs on the distant grid. This change affects
 diffuse visibility only. A narrow opening may get fewer samples.
 
+When a hardware triangle scene is ready, the reflector checks the
+segment to a point lamp or the ray to the sun against it. Both structural
+geometry and trim cast shadows. The software tree provides the same
+check while hardware tracing is unavailable. The directional links
+still use the software tree to find the nearest face and its normal.
+
 The initial field fills progressively over 16 frames, with eight rays
 per near sample and four per distant sample each frame. During flight
 the renderer traces the replacement in spare field buffers. The current

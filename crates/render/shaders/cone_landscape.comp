@@ -1,4 +1,7 @@
-#version 450
+#version 460
+#ifdef GENOS_RAY_QUERY
+#extension GL_EXT_ray_query : require
+#endif
 // Visibility between nearby landscape surfaces. Trace the fixed hemisphere
 // once per field. Only geometry determines the links. Sun, sky and reflected
 // light are evaluated separately so a change of light needs no rebuild.
@@ -139,9 +142,13 @@ void direct_surface(uint index) {
             if (!any(greaterThan(l,vec3(0.0)))) continue;
             vec3 dir = sun ? -normalize(lamp.pos.xyz) : normalize(target-pos);
             float limit = sun ? 1e30 : length(target-pos);
+#ifdef GENOS_RAY_QUERY
+            bool blocked = limit > LANDSCAPE_START && landscape_ray(pos,n*LANDSCAPE_LIFT,dir,limit,3u);
+#else
             vec3 unused;
-            if (!landscape_query(pos,n*LANDSCAPE_LIFT,dir,false,limit,unused) &&
-                !solid_hit(pos+n*LANDSCAPE_LIFT,dir,limit)) {
+            bool blocked = landscape_query(pos,n*LANDSCAPE_LIFT,dir,false,limit,unused);
+#endif
+            if (!blocked && !solid_hit(pos+n*LANDSCAPE_LIFT,dir,limit)) {
                 if (sun) directional += albedo*l/CONE_PI;
                 else direct += albedo*l/CONE_PI;
             }
