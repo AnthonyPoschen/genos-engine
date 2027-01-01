@@ -596,9 +596,14 @@ fn make_pine_plant_mesh() -> (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[f32; 3]>) {
         ];
         let len = (cr[0] * cr[0] + cr[1] * cr[1] + cr[2] * cr[2]).sqrt().max(1.0e-6);
         let n = [cr[0] / len, cr[1] / len, cr[2] / len];
-        verts.extend_from_slice(&[a, b, c]);
-        norms.extend_from_slice(&[n, n, n]);
-        cols.extend_from_slice(&[col, col, col]);
+        // The 32 original faces fit one cluster, which never selects voxel crowns.
+        let center = std::array::from_fn(|i| (a[i] + b[i] + c[i]) / 3.);
+        for (start, end) in [(a, b), (b, c), (c, a)] {
+            let mid = std::array::from_fn(|i| f32::midpoint(start[i], end[i]));
+            verts.extend_from_slice(&[start, mid, center, mid, end, center]);
+            norms.extend_from_slice(&[n; 6]);
+            cols.extend_from_slice(&[col; 6]);
+        }
     };
 
     // Trunk (4-sided tapered prism from y=0.0 to y=0.45)
@@ -681,12 +686,12 @@ fn nanite_foliage_assemblies_dynamic_wind_and_voxels_present() {
     let mut world = World::from_scene(scene);
     let (verts, norms, cols) = make_pine_plant_mesh();
 
-    // Near swaying Nanite foliage trees on the left/center (distance ~6m <= 220*height -> triangle clusters).
+    // Near swaying triangle clusters.
     let near_plants = [
         Plant { root: Vec3::new(-1.8, 0.0, -3.6), height: 2.8, yaw: 0.3 },
         Plant { root: Vec3::new(-0.4, 0.0, -4.4), height: 3.1, yaw: 1.4 },
     ];
-    // Distant Nanite voxel grove on the right horizon (height=2.0 -> voxel_switch_m=440m, dist~465m -> cluster_voxel_raster.comp!).
+    // Each tree on the right horizon projects below the 8-pixel threshold.
     let mut all_plants = near_plants.to_vec();
     for row in 0_u8..4 {
         for col in 0_u8..10 {

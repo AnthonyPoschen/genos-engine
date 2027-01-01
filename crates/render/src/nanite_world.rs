@@ -63,7 +63,7 @@ use genos_scene::{GeometrySettings, RasterPath};
 
 use crate::budget::FrameMemory;
 use crate::foliage::nanite_foliage::{
-    build_foliage_clusters, build_wind_bone_palettes, mul_mat4, plant_model_matrix,
+    build_foliage_clusters, build_wind_bone_palettes, plant_model_matrix,
     wind_bucket_base, NANITE_INST_FLAG_TWO_SIDED, NANITE_INST_FLAG_WIND_MAT4,
     WIND_BONES_PER_CHAIN, WIND_PHASE_BUCKETS,
 };
@@ -1895,24 +1895,17 @@ impl NaniteWorldCompiler {
                             model[13] -= eye[1];
                             model[14] -= eye[2];
                         }
-                        let xform = GpuInstanceTransform::from_matrix(model, sub.object_id, true)
-                            .with_material(voxel_mat_idx, 0);
-                        instances.push(xform);
-
-                        let crown_idx = usize::try_from(p.wind_base.saturating_add(3)).unwrap_or(0);
-                        let sway_mat = bone_matrices
-                            .get(crown_idx)
-                            .copied()
-                            .unwrap_or_else(crate::world::identity_pose);
-                        let brick_world = mul_mat4(model, sway_mat);
-                        let bone_idx = u32::try_from(bone_matrices.len()).unwrap_or(0);
-                        bone_matrices.push(brick_world);
+                        instances.push(
+                            GpuInstanceTransform::from_matrix(model, sub.object_id, true)
+                                .with_skin(p.wind_base + 3, 1)
+                                .with_material(voxel_mat_idx, 0),
+                        );
 
                         let mut brick = GpuVoxelBrick::from_voxel_brick(&meta.voxel_brick);
                         brick.mask_and_ids[2] = inst_idx;
                         brick.mask_and_ids[3] = voxel_cluster_idx;
                         brick.meta[1] = voxel_mat_idx;
-                        brick.meta[2] = bone_idx;
+                        brick.meta[2] = INVALID_GPU_ID;
                         voxel_bricks.push(brick);
                     }
                 }

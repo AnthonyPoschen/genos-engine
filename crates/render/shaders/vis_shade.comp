@@ -430,6 +430,13 @@ vec3 perturb_normal_cotangent(vec3 n, vec3 dp1, vec3 dp2, vec2 duv1, vec2 duv2, 
 
 #include "blade.glsl"
 #include "rock.glsl"
+
+const float LEAF_TRANSMISSION = 0.72;
+
+bool green_leaf(vec3 albedo) {
+    return albedo.g > max(albedo.r * 1.06, albedo.b * 1.12);
+}
+
 void main() {
     uint gid = gl_GlobalInvocationID.x;
     uint total = bin_offsets[pc.material_count];
@@ -477,7 +484,19 @@ void main() {
     // Nanite Foliage Voxel pixel: bypass triangle index lookup (bit 7 = NANITE_VOXEL_PRIM_FLAG)
     // and shade directly from cluster/voxel metadata + NaniteMaterialDesc.
     if ((tri_id & NANITE_VOXEL_PRIM_FLAG) != 0u) {
-        vec3 voxel_center = nanite_transform_point(inst, rec.bounds_center_radius.xyz);
+        bool crown = (mat.extra_flags.y & 8u) != 0u;
+        uint cell = tri_id & 63u;
+        uint row = (cell >> 2u) & 3u;
+        vec3 local_center = rec.bounds_center_radius.xyz;
+        vec3 axis = rec.cone_axis_cutoff.xyz;
+        if (crown) {
+            vec3 xyz = vec3(cell & 3u, row, cell >> 4u);
+            float cell_size = rec.bounds_center_radius.w * (0.5 / sqrt(3.0));
+            mat4 sway = bone_matrices[nanite_inst_skin_base(inst)];
+            local_center = (sway * vec4(local_center + (xyz - 1.5) * cell_size, 1.)).xyz;
+            axis = mat3(sway) * axis;
+        }
+        vec3 voxel_center = nanite_transform_point(inst, local_center);
         vec3 voxel_from_eye = nanite_projected_point(voxel_center, u.cam_pos_and_pad.xyz,
             u.world_origin_and_pad.w, u.view_forward_and_ortho.w) - u.cam_pos_and_pad.xyz;
         float distance_m = (u.view_forward_and_ortho.w > 0.0)
@@ -490,7 +509,6 @@ void main() {
         if (prev_bits != ~0u && uintBitsToFloat(prev_bits) <= distance_m * 1.001) {
             return;
         }
-        vec3 axis = rec.cone_axis_cutoff.xyz;
         float axis_len = length(axis);
         const float min_axis_length = 1.0e-6;
         vec3 local_normal = (axis_len > min_axis_length) ? (axis / axis_len) : vec3(0.0, 1.0, 0.0);
@@ -499,11 +517,15 @@ void main() {
         if (dot(normal, voxel_to_eye) < 0.0) {
             normal = -normal;
         }
-        uint row = (tri_id >> 2u) & 3u;
-        vec3 tint = (mat.extra_flags.y & 8u) != 0u
+        vec3 tint = crown
             ? lighting_unpack_rgb9e5(row < 2u ? mat.extra_flags.z : mat.extra_flags.w)
             : vec3(0.72 + 0.12 * float(row));
         vec3 albedo = clamp(mat.base_color_factor.rgb * tint, vec3(0.0), vec3(1.0));
+        bool leaf = crown && (mat.extra_flags.y & 2u) != 0u && green_leaf(albedo);
+        if (leaf) {
+            uint sky = indices[rec.index_offset + (cell >> 2u)];
+            albedo *= unpackUnorm4x8(sky)[cell & 3u];
+        }
         float film = weather_surface(voxel_center + u.world_origin_and_pad.xyz, normal, true, 0u, 0.0,
                         albedo, normal, roughness, metallic);
         uint gbuf_flags = ((low_flags & 1u) != 0u ? GBUF_FLAG_BASE : 0u)
@@ -518,7 +540,7 @@ void main() {
             clamp(metallic, 0.0, 1.0),
             0.0,
             float(gbuf_flags) / 255.0
-        )) | lighting_pack_surface_normal(normal);
+        )) | (leaf ? lighting_pack_leaf(LEAF_TRANSMISSION) : lighting_pack_surface_normal(normal));
         gbuf.words[base + 5u] = nanite_inst_object_id(inst, inst_idx);
         return;
     }
@@ -651,9 +673,9 @@ void main() {
     vec3 shading_normal = vertex_normal;
     bool plant = (inst_flags & NANITE_INST_FLAG_WIND_MAT4) != 0u;
     bool rock = plant && (mat.extra_flags.y & 4u) != 0u;
-    bool green = plant && (mat.extra_flags.y & 3u) != 0u && albedo.g > max(albedo.r * 1.06, albedo.b * 1.12);
+    bool green = plant && (mat.extra_flags.y & 3u) != 0u && green_leaf(albedo);
     bool detail = green && (mat.extra_flags.y & 1u) != 0u;
-    float transmission = 0.72;
+    float transmission = LEAF_TRANSMISSION;
     const float plant_detail_distance_squared = 1600.;
     bool textured = color_rect.z > 0.5 && color_rect.w > 0.5 && uv.x >= 0.0;
     bool near_plant = plant && dot(from_eye, from_eye) < plant_detail_distance_squared;

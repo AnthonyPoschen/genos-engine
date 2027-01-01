@@ -85,8 +85,8 @@ represents a grass blade with two root corners followed by the tip.
 Genos shades green plant surfaces with veins, pigment variation and fine
 relief. The pattern follows the undeformed mesh through wind and fades as
 the details become smaller than a pixel. The shader infers leaf tissue from
-green pigment. Brown stems, dried leaves and distant voxel crowns keep their
-existing finish. This heuristic can miss red foliage or include green stems.
+green pigment. Brown stems and dried leaves keep their existing finish.
+This heuristic can miss red foliage or include green stems.
 
 Genos weights each vertex colour by triangle area when it registers a plant.
 Each half of a distant voxel crown uses its own colour. The upper and
@@ -100,9 +100,24 @@ beam tests the current geometry and light on each frame. Run `cargo test -p geno
 to check both uploads after a placement change.
 
 A coarse grid estimates overhead cover from each specimen's projected area.
-It cannot capture shade from neighbouring plants. Direct sun and hemisphere
-lighting use separate front reflection and back transmission responses.
-The camera still sees opaque triangles. No alpha blending is required.
+It cannot capture shade from neighbouring plants. Each occupied cell in a
+distant crown samples this grid above its top face. A sample at the centre
+can count the cell's own leaves as shade. The renderer stores 64 sky visibility
+bytes per species or fork in the geometry pool. Empty cells leave gaps.
+The renderer classifies each half by its mean colour, so a green half can
+include a stem. Green cells use the same back transmission as distant leaf
+triangles. The camera still sees opaque surfaces.
+
+Rasterization and lighting use the same instance and wind palette for the
+crown. The G-buffer stores the distance to the swaying cell and its normal.
+The renderer evaluates lighting every frame. The shared palette removes
+one 64-byte matrix per visible crown from each frame upload.
+
+Run `cargo test -p genos-render --lib distant_crowns_share_wind` to check
+sky gaps, shade under leaves and palette reuse. Check `vox_cnt` and `vox`
+in `NANITE_MS` for the crown count and raster time. Run
+`cargo test -p genos-render --test nanite_presented nanite_foliage_assemblies`
+to inspect the grove on the right horizon and wind in the foreground.
 
 Run `genos-foliage-view --export-plant 56 --dump` to inspect the number of
 vertices with blade coordinates and the minimum sky visibility byte on stderr.

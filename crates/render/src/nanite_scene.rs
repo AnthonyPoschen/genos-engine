@@ -62,7 +62,8 @@ pub struct GpuVoxelBrick {
     pub mask_and_ids: [u32; 4],
     /// `xyz` = local brick min corner, `w` = brick cubic extent.
     pub bounds: [f32; 4],
-    /// `x` = packed normal (3x i8 + flags), `y` = `material_id`, `z` = `bone_index`,
+    /// `x` = packed normal (3x i8 + flags), `y` = `material_id`,
+    /// `z` = `bone_index` or `INVALID_GPU_ID` for the instance's wind palette,
     /// `w` = packed RGBA8 brick color (`0xFFFF_FFFF` = white).
     pub meta: [u32; 4],
 }

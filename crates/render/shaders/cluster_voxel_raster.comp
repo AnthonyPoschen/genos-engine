@@ -2,7 +2,7 @@
 #extension GL_GOOGLE_include_directive : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
 #extension GL_EXT_shader_atomic_int64 : require
-#include "curvature.glsl"
+#include "nanite_common.glsl"
 
 // Phase 5 (Tier 3): Compute Nanite Voxel rasterizer for distant porous foliage DAG nodes.
 // Each workgroup processes one 4x4x4 VoxelBrick (64 cells, 1 lane per cell), transforms
@@ -11,8 +11,6 @@
 // atomicMax so vis_classify.comp and vis_shade.comp shade voxels and triangles uniformly.
 
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
-
-const uint VOXEL_PRIM_FLAG = 0x80u;
 
 // 48-byte std430 VoxelBrick record matching Rust GpuVoxelBrick.
 struct VoxelBrick {
@@ -54,6 +52,10 @@ layout(std430, binding = 5) buffer QueueCounts {
     uint pad2;
 };
 
+layout(std430, binding = 6) readonly buffer Instances {
+    GpuInstanceTransform instances[];
+};
+
 shared VoxelBrick s_brick;
 shared mat4 s_world;
 shared float s_world_scale;
@@ -78,10 +80,18 @@ void main() {
         if (valid) {
             visible_clusters[slot] = uvec2(b.mask_and_ids.z, b.mask_and_ids.w);
         }
-        uint bone_idx = min(b.meta.z, max(u.viewport_and_count.w, 1u) - 1u);
-        mat4 world_mat = bone_matrices[bone_idx];
-        s_world = world_mat;
-        s_world_scale = max(length(world_mat[1].xyz), 1e-4);
+        if (b.meta.z == NANITE_INVALID_ID) {
+            GpuInstanceTransform inst = instances[b.mask_and_ids.z];
+            mat4 model = mat4(vec4(inst.col0.xyz, 0.), vec4(inst.col1.xyz, 0.),
+                              vec4(inst.col2.xyz, 0.), vec4(inst.col3.xyz, 1.));
+            s_world = model * bone_matrices[nanite_inst_skin_base(inst)];
+            s_world_scale = nanite_inst_scale(inst);
+        } else {
+            uint bone_idx = min(b.meta.z, max(u.viewport_and_count.w, 1u) - 1u);
+            mat4 world_mat = bone_matrices[bone_idx];
+            s_world = world_mat;
+            s_world_scale = max(length(world_mat[1].xyz), 1e-4);
+        }
     }
     barrier();
 
@@ -152,7 +162,7 @@ void main() {
         y_hi = clamp(int(floor(screen.y + radius_px)), 0, int(height) - 1);
     }
 
-    uint voxel_vis_id = (s_vis_slot << 8u) | (VOXEL_PRIM_FLAG | (cell_idx & 0x3Fu));
+    uint voxel_vis_id = (s_vis_slot << 8u) | (NANITE_VOXEL_PRIM_FLAG | (cell_idx & 0x3Fu));
     uint64_t packed = (uint64_t(floatBitsToUint(z)) << 32ul) | uint64_t(voxel_vis_id);
 
     for (int py = y_lo; py <= y_hi; ++py) {

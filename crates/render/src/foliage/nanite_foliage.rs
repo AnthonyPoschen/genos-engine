@@ -36,6 +36,8 @@ pub struct CachedFoliageMesh {
     pub indices: Vec<u32>,
     pub voxel_brick: VoxelBrick,
     pub voxel_cluster: GpuClusterRecord,
+    /// One sky visibility byte per cell in voxel mask order. Empty cells use zero.
+    pub voxel_sky: [u32; 16],
     pub avg_color: [f32; 3],
 }
 
@@ -72,6 +74,7 @@ pub fn build_foliage_clusters(
                 reserved: 0,
             },
             voxel_cluster: empty_voxel_cluster(material_id),
+            voxel_sky: [0; 16],
             avg_color: [0.25, 0.45, 0.15],
         };
     }
@@ -85,13 +88,27 @@ pub fn build_foliage_clusters(
         rec.cone_axis_cutoff[3] = 1.0;
     }
 
-    prepare_blades(positions, &mut vertices);
+    let cover = super::blade::Cover::new(positions);
+    prepare_blades(positions, &mut vertices, &cover);
 
     // Build distant 4x4x4 voxel brick & average canopy albedo.
     let seq_indices: Vec<u32> = (0..positions.len())
         .map(|i| u32::try_from(i).unwrap_or(0))
         .collect();
     let voxel_brick = voxelize_triangles(positions, &seq_indices, material_id, 0);
+    let voxel_sky = std::array::from_fn(|column| {
+        let y = u32::try_from(column & 3).unwrap_or(0);
+        let z = u32::try_from(column >> 2).unwrap_or(0);
+        pack_unorm4x8(std::array::from_fn(|x| {
+            let x = u32::try_from(x).unwrap_or(0);
+            if !voxel_brick.is_occupied(x, y, z) {
+                return 0.;
+            }
+            let [x, y, z] = voxel_brick.cell_center(x, y, z);
+            let ceiling = y + voxel_brick.extent * 0.125;
+            cover.visibility(genos_math::Vec3::new(x, ceiling, z))
+        }))
+    });
 
     let avg_color = if colors.is_empty() {
         [0.25, 0.45, 0.15]
@@ -141,6 +158,7 @@ pub fn build_foliage_clusters(
         indices,
         voxel_brick,
         voxel_cluster,
+        voxel_sky,
         avg_color,
     }
 }
@@ -289,7 +307,11 @@ fn empty_voxel_cluster(material_id: u32) -> GpuClusterRecord {
     }
 }
 
-fn prepare_blades(positions: &[[f32; 3]], vertices: &mut [NaniteClusterVertex]) {
+fn prepare_blades(
+    positions: &[[f32; 3]],
+    vertices: &mut [NaniteClusterVertex],
+    cover: &super::blade::Cover,
+) {
     // Determine local vertical bounds for bottom-up 4-bone skeletal wind weights.
     let mut min_y = f32::INFINITY;
     let mut max_y = f32::NEG_INFINITY;
@@ -299,7 +321,6 @@ fn prepare_blades(positions: &[[f32; 3]], vertices: &mut [NaniteClusterVertex]) 
     }
     let inv_span = 1.0 / (max_y - min_y).max(1.0e-4);
 
-    let cover = super::blade::Cover::new(positions);
     for v in vertices {
         let pos = genos_math::Vec3::new(v.pos_u[0], v.pos_u[1], v.pos_u[2]);
         let sky = pack_unorm4x8([0., 0., 0., cover.visibility(pos)]);

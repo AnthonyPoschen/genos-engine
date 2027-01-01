@@ -295,7 +295,7 @@ impl NaniteWorldCompiler {
                 false,
             );
             let voxel_alloc = if built.voxel_brick.occupied_count() > 0 {
-                Some(self.append_clusters_to_pool(&[built.voxel_cluster], &[], &[], false))
+                Some(self.append_clusters_to_pool(&[built.voxel_cluster], &[], &built.voxel_sky, false))
             } else {
                 None
             };
@@ -322,7 +322,7 @@ impl NaniteWorldCompiler {
                         slice: va.slice,
                         vertex_span: va.vertex_span,
                         index_span: va.index_span,
-                        bytes: 112,
+                        bytes: cluster_payload_bytes(1, 0, built.voxel_sky.len()),
                         last_used_frame: self.frame_seq,
                         pinned: false,
                     },
@@ -386,6 +386,51 @@ fn distant_forks_use_only_their_own_brick_bounds_and_colors() {
         [mat.extra_flags[2], mat.extra_flags[3]].map(unpack_rgb9e5)
     }).collect::<Vec<_>>();
     assert_eq!(colors, [[base, green], [base, blue]]);
+}
+
+#[test]
+fn distant_crowns_share_wind_and_keep_sky_gaps_in_the_lighting_upload() {
+    use crate::foliage::nanite_foliage::WIND_BONE_TABLE_LEN;
+    use genos_math::Vec3;
+
+    let mut world = World::from_scene(genos_scene::Scene::empty(genos_scene::Floor {
+        position: Vec3::ZERO, half_x: 1., half_z: 1., color: [0.; 3],
+    }));
+    let leaves = [
+        [0., 0., 0.], [0.24, 0., 0.], [0., 0., 0.24],
+        [0., 1., 0.], [0.24, 1., 0.], [0., 1., 0.24],
+    ].repeat(128);
+    let green = vec![[0., 1., 0.]; leaves.len()];
+    let roots = [BoneDualQuat { real: [0., 0., 1000., 2.], dual: [1., 0., 0., 0.] }; 80];
+    let mut compiler = NaniteWorldCompiler::default();
+    let mut draw = |strength| {
+        world.set_plant_wind(0., strength);
+        compiler.begin_frame();
+        compiler.push_plant_slice(
+            1, &leaves, &green, &green, 1, NaniteMaterialDesc::default(), &roots,
+            [0.; 3], 500., 1., BatchKind::Plant,
+        );
+        compiler.finish_frame(&world, [0.; 3], 0., 0., [0., 0., 1.], None)
+    };
+    let calm = draw(0.);
+    let gust = draw(1.);
+    assert_eq!(gust.voxel_bricks.len(), roots.len());
+    assert_eq!(gust.bone_matrices.len(), WIND_BONE_TABLE_LEN);
+    let brick = gust.voxel_bricks[0];
+    assert_eq!(brick.meta[2], super::INVALID_GPU_ID);
+    let instance = &gust.instances[usize::try_from(brick.mask_and_ids[2]).unwrap()];
+    let tip = usize::try_from(instance.col0[3].to_bits()).unwrap();
+    assert_ne!(calm.bone_matrices[tip], gust.bone_matrices[tip]);
+    assert!(gust.pool_delta.is_none(), "wind must reuse the species geometry");
+
+    let pool = calm.pool_delta.unwrap();
+    let rec = pool.clusters[usize::try_from(brick.mask_and_ids[3]).unwrap()];
+    let start = usize::try_from(rec.index_offset).unwrap();
+    let sky = pool.indices[start..start + 16].iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>();
+    assert_eq!(&brick.mask_and_ids[..2], &[0x1001, 0]);
+    assert!(sky[0] > 0 && sky[0] < sky[12], "lower leaves need overhead shade");
+    assert_eq!(sky[12], 255);
+    assert_eq!(sky.iter().filter(|&&v| v != 0).count(), 2);
 }
 
 #[test]

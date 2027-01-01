@@ -425,6 +425,7 @@ pub(super) fn ensure_full_pipelines(
             binding(3, DESC_STORAGE_BUFFER),
             binding(4, DESC_STORAGE_BUFFER),
             binding(5, DESC_STORAGE_BUFFER),
+            binding(6, DESC_STORAGE_BUFFER),
         ];
         let (stage, _) = build_stage_n(gpu, &bindings, 0, CLUSTER_VOXEL_RASTER_SPV, 2, "nanite voxel raster")?;
         pipes.voxel_raster = stage;
@@ -649,6 +650,7 @@ pub(super) fn update_flight_skin_descriptors(
                 bufs.vis_buffer.buffer,
                 bufs.visible_clusters.buffer,
                 bufs.queue_cnt.buffer,
+                bufs.instances[flight].buffer,
             ],
         )?;
     }
