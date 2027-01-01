@@ -4962,6 +4962,9 @@ impl Gpu {
             self.collect_particle_stats();
             self.collect_frame_times(slot);
             self.desc_set = self.raster_sets[slot];
+            if self.glass_span.1 > 0 {
+                self.write_raster_set(slot)?;
+            }
             check(
                 (self.fns.reset_fences)(self.device, 1, fences.as_ptr()),
                 "reset fence",
@@ -5068,9 +5071,11 @@ impl Gpu {
                 self.frame_stamp(slot, FrameStamp::Reflections);
                 if self.glass_span.1 > 0 {
                     self.ensure_glass_pipeline()?;
+                    self.memory_barrier(0x800 | 0x1000, 0x80, 0x40 | 0x1000, 0x20);
                     self.begin_target_pass(self.keep_pass_store, self.framebuffer, false);
                     self.raster_world(self.extent_w, self.extent_h, matrix, RasterStage::Glass);
                     (self.fns.cmd_end_rp)(self.cmd);
+                    self.memory_barrier(0x80, 0x800 | 0x1000, 0x20, 0x40 | 0x1000);
                 }
                 self.frame_stamp(slot, FrameStamp::Glass);
                 // No antialias: the overlay is its own pass, after lighting, so its
@@ -6282,15 +6287,19 @@ impl Gpu {
     /// instances, the traced meshes, the G-buffer, and the device atlases.
     fn write_raster_sets(&self) -> Result<(), String> {
         for slot in 0..2 {
-            self.write_descriptors(
-                self.raster_sets[slot],
-                &self.frame_scene[slot],
-                &self.instance_bufs[slot],
-                &self.bone_bufs[slot],
-                self.skin_cache.output(slot, &self.bone_bufs[slot]),
-            )?;
+            self.write_raster_set(slot)?;
         }
         Ok(())
+    }
+
+    fn write_raster_set(&self, slot: usize) -> Result<(), String> {
+        self.write_descriptors(
+            self.raster_sets[slot],
+            &self.frame_scene[slot],
+            &self.instance_bufs[slot],
+            &self.bone_bufs[slot],
+            self.skin_cache.output(slot, &self.bone_bufs[slot]),
+        )
     }
 
     fn make_audio(&mut self) -> Result<(), String> {

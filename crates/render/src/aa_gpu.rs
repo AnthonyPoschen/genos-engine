@@ -582,6 +582,13 @@ impl Gpu {
                 let zoomed = pass != 0;
                 let mut portal = self.scope_portal_words();
                 portal[12..].fill(0);
+                if stage == RasterStage::Glass && self.lighting_active() && self.cone.volume_push.is_some_and(|push| {
+                    let needed = CONE_SPECULAR_FLAG | CONE_BOUNCE_FLAG;
+                    push[8] & needed == needed && self.lighting.settings.cone.view == genos_scene::ConeView::Light
+                        && self.cone.debug_view_mode == crate::ViewMode::Full
+                }) {
+                    portal[12] = 1.0f32.to_bits();
+                }
                 let mut scissor = full;
                 let mut projection = *matrix;
                 if let Some(frame) = self.monitor {

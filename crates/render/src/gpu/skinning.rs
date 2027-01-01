@@ -336,6 +336,21 @@ impl Gpu {
                 stages: 0x10,
                 samplers: std::ptr::null(),
             },
+            // The same completed surface field as the cone trace.
+            Binding {
+                binding: 11,
+                kind: 7,
+                count: 1,
+                stages: 0x10,
+                samplers: std::ptr::null(),
+            },
+            Binding {
+                binding: 12,
+                kind: 7,
+                count: 1,
+                stages: 0x10,
+                samplers: std::ptr::null(),
+            },
         ];
         let info = Info {
             s_type: 32,
@@ -407,6 +422,7 @@ impl Gpu {
         } else {
             self.overlay_atlas_buf.buffer
         };
+        let field = |buffer: Handle| buf(if buffer.is_null() { self.mesh_field.buffer } else { buffer });
         let infos = [
             buf(scene.buffer),
             buf(self.particle_buf.buffer),
@@ -416,6 +432,8 @@ impl Gpu {
             buf(bones.buffer),
             buf(transforms.buffer),
             buf(overlay_atlas),
+            field(self.cone.table.buffer),
+            field(self.cone.coarse.buffer),
         ];
         let mode = BufInfo {
             buffer: self.atlas_mode.buffer,
@@ -465,6 +483,8 @@ impl Gpu {
             ssbo(8, &infos[5]),
             ssbo(9, &infos[6]),
             ssbo(10, &infos[7]),
+            ssbo(11, &infos[8]),
+            ssbo(12, &infos[9]),
             Write {
                 s_type: 35,
                 next: std::ptr::null(),

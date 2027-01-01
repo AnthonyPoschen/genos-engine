@@ -423,9 +423,12 @@ const ATMOSPHERE_SHADERS: [&str; 17] = [
     "beach.glsl",
 ];
 
-const CONE_INCLUDES: [&str; 13] = [
+const CONE_INCLUDES: [&str; 16] = [
     "cone_common.glsl",
     "cone_directions.glsl",
+    "cone_field_sun.glsl",
+    "cone_screen.glsl",
+    "cone_surface.glsl",
     "cone_shadow_range.glsl",
     "cone_environment.glsl",
     "cone_visibility.glsl",

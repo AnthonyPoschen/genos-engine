@@ -196,3 +196,67 @@ fn only_wet_ground_reflects_the_sky_on_a_nonmetal() -> Result<(), String> {
     assert!(rays > 100 && lit > 100, "missing water reflections (guard {CONE_SPECULAR})");
     Ok(())
 }
+
+/// The pane turns a center ray 45 degrees to the right. The red card
+/// faces both the camera and the pane. It has no voxel representation,
+/// so its reflection must disappear as soon as the screen hit is lost.
+#[test]
+fn glass_and_metal_follow_a_visible_emitter_on_the_first_frame() {
+    let (_gpu, mut owner) = open();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    renderer.set_antialias(genos_render::Antialias::Taa);
+    let mut world = world();
+    world.scene.set_lights(Vec::new());
+    world.scene.lighting = LightingSettings::preset(LightingPreset::High);
+    world.surfaces[0].roughness = 0.1;
+    world.surfaces.push(Surface::default());
+    let panel = |slot, x: f32, z: f32, dx: f32, dz: f32, emission| {
+        let a = [x - dx, 0.3, z - dz];
+        let b = [x + dx, 0.3, z + dz];
+        let c = [x + dx, 1.5, z + dz];
+        let d = [x - dx, 1.5, z - dz];
+        Object {
+            hidden: false,
+            affects_light: false,
+            bounds: Bounds { center: [x, 0.9, z], half: [dx.abs(), 0.6, dz.abs()] },
+            kind: DrawKind::Mesh {
+                vertices: vec![a, b, c, a, c, d].into(),
+                normals: std::sync::Arc::default(),
+                texcoords: std::sync::Arc::default(),
+                color: [0.9; 3],
+                colors: std::sync::Arc::default(),
+                pose: identity_pose(),
+                emission,
+                surface: Some(slot),
+            },
+        }
+    };
+    *world.objects.last_mut().expect("metal panel") = panel(0, 0., -0.5, 0.5, -0.2071, [0.; 3]);
+    let emitter = world.objects.len();
+    world.objects.push(panel(1, 0.85, 0.35, 0.27, 0.58, [8., 0., 0.]));
+    let mut camera = camera();
+    camera.set_pose(Vec3::new(0., 0.9, 3.), 0., 0.);
+    for glass in [true, false] {
+        world.surfaces[0].glass = glass.then(|| genos_render::Glass::pane(0.0));
+        world.objects[emitter].hidden = false;
+        resident(window, renderer, &world, &camera);
+        let mut red = |world: &World| {
+            let frame = PresentedFrame::from_draw(window, renderer, world, &camera);
+            let i = (renderer.width() * (renderer.height() / 2) + renderer.width() / 2) * 4;
+            frame.pixels[usize::try_from(i).expect("center pixel") + 2]
+        };
+        let visible = red(&world);
+        world.surfaces[1].two_sided = true;
+        let rejected = red(&world);
+        world.surfaces[1].two_sided = false;
+        let restored = red(&world);
+        world.objects[emitter].hidden = true;
+        let removed = red(&world);
+        eprintln!("glass={glass} reflected red {visible}, two-sided {rejected}, restored {restored}, removed {removed}");
+        assert!(
+            visible.min(restored) > rejected.max(removed).saturating_add(SPECULAR_CHANGE),
+            "lost or stale reflection on glass={glass} (guard {CONE_SPECULAR})"
+        );
+    }
+}

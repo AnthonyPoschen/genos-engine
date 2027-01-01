@@ -156,6 +156,37 @@ Each pass is a compute or a raster with one trace site, the GI rule. A cheap che
 
 Change records from ADR 0013 drop a hit whose surface moved. The next shade uses the new cache value. `denoise_lag_frames` stays `NOT-IMPLEMENTED` on every fixture until that reflection filter exists. Copying the new sample is not a passing case. The GI à-trous is a different filter and is not a stand-in.
 
+### Local reflections in cone mode
+
+For glossy metal, wet surfaces and nearby glass, the renderer first
+tries the current G-buffer. The trace takes up to 8 steps, then
+up to 4 bisections. It accepts a depth difference of at most 5 cm.
+A hit must be on a front-facing diffuse surface. Two neighbors must
+agree with its depth and normal. This excludes two-sided sheets,
+foliage, wet pixels and metals. The specular pass can still write
+the radiance of a wet or metallic pixel during this lookup.
+
+The trace accepts narrow lobes within 32 m of the eye. A miss uses
+the same trilinear lookup of lit voxel faces as the diffuse GI trace.
+GI runs before the screen has finished light and reads the field
+directly. This path adds no radiance history and no hardware ray.
+The specular-only debug view uses the field because the G-buffer
+contains no diffuse light in that view.
+
+Glass reads the field after lighting. Each flight binds its own current
+field after its fence retires. The glass trace stops after 24 steps
+or 32 m. The uncovered part keeps the weather and sky reflection.
+Distant panes, parallel views, scopes and monitor passes keep the
+environment reflection. Narrow features can fall between steps.
+Offscreen reflections only contain surfaces present in the field.
+
+Run the presented-frame check with
+`cargo test -p genos-render --test cone_specular glass_and_metal_follow_a_visible_emitter_on_the_first_frame -- --nocapture`.
+The red card faces a tilted pane and the camera. It has no field
+entry. Switching it to a two-sided sheet or hiding it must remove
+the reflection in the same frame. The test repeats with a metal
+panel. Compare `CONE_MS specular` and `GPU_MS glass` separately.
+
 ## Mirrors
 
 A planar mirror reflects the camera through its plane and draws one view. A portal applies the rigid map instead of the reflection. Both share `mirror_views`.

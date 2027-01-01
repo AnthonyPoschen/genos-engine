@@ -155,7 +155,6 @@ bool cone_segment_blocked(vec3 a, vec3 b) {
 // still walks the current geometry and reads fresh radiance every time.
 const uint CONE_REUSE_VISIBILITY = 1u << 16u;
 const uint CONE_VISIBILITY_VALID = 1u << 31u;
-bool cone_check_walls = false;
 bool cone_visibility_reused = false;
 uint cone_visibility_dest = 0u;
 uint cone_visibility_index = 0u;

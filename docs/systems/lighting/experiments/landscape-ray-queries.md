@@ -25,8 +25,8 @@ position and the current path to the source.
   Interpolate smooth sky directions. Keep the direct trace at sharp
   cloud boundaries, around the discs and on distant panes. Preserve
   per-fragment transmission, Fresnel and absorption. The sky grid
-  approximates the ray origin with the eye. Glass still has no local
-  scene reflection from a Lumen-style surface cache.
+  approximates the ray origin with the eye. The later [glass and metal update](../../reflections-design.md)
+  checks nearby surfaces before falling back to the environment.
 * Avoid new light history. The existing cone cache and antialiasing
   retain their own history. Removing a point lamp must clear the
   direct and bounced contributions on the next frame with the updated

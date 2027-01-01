@@ -120,6 +120,7 @@ tests=(
   "cone_stability:leaving_the_world_layer_does_not_switch_off_a_wall_at_once:${CONE_WORLD_FADE_GUARD:-cone_world_fade}"
   "cone_stability:a_clip_volume_swap_keeps_the_presented_frame_steady:${CONE_CLIP_STABLE_GUARD:-cone_clip_stable}"
   "cone_specular:a_metal_shows_what_it_reflects:${CONE_SPECULAR_GUARD:-cone_specular}"
+  "cone_specular:glass_and_metal_follow_a_visible_emitter_on_the_first_frame:${CONE_SPECULAR_GUARD:-cone_specular}"
   "cone_specular:only_wet_ground_reflects_the_sky_on_a_nonmetal:${CONE_SPECULAR_GUARD:-cone_specular}"
   "scope_picture:atlas_stays_on_the_display_when_the_eye_turns:atlas_panel_view"
   "scope_picture:the_acog_magnifies_four_times_and_the_rest_stays_at_1x:${SCOPE_LENS_GUARD:-scope_screen_lens}"
