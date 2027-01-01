@@ -214,23 +214,61 @@ fn placements(vertices: &[[f32; 3]], plants: &[Plant]) -> Result<(Bounds, Vec<Pl
     ))
 }
 
-pub(crate) fn replant(world: &mut World, object: usize, plants: &[Plant]) {
-    let obj = &mut world.objects[object];
-    let DrawKind::Mesh {
-        vertices,
-        surface: Some(slot),
-        ..
-    } = &obj.kind
-    else {
+fn build_replacement(object: &Object, plants: &[Plant]) -> (Bounds, Batch) {
+    let DrawKind::Mesh { vertices, surface: Some(slot), .. } = &object.kind else {
         unreachable!("a planted object must retain its species mesh");
     };
     let (bounds, data) = placements(vertices, plants)
-        .unwrap_or_else(|error| unreachable!("invalid placements for object {object}: {error}"));
-    obj.bounds = bounds;
-    obj.hidden = false;
-    let mut batch = Batch::new(*slot, data, [0.; 3]);
-    batch.kind = world.plants[slot].kind;
-    world.plants.insert(*slot, batch);
+        .unwrap_or_else(|error| unreachable!("invalid placements for surface {slot}: {error}"));
+    (bounds, Batch::new(*slot, data, [0.; 3]))
+}
+
+fn install(world: &mut World, object: usize, (bounds, mut batch): (Bounds, Batch)) {
+    world.objects[object].bounds = bounds;
+    world.objects[object].hidden = false;
+    let Some(old) = world.plants.get_mut(&batch.family) else {
+        unreachable!("missing planted surface {}", batch.family);
+    };
+    batch.kind = old.kind;
+    *old = batch;
+}
+
+pub(crate) fn replant(world: &mut World, object: usize, plants: &[Plant]) {
+    let replacement = build_replacement(&world.objects[object], plants);
+    install(world, object, replacement);
+}
+
+pub(super) fn replant_groups(world: &mut World, groups: &[(usize, &[Plant])]) {
+    let count: usize = groups.iter().map(|(_, plants)| plants.len()).sum();
+    if groups.len() < 2 || count < 4096 {
+        for &(object, plants) in groups {
+            replant(world, object, plants);
+        }
+        return;
+    }
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(6)).min(groups.len());
+    let mut ready: Vec<_> = groups.iter().map(|_| None).collect();
+    let mut jobs: Vec<_> = groups.iter().zip(&mut ready).collect();
+    jobs.sort_unstable_by_key(|((_, plants), _)| std::cmp::Reverse(plants.len()));
+    let mut lanes: Vec<Vec<_>> = (0..workers).map(|_| Vec::new()).collect();
+    for (i, job) in jobs.into_iter().enumerate() {
+        lanes[i % workers].push(job);
+    }
+    thread_local! {
+        static REPLANT: std::cell::RefCell<crate::pack::workers::Team> = Default::default();
+    }
+    REPLANT.with_borrow_mut(|team| {
+        let objects = &world.objects;
+        team.run(&mut lanes, |lane| {
+            for (&(object, plants), result) in lane.drain(..) {
+                *result = Some(build_replacement(&objects[object], plants));
+            }
+        });
+    });
+    for (&(object, _), result) in groups.iter().zip(ready) {
+        let Some(replacement) = result else { unreachable!("unbuilt plant batch") };
+        install(world, object, replacement);
+    }
 }
 
 /// Vertex order is [original forks, common limbs, alternate forks]. Each

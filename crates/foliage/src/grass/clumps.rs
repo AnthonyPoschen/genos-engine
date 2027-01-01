@@ -83,15 +83,6 @@ fn visible(eye: Vec3, tier: u8, tuft: &Clump, focal_px: f32) -> bool {
             return false;
         }
     }
-    // Keep irregular stands in the middle distance. Interpolate the habitat
-    // field across tile seams, and stagger each root's transition into a gap.
-    if tier == 1 && d2 > 128. * 128. && tuft.height >= MOWN {
-        let habitat = super::meadow::noise(tuft.root.x / 32., tuft.root.z / 32.);
-        let removal = 128. + 64. * rank(mix(hash ^ 0xc028_7a21));
-        if d2 > removal * removal && habitat < -0.08 && rank(mix(hash ^ 0x6527_8391)) > 0.16 {
-            return false;
-        }
-    }
     let (inner, outer) = match tier {
         // Keep every nearby crown while Nanite folds blades into simpler fans.
         INFILL => (0., 24. + 20. * t),
@@ -117,7 +108,18 @@ fn visible(eye: Vec3, tier: u8, tuft: &Clump, focal_px: f32) -> bool {
             )
         }
     };
-    d2 >= inner * inner && d2 < outer * outer
+    if !(d2 >= inner * inner && d2 < outer * outer) {
+        return false;
+    }
+    if tier == 1 && d2 > 128. * 128. && tuft.height >= MOWN {
+        let removal = 128. + 64. * rank(mix(hash ^ 0xc028_7a21));
+        if d2 > removal * removal && rank(mix(hash ^ 0x6527_8391)) > 0.16
+            && super::meadow::noise(tuft.root.x / 32., tuft.root.z / 32.) < -0.08
+        {
+            return false;
+        }
+    }
+    true
 }
 
 fn dense_bundle(mesh: &str) -> bool {
@@ -178,20 +180,20 @@ impl Grass {
 
     /// Resolve distant fan detail against the viewport focal length in pixels.
     pub fn clumps_for_view(&self, focal_px: f32) -> impl Iterator<Item = Clump> + '_ {
-        self.visible_tiles(focal_px, false).chain(
-            self.tiles
-                .shrubs
-                .iter()
-                .filter(|c| c.root.y.is_finite())
-                .cloned(),
-        )
+        self.visible_clumps(focal_px).cloned()
+    }
+
+    /// Borrow the current view's clumps in draw order without cloning mesh handles.
+    pub fn visible_clumps(&self, focal_px: f32) -> impl Iterator<Item = &Clump> {
+        self.visible_tiles(focal_px, false)
+            .chain(self.tiles.shrubs.iter().filter(|c| c.root.y.is_finite()))
     }
 
     pub fn details(&self) -> impl Iterator<Item = Clump> + '_ {
-        self.visible_tiles(0., true).chain(self.scattered_details())
+        self.visible_tiles(0., true).cloned().chain(self.scattered_details())
     }
 
-    fn visible_tiles(&self, focal_px: f32, detail: bool) -> impl Iterator<Item = Clump> + '_ {
+    fn visible_tiles(&self, focal_px: f32, detail: bool) -> impl Iterator<Item = &Clump> {
         let [x, y, z] = self
             .tiles
             .close
@@ -202,9 +204,9 @@ impl Grass {
             .entries
             .iter()
             .filter(move |((tier, _), _)| (*tier == DETAIL) == detail)
-            .flat_map(|(&(tier, _), tile)| tile.iter().map(move |tuft| (tier, tuft)))
-            .filter(move |(tier, c)| visible(eye, *tier, c, focal_px))
-            .map(|(_, c)| c.clone())
+            .flat_map(move |(&(tier, _), tile)| {
+                tile.iter().filter(move |tuft| visible(eye, tier, tuft, focal_px))
+            })
     }
 
     // Keep the root fixed. The fraction of nearby samples on a bank controls
@@ -578,6 +580,12 @@ mod tests {
             let eye = Vec3::new(x, 1., 0.);
             assert_eq!(field.follow_parallel(eye, ground)?, serial.follow(eye, ground)?);
             assert!(field.clumps().eq(serial.clumps()));
+            assert!(field.batches().map(crate::strand::Batch::roots)
+                .eq(serial.batches().map(crate::strand::Batch::roots)));
+            if eye.x.to_bits() == 160_f32.to_bits() {
+                assert!(field.root_count() > 0);
+                assert!(!field.reproject_changed(ground, |_, _| true)?);
+            }
         }
         Ok(())
     }

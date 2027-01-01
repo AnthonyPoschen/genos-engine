@@ -218,7 +218,6 @@ impl Grass {
         }
         let mut changed = self.refresh_clumps(eye, ground, edit, dirty, parallel);
         let mut ids = Vec::new();
-        let mut paint = Vec::new();
         for (side, cap) in GRIDS {
             if self.guides_only && side > 4 {
                 break;
@@ -234,6 +233,7 @@ impl Grass {
                 continue;
             }
             let mut next = BTreeMap::new();
+            let mut pending = Vec::new();
             let base = [
                 (center.x / size).floor() * size,
                 (center.z / size).floor() * size,
@@ -281,51 +281,47 @@ impl Grass {
                         }
                         continue;
                     }
-                    let mut batch = if let Some(b) =
+                    if let Some(batch) =
                         prev.filter(|_| dirty.is_none() && !edit.as_ref().is_some_and(touches))
                     {
-                        b.clone()
-                    } else {
-                        ids.clear();
-                        let overlaps = self.paint.candidates(
-                            [x - spread, z - spread],
-                            [x + size + spread, z + size + spread],
-                        );
-                        ids.extend(overlaps.filter(|&id| touches(&self.strokes[id])));
-                        // Restore brush order across grid levels before applying erasers.
-                        ids.sort_unstable();
-                        paint.clear();
-                        let polygons = &self.polygons;
-                        let exclusions = self.exclusions.as_deref();
-                        let stamps = &self.stamps;
-                        paint.extend(ids.iter().map(|&id| super::zone::Area {
-                            exclusions,
-                            stroke: self.ground_cover(id),
-                            polygon: polygons.get(&id).map(AsRef::as_ref),
-                            layers: stamps.get(&id).map_or(&[], |s| &s.layers),
-                        }));
-                        if paint.is_empty() {
-                            continue;
+                        if in_range(center.y, batch, rise) {
+                            next.insert(key, batch.clone());
                         }
-                        let Some(mut b) =
-                            scatter([x, z], side, cap, &paint, ground, center.y, rise)?
-                        else {
-                            continue;
-                        };
-                        if let Some(old) = prev {
-                            b.resume(old);
-                        }
-                        b
-                    };
-                    if !in_range(center.y, &batch, rise) {
                         continue;
                     }
-                    batch.spacing = side;
-                    if prev.is_none_or(|p| !std::ptr::eq(p.roots(), batch.roots())) {
-                        changed = true;
+                    ids.clear();
+                    let overlaps = self.paint.candidates(
+                        [x - spread, z - spread],
+                        [x + size + spread, z + size + spread],
+                    );
+                    ids.extend(overlaps.filter(|&id| touches(&self.strokes[id])));
+                    if ids.is_empty() {
+                        continue;
                     }
-                    next.insert(key, batch);
+                    ids.sort_unstable();
+                    pending.push(GuidePatch {
+                        origin: [x, z],
+                        rise,
+                        paint: ids.iter().map(|&id| self.area(id, self.ground_cover(id))).collect(),
+                        batch: Ok(None),
+                    });
                 }
+            }
+            build_guides(&mut pending, side, cap, center.y, ground, parallel);
+            for patch in pending {
+                let Some(mut batch) = patch.batch? else { continue };
+                if !in_range(center.y, &batch, patch.rise) {
+                    continue;
+                }
+                let [x, z] = patch.origin.map(f32::to_bits);
+                let key = [tier, x, z];
+                let previous = self.batches.get(&key);
+                if let Some(old) = previous {
+                    batch.resume(old);
+                }
+                batch.spacing = side;
+                changed |= previous.is_none_or(|p| !std::ptr::eq(p.roots(), batch.roots()));
+                next.insert(key, batch);
             }
             self.batches.retain(|key, _| {
                 if key[0] != tier {
@@ -339,6 +335,41 @@ impl Grass {
         self.focus = Some(eye);
         Ok(changed)
     }
+}
+
+struct GuidePatch<'a> {
+    origin: [f32; 2],
+    rise: f32,
+    paint: Vec<super::zone::Area<'a>>,
+    batch: Result<Option<Batch>, String>,
+}
+
+fn build_guides(
+    patches: &mut [GuidePatch<'_>],
+    side: u16,
+    cap: u16,
+    altitude: f32,
+    ground: &impl Fn(f32, f32) -> Option<f32>,
+    parallel: Option<&super::clumps::SharedGround<'_>>,
+) {
+    let generate = |chunk: &mut [GuidePatch<'_>], sample: &dyn Fn(f32, f32) -> Option<f32>| {
+        for patch in chunk {
+            patch.batch = scatter(patch.origin, side, cap, &patch.paint, &sample, altitude, patch.rise);
+        }
+    };
+    let Some(sample) = parallel.filter(|_| patches.len() >= 16) else {
+        return generate(patches, ground);
+    };
+    std::thread::scope(|scope| {
+        let width = patches.len().div_ceil(4);
+        for (i, chunk) in patches.chunks_mut(width).enumerate().rev() {
+            if i == 0 {
+                generate(chunk, sample);
+            } else {
+                scope.spawn(move || generate(chunk, sample));
+            }
+        }
+    });
 }
 
 fn in_range(altitude: f32, batch: &Batch, rise: f32) -> bool {

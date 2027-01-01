@@ -787,7 +787,18 @@ track distance in three dimensions. The 1 m and 4 m grids update local
 guides. Terrain scenes use `Grass::terrain` and `Grass::terrain_from_json`
 to skip the seven coarser CPU grids. `Grass::landscape` retains the
 additional grids for flight diagnostics.
-The renderer selects grass placements with `Grass::clumps_for_view`.
+The renderer borrows grass placements with `Grass::visible_clumps`.
+`Grass::clumps_for_view` returns owned copies in the same order.
+
+During camera travel, `Grass::follow_parallel` rebuilds newly exposed guide
+patches in parallel. Each patch reads the current ground and the brush history
+in paint order. The renderer distributes large batches of existing plant
+meshes across packing workers. It installs the results in the original order
+before drawing that frame. Small batches stay on the calling thread.
+Compare `EDITOR_US stream` on the same camera path with
+[`--performance-profile`](editor/README.md#measure-the-renderer-during-a-capture).
+Run `cargo test -p genos-foliage --lib parallel_travel` to compare placement
+and guide order with serial travel.
 
 The [ground cover](../../crates/render/shaders/grass_cover.glsl)
 continues to the visible terrain horizon. Density, blade area and the

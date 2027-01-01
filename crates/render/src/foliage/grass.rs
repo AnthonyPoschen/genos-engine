@@ -249,7 +249,7 @@ impl GrassDraw {
                 }
             }
             let distant = crate::gate::guard(crate::gate::GRASS_CLUMPS);
-            for clump in grass.clumps_for_view(world.vegetation_focal_px) {
+            for clump in grass.visible_clumps(world.vegetation_focal_px) {
                 let tier = usize::from(clump.variant);
                 if !distant && (FORMS..MOWN).contains(&tier) {
                     continue;
@@ -311,6 +311,7 @@ impl GrassDraw {
     }
 
     fn upload(&mut self, world: &mut World, groups: &[Vec<Plant>], kind: BatchKind) {
+        let mut replacements = Vec::new();
         for (variant, (group, slots)) in groups.iter().zip(&mut self.slots).enumerate() {
             let kind = if variant >= VARIANTS && self.imports[variant - VARIANTS].rigid {
                 BatchKind::Rigid
@@ -325,7 +326,7 @@ impl GrassDraw {
             slots.active = batches.len();
             for (i, batch) in batches.enumerate() {
                 if let Some(&object) = slots.objects.get(i) {
-                    plants::replant(world, object, batch);
+                    replacements.push((object, batch));
                 } else {
                     let mesh = if variant < VARIANTS {
                         tuft(variant)
@@ -357,6 +358,7 @@ impl GrassDraw {
                 world.objects[object].hidden = true;
             }
         }
+        plants::replant_groups(world, &replacements);
     }
 
     pub fn sync(&mut self, world: &mut World, grass: &Grass) {
@@ -519,13 +521,14 @@ mod tests {
         assert_eq!(still.len(), count);
         field.step(0.2, 0.1, &Wind::new(Vec3::X * 6.0, 0.8, 42), &[]);
         draw.sync(&mut world, &field);
-        assert_ne!(samples(&world), still);
+        let moving = samples(&world);
+        assert_ne!(moving, still);
         draw.set_hidden(&mut world, true);
         assert!(samples(&world).is_empty());
         draw.replant(&mut world, &Grass::default());
         draw.replant(&mut world, &field);
         assert_eq!(world.objects.len(), objects);
-        assert_eq!(samples(&world).len(), count);
+        assert_eq!(samples(&world), moving);
         Ok(())
     }
 
