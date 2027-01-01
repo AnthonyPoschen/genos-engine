@@ -807,6 +807,31 @@ fn cooked_terrain_keeps_visible_transforms_when_the_scene_reloads() -> Result<()
         &world, &matrix, [0.; 3], &mut memory, Some(&matrix), None, PlantRaster::default(),
     );
     assert_eq!(zoom.draw_object, [1, 2, 3]);
+    memory.finish_frame();
+    world.objects[1].hidden = true;
+    world.set_dormant_fragments([1].into_iter());
+    world.release_terrain_placements([3]);
+    let DrawKind::Mesh { pose, .. } = &mut world.objects[3].kind else { unreachable!() };
+    pose[12] = 6.;
+    world.objects[3].bounds.center[0] += 4.;
+    memory.begin_frame();
+    compiler.begin_frame();
+    let (moved, _, _) = pack_frame_with_lens(
+        &world, &matrix, [0.; 3], &mut memory, None, None,
+        PlantRaster { batch_terrain: true, ..Default::default() },
+    );
+    for (draw, &index) in moved.draws.iter().zip(&moved.draw_object) {
+        assert!(compiler.push_packed_shape(&world, &NanitePackedShape {
+            grouped: moved.copies.contains_key(&index),
+            draw, copies: moved.copies.get(&index).map_or(&[], Vec::as_slice),
+            object_id: 0, obj_index: Some(index), skin_base: 0, skin_count: 0,
+            opaque_batch_track: false, eye: [0.; 3],
+        }));
+    }
+    let frame = compiler.finish_frame(&world, [0.; 3], 0., 0., [0., 0., -1.], None);
+    let mut positions: Vec<_> = frame.instances.iter().map(|i| i.col3[0].to_bits()).collect();
+    positions.sort_unstable();
+    assert_eq!(positions, [1_f32.to_bits(), 6_f32.to_bits()]);
     Ok(())
 }
 

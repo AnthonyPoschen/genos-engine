@@ -33,6 +33,26 @@ pub(crate) struct Dormant {
 }
 
 impl World {
+    /// Release imported placements for animation before changing their poses or bounds.
+    /// Pass all moving draws together so the fixed placement index rebuilds once.
+    pub fn release_terrain_placements(&mut self, objects: impl IntoIterator<Item = usize>) {
+        let mut changed = false;
+        for index in objects {
+            if let Some(slot) = self.fixed_scenery.get_mut(index) {
+                changed |= slot.take().is_some();
+            }
+        }
+        if changed {
+            self.scenery.take();
+            if let Some(dormant) = self.dormant.take() {
+                self.set_dormant_fragments(
+                    dormant.hidden.iter().enumerate().filter_map(|(i, &hidden)| hidden.then_some(i)),
+                );
+            }
+            self.scenery_revision = Arc::default();
+        }
+    }
+
     /// Exclude hidden, controller-owned fragments until the next visibility
     /// change. Refresh after a break, reset or stream move, before drawing.
     pub fn set_dormant_fragments(&mut self, fragments: impl Iterator<Item = usize>) {

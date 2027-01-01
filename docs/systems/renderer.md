@@ -141,6 +141,9 @@ The shadow tree keeps offscreen placements. Run
 During import, call `World::fix_terrain_placement` only for objects that
 will always keep the same pose, visibility and bounds. Damageable objects
 must stay live so that shadow and camera checks see movement.
+If a controller takes over fixed objects after import, pass all their draw
+indices to `World::release_terrain_placements` before the first change.
+Otherwise, repeated parts can remain at their original positions.
 Run `cargo test -p genos-render --lib cooked_terrain_keeps_visible_transforms`
 to check scene reload, hidden objects, scale, alpha masking and zoom.
 
