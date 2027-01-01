@@ -4,6 +4,102 @@
 #[allow(clippy::wildcard_imports, reason = "handlers share the parent's helpers")]
 use super::*;
 
+fn handle(mesh: &mut Mesh, name: &str, command: &Value, lookup: &super::registry::Lookup<'_>) -> Result<Value, String> {
+    run_sculpt(mesh, name, command, lookup)?.ok_or_else(|| format!("{name} is not a native command"))
+}
+
+const PROJECT_ALL_PARAMS: &[super::registry::Param] = &[
+    super::registry::Param { name: "command", ty: super::registry::ParamType::Text, required: true },
+    super::registry::Param { name: "part", ty: super::registry::ParamType::Text, required: false },
+    super::registry::Param { name: "target_doc", ty: super::registry::ParamType::Text, required: false },
+    super::registry::Param { name: "target_path", ty: super::registry::ParamType::Text, required: false },
+    super::registry::Param { name: "target_part", ty: super::registry::ParamType::Text, required: false },
+    super::registry::Param { name: "max_distance", ty: super::registry::ParamType::Number, required: false },
+    super::registry::Param { name: "pin_boundary", ty: super::registry::ParamType::Bool, required: false },
+    super::registry::Param { name: "keep_rings", ty: super::registry::ParamType::Integer, required: false },
+    super::registry::Param { name: "relax_steps", ty: super::registry::ParamType::Integer, required: false },
+    super::registry::Param { name: "relax_strength", ty: super::registry::ParamType::Number, required: false },
+];
+const POLISH_FEATURES_PARAMS: &[super::registry::Param] = &[
+    super::registry::Param { name: "command", ty: super::registry::ParamType::Text, required: true },
+    super::registry::Param { name: "part", ty: super::registry::ParamType::Text, required: false },
+    super::registry::Param { name: "selection", ty: super::registry::ParamType::Bool, required: false },
+    super::registry::Param { name: "steps", ty: super::registry::ParamType::Integer, required: false },
+    super::registry::Param { name: "strength", ty: super::registry::ParamType::Number, required: false },
+    super::registry::Param { name: "crease_angle_deg", ty: super::registry::ParamType::Number, required: false },
+    super::registry::Param { name: "keep_part_borders", ty: super::registry::ParamType::Bool, required: false },
+    super::registry::Param { name: "keep_seams", ty: super::registry::ParamType::Bool, required: false },
+];
+const REFERENCE_OVERLAY_PARAMS: &[super::registry::Param] = &[
+    super::registry::Param { name: "command", ty: super::registry::ParamType::Text, required: true },
+    super::registry::Param { name: "region", ty: super::registry::ParamType::Text, required: true },
+    super::registry::Param { name: "png", ty: super::registry::ParamType::Text, required: true },
+    super::registry::Param { name: "size", ty: super::registry::ParamType::Integer, required: false },
+    super::registry::Param { name: "mode", ty: super::registry::ParamType::Text, required: false },
+    super::registry::Param { name: "opacity", ty: super::registry::ParamType::Number, required: false },
+    super::registry::Param { name: "keep", ty: super::registry::ParamType::Number, required: false },
+    super::registry::Param { name: "shading", ty: super::registry::ParamType::Text, required: false },
+    super::registry::Param { name: "curvature_range", ty: super::registry::ParamType::Number, required: false },
+    super::registry::Param { name: "marks", ty: super::registry::ParamType::Object, required: false },
+];
+const REFERENCE_COMPARE_PARAMS: &[super::registry::Param] = &[
+    super::registry::Param { name: "command", ty: super::registry::ParamType::Text, required: true },
+    super::registry::Param { name: "region", ty: super::registry::ParamType::Text, required: true },
+    super::registry::Param { name: "size", ty: super::registry::ParamType::Integer, required: false },
+    super::registry::Param { name: "marks", ty: super::registry::ParamType::Object, required: false },
+    super::registry::Param { name: "png", ty: super::registry::ParamType::Text, required: false },
+    super::registry::Param { name: "unit_scale", ty: super::registry::ParamType::Number, required: false },
+];
+const IMPORT_PARTS_PARAMS: &[super::registry::Param] = &[
+    super::registry::Param { name: "command", ty: super::registry::ParamType::Text, required: true },
+    super::registry::Param { name: "path", ty: super::registry::ParamType::Text, required: true },
+    super::registry::Param { name: "parts", ty: super::registry::ParamType::Any, required: true },
+];
+const ADD_LANDMARKS_PARAMS: &[super::registry::Param] = &[
+    super::registry::Param { name: "command", ty: super::registry::ParamType::Text, required: true },
+    super::registry::Param { name: "region", ty: super::registry::ParamType::Text, required: true },
+    super::registry::Param { name: "landmarks", ty: super::registry::ParamType::Any, required: true },
+    super::registry::Param { name: "replace", ty: super::registry::ParamType::Bool, required: false },
+];
+const FEATURE_COMPARE_PARAMS: &[super::registry::Param] = &[
+    super::registry::Param { name: "command", ty: super::registry::ParamType::Text, required: true },
+    super::registry::Param { name: "features", ty: super::registry::ParamType::Any, required: false },
+    super::registry::Param { name: "size", ty: super::registry::ParamType::Integer, required: false },
+    super::registry::Param { name: "png", ty: super::registry::ParamType::Text, required: false },
+    super::registry::Param { name: "unit_scale", ty: super::registry::ParamType::Number, required: false },
+];
+const LANDMARK_MARKS_PARAMS: &[super::registry::Param] = &[
+    super::registry::Param { name: "command", ty: super::registry::ParamType::Text, required: true },
+    super::registry::Param { name: "region", ty: super::registry::ParamType::Text, required: true },
+    super::registry::Param { name: "names", ty: super::registry::ParamType::Any, required: false },
+    super::registry::Param { name: "clear", ty: super::registry::ParamType::Bool, required: false },
+];
+const VOXEL_REMESH_PARAMS: &[super::registry::Param] = &[
+    super::registry::Param { name: "command", ty: super::registry::ParamType::Text, required: true },
+    super::registry::Param { name: "edge", ty: super::registry::ParamType::Number, required: false },
+    super::registry::Param { name: "parts", ty: super::registry::ParamType::Any, required: false },
+    super::registry::Param { name: "exclude_parts", ty: super::registry::ParamType::Any, required: false },
+    super::registry::Param { name: "selection", ty: super::registry::ParamType::Bool, required: false },
+    super::registry::Param { name: "cap", ty: super::registry::ParamType::Bool, required: false },
+    super::registry::Param { name: "relax", ty: super::registry::ParamType::Integer, required: false },
+    super::registry::Param { name: "part", ty: super::registry::ParamType::Text, required: false },
+    super::registry::Param { name: "union", ty: super::registry::ParamType::Bool, required: false },
+];
+
+/// Sculpt commands.
+pub(super) static COMMANDS: &[super::registry::Command] = &[
+    super::registry::Command { name: "project_all", params: PROJECT_ALL_PARAMS, kind: super::registry::Kind::Edit, lock: super::registry::LockRule::Subject, doc: "Project a part onto a target mesh.", handler: handle },
+    super::registry::Command { name: "polish_features", params: POLISH_FEATURES_PARAMS, kind: super::registry::Kind::Edit, lock: super::registry::LockRule::Subject, doc: "Polish feature edges while keeping creases.", handler: handle },
+    super::registry::Command { name: "reference_overlay", params: REFERENCE_OVERLAY_PARAMS, kind: super::registry::Kind::Read, lock: super::registry::LockRule::Subject, doc: "Write a photo overlay of a region.", handler: handle },
+    super::registry::Command { name: "reference_compare", params: REFERENCE_COMPARE_PARAMS, kind: super::registry::Kind::Read, lock: super::registry::LockRule::Subject, doc: "Compare a region against its photo.", handler: handle },
+    super::registry::Command { name: "import_parts", params: IMPORT_PARTS_PARAMS, kind: super::registry::Kind::Create, lock: super::registry::LockRule::Subject, doc: "Copy named parts from a saved document.", handler: handle },
+    super::registry::Command { name: "add_landmarks", params: ADD_LANDMARKS_PARAMS, kind: super::registry::Kind::Edit, lock: super::registry::LockRule::Subject, doc: "Add landmarks on a region.", handler: handle },
+    super::registry::Command { name: "feature_compare", params: FEATURE_COMPARE_PARAMS, kind: super::registry::Kind::Read, lock: super::registry::LockRule::Subject, doc: "Compare feature measurements.", handler: handle },
+    super::registry::Command { name: "landmark_marks", params: LANDMARK_MARKS_PARAMS, kind: super::registry::Kind::Edit, lock: super::registry::LockRule::Subject, doc: "Cast landmark marks onto the mesh.", handler: handle },
+    super::registry::Command { name: "voxel_remesh", params: VOXEL_REMESH_PARAMS, kind: super::registry::Kind::Edit, lock: super::registry::LockRule::Subject, doc: "Remesh a scope onto a voxel grid.", handler: handle },
+];
+
+
 /// `marks`: a map of landmark name to a vertex id or a world point.
 fn marks_of(mesh: &Mesh, command: &Value) -> Result<Vec<(String, [f64; 3])>, String> {
     let Some(given) = command.get("marks") else { return Ok(Vec::new()) };
