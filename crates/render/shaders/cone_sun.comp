@@ -12,6 +12,7 @@ layout(local_size_x = 64) in;
 #include "leaf_light.glsl"
 #include "cone_common.glsl"
 #include "cone_specular.glsl"
+#define CONE_SUN_BLOCKERS
 #include "landscape_sun.glsl"
 
 void main() {

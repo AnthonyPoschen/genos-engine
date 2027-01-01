@@ -5,7 +5,7 @@
 // Walk both levels in one loop so adjacent rays can test boxes together
 // even when only some have entered a mesh. Keep the world cursor parked
 // at the next instance until the current mesh runs out of nodes.
-bool landscape_lamp_blocked(uint id, bool structural, vec3 lamp, vec3 ray, float limit, out bool trim, out uvec2 blocker) {
+bool landscape_shadow_hit(uint id, bool structural, vec3 lamp, vec3 origin, vec3 ray, float limit, out bool trim, out uvec2 blocker) {
     blocker = uvec2(0u);
     uint root = mesh_field.words[4];
     uint split = root + mesh_field.words[root];
@@ -21,6 +21,7 @@ bool landscape_lamp_blocked(uint id, bool structural, vec3 lamp, vec3 ray, float
     uint node = 0u;
     uint mesh_end = 0u;
     vec3 eye = lamp;
+    vec3 offset_eye = origin;
     vec3 dir = ray;
     vec3 inv = landscape_inverse(ray);
     vec3 world_inv = inv;
@@ -38,6 +39,7 @@ bool landscape_lamp_blocked(uint id, bool structural, vec3 lamp, vec3 ray, float
                 landscape_point(item + 5u), landscape_point(item + 9u)));
             vec3 translation = vec3(mf_f(item + 4u), mf_f(item + 8u), mf_f(item + 12u));
             eye = landscape_local(rotation, lamp, translation);
+            offset_eye = rotation * origin;
             dir = rotation * ray;
             inv = landscape_inverse(dir);
             trim = item >= split;
@@ -50,14 +52,14 @@ bool landscape_lamp_blocked(uint id, bool structural, vec3 lamp, vec3 ray, float
         uint at = mesh ? node : cursor;
         uint next = at + mesh_field.words[at + 3u];
         uint count = mesh_field.words[at + 7u];
-        bool hit = landscape_box(at, mesh ? eye : lamp, vec3(0.0), mesh ? inv : world_inv, limit);
+        bool hit = landscape_box(at, mesh ? eye : lamp, mesh ? offset_eye : origin, mesh ? inv : world_inv, limit);
         uint after = hit ? at + LANDSCAPE_NODE : next;
         if (!hit) count = 0u;
         if (mesh) {
             node = after + count * LANDSCAPE_TRIANGLE;
             vec3 normal = vec3(0);
             [[dont_unroll]] for (uint i = 0u; i < count; i++, after += LANDSCAPE_TRIANGLE) {
-                if (landscape_hit(after, eye, vec3(0.0), dir, false, limit, normal)) {
+                if (landscape_hit(after, eye, offset_eye, dir, false, limit, normal)) {
                     blocker = uvec2(cursor - LANDSCAPE_INSTANCE, after);
                     return true;
                 }
@@ -68,6 +70,10 @@ bool landscape_lamp_blocked(uint id, bool structural, vec3 lamp, vec3 ray, float
         }
     }
     return false;
+}
+
+bool landscape_lamp_blocked(uint id, bool structural, vec3 lamp, vec3 ray, float limit, out bool trim, out uvec2 blocker) {
+    return landscape_shadow_hit(id, structural, lamp, vec3(0.0), ray, limit, trim, blocker);
 }
 
 #ifdef CONE_GATHER_STARTS
@@ -127,7 +133,31 @@ bool landscape_blocked(uvec2 p, vec3 normal, vec3 toward) {
     float distance_m = uintBitsToFloat(gbuf_word(pixel, 0u));
     vec3 origin = lighting_surface_offset(p, distance_m)
         + normal * (dot(normal, toward) < 0.0 ? -LANDSCAPE_LIFT : LANDSCAPE_LIFT + gbuf_recess(pixel));
+#ifdef CONE_SUN_BLOCKERS
+    // The previous blocker is a candidate only. Trace today's ray in
+    // instance space, preserving the separate eye and lifted offset.
+    uint slot = cone_specular_at() + pc.dims.x * pc.dims.y + 2u * pixel;
+    uint item = cwork.w[slot];
+    float limit = 1e30;
+    vec3 unused;
+    if (item != 0u) {
+        mat3 rotation = transpose(mat3(landscape_point(item + 1u),
+            landscape_point(item + 5u), landscape_point(item + 9u)));
+        vec3 translation = vec3(mf_f(item + 4u), mf_f(item + 8u), mf_f(item + 12u));
+        if (landscape_hit(cwork.w[slot + 1u], landscape_local(rotation, eye, translation),
+                rotation * origin, rotation * toward, false, limit, unused)) return true;
+    }
+    uvec2 blocker;
+    bool trim;
+    bool hit = landscape_shadow_hit(~0u, false, eye, origin, toward, limit, trim, blocker);
+    if (hit || item != 0u) {
+        cwork.w[slot] = blocker.x;
+        cwork.w[slot + 1u] = blocker.y;
+    }
+    return hit;
+#else
     return landscape_occluded(eye, origin, toward);
+#endif
 }
 
 vec3 landscape_sun(vec3 light, uvec2 p, vec3 normal) {

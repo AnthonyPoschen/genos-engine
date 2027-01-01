@@ -36,6 +36,9 @@ impl Gpu {
             report(self, "reuse", 0);
             return Ok(());
         }
+        // Patches can retire an instance or move its triangle tree even
+        // when the buffer allocation survives. Never reuse those addresses.
+        self.cone.clear_sun_blockers = true;
         let mut parts = crate::mesh_field::field_parts(live, false);
         let packing = elapsed().saturating_sub(keys);
         // A field-free preview only needs a zero instance count and no landscape

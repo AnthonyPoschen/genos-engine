@@ -170,6 +170,13 @@ fn panel_shadow(point: bool) {
     let [_, medium, _] = sample(&world, &distant, None, Some(2));
     let [_, _, clipped] = sample(&world, &camera, Some(2.), Some(3));
     let [self_shadow, shadow, lit] = sample(&world, &camera, None, None);
+    let initial = world.scene.light(0).direction;
+    world.scene.light_mut(0).direction = Vec3::new(0., -0.4, -1.);
+    let turned = sample(&world, &camera, None, None)[1];
+    assert!(turned > lit * 0.75, "the sun cleared the panel: {turned}");
+    world.scene.light_mut(0).direction = initial;
+    let returned = sample(&world, &camera, None, None)[1];
+    assert!(returned < lit * 0.25, "the sun went behind the panel: {returned}");
     for (dx, blocked) in [(3., false), (-3., true), (3., false), (-3., true)] {
         let genos_render::DrawKind::Mesh { pose, .. } = &mut world.objects[caster].kind else {
             unreachable!("panel is a mesh")

@@ -337,7 +337,9 @@ fn cone_layout(theta: u32, count: u32, pixels: u64, probe_px: u32, screen: ConeS
     l.fill_at = at;
     at += screen.pixels();
     l.specular_at = at;
-    at += screen.pixels();
+    // Follow the specular list with a persistent landscape instance and
+    // triangle address per pixel. Resolve and sun own disjoint pixels.
+    at += 3 * screen.pixels();
     l.words = at;
     l
 }
@@ -444,6 +446,7 @@ struct ConeGpu {
     maps_at: u64,
     maps_lamps: u64,
     maps_new: bool,
+    clear_sun_blockers: bool,
     /// The field's number: up one with each new field.
     map_field: u32,
     map_started: Option<std::time::Instant>,
@@ -565,6 +568,7 @@ impl ConeGpu {
             maps_at: 0,
             maps_lamps: 0,
             maps_new: false,
+            clear_sun_blockers: true,
             map_field: 1,
             map_started: None,
             lamps_frozen: false,
@@ -964,6 +968,7 @@ impl Gpu {
             self.cone.maps_at = maps_at;
             self.cone.maps_lamps = mapped;
             self.cone.maps_new = true;
+            self.cone.clear_sun_blockers = true;
             self.cone.layout = layout;
             self.cone.prev_eye = None;
             if self.lighting.ready {
@@ -1554,6 +1559,11 @@ impl Gpu {
         unsafe {
             (self.fns.cmd_fill_buffer)(self.cmd, self.cone.work.buffer, 0, CONE_CLEARED * 4, 0);
             (self.fns.cmd_fill_buffer)(self.cmd, self.cone.work.buffer, CONE_MAP_COUNT_AT * 4, CONE_MAP_COUNTERS * 4, 0);
+            if self.cone.clear_sun_blockers {
+                let at = layout.specular_at + screen.pixels();
+                (self.fns.cmd_fill_buffer)(self.cmd, self.cone.work.buffer, at * 4, (layout.words - at) * 4, 0);
+                self.cone.clear_sun_blockers = false;
+            }
             if maps_lamps > 0 && self.cone.maps_new {
                 (self.fns.cmd_fill_buffer)(self.cmd, self.cone.work.buffer, maps_at * 4, (CONE_MAP_LIST + maps_lamps * CONE_MAP_LAMP_WORDS) * 4, 0);
             }
@@ -2002,7 +2012,7 @@ mod cone_field_tests {
                 assert_eq!(frame.gather_at + screen.cells() * (CONE_GATHER_WORDS + extra), frame.fill_at);
                 assert_eq!(frame.header()[25..27], [0, 0]);
                 assert_eq!(frame.fill_at + screen.pixels(), frame.specular_at);
-                assert_eq!(frame.specular_at + screen.pixels(), first.words);
+                assert_eq!(frame.specular_at + 3 * screen.pixels(), first.words);
             }
         }
     }

@@ -40,6 +40,15 @@ geometry every frame. A [finite ray test](experiments/nearby-lamp-blockers.md)
 must confirm the hit. On a miss the original tree walk still tests distant
 walls, trim and moving geometry.
 
+For sunlight, resolve and the shadow edge pass share a cache of the last
+blocking instance and triangle per pixel. Each ray tests that triangle
+again with the current camera and sun direction. A miss walks the full
+landscape and updates the entry. Mesh field uploads and screen buffer
+changes clear the addresses. The cache costs eight bytes per pixel.
+Check `CONE_MS resolve` and `sun` together while moving. Run
+`cargo test -p genos-render --test gate_presented landscape_props_block_the_sun_until_hidden`
+to turn the sun, move the panel and hide it with the cache warm.
+
 For diffuse surfaces the resolve pass shares incoming light across a
 gather cell. It sums the incoming direction weighted by visible intensity
 in each colour channel. Each pixel projects those three vectors onto its
