@@ -8,8 +8,7 @@ use std::path::{Path, PathBuf};
 fn main() -> Result<()> {
     let base = std::env::args()
         .nth(1)
-        .map(PathBuf::from)
-        .unwrap_or_else(|| root().to_path_buf());
+        .map_or_else(|| root().to_path_buf(), PathBuf::from);
     check(&base)
 }
 
