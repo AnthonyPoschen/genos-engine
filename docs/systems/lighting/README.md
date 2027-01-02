@@ -317,11 +317,20 @@ lighting samples as resolution grows. Fine shadow detail and output
 resolution stay unchanged. Unmatched surfaces get a separate gather.
 Custom settings keep the specified sampling grid.
 
-When a terrain horizon is active, the renderer gradually widens indirect
-light probe spacing from 100 to 200 metres away, reaching twice the
-nominal spacing. This keeps distant hills from consuming the probes
-needed by nearer surfaces during flight. It leaves the gather grid and
-direct shadows unchanged.
+When a terrain horizon is active, indirect probes gradually spread from
+100 to 200 metres away. On High with four-by-four gathers and ranked
+lamps, they can spread earlier across any surface. The spacing increases
+as the nominal probe footprint grows from 25 to 75 cm. The wider of
+these two rules wins, so they never exceed twice the nominal spacing
+together. A narrower field of view pulls samples closer together.
+A scope or independent sensor keeps the original horizon rule.
+
+This leaves more probes available near the camera without changing the
+gather grid, shadow rays, lamp updates or output resolution. Compare
+`lighting.cone_stats` at a fixed camera with a moving run. Fewer probes
+can save tracing time while leaving reconstruction time unchanged.
+Check gaps in the canopy and the light on the ground in the same frame.
+Moving leaves can change those shadows between captures.
 
 To check for black patches that follow the camera, compare Bounce with
 Coverage and inspect each cascade in `lighting.cone_stats`. Red holes

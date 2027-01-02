@@ -458,7 +458,15 @@ float cone_screen_level(vec3 away, float eye_box) {
     // and dropping cells even in the foreground. Double the spacing
     // over the outer half of the reach, sharing the same budget.
     if (scene.eye.w > 0.0) {
-        px *= 1.0 + smoothstep(CONE_HALF * CONE_REACH, CONE_REACH, distance_to_eye);
+        float spread = smoothstep(CONE_HALF * CONE_REACH, CONE_REACH, distance_to_eye);
+        // High landscapes can share a diffuse probe once its projected
+        // footprint spans 25–75 cm. Keep the horizon cap, even on a wide
+        // view. The scope and independent sensor retain their original grid.
+        if ((pc.lamp.x & (1u << 29u)) != 0u && scene.scope_mask.w <= 1.0 && scene.monitor_eye.w <= 0.0) {
+            float footprint = px * per_pixel * distance_to_eye;
+            spread = max(spread, smoothstep(0.25, 0.75, footprint));
+        }
+        px *= 1.0 + spread;
     }
     float spacing = CONE_NEAREST * px * per_pixel * max(distance_to_eye, CONE_TINY);
     return log2(max(spacing, eye_box / CONE_KEY_SAFE_CELLS) / CONE_BASE);

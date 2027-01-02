@@ -222,11 +222,14 @@ impl Renderer {
 }
 
 impl Gpu {
-    fn cone_trace_spacing(&self, screen: ConeScreen, spacing: u32) -> u32 {
-        if screen.scale == CONE_GRID_SCALE && self.cone.work_shape.4 == ConeLampLayout::Ranked
+    fn landscape_probe_budget(&self, screen: ConeScreen) -> bool {
+        screen.scale == CONE_GRID_SCALE && self.cone.work_shape.4 == ConeLampLayout::Ranked
             && !self.preview_materials
             && self.lighting.settings.preset == genos_scene::LightingPreset::High
-        {
+    }
+
+    fn cone_trace_spacing(&self, screen: ConeScreen, spacing: u32) -> u32 {
+        if self.landscape_probe_budget(screen) {
             landscape_probe_spacing(screen.dims, spacing)
         } else {
             spacing

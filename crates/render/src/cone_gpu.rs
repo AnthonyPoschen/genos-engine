@@ -62,6 +62,8 @@ const CONE_LAMP_CORNER_FLAG: u32 = 1 << 23;
 const CONE_LAMP_OUTLINE_FLAG: u32 = 1 << 24;
 const CONE_LANDSCAPE_FLAG: u32 = 1 << 25;
 const CONE_LANDSCAPE_PLANE_FLAG: u32 = 1 << 26;
+// Bits 27 and 28 carry the shadow range from ViewQuality.
+const CONE_DISTANT_PROBES_FLAG: u32 = 1 << 29;
 /// Active moving-solid AABBs in the work-buffer header (`cone_common.glsl`
 /// CONE_MOVER_COUNT / CONE_MOVER_DATA): count word, then up to
 /// [`CONE_MAX_MOVERS`] records of 12 f32 words (curr_min, curr_max, prev_min,
@@ -1249,6 +1251,7 @@ impl Gpu {
         let flags = flags
             | if self.cone.dispatch.surfaces > 0 || !self.cone.dispatch.distant.regions.is_empty() { CONE_LANDSCAPE_FLAG } else { 0 }
             | if crate::gate::guard(crate::gate::LANDSCAPE_PLANE) { CONE_LANDSCAPE_PLANE_FLAG } else { 0 }
+            | if self.landscape_probe_budget(screen) { CONE_DISTANT_PROBES_FLAG } else { 0 }
             | (view << CONE_VIEW_SHIFT)
             | if specular { CONE_SPECULAR_FLAG } else { 0 }
             | if cone.direct_lamps { CONE_DIRECT_LAMPS_FLAG } else { 0 }
