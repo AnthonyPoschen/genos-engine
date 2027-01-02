@@ -20,7 +20,7 @@ struct Branch {
     originals: Vec<(usize, usize)>,
 }
 
-fn enclosing(boxes: impl Iterator<Item = Bounds>) -> Bounds {
+pub(super) fn enclosing(boxes: impl Iterator<Item = Bounds>) -> Bounds {
     let mut lo = [f32::INFINITY; 3];
     let mut hi = [f32::NEG_INFINITY; 3];
     for b in boxes {

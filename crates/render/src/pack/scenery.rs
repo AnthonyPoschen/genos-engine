@@ -26,12 +26,19 @@ struct Cell {
     runs: std::ops::Range<usize>,
 }
 
+#[derive(Debug)]
+struct Run {
+    slot: usize,
+    end: usize,
+    bounds: Bounds,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Index {
     cells: Vec<Cell>,
     levels: levels::Hierarchy,
     members: Vec<usize>,
-    runs: Vec<(usize, usize)>,
+    runs: Vec<Run>,
     prototypes: Vec<usize>,
     loose: Vec<usize>,
     pub(crate) instances: Vec<FixedTerrainInstance>,
@@ -163,40 +170,32 @@ impl Index {
                 members.sort_by_key(|&i| grouped[i]);
                 regular = members.partition_point(|&i| !grouped[i]);
             }
+            // Keep prototype batches, but split dense ones into 32 m
+            // patches. A single visible corner of a 128 m cell should not
+            // submit the entire street to the GPU.
+            let patch = |i: usize| {
+                let [x, _, z] = world.fixed_scenery[i].map_or([0.; 3], |b| b.center);
+                ((x / 32.).floor().to_bits(), (z / 32.).floor().to_bits())
+            };
+            let key = |i| (world.terrain_prototypes[i], patch(i));
+            members[..regular].sort_by_key(|&i| key(i));
             let first = index.runs.len();
             let mut end = index.members.len();
-            for run in members[..regular]
-                .chunk_by(|&a, &b| world.terrain_prototypes[a] == world.terrain_prototypes[b])
-            {
-                let id = world.terrain_prototypes[run[0]];
-                let slot = slots[&id];
+            for run in members[..regular].chunk_by(|&a, &b| key(a) == key(b)) {
+                let slot = slots[&world.terrain_prototypes[run[0]]];
                 end += run.len();
-                index.runs.push((slot, end));
+                let bounds = levels::enclosing(run.iter().filter_map(|&i| world.fixed_scenery[i]));
+                index.runs.push(Run { slot, end, bounds });
             }
-            let mut low = [f32::INFINITY; 3];
-            let mut high = [f32::NEG_INFINITY; 3];
-            let mut largest = [0_f32; 3];
-            for &i in &members {
-                let Some(b) = world.fixed_scenery[i] else {
-                    continue;
-                };
-                for axis in 0..3 {
-                    low[axis] = low[axis].min(b.center[axis] - b.half[axis]);
-                    high[axis] = high[axis].max(b.center[axis] + b.half[axis]);
-                    largest[axis] = largest[axis].max(b.half[axis]);
-                }
-            }
-            let center = std::array::from_fn(|i| low[i].midpoint(high[i]));
-            // Round outwards even at large world coordinates.
-            let half = std::array::from_fn(|i| {
-                (high[i].next_up() - center[i])
-                    .max(center[i] - low[i].next_down())
-                    .next_up()
+            let boxes = members.iter().filter_map(|&i| world.fixed_scenery[i]);
+            let bounds = levels::enclosing(boxes.clone());
+            let largest = boxes.fold([0_f32; 3], |extent, b| {
+                std::array::from_fn(|axis| extent[axis].max(b.half[axis]))
             });
             let start = index.members.len();
             index.members.extend(members);
             index.cells.push(Cell {
-                bounds: Bounds { center, half },
+                bounds,
                 largest,
                 members: start..index.members.len(),
                 runs: first..index.runs.len(),
@@ -262,11 +261,17 @@ impl Index {
             }
             let near = !relief::outside_refinement(cell.bounds, eye);
             let mut start = cell.members.start;
-            for &(slot, end) in &self.runs[cell.runs.clone()] {
+            for &Run { slot, end, bounds } in &self.runs[cell.runs.clone()] {
                 let members = &self.members[start..end];
                 start = end;
+                let projected = world.projected_bounds(bounds, eye);
+                if planes.iter().any(|p| fully_outside(*p, projected))
+                    || pixels.is_some_and(|p| p.subpixel(projected))
+                {
+                    continue;
+                }
                 let copies = &mut selected[slot];
-                if !near && pixels.is_some() {
+                if pixels.is_some() && (!near || relief::outside_refinement(bounds, eye)) {
                     copies.extend_from_slice(members);
                     continue;
                 }

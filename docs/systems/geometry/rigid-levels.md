@@ -97,6 +97,11 @@ albedo view. A hidden proxy at the origin would incorrectly count as
 one additional placement. Run `cargo test -p genos-render --lib pack::scenery`
 for zoom, unmatched copies and release.
 
+For ordinary static copies, the renderer groups placements by size and
+128 m cell. Inside a visible cell it tests the bounds of each prototype
+in 32 m patches before submitting the copies. Camera clearance still uses
+all members. A hidden patch can contain the closest collision surface.
+
 ## Check material transitions
 
 A template lives at a hidden origin. Only its selected copies should request
