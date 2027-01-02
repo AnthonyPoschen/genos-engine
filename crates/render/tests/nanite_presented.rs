@@ -647,7 +647,7 @@ fn make_pine_plant_mesh() -> (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[f32; 3]>) {
 }
 
 #[test]
-fn nanite_foliage_assemblies_dynamic_wind_and_voxels_present() {
+fn nanite_foliage_assemblies_dynamic_wind_and_billboards_present() {
     use genos_render::foliage::Plant;
 
     let width = 640_u32;
@@ -734,7 +734,7 @@ fn nanite_foliage_assemblies_dynamic_wind_and_voxels_present() {
     let h_usize = usize::try_from(height).unwrap_or(0);
     let mut rgb = Vec::with_capacity(w_usize * h_usize * 3);
     let mut near_green_pixels = 0_u32;
-    let mut distant_voxel_green_pixels = 0_u32;
+    let mut distant_billboard_green_pixels = 0_u32;
     let mut wind_changed_pixels = 0_u32;
 
     for y in 0..h_usize {
@@ -755,15 +755,15 @@ fn nanite_foliage_assemblies_dynamic_wind_and_voxels_present() {
                     wind_changed_pixels = wind_changed_pixels.saturating_add(1);
                 }
             } else if is_green {
-                distant_voxel_green_pixels = distant_voxel_green_pixels.saturating_add(1);
+                distant_billboard_green_pixels = distant_billboard_green_pixels.saturating_add(1);
             }
         }
     }
 
-    let out_path = std::path::Path::new("genos-debug/nanite-presented/nanite_foliage_voxels.png");
+    let out_path = std::path::Path::new("genos-debug/nanite-presented/nanite_foliage_billboards.png");
     write_uncompressed_png(out_path, width, height, &rgb);
     println!(
-        "NANITE_FOLIAGE_VOXELS width={width} height={height} near_green={near_green_pixels} distant_voxel_green={distant_voxel_green_pixels} wind_changed={wind_changed_pixels} png={}",
+        "NANITE_FOLIAGE_BILLBOARDS width={width} height={height} near_green={near_green_pixels} distant_billboard_green={distant_billboard_green_pixels} wind_changed={wind_changed_pixels} png={}",
         out_path.display()
     );
 
@@ -772,8 +772,8 @@ fn nanite_foliage_assemblies_dynamic_wind_and_voxels_present() {
         "expected >= 1000 lit near Nanite foliage pixels, got {near_green_pixels}"
     );
     assert!(
-        distant_voxel_green_pixels >= 25,
-        "expected >= 25 lit distant Nanite voxel brick pixels, got {distant_voxel_green_pixels}"
+        distant_billboard_green_pixels >= 25,
+        "expected >= 25 lit distant Nanite foliage pixels, got {distant_billboard_green_pixels}"
     );
     assert!(
         wind_changed_pixels >= 100,

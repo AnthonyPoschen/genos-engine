@@ -1978,7 +1978,11 @@ impl Gpu {
                         );
                     }
                     bind_compute_set(self, cmd, &pipes.voxel_raster, pipes.voxel_raster.desc_sets[slot]);
-                    (self.fns.cmd_dispatch)(cmd, d.voxel_count, 1, 1);
+                    // One group per plant. Split dense forests over two axes to
+                    // stay within the Vulkan minimum group limit per dimension.
+                    let rows = d.voxel_count.div_ceil(65_535);
+                    let columns = d.voxel_count.div_ceil(rows);
+                    (self.fns.cmd_dispatch)(cmd, columns, rows, 1);
                 }
                 if !vqpool.is_null() {
                     (self.fns.cmd_write_timestamp)(cmd, BOTTOM_OF_PIPE_STAGE, vqpool, qbase + 5);

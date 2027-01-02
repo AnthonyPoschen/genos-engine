@@ -11,13 +11,16 @@ use crate::foliage::spatial::BatchKind;
 enum TreeLevel {
     Full,
     Reduced(usize),
-    Crown,
+    Impostor,
 }
 
+const TREE_KEYS: [u64; 2] = [0x5452_4545_0000_0100, 0x5452_4545_0000_0200];
+
 fn tree_level(
-    root: [f32; 3], distance: f32, extent: f32, focal_px: f32, crown: bool, clusters: u32,
+    root: [f32; 3], distance: f32, extent: f32, focal_px: f32, clusters: u32,
 ) -> TreeLevel {
-    if distance <= 48. || extent <= 0. || focal_px <= 0. {
+    let nearest = distance - extent;
+    if nearest <= 48. || extent <= 0. || focal_px <= 0. {
         return TreeLevel::Full;
     }
     let seed = root[0].to_bits().rotate_left(13) ^ root[2].to_bits();
@@ -25,12 +28,11 @@ fn tree_level(
         u16::try_from(seed.wrapping_mul(0x9e37_79b9) >> 16).unwrap_or_default(),
     ) / 65535.;
     let projected = extent * focal_px;
-    if crown && projected < distance * (7. + 5. * rank) {
-        return TreeLevel::Crown;
+    if projected < nearest * (7. + 5. * rank) {
+        return TreeLevel::Impostor;
     }
     // Keep the nearest possible edge in the finer level. Both eyes and
     // the scope use the highest requested pixel density for this root.
-    let nearest = (distance - extent).max(0.);
     if clusters >= 12 && projected < nearest * (60. + 16. * rank) {
         TreeLevel::Reduced(1)
     } else if clusters >= 12 && projected < nearest * (180. + 40. * rank) {
@@ -42,14 +44,14 @@ fn tree_level(
 
 // Keep a real mesh near the player. Test the nearest edge against the
 // highest pixel density requested by the camera and scope together.
-fn shrub_level(depth: f32, extent: f32, focal: f32, volume: bool) -> TreeLevel {
+fn shrub_level(depth: f32, extent: f32, focal: f32) -> TreeLevel {
     let nearest = depth - extent;
     if nearest <= 48. || extent <= 0. || focal <= 0. {
         return TreeLevel::Full;
     }
     let span = extent * focal;
-    if volume && span <= 8. * nearest {
-        TreeLevel::Crown
+    if span <= 16. * nearest {
+        TreeLevel::Impostor
     } else if span <= 18. * nearest {
         TreeLevel::Reduced(2)
     } else if span <= 40. * nearest {
@@ -134,8 +136,7 @@ fn plant_material(input: &NanitePlantInput<'_>, kind: BatchKind) -> NaniteMateri
 }
 
 impl NaniteWorldCompiler {
-    /// Push one instanced foliage/plant species batch into Nanite (near/mid `128v/128t`
-    /// clusters with 4-bone skeletal dynamic wind + distant 4x4x4 `GpuVoxelBrick`s).
+    /// Submit plant meshes or resident directional views of distant crowns.
     /// Returns the number of placements accepted.
     pub(crate) fn push_plant_batch(
         &mut self,
@@ -246,7 +247,7 @@ impl NaniteWorldCompiler {
     #[expect(
         clippy::too_many_arguments,
         clippy::too_many_lines,
-        reason = "internal helper caches one foliage species slice and splits near clusters vs distant voxels"
+        reason = "internal helper caches a species slice and selects detail for each placement"
     )]
     fn push_plant_slice(
         &mut self,
@@ -268,9 +269,8 @@ impl NaniteWorldCompiler {
         let Some(meta) = self.foliage_meta_cache.get(&cache_key) else {
             return 0;
         };
-        let has_clusters = meta.tri_slice.cluster_count > 0;
-        let has_voxels = meta.voxel_cluster_idx.is_some();
-        if !has_clusters && !has_voxels {
+        let clusters = meta.tri_slice.cluster_count;
+        if clusters == 0 {
             return 0;
         }
 
@@ -286,16 +286,15 @@ impl NaniteWorldCompiler {
             let dx = root[0] - eye[0];
             let dy = root[1] - eye[1];
             let dz = root[2] - eye[2];
-            let dist = (dx * dx + dy * dy + dz * dz).sqrt();
-            let depth = tree_source.map_or(dist, |source| {
+            let depth = tree_source.map_or_else(|| (dx * dx + dy * dy + dz * dz).sqrt(), |source| {
                 let [x, y, z] = source.forward;
                 dx * x + dy * y + dz * z
             });
             let extent = height * meta.voxel_brick.extent;
-            let tree = match kind {
-                BatchKind::Plant if has_clusters && meta.tri_slice.cluster_count > 1 =>
-                    tree_level(root, depth, extent, focal_px, has_voxels, meta.tri_slice.cluster_count),
-                BatchKind::Shrub => shrub_level(depth, extent, focal_px, has_voxels),
+            let mut tree = match kind {
+                BatchKind::Plant if clusters > 1 =>
+                    tree_level(root, depth, extent, focal_px, clusters),
+                BatchKind::Shrub => shrub_level(depth, extent, focal_px),
                 BatchKind::Plant | BatchKind::Grass | BatchKind::Infill | BatchKind::Rigid | BatchKind::Rock => TreeLevel::Full,
             };
             let motion = if matches!(kind, BatchKind::Rigid | BatchKind::Rock) {
@@ -305,13 +304,19 @@ impl NaniteWorldCompiler {
                     tree_source.map_or(focal_px, |s| s.wind_focal))
             };
             let mut tile = 0;
-            if kind == BatchKind::Shrub && depth - extent > 48. && focal_px > 0.
-                && extent * focal_px <= 16. * (depth - extent) && has_voxels
-            {
-                request_views = meta.views.is_none();
-                if !request_views {
+            if tree == TreeLevel::Impostor {
+                if meta.views.is_some() {
                     tile = super::impostors::select([dx, dy, dz], [cos_yaw, sin_yaw], height,
                         &meta.voxel_brick, extent * focal_px / (depth - extent));
+                } else {
+                    request_views = meta.voxel_cluster_idx.is_some();
+                    tree = if kind == BatchKind::Shrub {
+                        TreeLevel::Reduced(2)
+                    } else if clusters >= 12 {
+                        TreeLevel::Reduced(1)
+                    } else {
+                        TreeLevel::Full
+                    };
                 }
             }
             let item = PlantPlacement {
@@ -326,32 +331,31 @@ impl NaniteWorldCompiler {
             // Both views share these placements. The active scope contributes
             // its magnified focal length, promoting the same roots to full detail.
             let projected = height * focal_px;
+            let nearest = depth - extent;
             if kind == BatchKind::Infill
                 && vertices.len() == 16 * 21
-                && projected < dist * 26.
+                && projected > 0. && projected < nearest * 26.
             {
-                reduced_placements[usize::from(projected < dist * 10.)].push(item);
-            } else if tile != 0 || tree == TreeLevel::Crown {
-                voxel_placements.push(item);
-            } else if let TreeLevel::Reduced(level) = tree {
-                reduced_placements[level].push(item);
-            } else if has_clusters {
-                tri_placements.push(item);
-            } else if has_voxels {
-                voxel_placements.push(item);
+                reduced_placements[usize::from(projected < nearest * 10.)].push(item);
+            } else {
+                match tree {
+                    TreeLevel::Impostor => voxel_placements.push(item),
+                    TreeLevel::Reduced(level) => reduced_placements[level].push(item),
+                    TreeLevel::Full => tri_placements.push(item),
+                }
             }
         }
         if let (true, Some(source)) = (request_views, tree_source) {
             self.request_views(cache_key, source.source, source.first, vertices.len());
         }
         let mut accepted = 0;
-        for (level, group) in reduced_placements.into_iter().enumerate() {
+        for (mut level, group) in reduced_placements.into_iter().enumerate() {
             if group.is_empty() {
                 continue;
             }
-            let key = cache_key
+            let mut key = cache_key
                 ^ if kind == BatchKind::Plant {
-                    [0x5452_4545_0000_0100, 0x5452_4545_0000_0200][level]
+                    TREE_KEYS[level]
                 } else if kind == BatchKind::Shrub {
                     [
                         0x5352_5542_0000_0001,
@@ -365,8 +369,13 @@ impl NaniteWorldCompiler {
                 if let Some(source) = tree_source {
                     self.request_tree_level(key, source, vertices.len(), level);
                 }
-                tri_placements.extend(group);
-                continue;
+                let finer = cache_key ^ TREE_KEYS[0];
+                if level == 0 || !self.foliage_meta_cache.contains_key(&finer) {
+                    tri_placements.extend(group);
+                    continue;
+                }
+                level = 0;
+                key = finer;
             }
             self.cache_plant(key, || {
                 if kind == BatchKind::Shrub {
@@ -483,6 +492,27 @@ impl NaniteWorldCompiler {
     }
 }
 
+#[cfg(test)]
+fn await_views(
+    roots: usize, mut draw: impl FnMut() -> super::NaniteFrameUpload,
+) -> super::NaniteFrameUpload {
+    let timeout = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let frame = draw();
+        assert_eq!(frame.instances.len(), roots);
+        for brick in &frame.voxel_bricks {
+            let instance = frame.instances[usize::try_from(brick.mask_and_ids[2]).unwrap()];
+            assert!(matches!(instance.meta[3] >> 8, 4 | 8 | 16), "untextured crown");
+        }
+        if frame.voxel_bricks.len() == roots {
+            assert_eq!(frame.candidates.len(), 0);
+            return frame;
+        }
+        assert!(std::time::Instant::now() < timeout, "directional bake stalled");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
 #[test]
 fn distant_forks_use_only_their_own_brick_bounds_and_colors() {
     use crate::{cache_probe::unpack_rgb9e5, foliage::{Plant, PlantLods}, pack::CopyRanges};
@@ -514,15 +544,27 @@ fn distant_forks_use_only_their_own_brick_bounds_and_colors() {
     };
     let placements = world.plants[&slot].iter().map(|p| p.record).collect::<Vec<_>>();
     let mut compiler = NaniteWorldCompiler::default();
-    compiler.begin_frame();
-    compiler.push_plant_batch(&world, &NanitePlantInput {
-        forward: [0., 0., 1.], focal_px: 500., key: 1, object_id: 1,
-        color: [1.; 3], emission: [0.; 3], roughness: 0.9, metallic: 0.,
-        material_flags: 0, obj_index: Some(index), placements: &placements,
-        branches: CopyRanges { head: 384, tail: 384, alternate: 1, ..Default::default() },
-        eye: [0.; 3],
-    });
-    let frame = compiler.finish_frame(&world, [0.; 3], 0., 0., [0., 0., 1.], None);
+    let mut draw = |focal_px| {
+        compiler.begin_frame();
+        compiler.push_plant_batch(&world, &NanitePlantInput {
+            forward: [0., 0., 1.], focal_px, key: 1, object_id: 1,
+            color: [1.; 3], emission: [0.; 3], roughness: 0.9, metallic: 0.,
+            material_flags: 0, obj_index: Some(index), placements: &placements,
+            branches: CopyRanges { head: 384, tail: 384, alternate: 1, ..Default::default() },
+            eye: [0.; 3],
+        });
+        compiler.finish_frame(&world, [0.; 3], 0., 0., [0., 0., 1.], None)
+    };
+    let cold = draw(500.);
+    assert_eq!(cold.instances.len(), roots.len());
+    assert!(cold.voxel_bricks.is_empty());
+    assert!(cold.candidates.len() > 0);
+    let frame = await_views(roots.len(), || draw(500.));
+    assert_ne!(frame.instances[0].meta[2], frame.instances[1].meta[2]);
+    let zoom = draw(80000.);
+    assert_eq!(zoom.instances.len(), roots.len());
+    assert!(zoom.voxel_bricks.is_empty());
+    assert_eq!(zoom.candidates.len(), cold.candidates.len());
     let colors = frame.voxel_bricks.iter().map(|brick| {
         let mat = &frame.materials[usize::try_from(brick.meta[1]).unwrap()];
         [mat.extra_flags[2], mat.extra_flags[3]].map(unpack_rgb9e5)
@@ -545,16 +587,25 @@ fn tiny_crowns_stay_still_and_keep_sky_gaps_in_the_lighting_upload() {
     let green = vec![[0., 1., 0.]; leaves.len()];
     let roots = [BoneDualQuat { real: [0., 0., 1000., 2.], dual: [1., 0., 0., 0.] }; 80];
     let mut compiler = NaniteWorldCompiler::default();
+    let index = world.add_plants(
+        leaves.clone(), green.clone(), green.clone(),
+        &[crate::foliage::Plant { root: Vec3::new(0., 0., 1000.), height: 2., yaw: 0. }],
+    ).unwrap();
     let mut draw = |strength| {
         world.set_plant_wind(0., strength);
         compiler.begin_frame();
         compiler.push_plant_slice(
             1, &leaves, &green, &green, 1, NaniteMaterialDesc::default(), &roots,
-            [0.; 3], 500., BatchKind::Plant, None,
+            [0.; 3], 500., BatchKind::Plant, Some(&TreeSource {
+                source: &world.objects[index].kind, first: 0, wind_focal: 500., forward: [0., 0., 1.],
+            }),
         );
         compiler.finish_frame(&world, [0.; 3], 0., 0., [0., 0., 1.], None)
     };
-    let calm = draw(0.);
+    let cold = draw(0.);
+    assert_eq!(cold.instances.len(), roots.len());
+    assert!(cold.voxel_bricks.is_empty());
+    let calm = await_views(roots.len(), || draw(0.));
     let gust = draw(1.);
     assert_eq!(gust.voxel_bricks.len(), roots.len());
     assert_eq!(gust.bone_matrices.len(), WIND_BONE_TABLE_LEN);
@@ -566,7 +617,7 @@ fn tiny_crowns_stay_still_and_keep_sky_gaps_in_the_lighting_upload() {
     assert_eq!(calm.bone_matrices[tip], gust.bone_matrices[tip]);
     assert!(gust.pool_delta.is_none(), "wind must reuse the species geometry");
 
-    let pool = calm.pool_delta.unwrap();
+    let pool = cold.pool_delta.unwrap();
     let rec = pool.clusters[usize::try_from(brick.mask_and_ids[3]).unwrap()];
     let start = usize::try_from(rec.index_offset).unwrap();
     let cells = &pool.indices[start..start + 64];
@@ -579,7 +630,7 @@ fn tiny_crowns_stay_still_and_keep_sky_gaps_in_the_lighting_upload() {
 }
 
 #[test]
-fn zoom_refines_the_same_distant_crown_and_grass_keeps_its_gaps() {
+fn cold_crowns_and_distant_grass_keep_meshes_when_views_are_unavailable() {
     let mut compiler = NaniteWorldCompiler::default();
     let vertices = [[0., 0., 0.], [1., 0., 0.], [0., 1., 1.]].repeat(256);
     let normals = vec![[0., 1., 0.]; vertices.len()];
@@ -618,7 +669,7 @@ fn zoom_refines_the_same_distant_crown_and_grass_keeps_its_gaps() {
         let batch = compiler.frame_plants.pop().unwrap();
         (batch.tri_placements.len(), batch.voxel_placements.len())
     };
-    assert_eq!(submit(480., BatchKind::Plant), (0, 1));
+    assert_eq!(submit(480., BatchKind::Plant), (1, 0));
     assert_eq!(submit(2500., BatchKind::Plant), (1, 0));
     assert_eq!(submit(480., BatchKind::Grass), (1, 0));
 }
@@ -696,7 +747,7 @@ fn zoom_changes_triangle_cost_without_removing_painted_roots() {
     };
     assert_eq!(
         submit(1, BatchKind::Shrub, &shrub, 4000.),
-        [(30., 100), (80., 70), (150., 30), (300., 10), (600., 0)]
+        [(30., 100), (80., 70), (150., 30), (300., 10), (600., 10)]
     );
     assert_eq!(
         submit(1, BatchKind::Shrub, &shrub, 64000.),

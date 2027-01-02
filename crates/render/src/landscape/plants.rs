@@ -131,7 +131,7 @@ impl World {
 }
 
 #[test]
-fn replanted_crowns_keep_their_colors_for_voxels_and_beam_hits() -> Result<(), String> {
+fn replanted_crowns_keep_their_colors_for_billboards_and_beam_hits() -> Result<(), String> {
     use crate::{
         cache_probe::unpack_rgb9e5,
         foliage::{Plant, PlantMesh},
@@ -170,15 +170,24 @@ fn replanted_crowns_keep_their_colors_for_voxels_and_beam_hits() -> Result<(), S
     assert_eq!(unpack_rgb9e5(beam_albedo), [0.25, 0.75, 0.]);
 
     let mut compiler = NaniteWorldCompiler::default();
-    compiler.begin_frame();
     let record = batch(&world, &world.objects[index]).unwrap().index.plants[0].record;
-    compiler.push_plant_batch(&world, &NanitePlantInput {
-        forward: [0., 0., 1.], focal_px: 500., key: 1, object_id: 1,
-        color: [1.; 3], emission: [0.; 3], roughness: 0.9, metallic: 0.,
-        material_flags: 0, obj_index: Some(index), placements: &[record],
-        branches: Default::default(), eye: [0.; 3],
-    });
-    let frame = compiler.finish_frame(&world, [0.; 3], 0., 0., [0., 0., 1.], None);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let frame = loop {
+        compiler.begin_frame();
+        compiler.push_plant_batch(&world, &NanitePlantInput {
+            forward: [0., 0., 1.], focal_px: 500., key: 1, object_id: 1,
+            color: [1.; 3], emission: [0.; 3], roughness: 0.9, metallic: 0.,
+            material_flags: 0, obj_index: Some(index), placements: &[record],
+            branches: Default::default(), eye: [0.; 3],
+        });
+        let frame = compiler.finish_frame(&world, [0.; 3], 0., 0., [0., 0., 1.], None);
+        if !frame.voxel_bricks.is_empty() {
+            break frame;
+        }
+        assert!(frame.candidates.len() > 0, "no mesh before the billboard arrived");
+        assert!(std::time::Instant::now() < deadline, "missing crown billboard");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    };
     let material = usize::try_from(frame.voxel_bricks[0].meta[1]).unwrap();
     let flags = frame.materials[material].extra_flags;
     assert_eq!(unpack_rgb9e5(flags[2]), red);

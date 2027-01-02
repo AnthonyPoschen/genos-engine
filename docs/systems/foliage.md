@@ -101,32 +101,24 @@ the seven blades and both coarse levels. Use
 to check the surface and transmission in the presented image.
 
 Genos weights each vertex colour by triangle area when it registers a plant.
-Each half of a distant voxel crown uses its own colour. The upper and
-lower halves share one material, so this adds no draw calls. An off-screen
-beam hit uses the mean colour of the entire plant. Both use the same
-[albedo calculation](../../crates/render/src/foliage/plants/albedo.rs).
-Each fork variant uses the vertex range and height of its own voxel
-brick. The preview shadow tree still includes both forks, so its beam
-colour represents the combined mesh. Only the material persists. Every
-beam tests the current geometry and light on each frame. Run `cargo test -p genos-render --lib replanted_crowns`
+An off-screen beam hit uses the [mean colour](../../crates/render/src/foliage/plants/albedo.rs)
+of the entire plant. The preview shadow tree includes both forks, so its beam
+colour represents the combined mesh. Each visible fork uses its own vertex
+range and colours for the [directional atlas](flora-generation.md#follow-a-plant-through-the-renderer).
+The atlas stores the surface, so moving and destroyed lights use the current
+frame's lighting. Run `cargo test -p genos-render --lib replanted_crowns`
 to check both uploads after a placement change.
 
-A coarse grid estimates overhead cover from each specimen's projected area.
-It cannot capture shade from neighbouring plants. Each occupied cell in a
-distant crown samples this grid above its top face. A sample at the centre
-can count the cell's own leaves as shade. The renderer stores 64 sky visibility
-bytes per species or fork in the geometry pool. Empty cells leave gaps.
-The renderer classifies each half by its mean colour, so a green half can
-include a stem. Green cells use the same back transmission as distant leaf
-triangles. The camera still sees opaque surfaces.
+Rasterization and shading use the same instance and wind palette. The G-buffer
+stores the distance and normal at the sample that won the depth test.
+Green samples use the same transmission as distant leaf triangles.
+Coverage selects gaps. Billboard pixels use full sky visibility for the
+local leaf material. The 64 coarse sky values in the geometry pool describe
+the underlying volume and do not set that material's sky visibility.
 
-Rasterization and lighting use the same instance and wind palette for the
-crown. The G-buffer stores the distance to the swaying cell and its normal.
-The renderer evaluates lighting every frame. The shared palette removes
-one 64-byte matrix per visible crown from each frame upload.
-
-Run `cargo test -p genos-render --lib distant_crowns_share_wind` to check
-sky gaps, shade under leaves and palette reuse. Check `vox_cnt` and `vox`
+Run `cargo test -p genos-render --lib -- tiny_crowns distant_forks crown_detail`
+to check sky gaps in the underlying volume, the cold start and camera turns.
+Check `vox_cnt` and `vox`
 in `NANITE_MS` for the crown count and raster time. Run
 `cargo test -p genos-render --test nanite_presented nanite_foliage_assemblies`
 to inspect the grove on the right horizon and wind in the foreground.
@@ -829,9 +821,11 @@ each fork keeps its own mesh when zooming.
 [Nanite plant submission](../../crates/render/src/nanite_world/plants.rs)
 uses the current viewport, lens and scope magnification. Both views share
 the finer detail while scoped. The editor also sets `World::vegetation_focal_px`
-for grass streaming. Nanite switches a multi-cluster tree to its 4×4×4 voxel brick below 8–14 pixels
-of projected extent, beyond 48 m. The root determines the threshold so a row
-of trees changes gradually. Grass bundles and single-cluster crowns keep
+for grass streaming. Beyond the 48 m near region, multi-cluster trees switch
+to a billboard between 7 and 12 pixels of projected extent. Each root sets
+its threshold so a row of trees changes gradually. Shrubs switch at 16 pixels.
+The cheapest available mesh remains visible until the atlas arrives.
+Grass bundles and single-cluster crowns keep
 their triangles. The distant grass fans retire between 0.02 and 0.14 pixels
 of projected blade height. Terrain shading preserves the painted ground.
 

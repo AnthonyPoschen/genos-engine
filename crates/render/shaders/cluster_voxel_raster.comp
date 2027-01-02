@@ -142,7 +142,7 @@ void raster_impostor(uint lane) {
 }
 
 void main() {
-    uint brick_idx = gl_WorkGroupID.x;
+    uint brick_idx = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
     if (brick_idx >= u.viewport_and_count.z) {
         return;
     }

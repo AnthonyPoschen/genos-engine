@@ -136,6 +136,15 @@ fn streaming_both_levels_retains_the_correct_fork_and_scope_detail() {
         );
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
+    let budget = compiler.runtime_budget_bytes;
+    compiler.runtime_budget_bytes = compiler.pool_live_bytes() + 128 * 1024;
+    let limited = draw(&world, &mut compiler, 40.);
+    assert_eq!(limited.instances.len(), roots.len());
+    assert_eq!(limited.plant_work.trees, [0, 0, 4]);
+    assert!(limited.voxel_bricks.is_empty());
+    assert!(compiler.view_jobs.is_empty());
+    compiler.runtime_budget_bytes = budget;
+
     let zoom = draw(&world, &mut compiler, 8000.);
     assert_eq!(zoom.plant_work.trees, [4, 0, 0]);
     assert_eq!(zoom.candidates.len(), full.unwrap());
@@ -282,16 +291,10 @@ fn shrubs_share_the_directional_bake_and_recover_geometry_on_zoom() {
     };
     let initial = draw(&mut compiler, 600.);
     assert_eq!(initial.instances.len(), 2);
+    assert!(initial.voxel_bricks.is_empty());
+    assert!(initial.candidates.len() > 0);
     assert_eq!(compiler.view_jobs.len(), 1);
-    let timeout = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    let frame = loop {
-        let f = draw(&mut compiler, 600.);
-        if compiler.view_jobs.is_empty() {
-            break f;
-        }
-        assert!(std::time::Instant::now() < timeout, "shrub bake stalled");
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    };
+    let frame = await_views(roots.len(), || draw(&mut compiler, 600.));
     assert_eq!(frame.instances.len(), 2);
     let [a, b] = [frame.instances[0], frame.instances[1]];
     assert_eq!(a.meta[3] >> 8, 16);
@@ -304,6 +307,12 @@ fn shrubs_share_the_directional_bake_and_recover_geometry_on_zoom() {
     compiler.begin_frame();
     assert!(compiler.evict_lru_to_target(0) > 0);
     assert_eq!(compiler.pool_live_bytes(), 0);
+    compiler.runtime_budget_bytes = 1;
+    let limited = draw(&mut compiler, 600.);
+    assert_eq!(limited.instances.len(), roots.len());
+    assert_eq!(limited.candidates.len(), initial.candidates.len());
+    assert!(limited.voxel_bricks.is_empty());
+    assert!(compiler.view_jobs.is_empty());
 }
 
 #[test]

@@ -275,6 +275,18 @@ fn crown_detail_tracks_the_first_frame_after_turning_around() -> Result<(), Stri
         &[Plant { root: Vec3::ZERO, height: 3., yaw: 0. }],
     )?;
 
+    // The cold draw uses the mesh. Once ready, the very first frame
+    // looking the other way has to select the opposite view of the crown.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        renderer.draw(&world, &Camera::new(0., 155., 0.), true)?;
+        let buffers = &renderer.gpu.nanite_pass.bufs;
+        if buffers.uploaded_voxel_count > 0 {
+            break;
+        }
+        assert!(buffers.uploaded_candidate_count > 0, "tree lost while preparing its billboard");
+        assert!(std::time::Instant::now() < deadline, "crown billboard never became ready");
+    }
     // An uninitialised view points down -Z. That gives the right result
     // from the first position but sends the far crown through as triangles
     // when looking back at it from the opposite side.

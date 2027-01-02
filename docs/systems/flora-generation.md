@@ -184,8 +184,10 @@ See the [viewer integration](../../debug/geometry/src/main.rs) and [replay loop]
    For imported shrubs in a ground batch the cluster renderer uses the nearest edge of the plant's bounds.
    Within 48 m it keeps the full mesh. Beyond that, projected spans of 80, 40 and 18 pixels select
    progressively cheaper meshes. At 16 pixels a shrub with a ready directional atlas uses a billboard.
-   While the atlas is being prepared, the renderer keeps the mesh down to 8 pixels, then uses the shared
-   4 × 4 × 4 volume. The same fallback applies when the atlas would exceed the geometry budget.
+   Trees with several clusters switch between 7 and 12 pixels, staggered by placement.
+   While the atlas is being prepared or would exceed the geometry budget, each placement keeps
+   the cheapest available mesh. This avoids the temporary growth in the silhouette that occurred
+   when the old 4 × 4 × 4 volume filled the gaps between leaves. Grass retains its mesh levels.
 
    A worker projects the source mesh along 16 azimuths at seven elevations plus both poles.
    Each of the 114 views stores colour, coverage, object-space normal and depth at 16, 8 and 4 pixels
