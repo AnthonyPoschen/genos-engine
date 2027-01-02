@@ -550,12 +550,6 @@ fn run<'a>(
         .get("command")
         .and_then(Value::as_str)
         .ok_or("a command needs command, its name")?;
-    if name == "add_primitive" {
-        return Ok((name.to_owned(), add_primitive(mesh, command)?));
-    }
-    if name == "add_template" {
-        return Ok((name.to_owned(), add_template_cmd(mesh, command)?));
-    }
     if let Some(entry) = registry::culled(name) {
         return Err(format!("{} is culled; use {}", entry.name, entry.instead));
     }
@@ -1044,6 +1038,123 @@ pub(super) static CLIPS: &[registry::Command] = &[
     registry::Command { name: "remove_clip", params: REMOVE_CLIP_PARAMS, kind: registry::Kind::Edit, lock: registry::LockRule::Subject, doc: "Remove a named animation clip.", handler: handle_clips },
     registry::Command { name: "clips", params: CLIPS_PARAMS, kind: registry::Kind::Read, lock: registry::LockRule::Subject, doc: "List animation clips.", handler: handle_clips },
     registry::Command { name: "sample_clip", params: SAMPLE_CLIP_PARAMS, kind: registry::Kind::Read, lock: registry::LockRule::Subject, doc: "Sample a clip at a time.", handler: handle_clips },
+];
+
+
+fn handle_inspect(mesh: &mut Mesh, name: &str, command: &Value, _lookup: &registry::Lookup<'_>) -> Result<Value, String> {
+    match name {
+        "add_primitive" => add_primitive(mesh, command),
+        "add_template" => add_template_cmd(mesh, command),
+        "describe" => {
+            only(command, &["command"])?;
+            Ok(describe(mesh))
+        }
+        "read" => {
+            only(command, &["command"])?;
+            Ok(read(mesh))
+        }
+        "set_texture" => {
+            only(command, &["command", "path", "part"])?;
+            match command.get("part").filter(|v| !v.is_null()) {
+                Some(part) => set_part_texture(mesh, part.as_str().ok_or("part is a part name")?, command.get("path")),
+                None => set_texture(mesh, command.get("path")),
+            }
+        }
+        "add_feature" => {
+            only(command, &["command", "kind", "name", "center", "size", "facing"])?;
+            let kind = text(command, "kind")?;
+            let feature_name = command.get("name").and_then(Value::as_str).unwrap_or(kind).to_owned();
+            let change = mesh.add_feature(
+                crate::features::Feature::parse(kind)?,
+                &feature_name,
+                vec3(command, "center", [0.0; 3])?,
+                number(command, "size", 0.0)?,
+                number(command, "facing", 0.0)?,
+            )?;
+            Ok(changed(&change))
+        }
+        "flip_faces" => flip_faces_cmd(mesh, command),
+        "subdivide" => subdivide_cmd(mesh, command),
+        "mesh_settings" => {
+            only(command, &["command"])?;
+            Ok(settings_reply(mesh.settings))
+        }
+        "set_mesh_settings" => {
+            only(command, &["command", "max_faces"])?;
+            let mut next = mesh.settings;
+            if let Some(value) = command.get("max_faces") {
+                let n = value.as_u64().ok_or("max_faces is a whole number")?;
+                next.set_key("max_faces", &n.to_string())?;
+            }
+            mesh.settings = next;
+            Ok(settings_reply(next))
+        }
+        other => Err(format!("{other} is not a native command")),
+    }
+}
+
+const ADD_PRIMITIVE_PARAMS: &[registry::Param] = &[
+    registry::Param { name: "command", ty: registry::ParamType::Text, required: true },
+    registry::Param { name: "primitive", ty: registry::ParamType::Object, required: true },
+    registry::Param { name: "part", ty: registry::ParamType::Text, required: false },
+    registry::Param { name: "rotate", ty: registry::ParamType::Vec3, required: false },
+    registry::Param { name: "at", ty: registry::ParamType::Vec3, required: false },
+    registry::Param { name: "position", ty: registry::ParamType::Vec3, required: false },
+];
+const ADD_TEMPLATE_PARAMS: &[registry::Param] = &[
+    registry::Param { name: "command", ty: registry::ParamType::Text, required: true },
+    registry::Param { name: "kind", ty: registry::ParamType::Text, required: true },
+    registry::Param { name: "side", ty: registry::ParamType::Text, required: false },
+    registry::Param { name: "part", ty: registry::ParamType::Text, required: false },
+    registry::Param { name: "at", ty: registry::ParamType::Vec3, required: false },
+    registry::Param { name: "scale", ty: registry::ParamType::Number, required: false },
+    registry::Param { name: "closed", ty: registry::ParamType::Bool, required: false },
+];
+const COMMAND_ONLY: &[registry::Param] = &[
+    registry::Param { name: "command", ty: registry::ParamType::Text, required: true },
+];
+const SET_TEXTURE_PARAMS: &[registry::Param] = &[
+    registry::Param { name: "command", ty: registry::ParamType::Text, required: true },
+    registry::Param { name: "path", ty: registry::ParamType::Any, required: false },
+    registry::Param { name: "part", ty: registry::ParamType::Text, required: false },
+];
+const ADD_FEATURE_PARAMS: &[registry::Param] = &[
+    registry::Param { name: "command", ty: registry::ParamType::Text, required: true },
+    registry::Param { name: "kind", ty: registry::ParamType::Text, required: true },
+    registry::Param { name: "name", ty: registry::ParamType::Text, required: false },
+    registry::Param { name: "center", ty: registry::ParamType::Vec3, required: false },
+    registry::Param { name: "size", ty: registry::ParamType::Number, required: false },
+    registry::Param { name: "facing", ty: registry::ParamType::Number, required: false },
+];
+const FLIP_FACES_PARAMS: &[registry::Param] = &[
+    registry::Param { name: "command", ty: registry::ParamType::Text, required: true },
+    registry::Param { name: "faces", ty: registry::ParamType::Ids, required: false },
+];
+const SUBDIVIDE_PARAMS: &[registry::Param] = &[
+    registry::Param { name: "command", ty: registry::ParamType::Text, required: true },
+    registry::Param { name: "levels", ty: registry::ParamType::Integer, required: false },
+    registry::Param { name: "creases", ty: registry::ParamType::Any, required: false },
+    registry::Param { name: "crease_angle", ty: registry::ParamType::Number, required: false },
+    registry::Param { name: "sharpness", ty: registry::ParamType::Number, required: false },
+    registry::Param { name: "parts", ty: registry::ParamType::Any, required: false },
+];
+const SET_MESH_SETTINGS_PARAMS: &[registry::Param] = &[
+    registry::Param { name: "command", ty: registry::ParamType::Text, required: true },
+    registry::Param { name: "max_faces", ty: registry::ParamType::Integer, required: false },
+];
+
+/// Document inspect and create commands.
+pub(super) static INSPECT: &[registry::Command] = &[
+    registry::Command { name: "add_primitive", params: ADD_PRIMITIVE_PARAMS, kind: registry::Kind::Create, lock: registry::LockRule::Subject, doc: "Add a primitive mesh.", handler: handle_inspect },
+    registry::Command { name: "add_template", params: ADD_TEMPLATE_PARAMS, kind: registry::Kind::Create, lock: registry::LockRule::Subject, doc: "Add a named template mesh.", handler: handle_inspect },
+    registry::Command { name: "describe", params: COMMAND_ONLY, kind: registry::Kind::Read, lock: registry::LockRule::Subject, doc: "Describe the open document.", handler: handle_inspect },
+    registry::Command { name: "read", params: COMMAND_ONLY, kind: registry::Kind::Read, lock: registry::LockRule::Subject, doc: "Read the document as JSON.", handler: handle_inspect },
+    registry::Command { name: "set_texture", params: SET_TEXTURE_PARAMS, kind: registry::Kind::Edit, lock: registry::LockRule::Subject, doc: "Set the document or part texture.", handler: handle_inspect },
+    registry::Command { name: "add_feature", params: ADD_FEATURE_PARAMS, kind: registry::Kind::Create, lock: registry::LockRule::Subject, doc: "Add a named feature.", handler: handle_inspect },
+    registry::Command { name: "flip_faces", params: FLIP_FACES_PARAMS, kind: registry::Kind::Edit, lock: registry::LockRule::Subject, doc: "Flip selected or named faces.", handler: handle_inspect },
+    registry::Command { name: "subdivide", params: SUBDIVIDE_PARAMS, kind: registry::Kind::Edit, lock: registry::LockRule::Subject, doc: "Subdivide the mesh or named parts.", handler: handle_inspect },
+    registry::Command { name: "mesh_settings", params: COMMAND_ONLY, kind: registry::Kind::Read, lock: registry::LockRule::Subject, doc: "Read mesh settings.", handler: handle_inspect },
+    registry::Command { name: "set_mesh_settings", params: SET_MESH_SETTINGS_PARAMS, kind: registry::Kind::Edit, lock: registry::LockRule::Subject, doc: "Write mesh settings.", handler: handle_inspect },
 ];
 
 fn run_clips(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Value>, String> {
