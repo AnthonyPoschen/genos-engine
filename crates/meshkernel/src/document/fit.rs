@@ -40,9 +40,9 @@ const CONTACT_CHECK_PARAMS: &[super::registry::Param] = &[
 
 /// Fit commands.
 pub(super) static COMMANDS: &[super::registry::Command] = &[
-    super::registry::Command { name: "sockets", params: SOCKETS_PARAMS, kind: super::registry::Kind::Read, lock: super::registry::LockRule::Subject, doc: "List resolved sockets, optionally posed by a clip.", handler: handle },
-    super::registry::Command { name: "fit_to_layer", params: FIT_TO_LAYER_PARAMS, kind: super::registry::Kind::Edit, lock: super::registry::LockRule::Subject, doc: "Fit named parts to a worn layer.", handler: handle },
-    super::registry::Command { name: "contact_check", params: CONTACT_CHECK_PARAMS, kind: super::registry::Kind::Read, lock: super::registry::LockRule::Subject, doc: "Measure contact between parts and a layer.", handler: handle },
+    super::registry::Command { name: "sockets", params: SOCKETS_PARAMS, kind: super::registry::Kind::Read, lock: super::registry::LockRule::Subject, doc: "List resolved sockets, optionally posed by a clip.", light: false, history: super::registry::History::None, handler: handle },
+    super::registry::Command { name: "fit_to_layer", params: FIT_TO_LAYER_PARAMS, kind: super::registry::Kind::Edit, lock: super::registry::LockRule::Subject, doc: "Fit named parts to a worn layer.", light: false, history: super::registry::History::None, handler: handle },
+    super::registry::Command { name: "contact_check", params: CONTACT_CHECK_PARAMS, kind: super::registry::Kind::Read, lock: super::registry::LockRule::Subject, doc: "Measure contact between parts and a layer.", light: false, history: super::registry::History::None, handler: handle },
 ];
 
 

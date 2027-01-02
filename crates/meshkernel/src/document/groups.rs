@@ -2,7 +2,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "handlers share the parent's helpers")]
 use super::*;
-use super::registry::{Command, Kind, LockRule, Lookup, Param, ParamType};
+use super::registry::{Command, History, Kind, LockRule, Lookup, Param, ParamType};
 use std::collections::{BTreeMap, BTreeSet};
 
 const PARAMS: &[Param] = &[
@@ -36,7 +36,7 @@ pub(super) const COMMAND: Command = Command {
     kind: Kind::Edit,
     lock: LockRule::SubjectWhenOp(&["stitch"]),
     doc: "Define, combine, grow, lock and stitch named vertex groups.",
-    handler: handle,
+    light: false, history: History::None, handler: handle,
 };
 
 fn names_of(command: &Value, key: &str) -> Result<Vec<String>, String> {

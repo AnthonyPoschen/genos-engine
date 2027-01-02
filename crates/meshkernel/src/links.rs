@@ -187,12 +187,7 @@ impl Mesh {
 }
 
 fn only(command: &Value, known: &[&str]) -> Result<(), String> {
-    if let Value::Object(pairs) = command {
-        if let Some((key, _)) = pairs.iter().find(|(k, _)| !known.contains(&k.as_str())) {
-            return Err(format!("this command has no field {key}; it takes {}", known[1..].join(", ")));
-        }
-    }
-    Ok(())
+    crate::document::only(command, known)
 }
 
 /// The document's references as a reply.

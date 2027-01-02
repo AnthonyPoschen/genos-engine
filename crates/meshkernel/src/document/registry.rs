@@ -52,6 +52,14 @@ pub struct Param {
     pub required: bool,
 }
 
+/// Whether save or load writes the history file beside the path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum History {
+    None,
+    Save,
+    Load,
+}
+
 /// Whether the group lock and live mirror apply.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LockRule {
@@ -92,6 +100,9 @@ pub struct Command {
     pub kind: Kind,
     pub lock: LockRule,
     pub doc: &'static str,
+    /// A light edit: selection, save, and the settings and multires reads.
+    pub light: bool,
+    pub history: History,
     pub handler: Handler,
 }
 
@@ -238,19 +249,22 @@ pub fn schema() -> Vec<String> {
 }
 
 /// True when the lock and live mirror apply to this command body.
-/// Unregistered commands keep the old exempt list until they migrate.
 #[must_use]
 pub fn lock_subject(command: &Value) -> bool {
     let Some(name) = command.get("command").and_then(Value::as_str) else {
         return true;
     };
-    if let Some(entry) = get(name) {
-        return entry.lock.subject(command);
-    }
-    let stitching = command.get("op").and_then(Value::as_str) == Some("stitch");
-    let exempt = matches!(
-        name,
-        "group" | "save" | "load" | "bake_maps" | "build_game_mesh"
-    ) && !stitching;
-    !exempt
+    get(name).is_none_or(|entry| entry.lock.subject(command))
+}
+
+/// True when this command is a light edit (selection, save, settings reads).
+#[must_use]
+pub fn is_light(name: &str) -> bool {
+    get(name).is_some_and(|entry| entry.light)
+}
+
+/// True when this command changes only the selection.
+#[must_use]
+pub fn is_selecting(name: &str) -> bool {
+    get(name).is_some_and(|entry| entry.light && entry.kind == Kind::Select)
 }

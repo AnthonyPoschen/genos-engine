@@ -41,9 +41,6 @@ use crate::group_mirror::{LiveMirror, Mirror, Side};
 use crate::vec3::{add, length, scale, sub, V3};
 use crate::Mesh;
 
-/// The commands that change only the selection or the saved selections.
-pub(super) const SELECTING: [&str; 4] = ["select", "select_mode", "selection_save", "selection_load"];
-
 /// Run one command of a light edit.
 pub(super) fn run_light<'a>(
     mesh: &mut Mesh,
@@ -51,7 +48,7 @@ pub(super) fn run_light<'a>(
     lookup: &(dyn Fn(&str) -> Option<&'a Mesh> + 'a),
 ) -> Result<(String, Value), String> {
     let name = command.get("command").and_then(Value::as_str).unwrap_or("");
-    if SELECTING.contains(&name) {
+    if super::registry::is_selecting(name) {
         mesh.note_selection();
         if let (true, Some(saved)) = (name == "selection_save", command.get("name").and_then(Value::as_str)) {
             mesh.note_saved(saved);

@@ -37,15 +37,9 @@ pub use bake::{bake_maps_in_store, bake_maps_with_high};
 use inspect::*;
 #[allow(clippy::wildcard_imports, reason = "handlers are split by responsibility only")]
 use parts::*;
-use sculpt::run_sculpt;
-use select::run_select;
 
 /// The native documents held open, by name.
 pub type Documents = Store<Mesh>;
-
-/// Light edits (see [`Editable::light`]) that change nothing: the reads and
-/// `save`. A brush stroke and a select are light too (`document/light.rs`).
-const LIGHT: [&str; 3] = ["save", "multires_info", "mesh_settings"];
 
 impl Editable for Mesh {
     const KIND: &'static str = "native document";
@@ -102,10 +96,11 @@ impl Editable for Mesh {
 
     /// `save` and `load` keep the history file beside their path.
     fn saves_to(command: &Value) -> Option<(String, bool)> {
-        let load = match command.get("command").and_then(Value::as_str)? {
-            "save" => false,
-            "load" => true,
-            _ => return None,
+        let name = command.get("command").and_then(Value::as_str)?;
+        let load = match registry::get(name)?.history {
+            registry::History::Save => false,
+            registry::History::Load => true,
+            registry::History::None => return None,
         };
         Some((command.get("path").and_then(Value::as_str)?.to_owned(), load))
     }
@@ -122,7 +117,7 @@ impl Editable for Mesh {
         let no_scope = command.get("within").is_none();
         match name {
             "brush_stroke" => command.get("refine").is_none(),
-            _ => no_scope && (light::SELECTING.contains(&name) || LIGHT.contains(&name)),
+            _ => no_scope && registry::is_light(name),
         }
     }
 
@@ -558,84 +553,12 @@ fn run<'a>(
     if let Some(entry) = registry::get(name) {
         return Ok((name.to_owned(), (entry.handler)(mesh, name, command, lookup)?));
     }
-    if let Some(reply) = run_surface(mesh, name, command)? {
-        return Ok((name.to_owned(), reply));
+    if name == "undo" || name == "redo" {
+        return Err(format!(
+            "{name} is not a document command; use the mesh.doc_undo tool ({{\"name\", \"steps\"?, \"redo\"?}})"
+        ));
     }
-    if let Some(reply) = run_parts(mesh, name, command)? {
-        return Ok((name.to_owned(), reply));
-    }
-    if let Some(reply) = run_sculpt(mesh, name, command, lookup)? {
-        return Ok((name.to_owned(), reply));
-    }
-    if let Some(reply) = run_select(mesh, name, command)? {
-        return Ok((name.to_owned(), reply));
-    }
-    if let Some(reply) = retopo::run(mesh, name, command)? {
-        return Ok((name.to_owned(), reply));
-    }
-    if let Some(reply) = bake::run(mesh, name, command)? {
-        return Ok((name.to_owned(), reply));
-    }
-    let reply = match name {
-        "describe" => {
-            only(command, &["command"])?;
-            describe(mesh)
-        }
-        "read" => {
-            only(command, &["command"])?;
-            read(mesh)
-        }
-        "set_texture" => {
-            only(command, &["command", "path", "part"])?;
-            match command.get("part").filter(|v| !v.is_null()) {
-                Some(part) => set_part_texture(mesh, part.as_str().ok_or("part is a part name")?, command.get("path"))?,
-                None => set_texture(mesh, command.get("path"))?,
-            }
-        }
-        "add_feature" => {
-            only(
-                command,
-                &["command", "kind", "name", "center", "size", "facing"],
-            )?;
-            let kind = text(command, "kind")?;
-            let name = command
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or(kind)
-                .to_owned();
-            let change = mesh.add_feature(
-                crate::features::Feature::parse(kind)?,
-                &name,
-                vec3(command, "center", [0.0; 3])?,
-                number(command, "size", 0.0)?,
-                number(command, "facing", 0.0)?,
-            )?;
-            changed(&change)
-        }
-        "flip_faces" => flip_faces_cmd(mesh, command)?,
-        "subdivide" => subdivide_cmd(mesh, command)?,
-        "mesh_settings" => {
-            only(command, &["command"])?;
-            settings_reply(mesh.settings)
-        }
-        "set_mesh_settings" => {
-            only(command, &["command", "max_faces"])?;
-            let mut next = mesh.settings;
-            if let Some(value) = command.get("max_faces") {
-                let n = value.as_u64().ok_or("max_faces is a whole number")?;
-                next.set_key("max_faces", &n.to_string())?;
-            }
-            mesh.settings = next;
-            settings_reply(next)
-        }
-        "undo" | "redo" => {
-            return Err(format!(
-                "{name} is not a document command; use the mesh.doc_undo tool ({{\"name\", \"steps\"?, \"redo\"?}})"
-            ))
-        }
-        other => return Err(format!("{other} is not a native command")),
-    };
-    Ok((name.to_owned(), reply))
+    Err(format!("{name} is not a native command"))
 }
 
 /// The settings as a command reply: each key and its value.
@@ -999,14 +922,14 @@ const PACK_UVS_PARAMS: &[registry::Param] = &[
 
 /// Surface and UV commands. Shared handler; `unwrap_uvs` `within` is an object or a bool.
 pub(super) static SURFACE: &[registry::Command] = &[
-    registry::Command { name: "check", params: CHECK_PARAMS, kind: registry::Kind::Read, lock: registry::LockRule::Subject, doc: "Run topology, UV, skin, pose and budget checks.", handler: handle_surface },
-    registry::Command { name: "evaluate", params: EVALUATE_PARAMS, kind: registry::Kind::Read, lock: registry::LockRule::Subject, doc: "Score rig fit, deformation, clothing and skin integrity.", handler: handle_surface },
-    registry::Command { name: "project_uvs", params: PROJECT_UVS_PARAMS, kind: registry::Kind::Edit, lock: registry::LockRule::Subject, doc: "Assign UVs by planar or box projection.", handler: handle_surface },
-    registry::Command { name: "mark_seams", params: MARK_SEAMS_PARAMS, kind: registry::Kind::Edit, lock: registry::LockRule::Subject, doc: "Mark or clear UV seams on edges or a preset.", handler: handle_surface },
-    registry::Command { name: "seams", params: SEAMS_PARAMS, kind: registry::Kind::Read, lock: registry::LockRule::Subject, doc: "List the edges still marked as seams.", handler: handle_surface },
-    registry::Command { name: "islands", params: ISLANDS_PARAMS, kind: registry::Kind::Read, lock: registry::LockRule::Subject, doc: "Group faces into UV islands cut by seams.", handler: handle_surface },
-    registry::Command { name: "unwrap_uvs", params: UNWRAP_UVS_PARAMS, kind: registry::Kind::Edit, lock: registry::LockRule::Subject, doc: "Unwrap islands; within is false, true, or stretch and density limits.", handler: handle_surface },
-    registry::Command { name: "pack_uvs", params: PACK_UVS_PARAMS, kind: registry::Kind::Edit, lock: registry::LockRule::Subject, doc: "Pack UV islands into the unit square.", handler: handle_surface },
+    registry::Command { name: "check", params: CHECK_PARAMS, kind: registry::Kind::Read, lock: registry::LockRule::Subject, doc: "Run topology, UV, skin, pose and budget checks.", light: false, history: registry::History::None, handler: handle_surface },
+    registry::Command { name: "evaluate", params: EVALUATE_PARAMS, kind: registry::Kind::Read, lock: registry::LockRule::Subject, doc: "Score rig fit, deformation, clothing and skin integrity.", light: false, history: registry::History::None, handler: handle_surface },
+    registry::Command { name: "project_uvs", params: PROJECT_UVS_PARAMS, kind: registry::Kind::Edit, lock: registry::LockRule::Subject, doc: "Assign UVs by planar or box projection.", light: false, history: registry::History::None, handler: handle_surface },
+    registry::Command { name: "mark_seams", params: MARK_SEAMS_PARAMS, kind: registry::Kind::Edit, lock: registry::LockRule::Subject, doc: "Mark or clear UV seams on edges or a preset.", light: false, history: registry::History::None, handler: handle_surface },
+    registry::Command { name: "seams", params: SEAMS_PARAMS, kind: registry::Kind::Read, lock: registry::LockRule::Subject, doc: "List the edges still marked as seams.", light: false, history: registry::History::None, handler: handle_surface },
+    registry::Command { name: "islands", params: ISLANDS_PARAMS, kind: registry::Kind::Read, lock: registry::LockRule::Subject, doc: "Group faces into UV islands cut by seams.", light: false, history: registry::History::None, handler: handle_surface },
+    registry::Command { name: "unwrap_uvs", params: UNWRAP_UVS_PARAMS, kind: registry::Kind::Edit, lock: registry::LockRule::Subject, doc: "Unwrap islands; within is false, true, or stretch and density limits.", light: false, history: registry::History::None, handler: handle_surface },
+    registry::Command { name: "pack_uvs", params: PACK_UVS_PARAMS, kind: registry::Kind::Edit, lock: registry::LockRule::Subject, doc: "Pack UV islands into the unit square.", light: false, history: registry::History::None, handler: handle_surface },
 ];
 
 
@@ -1036,10 +959,10 @@ const SAMPLE_CLIP_PARAMS: &[registry::Param] = &[
 
 /// Clip commands.
 pub(super) static CLIPS: &[registry::Command] = &[
-    registry::Command { name: "set_clip", params: SET_CLIP_PARAMS, kind: registry::Kind::Edit, lock: registry::LockRule::Subject, doc: "Write a named animation clip.", handler: handle_clips },
-    registry::Command { name: "remove_clip", params: REMOVE_CLIP_PARAMS, kind: registry::Kind::Edit, lock: registry::LockRule::Subject, doc: "Remove a named animation clip.", handler: handle_clips },
-    registry::Command { name: "clips", params: CLIPS_PARAMS, kind: registry::Kind::Read, lock: registry::LockRule::Subject, doc: "List animation clips.", handler: handle_clips },
-    registry::Command { name: "sample_clip", params: SAMPLE_CLIP_PARAMS, kind: registry::Kind::Read, lock: registry::LockRule::Subject, doc: "Sample a clip at a time.", handler: handle_clips },
+    registry::Command { name: "set_clip", params: SET_CLIP_PARAMS, kind: registry::Kind::Edit, lock: registry::LockRule::Subject, doc: "Write a named animation clip.", light: false, history: registry::History::None, handler: handle_clips },
+    registry::Command { name: "remove_clip", params: REMOVE_CLIP_PARAMS, kind: registry::Kind::Edit, lock: registry::LockRule::Subject, doc: "Remove a named animation clip.", light: false, history: registry::History::None, handler: handle_clips },
+    registry::Command { name: "clips", params: CLIPS_PARAMS, kind: registry::Kind::Read, lock: registry::LockRule::Subject, doc: "List animation clips.", light: false, history: registry::History::None, handler: handle_clips },
+    registry::Command { name: "sample_clip", params: SAMPLE_CLIP_PARAMS, kind: registry::Kind::Read, lock: registry::LockRule::Subject, doc: "Sample a clip at a time.", light: false, history: registry::History::None, handler: handle_clips },
 ];
 
 
@@ -1147,16 +1070,16 @@ const SET_MESH_SETTINGS_PARAMS: &[registry::Param] = &[
 
 /// Document inspect and create commands.
 pub(super) static INSPECT: &[registry::Command] = &[
-    registry::Command { name: "add_primitive", params: ADD_PRIMITIVE_PARAMS, kind: registry::Kind::Create, lock: registry::LockRule::Subject, doc: "Add a primitive mesh.", handler: handle_inspect },
-    registry::Command { name: "add_template", params: ADD_TEMPLATE_PARAMS, kind: registry::Kind::Create, lock: registry::LockRule::Subject, doc: "Add a named template mesh.", handler: handle_inspect },
-    registry::Command { name: "describe", params: COMMAND_ONLY, kind: registry::Kind::Read, lock: registry::LockRule::Subject, doc: "Describe the open document.", handler: handle_inspect },
-    registry::Command { name: "read", params: COMMAND_ONLY, kind: registry::Kind::Read, lock: registry::LockRule::Subject, doc: "Read the document as JSON.", handler: handle_inspect },
-    registry::Command { name: "set_texture", params: SET_TEXTURE_PARAMS, kind: registry::Kind::Edit, lock: registry::LockRule::Subject, doc: "Set the document or part texture.", handler: handle_inspect },
-    registry::Command { name: "add_feature", params: ADD_FEATURE_PARAMS, kind: registry::Kind::Create, lock: registry::LockRule::Subject, doc: "Add a named feature.", handler: handle_inspect },
-    registry::Command { name: "flip_faces", params: FLIP_FACES_PARAMS, kind: registry::Kind::Edit, lock: registry::LockRule::Subject, doc: "Flip selected or named faces.", handler: handle_inspect },
-    registry::Command { name: "subdivide", params: SUBDIVIDE_PARAMS, kind: registry::Kind::Edit, lock: registry::LockRule::Subject, doc: "Subdivide the mesh or named parts.", handler: handle_inspect },
-    registry::Command { name: "mesh_settings", params: COMMAND_ONLY, kind: registry::Kind::Read, lock: registry::LockRule::Subject, doc: "Read mesh settings.", handler: handle_inspect },
-    registry::Command { name: "set_mesh_settings", params: SET_MESH_SETTINGS_PARAMS, kind: registry::Kind::Edit, lock: registry::LockRule::Subject, doc: "Write mesh settings.", handler: handle_inspect },
+    registry::Command { name: "add_primitive", params: ADD_PRIMITIVE_PARAMS, kind: registry::Kind::Create, lock: registry::LockRule::Subject, doc: "Add a primitive mesh.", light: false, history: registry::History::None, handler: handle_inspect },
+    registry::Command { name: "add_template", params: ADD_TEMPLATE_PARAMS, kind: registry::Kind::Create, lock: registry::LockRule::Subject, doc: "Add a named template mesh.", light: false, history: registry::History::None, handler: handle_inspect },
+    registry::Command { name: "describe", params: COMMAND_ONLY, kind: registry::Kind::Read, lock: registry::LockRule::Subject, doc: "Describe the open document.", light: false, history: registry::History::None, handler: handle_inspect },
+    registry::Command { name: "read", params: COMMAND_ONLY, kind: registry::Kind::Read, lock: registry::LockRule::Subject, doc: "Read the document as JSON.", light: false, history: registry::History::None, handler: handle_inspect },
+    registry::Command { name: "set_texture", params: SET_TEXTURE_PARAMS, kind: registry::Kind::Edit, lock: registry::LockRule::Subject, doc: "Set the document or part texture.", light: false, history: registry::History::None, handler: handle_inspect },
+    registry::Command { name: "add_feature", params: ADD_FEATURE_PARAMS, kind: registry::Kind::Create, lock: registry::LockRule::Subject, doc: "Add a named feature.", light: false, history: registry::History::None, handler: handle_inspect },
+    registry::Command { name: "flip_faces", params: FLIP_FACES_PARAMS, kind: registry::Kind::Edit, lock: registry::LockRule::Subject, doc: "Flip selected or named faces.", light: false, history: registry::History::None, handler: handle_inspect },
+    registry::Command { name: "subdivide", params: SUBDIVIDE_PARAMS, kind: registry::Kind::Edit, lock: registry::LockRule::Subject, doc: "Subdivide the mesh or named parts.", light: false, history: registry::History::None, handler: handle_inspect },
+    registry::Command { name: "mesh_settings", params: COMMAND_ONLY, kind: registry::Kind::Read, lock: registry::LockRule::Subject, doc: "Read mesh settings.", light: true, history: registry::History::None, handler: handle_inspect },
+    registry::Command { name: "set_mesh_settings", params: SET_MESH_SETTINGS_PARAMS, kind: registry::Kind::Edit, lock: registry::LockRule::Subject, doc: "Write mesh settings.", light: false, history: registry::History::None, handler: handle_inspect },
 ];
 
 fn run_clips(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Value>, String> {
@@ -1465,7 +1388,7 @@ fn id(value: u64) -> Value {
     int(i64::try_from(value).unwrap_or(i64::MAX))
 }
 
-fn only(value: &Value, known: &[&str]) -> Result<(), String> {
+pub(crate) fn only(value: &Value, known: &[&str]) -> Result<(), String> {
     if let Value::Object(pairs) = value {
         if let Some((key, _)) = pairs.iter().find(|(key, _)| !known.contains(&key.as_str())) {
             return Err(format!("no field {key}; it takes {}", known.join(", ")));

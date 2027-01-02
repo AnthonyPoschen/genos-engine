@@ -43,12 +43,12 @@ const NAME_PARAMS: &[super::registry::Param] = &[
 
 /// Links commands.
 pub(super) static COMMANDS: &[super::registry::Command] = &[
-    super::registry::Command { name: "links", params: COMMAND_ONLY, kind: super::registry::Kind::Read, lock: super::registry::LockRule::Subject, doc: "Read the document's asset links.", handler: handle },
-    super::registry::Command { name: "set_skeleton", params: SET_SKELETON_PARAMS, kind: super::registry::Kind::Edit, lock: super::registry::LockRule::Subject, doc: "Set the skeleton asset link.", handler: handle },
-    super::registry::Command { name: "set_anim", params: SET_ANIM_PARAMS, kind: super::registry::Kind::Edit, lock: super::registry::LockRule::Subject, doc: "Set the animation asset link.", handler: handle },
-    super::registry::Command { name: "set_clip_sets", params: SET_CLIP_SETS_PARAMS, kind: super::registry::Kind::Edit, lock: super::registry::LockRule::Subject, doc: "Set the clip-set asset links.", handler: handle },
-    super::registry::Command { name: "set_action", params: SET_ACTION_PARAMS, kind: super::registry::Kind::Edit, lock: super::registry::LockRule::Subject, doc: "Add or replace a named action.", handler: handle },
-    super::registry::Command { name: "remove_action", params: NAME_PARAMS, kind: super::registry::Kind::Edit, lock: super::registry::LockRule::Subject, doc: "Remove a named action.", handler: handle },
-    super::registry::Command { name: "set_socket", params: SET_SOCKET_PARAMS, kind: super::registry::Kind::Edit, lock: super::registry::LockRule::Subject, doc: "Add or replace a named socket.", handler: handle },
-    super::registry::Command { name: "remove_socket", params: NAME_PARAMS, kind: super::registry::Kind::Edit, lock: super::registry::LockRule::Subject, doc: "Remove a named socket.", handler: handle },
+    super::registry::Command { name: "links", params: COMMAND_ONLY, kind: super::registry::Kind::Read, lock: super::registry::LockRule::Subject, doc: "Read the document's asset links.", light: false, history: super::registry::History::None, handler: handle },
+    super::registry::Command { name: "set_skeleton", params: SET_SKELETON_PARAMS, kind: super::registry::Kind::Edit, lock: super::registry::LockRule::Subject, doc: "Set the skeleton asset link.", light: false, history: super::registry::History::None, handler: handle },
+    super::registry::Command { name: "set_anim", params: SET_ANIM_PARAMS, kind: super::registry::Kind::Edit, lock: super::registry::LockRule::Subject, doc: "Set the animation asset link.", light: false, history: super::registry::History::None, handler: handle },
+    super::registry::Command { name: "set_clip_sets", params: SET_CLIP_SETS_PARAMS, kind: super::registry::Kind::Edit, lock: super::registry::LockRule::Subject, doc: "Set the clip-set asset links.", light: false, history: super::registry::History::None, handler: handle },
+    super::registry::Command { name: "set_action", params: SET_ACTION_PARAMS, kind: super::registry::Kind::Edit, lock: super::registry::LockRule::Subject, doc: "Add or replace a named action.", light: false, history: super::registry::History::None, handler: handle },
+    super::registry::Command { name: "remove_action", params: NAME_PARAMS, kind: super::registry::Kind::Edit, lock: super::registry::LockRule::Subject, doc: "Remove a named action.", light: false, history: super::registry::History::None, handler: handle },
+    super::registry::Command { name: "set_socket", params: SET_SOCKET_PARAMS, kind: super::registry::Kind::Edit, lock: super::registry::LockRule::Subject, doc: "Add or replace a named socket.", light: false, history: super::registry::History::None, handler: handle },
+    super::registry::Command { name: "remove_socket", params: NAME_PARAMS, kind: super::registry::Kind::Edit, lock: super::registry::LockRule::Subject, doc: "Remove a named socket.", light: false, history: super::registry::History::None, handler: handle },
 ];
