@@ -43,20 +43,6 @@ pub fn cell_origin_m(cell: [i32; 2], spacing_m: f32) -> [f32; 2] {
     cell.map(|index| genos_math::f32_from_f64(f64::from(index) * width))
 }
 
-#[cfg(test)]
-mod cell_tests {
-    use super::{cell_at, cell_m, cell_origin_m, CELL_M};
-
-    #[test]
-    fn cells_start_on_the_boundary_and_extend_east_and_south() {
-        let width = f32::from(CELL_M) * 0.5;
-        assert_eq!(cell_m(0.5), width);
-        assert_eq!(cell_at(-0.01, 0.0, 0.5), [-1, 0]);
-        assert_eq!(cell_at(-width, width, 0.5), [-1, 1]);
-        assert_eq!(cell_at(-width - 0.01, width - 0.01, 0.5), [-2, 0]);
-        assert_eq!(cell_origin_m([-1, 1], 0.5), [-width, width]);
-    }
-}
 
 #[derive(Debug)]
 pub struct Terrain {
@@ -237,4 +223,19 @@ fn interval(position_m: f32) -> Option<(u16, u16, f32)> {
 
 fn interpolate(a: f32, b: f32, t: f32) -> f32 {
     (1.0 - t).mul_add(a, t * b)
+}
+
+#[cfg(test)]
+mod cell_tests {
+    use super::{cell_at, cell_m, cell_origin_m, CELL_M};
+
+    #[test]
+    fn cells_start_on_the_boundary_and_extend_east_and_south() {
+        let width = f32::from(CELL_M) * 0.5;
+        assert_eq!(cell_m(0.5), width);
+        assert_eq!(cell_at(-0.01, 0.0, 0.5), [-1, 0]);
+        assert_eq!(cell_at(-width, width, 0.5), [-1, 1]);
+        assert_eq!(cell_at(-width - 0.01, width - 0.01, 0.5), [-2, 0]);
+        assert_eq!(cell_origin_m([-1, 1], 0.5), [-width, width]);
+    }
 }

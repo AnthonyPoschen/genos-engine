@@ -16,6 +16,8 @@ cargo run -q -p genos-tools --bin lint-env-mirrors -- --self-test
 scripts/ci-tools.sh baseline-growth --self-test
 bash scripts/max-file-size.sh --self-test
 bash scripts/max-file-size.sh
+cargo run -q -p genos-tools --bin lint-ci-summary -- --self-test
+cargo run -q -p genos-tools --bin lint-ci-summary
 cargo test -q -p genos-tools
 scripts/ci-tools.sh test
 cargo test -q -p genos-verdict

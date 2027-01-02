@@ -217,7 +217,6 @@ fn full_suite_on_ci_changes_unknown_paths_and_errors() {
     let ws = Workspace::new();
     for path in [
         ".github/workflows/lint.yml",
-        ".github/workflows/gate-knockout.yml",
         "scripts/ci-apt.sh",
         "scripts/ci-tools/graph.rs",
         "scripts/ci-gpu-integrity.sh",
