@@ -1013,6 +1013,39 @@ pub(super) static SURFACE: &[registry::Command] = &[
     registry::Command { name: "pack_uvs", params: PACK_UVS_PARAMS, kind: registry::Kind::Edit, lock: registry::LockRule::Subject, doc: "Pack UV islands into the unit square.", handler: handle_surface },
 ];
 
+
+fn handle_clips(mesh: &mut Mesh, name: &str, command: &Value, _lookup: &registry::Lookup<'_>) -> Result<Value, String> {
+    run_clips(mesh, name, command)?.ok_or_else(|| format!("{name} is not a native command"))
+}
+
+const SET_CLIP_PARAMS: &[registry::Param] = &[
+    registry::Param { name: "command", ty: registry::ParamType::Text, required: true },
+    registry::Param { name: "name", ty: registry::ParamType::Text, required: true },
+    registry::Param { name: "duration", ty: registry::ParamType::Number, required: false },
+    registry::Param { name: "tracks", ty: registry::ParamType::Any, required: true },
+];
+const REMOVE_CLIP_PARAMS: &[registry::Param] = &[
+    registry::Param { name: "command", ty: registry::ParamType::Text, required: true },
+    registry::Param { name: "name", ty: registry::ParamType::Text, required: true },
+];
+const CLIPS_PARAMS: &[registry::Param] = &[
+    registry::Param { name: "command", ty: registry::ParamType::Text, required: true },
+];
+const SAMPLE_CLIP_PARAMS: &[registry::Param] = &[
+    registry::Param { name: "command", ty: registry::ParamType::Text, required: true },
+    registry::Param { name: "name", ty: registry::ParamType::Text, required: true },
+    registry::Param { name: "time", ty: registry::ParamType::Number, required: false },
+    registry::Param { name: "loop", ty: registry::ParamType::Bool, required: false },
+];
+
+/// Clip commands.
+pub(super) static CLIPS: &[registry::Command] = &[
+    registry::Command { name: "set_clip", params: SET_CLIP_PARAMS, kind: registry::Kind::Edit, lock: registry::LockRule::Subject, doc: "Write a named animation clip.", handler: handle_clips },
+    registry::Command { name: "remove_clip", params: REMOVE_CLIP_PARAMS, kind: registry::Kind::Edit, lock: registry::LockRule::Subject, doc: "Remove a named animation clip.", handler: handle_clips },
+    registry::Command { name: "clips", params: CLIPS_PARAMS, kind: registry::Kind::Read, lock: registry::LockRule::Subject, doc: "List animation clips.", handler: handle_clips },
+    registry::Command { name: "sample_clip", params: SAMPLE_CLIP_PARAMS, kind: registry::Kind::Read, lock: registry::LockRule::Subject, doc: "Sample a clip at a time.", handler: handle_clips },
+];
+
 fn run_clips(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Value>, String> {
     Ok(Some(match name {
         "set_clip" => {
