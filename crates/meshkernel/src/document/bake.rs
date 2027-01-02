@@ -5,6 +5,56 @@ use std::path::{Path, PathBuf};
 #[allow(clippy::wildcard_imports, reason = "handlers share the parent's helpers")]
 use super::*;
 
+fn handle(mesh: &mut Mesh, name: &str, command: &Value, lookup: &super::registry::Lookup<'_>) -> Result<Value, String> {
+    let _ = lookup;
+    run(mesh, name, command)?.ok_or_else(|| format!("{name} is not a native command"))
+}
+
+const BAKE_MAPS_PARAMS: &[super::registry::Param] = &[
+    super::registry::Param { name: "command", ty: super::registry::ParamType::Text, required: true },
+    super::registry::Param { name: "high_doc", ty: super::registry::ParamType::Text, required: false },
+    super::registry::Param { name: "high_path", ty: super::registry::ParamType::Text, required: false },
+    super::registry::Param { name: "size", ty: super::registry::ParamType::Integer, required: false },
+    super::registry::Param { name: "cage_offset", ty: super::registry::ParamType::Number, required: false },
+    super::registry::Param { name: "max_distance", ty: super::registry::ParamType::Number, required: false },
+    super::registry::Param { name: "ao_samples", ty: super::registry::ParamType::Integer, required: false },
+    super::registry::Param { name: "ao_radius", ty: super::registry::ParamType::Number, required: false },
+    super::registry::Param { name: "padding", ty: super::registry::ParamType::Integer, required: false },
+    super::registry::Param { name: "out_dir", ty: super::registry::ParamType::Text, required: false },
+    super::registry::Param { name: "prefix", ty: super::registry::ParamType::Text, required: false },
+    super::registry::Param { name: "normal_png", ty: super::registry::ParamType::Text, required: false },
+    super::registry::Param { name: "ao_png", ty: super::registry::ParamType::Text, required: false },
+    super::registry::Param { name: "curvature_png", ty: super::registry::ParamType::Text, required: false },
+    super::registry::Param { name: "miss_png", ty: super::registry::ParamType::Text, required: false },
+];
+const BUILD_GAME_MESH_PARAMS: &[super::registry::Param] = &[
+    super::registry::Param { name: "command", ty: super::registry::ParamType::Text, required: true },
+    super::registry::Param { name: "source_dir", ty: super::registry::ParamType::Text, required: false },
+    super::registry::Param { name: "out_dir", ty: super::registry::ParamType::Text, required: false },
+    super::registry::Param { name: "name", ty: super::registry::ParamType::Text, required: false },
+    super::registry::Param { name: "mode", ty: super::registry::ParamType::Text, required: false },
+    super::registry::Param { name: "cage", ty: super::registry::ParamType::Any, required: false },
+    super::registry::Param { name: "size", ty: super::registry::ParamType::Integer, required: false },
+    super::registry::Param { name: "ao_samples", ty: super::registry::ParamType::Integer, required: false },
+    super::registry::Param { name: "ao_radius", ty: super::registry::ParamType::Number, required: false },
+    super::registry::Param { name: "cage_offset", ty: super::registry::ParamType::Number, required: false },
+    super::registry::Param { name: "max_distance", ty: super::registry::ParamType::Number, required: false },
+    super::registry::Param { name: "padding", ty: super::registry::ParamType::Integer, required: false },
+    super::registry::Param { name: "target_faces", ty: super::registry::ParamType::Integer, required: false },
+    super::registry::Param { name: "format", ty: super::registry::ParamType::Text, required: false },
+    super::registry::Param { name: "miss_map", ty: super::registry::ParamType::Bool, required: false },
+    super::registry::Param { name: "load_result", ty: super::registry::ParamType::Bool, required: false },
+    super::registry::Param { name: "materials", ty: super::registry::ParamType::Any, required: false },
+    super::registry::Param { name: "params", ty: super::registry::ParamType::Object, required: false },
+];
+
+/// Bake commands. Both are lock-exempt, matching the old exempt list.
+pub(super) static COMMANDS: &[super::registry::Command] = &[
+    super::registry::Command { name: "bake_maps", params: BAKE_MAPS_PARAMS, kind: super::registry::Kind::Read, lock: super::registry::LockRule::Exempt, doc: "Bake normal, AO and curvature maps from a high mesh.", handler: handle },
+    super::registry::Command { name: "build_game_mesh", params: BUILD_GAME_MESH_PARAMS, kind: super::registry::Kind::Read, lock: super::registry::LockRule::Exempt, doc: "Write the game mesh and its maps.", handler: handle },
+];
+
+
 use crate::bake_maps::{bake_maps, BakeOptions};
 use crate::build_asset::{build_game_mesh, write_png, BuildMode, BuildRequest, OutputFormat};
 use crate::multires::Level;
