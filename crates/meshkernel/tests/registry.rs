@@ -67,7 +67,8 @@ fn unwrap_uvs_within_is_any_and_check_runs() {
     let unwrap = registry::get("unwrap_uvs").expect("unwrap_uvs");
     let within = unwrap.params.iter().find(|p| p.name == "within").expect("within");
     assert_eq!(within.ty, genos_meshkernel::document::registry::ParamType::Any);
-    assert_eq!(registry::schema().len(), 9);
+    assert_eq!(registry::schema().len(), 24);
+    assert!(registry::get("inflate_part").is_some());
     let mut docs = docs();
     assert!(run(&mut docs, r#"{"command":"check"}"#).is_ok());
     assert!(run(&mut docs, r#"{"command":"unwrap_uvs","within":false}"#).is_ok());
