@@ -28,6 +28,7 @@ const uint NANITE_INST_FLAG_VIEWMODEL = 32u;
 const uint NANITE_INST_FLAG_TERRAIN_BOUNDS = 64u;
 const uint NANITE_INST_FLAG_WIND_BOUNDS = 128u; // meta.zw = rotation and midpoint shift bounds
 const uint NANITE_INST_FLAG_LOD_SCALE = 256u; // rigid instances use col0.w as a scale
+const uint NANITE_INST_FLAG_IMPOSTOR = 512u; // meta.zw = tile word offset and view + width
 const uint NANITE_MAT_TERRAIN = 1u << 24u;
 const float NANITE_SCOPE_PORTAL_EPS = 1.0e-5;
 

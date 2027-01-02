@@ -1225,21 +1225,26 @@ fn draw_with_keys(
                 .is_some_and(|s| s.two_sided)
                 .then_some(1.2)
                 .unwrap_or(1.0);
-            let mut key = memory.cached_mesh_key(
-                &crate::budget::MeshKeyInput {
-                    world_id: world.identity(),
-                    object_index,
-                    positions: vertices,
-                    uvs: texcoords,
-                    colors,
-                    shade,
-                    morph,
-                },
-                || shape_key_mesh(tag, vertices, texcoords, colors, shade, morph, &object.kind),
-            );
+            let planted = surface.is_some_and(|slot| world.plants.contains_key(&slot));
+            // Directional plant views bake the source normals, even for a rigid mesh.
+            let plant_normals = match &object.kind {
+                DrawKind::Mesh { normals, .. } if planted => &normals[..],
+                _ => &[],
+            };
+            let streams = crate::budget::MeshKeyInput {
+                plant_normals,
+                world_id: world.identity(),
+                object_index,
+                positions: vertices,
+                uvs: texcoords,
+                colors,
+                shade,
+                morph,
+            };
+            let mut key = memory.cached_mesh_key(&streams, || shape_key_mesh(tag, &streams, &object.kind));
             // Indirect plant commands use non-indexed draws, even if a rigid copy
             // of the same mesh is already resident with an index stream.
-            if surface.is_some_and(|slot| world.plants.contains_key(&slot)) {
+            if planted {
                 key ^= u64::from_le_bytes(*b"plant_vb");
             }
             // The shape's vertices carry the colours, so the draw does not tint them.
@@ -1356,17 +1361,12 @@ fn shape_key(tag: u64, values: &[f32]) -> u64 {
     hasher.finish()
 }
 
-fn shape_key_mesh(
-    tag: u64,
-    positions: &[[f32; 3]],
-    uvs: &[[f32; 2]],
-    colors: &[[f32; 3]],
-    shade: f32,
-    morph: &[[f32; 3]],
-    kind: &DrawKind,
-) -> u64 {
+fn shape_key_mesh(tag: u64, streams: &crate::budget::MeshKeyInput<'_>, kind: &DrawKind) -> u64 {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
+    let crate::budget::MeshKeyInput {
+        positions, plant_normals, uvs, colors, shade, morph, ..
+    } = *streams;
     let mut hasher = DefaultHasher::new();
     tag.hash(&mut hasher);
     shade.to_bits().hash(&mut hasher);
@@ -1378,6 +1378,10 @@ fn shape_key_mesh(
         for blend in weights.iter() {
             blend.map(unorm16).hash(&mut hasher);
         }
+    }
+    if !plant_normals.is_empty() {
+        plant_normals.len().hash(&mut hasher);
+        hasher.write(crate::gpu::float_bytes(plant_normals.as_flattened()));
     }
     // Hash contiguous streams in bulk, including their boundaries.
     for stream in [positions.as_flattened(), uvs.as_flattened(), colors.as_flattened(), morph.as_flattened()] {

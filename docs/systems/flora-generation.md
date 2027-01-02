@@ -183,9 +183,20 @@ See the [viewer integration](../../debug/geometry/src/main.rs) and [replay loop]
    A plant in the lens can gain detail. The reticle gets up to twice the selection weight of the rim.
    For imported shrubs in a ground batch the cluster renderer uses the nearest edge of the plant's bounds.
    Within 48 m it keeps the full mesh. Beyond that, projected spans of 80, 40 and 18 pixels select
-   progressively cheaper meshes. At 8 pixels it can use a shared 4 × 4 × 4 volume.
-   The volume can fill narrow gaps. Inspect both the distant skyline and the same sites through an optic.
-   Run `cargo test -p genos-render --lib zoom_changes_triangle_cost` to check all five levels and every root.
+   progressively cheaper meshes. At 16 pixels a shrub with a ready directional atlas uses a billboard.
+   While the atlas is being prepared, the renderer keeps the mesh down to 8 pixels, then uses the shared
+   4 × 4 × 4 volume. The same fallback applies when the atlas would exceed the geometry budget.
+
+   A worker projects the source mesh along 16 azimuths at seven elevations plus both poles.
+   Each of the 114 views stores colour, coverage, object-space normal and depth at 16, 8 and 4 pixels
+   per side. A species uses 299.25 KiB across all placements. The renderer selects the nearest view
+   in plant space and uses the stored depth in the visibility buffer. It lights the normal each frame.
+   Coverage below half leaves a gap in the image. A different ray can hit geometry behind that gap,
+   so the lighting renderer keeps its existing shadow geometry. The atlas stores no light history.
+
+   Inspect the skyline, the gaps in planted beds and the same sites through an optic.
+   Run `cargo test -p genos-render --lib -- impostor shrubs_share rigid_plant_bakes zoom_changes_triangle_cost`
+   to check the views, shared storage, normal changes, zoom and fallback levels.
 2. **Test visibility.** The [spatial index](foliage.md#plant-visibility) groups up to 16 sites per leaf.
    Bounds include coarse branches, crowns and maximum wind sway. The terrain must hide the entire width and height before rejection.
    A visible crown above a ridge keeps the tree. For a static grid, register `TerrainOccluder` after the terrain draw.

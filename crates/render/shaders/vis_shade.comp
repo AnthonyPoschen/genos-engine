@@ -492,24 +492,41 @@ void main() {
 
     uint base = pixel_idx * GBUF_STRIDE;
 
-    // Nanite Foliage Voxel pixel: bypass triangle index lookup (bit 7 = NANITE_VOXEL_PRIM_FLAG)
-    // and shade directly from cluster/voxel metadata + NaniteMaterialDesc.
-    if ((tri_id & NANITE_VOXEL_PRIM_FLAG) != 0u) {
+    // Impostors use the full primitive byte for the winning texel of a 16x16 tile.
+    bool impostor = (nanite_inst_flags(inst) & NANITE_INST_FLAG_IMPOSTOR) != 0u;
+    if (impostor || (tri_id & NANITE_VOXEL_PRIM_FLAG) != 0u) {
         bool crown = (mat.extra_flags.y & 8u) != 0u;
         uint cell = tri_id & 63u;
         uint row = (cell >> 2u) & 3u;
         vec3 local_center = rec.bounds_center_radius.xyz;
         vec3 axis = rec.cone_axis_cutoff.xyz;
-        if (crown) {
-            vec3 xyz = vec3(cell & 3u, row, cell >> 4u);
-            float cell_size = rec.bounds_center_radius.w * (0.5 / sqrt(3.0));
-            mat4 sway = bone_matrices[nanite_inst_skin_base(inst)];
-            local_center = (sway * vec4(local_center + (xyz - 1.5) * cell_size, 1.)).xyz;
-            axis = mat3(sway) * axis;
+        vec3 voxel_center;
+        vec3 voxel_from_eye;
+        vec3 tile_color = vec3(0.);
+        if (impostor) {
+            uint at = inst.meta.z + 2u * tri_id;
+            tile_color = unpackUnorm4x8(indices[at]).rgb;
+            mat3 sway = mat3(bone_matrices[nanite_inst_skin_base(inst)]);
+            axis = sway * (unpackUnorm4x8(indices[at + 1u]).rgb * 2. - 1.);
+            vec2 ndc = pixel_to_ndc(vec2(px_x, px_y) + 0.5, vec2(u.viewport_and_bin.xy));
+            vec4 hit = inverse(u.view_proj) * vec4(ndc, depth, 1.);
+            voxel_center = hit.xyz / hit.w;
+            voxel_from_eye = voxel_center - u.cam_pos_and_pad.xyz;
+            if (u.world_origin_and_pad.w != 0. && u.view_forward_and_ortho.w <= 0.) {
+                voxel_center.y += curve_drop(voxel_from_eye.xz);
+            }
+        } else {
+            if (crown) {
+                vec3 xyz = vec3(cell & 3u, row, cell >> 4u);
+                float cell_size = rec.bounds_center_radius.w * (0.5 / sqrt(3.0));
+                mat4 sway = bone_matrices[nanite_inst_skin_base(inst)];
+                local_center = (sway * vec4(local_center + (xyz - 1.5) * cell_size, 1.)).xyz;
+                axis = mat3(sway) * axis;
+            }
+            voxel_center = nanite_transform_point(inst, local_center);
+            voxel_from_eye = nanite_projected_point(voxel_center, u.cam_pos_and_pad.xyz,
+                u.world_origin_and_pad.w, u.view_forward_and_ortho.w) - u.cam_pos_and_pad.xyz;
         }
-        vec3 voxel_center = nanite_transform_point(inst, local_center);
-        vec3 voxel_from_eye = nanite_projected_point(voxel_center, u.cam_pos_and_pad.xyz,
-            u.world_origin_and_pad.w, u.view_forward_and_ortho.w) - u.cam_pos_and_pad.xyz;
         float distance_m = (u.view_forward_and_ortho.w > 0.0)
             ? max(dot(voxel_from_eye, u.view_forward_and_ortho.xyz), 1.0e-6)
             : max(length(voxel_from_eye), 1.0e-6);
@@ -534,7 +551,9 @@ void main() {
         // The geometry can switch before the pigment is subpixel. Filter the
         // colour volume toward the canopy average as the last cells shrink.
         float sky = 1.;
-        if (crown) {
+        if (impostor) {
+            tint = tile_color;
+        } else if (crown) {
             vec4 surface = unpackUnorm4x8(indices[rec.index_offset + cell]);
             vec3 vertical = vec3(u.view_proj[0].y, u.view_proj[1].y, u.view_proj[2].y);
             float focal = length(vertical) * 0.5 * float(u.viewport_and_bin.y);

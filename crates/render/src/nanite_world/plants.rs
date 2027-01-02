@@ -274,6 +274,7 @@ impl NaniteWorldCompiler {
             return 0;
         }
 
+        let mut request_views = false;
         let mut tri_placements = Vec::with_capacity(placements.len());
         let mut voxel_placements = Vec::new();
         let mut reduced_placements = [Vec::new(), Vec::new(), Vec::new()];
@@ -295,7 +296,7 @@ impl NaniteWorldCompiler {
                 BatchKind::Plant if has_clusters && meta.tri_slice.cluster_count > 1 =>
                     tree_level(root, depth, extent, focal_px, has_voxels, meta.tri_slice.cluster_count),
                 BatchKind::Shrub => shrub_level(depth, extent, focal_px, has_voxels),
-                _ => TreeLevel::Full,
+                BatchKind::Plant | BatchKind::Grass | BatchKind::Infill | BatchKind::Rigid | BatchKind::Rock => TreeLevel::Full,
             };
             let motion = if matches!(kind, BatchKind::Rigid | BatchKind::Rock) {
                 0
@@ -303,7 +304,18 @@ impl NaniteWorldCompiler {
                 super::wind::level(extent, depth,
                     tree_source.map_or(focal_px, |s| s.wind_focal))
             };
+            let mut tile = 0;
+            if kind == BatchKind::Shrub && depth - extent > 48. && focal_px > 0.
+                && extent * focal_px <= 16. * (depth - extent) && has_voxels
+            {
+                request_views = meta.views.is_none();
+                if !request_views {
+                    tile = super::impostors::select([dx, dy, dz], [cos_yaw, sin_yaw], height,
+                        &meta.voxel_brick, extent * focal_px / (depth - extent));
+                }
+            }
             let item = PlantPlacement {
+                tile,
                 root,
                 height,
                 cos_yaw,
@@ -319,7 +331,7 @@ impl NaniteWorldCompiler {
                 && projected < dist * 26.
             {
                 reduced_placements[usize::from(projected < dist * 10.)].push(item);
-            } else if tree == TreeLevel::Crown {
+            } else if tile != 0 || tree == TreeLevel::Crown {
                 voxel_placements.push(item);
             } else if let TreeLevel::Reduced(level) = tree {
                 reduced_placements[level].push(item);
@@ -328,6 +340,9 @@ impl NaniteWorldCompiler {
             } else if has_voxels {
                 voxel_placements.push(item);
             }
+        }
+        if let (true, Some(source)) = (request_views, tree_source) {
+            self.request_views(cache_key, source.source, source.first, vertices.len());
         }
         let mut accepted = 0;
         for (level, group) in reduced_placements.into_iter().enumerate() {
@@ -461,6 +476,7 @@ impl NaniteWorldCompiler {
                 tri_slice: tri_alloc.slice,
                 branches,
                 voxel_cluster_idx,
+                views: None,
                 voxel_brick: built.voxel_brick,
             },
         );

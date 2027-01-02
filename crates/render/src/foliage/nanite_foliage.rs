@@ -1,6 +1,7 @@
 //! Nanite Foliage Assemblies (`128v/128t` triangle clusters), 4-bone rigid-body
 //! Skeletal Dynamic Wind (zero WPO), and distant 4x4x4 Nanite Voxel bricks.
 
+pub(crate) mod impostor;
 pub(crate) mod reduced;
 pub(crate) mod visibility;
 use genos_math::floor_i32;

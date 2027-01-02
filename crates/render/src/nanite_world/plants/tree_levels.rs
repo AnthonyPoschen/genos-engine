@@ -229,3 +229,124 @@ fn plant_wind_fades_with_projected_size_and_returns_on_zoom() {
     world.set_lod_scale(index, 8.).unwrap();
     assert_eq!(draw(&world, 8., 1.), (1, Vec3::ZERO));
 }
+
+#[test]
+fn shrubs_share_the_directional_bake_and_recover_geometry_on_zoom() {
+    let mut world = World::from_scene(genos_scene::Scene::empty(genos_scene::Floor {
+        position: Vec3::ZERO,
+        half_x: 1.,
+        half_z: 1.,
+        color: [0.; 3],
+    }));
+    let roots = [0., std::f32::consts::FRAC_PI_2].map(|yaw| Plant {
+        root: Vec3::new(0., 0., 100.),
+        height: 1.,
+        yaw,
+    });
+    let plant = fork(1.);
+    let index = world
+        .add_plants(plant.vertices, plant.normals, plant.colors, &roots)
+        .unwrap();
+    let DrawKind::Mesh {
+        surface: Some(slot),
+        ..
+    } = world.objects[index].kind
+    else {
+        panic!("missing planted mesh");
+    };
+    let batch = world.plants.get_mut(&slot).unwrap();
+    batch.kind = BatchKind::Shrub;
+    let placements = batch.iter().map(|r| r.record).collect::<Vec<_>>();
+    let mut compiler = NaniteWorldCompiler::default();
+    let draw = |compiler: &mut NaniteWorldCompiler, focal_px| {
+        compiler.begin_frame();
+        compiler.push_plant_batch(
+            &world,
+            &NanitePlantInput {
+                forward: [0., 0., 1.],
+                focal_px,
+                key: 1,
+                object_id: 1,
+                color: [1.; 3],
+                emission: [0.; 3],
+                roughness: 0.9,
+                metallic: 0.,
+                material_flags: 0,
+                obj_index: Some(index),
+                placements: &placements,
+                branches: CopyRanges::default(),
+                eye: [0.; 3],
+            },
+        );
+        compiler.finish_frame(&world, [0.; 3], 0., 0., [0., 0., 1.], None)
+    };
+    let initial = draw(&mut compiler, 600.);
+    assert_eq!(initial.instances.len(), 2);
+    assert_eq!(compiler.view_jobs.len(), 1);
+    let timeout = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let frame = loop {
+        let f = draw(&mut compiler, 600.);
+        if compiler.view_jobs.is_empty() {
+            break f;
+        }
+        assert!(std::time::Instant::now() < timeout, "shrub bake stalled");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    };
+    assert_eq!(frame.instances.len(), 2);
+    let [a, b] = [frame.instances[0], frame.instances[1]];
+    assert_eq!(a.meta[3] >> 8, 16);
+    assert_eq!((a.meta[3] & 255).abs_diff(b.meta[3] & 255), 4);
+    assert_eq!(a.meta[2].abs_diff(b.meta[2]), 4 * 672);
+    assert_eq!(frame.candidates.len(), 0);
+    let zoom = draw(&mut compiler, 10000.);
+    assert!(zoom.candidates.len() > 0);
+    assert!(zoom.voxel_bricks.is_empty());
+    compiler.begin_frame();
+    assert!(compiler.evict_lru_to_target(0) > 0);
+    assert_eq!(compiler.pool_live_bytes(), 0);
+}
+
+#[test]
+fn rigid_plant_bakes_distinguish_replaced_normals() {
+    let mut world = World::from_scene(genos_scene::Scene::empty(genos_scene::Floor {
+        position: Vec3::ZERO,
+        half_x: 1.,
+        half_z: 1.,
+        color: [0.; 3],
+    }));
+    let src = fork(1.);
+    let count = src.vertices.len();
+    let index = world
+        .add_plants(
+            src.vertices,
+            src.normals,
+            src.colors,
+            &[Plant {
+                root: Vec3::ZERO,
+                height: 1.,
+                yaw: 0.,
+            }],
+        )
+        .unwrap();
+    let mut memory = crate::FrameMemory::default();
+    let mut key = |world: &World| {
+        let Some(crate::pack::PackedDraw::Shape { key, .. }) = crate::pack::pack_draw(
+            world,
+            index,
+            &world.objects[index],
+            [0.; 3],
+            None,
+            [1.; 3],
+            &mut memory,
+        ) else {
+            panic!("expected a shape")
+        };
+        key
+    };
+    let before = key(&world);
+    let DrawKind::Mesh { normals, .. } = &mut world.objects[index].kind else {
+        panic!("expected a mesh")
+    };
+    *normals = vec![[0., 1., 0.]; count].into();
+    assert_ne!(key(&world), before);
+}

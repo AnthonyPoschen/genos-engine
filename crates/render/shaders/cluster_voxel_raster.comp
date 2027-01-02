@@ -56,11 +56,90 @@ layout(std430, binding = 6) readonly buffer Instances {
     GpuInstanceTransform instances[];
 };
 
+layout(std430, binding = 7) readonly buffer Indices {
+    uint indices[];
+};
+
 shared VoxelBrick s_brick;
 shared mat4 s_world;
 shared float s_world_scale;
 shared uint s_vis_slot;
 shared bool s_vis_valid;
+shared uvec2 s_tile;
+shared mat4 s_clip;
+shared ivec4 s_rect;
+
+mat3 tile_basis(uint view) {
+    const float step_angle = 0.39269908169872414;
+    if (view >= 112u) {
+        float pole = view == 112u ? -1. : 1.;
+        return mat3(vec3(1., 0., 0.), vec3(0., 0., -pole), vec3(0., pole, 0.));
+    }
+    float yaw = float(view % 16u) * step_angle;
+    float elevation = (float(view / 16u) - 3.) * step_angle;
+    vec3 right = vec3(cos(yaw), 0., -sin(yaw));
+    vec3 direction = vec3(sin(yaw) * cos(elevation), sin(elevation), cos(yaw) * cos(elevation));
+    return mat3(right, cross(direction, right), direction);
+}
+
+void prepare_impostor(GpuInstanceTransform inst, vec4 bounds) {
+    s_tile = inst.meta.zw;
+    vec3 center = (s_world * vec4(bounds.xyz + 0.5 * bounds.w, 1.)).xyz;
+    if (u.projection_params.y != 0.) {
+        center.y -= curve_drop(center.xz - u.projection_params.zw);
+    }
+    mat3 axes = mat3(s_world) * tile_basis(s_tile.y & 255u) * (sqrt(3.) * bounds.w);
+    s_clip = u.view_proj * mat4(vec4(axes[0], 0.), vec4(axes[1], 0.),
+                                vec4(axes[2], 0.), vec4(center, 1.));
+    vec2 lo = vec2(1.);
+    vec2 hi = vec2(-1.);
+    for (uint i = 0u; i < 4u; ++i) {
+        vec2 corner = vec2(i & 1u, i >> 1u) - 0.5;
+        vec4 p = s_clip[3] + corner.x * s_clip[0] + corner.y * s_clip[1];
+        if (p.w <= 0.) {
+            s_vis_valid = false;
+            return;
+        }
+        lo = min(lo, p.xy / p.w);
+        hi = max(hi, p.xy / p.w);
+    }
+    vec2 size = vec2(u.viewport_and_count.xy);
+    s_rect = ivec4(ceil((lo * 0.5 + 0.5) * size - 0.5),
+                   floor((hi * 0.5 + 0.5) * size - 0.5));
+    s_rect.zw = min(s_rect.zw, ivec2(size) - 1);
+}
+
+void raster_impostor(uint lane) {
+    ivec2 extent = s_rect.zw - s_rect.xy + 1;
+    if (any(lessThanEqual(extent, ivec2(0)))) return;
+    uint width = s_tile.y >> 8u;
+    vec2 dims = vec2(u.viewport_and_count.xy);
+    for (uint k = lane; k < uint(extent.x * extent.y); k += gl_WorkGroupSize.x) {
+        ivec2 pixel = s_rect.xy + ivec2(int(k) % extent.x, int(k) / extent.x);
+        vec2 ndc = (vec2(pixel) + 0.5) / dims * 2. - 1.;
+        vec2 a = s_clip[0].xy - ndc * s_clip[0].w;
+        vec2 b = s_clip[1].xy - ndc * s_clip[1].w;
+        float det = a.x * b.y - a.y * b.x;
+        if (det == 0.) continue;
+        mat2 solve = mat2(b.y, -a.y, -b.x, a.x) / det;
+        vec2 offset = solve * (ndc * s_clip[3].w - s_clip[3].xy);
+        vec2 uv = offset + 0.5;
+        if (any(lessThan(uv, vec2(0.))) || any(greaterThanEqual(uv, vec2(1.)))) continue;
+        uvec2 texel = uvec2(uv * float(width));
+        uint id = texel.y * width + texel.x;
+        uint at = s_tile.x + 2u * id;
+        const float coverage_cutoff = 0.5;
+        if (unpackUnorm4x8(indices[at]).a < coverage_cutoff) continue;
+        float relief = unpackUnorm4x8(indices[at + 1u]).a - 0.5;
+        // Stay on the pixel ray when the selected view is off axis.
+        offset += relief * (solve * (ndc * s_clip[2].w - s_clip[2].xy));
+        vec2 zw = s_clip[3].zw + offset.x * s_clip[0].zw + offset.y * s_clip[1].zw + relief * s_clip[2].zw;
+        if (zw.y <= 0. || zw.x <= 0. || zw.x > zw.y) continue;
+        uint vis_id = (s_vis_slot << 8u) | id;
+        uint64_t packed = (uint64_t(floatBitsToUint(zw.x / zw.y)) << 32ul) | uint64_t(vis_id);
+        atomicMax(vis_buffer[uint(pixel.y) * u.viewport_and_count.x + uint(pixel.x)], packed);
+    }
+}
 
 void main() {
     uint brick_idx = gl_WorkGroupID.x;
@@ -77,6 +156,7 @@ void main() {
         bool valid = (slot < max_vis);
         s_vis_slot = slot;
         s_vis_valid = valid;
+        s_tile = uvec2(0u);
         if (valid) {
             visible_clusters[slot] = uvec2(b.mask_and_ids.z, b.mask_and_ids.w);
         }
@@ -86,6 +166,9 @@ void main() {
                               vec4(inst.col2.xyz, 0.), vec4(inst.col3.xyz, 1.));
             s_world = model * bone_matrices[nanite_inst_skin_base(inst)];
             s_world_scale = nanite_inst_scale(inst);
+            if ((nanite_inst_flags(inst) & NANITE_INST_FLAG_IMPOSTOR) != 0u) {
+                prepare_impostor(inst, b.bounds);
+            }
         } else {
             uint bone_idx = min(b.meta.z, max(u.viewport_and_count.w, 1u) - 1u);
             mat4 world_mat = bone_matrices[bone_idx];
@@ -96,6 +179,10 @@ void main() {
     barrier();
 
     if (!s_vis_valid) {
+        return;
+    }
+    if (s_tile.y != 0u) {
+        raster_impostor(cell_idx);
         return;
     }
 

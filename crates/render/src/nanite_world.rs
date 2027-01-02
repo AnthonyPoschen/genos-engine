@@ -7,6 +7,7 @@
 //! `world.nanite_batches` into a frame upload payload with geometry-hash caching.
 
 mod branches;
+mod impostors;
 mod candidates;
 mod plants;
 mod terrain;
@@ -246,6 +247,7 @@ struct CachedFoliageMeta {
     tri_slice: PoolSlice,
     branches: Box<[PoolSlice]>,
     voxel_cluster_idx: Option<u32>,
+    views: Option<PoolSpan>,
     voxel_brick: crate::nanite_raster::VoxelBrick,
 }
 
@@ -310,6 +312,7 @@ struct PlantPlacement {
     sin_yaw: f32,
     wind_base: u32,
     motion: u8,
+    tile: u16,
 }
 
 struct PlantBatchSubmission {
@@ -497,6 +500,7 @@ pub(crate) struct NaniteWorldCompiler {
     precomputed: PreparedVisibleClusters,
     warmup: NaniteWarmupWorker,
     tree_jobs: Vec<plants::TreeJob>,
+    view_jobs: Vec<impostors::Job>,
     growth_bytes: u64,
     prefetched_root_bytes: u64,
     frame_shapes: Vec<ShapeSubmission>,
@@ -539,6 +543,7 @@ impl Default for NaniteWorldCompiler {
             precomputed: PreparedVisibleClusters::default(),
             warmup: NaniteWarmupWorker::default(),
             tree_jobs: Vec::new(),
+            view_jobs: Vec::new(),
             growth_bytes: u64::MAX,
             prefetched_root_bytes: 0,
             frame_shapes: Vec::new(),
@@ -755,7 +760,7 @@ impl NaniteWorldCompiler {
                     self.skin_meta_cache.remove(&k);
                 }
                 PoolKey::FoliageTri(k) => {
-                    self.foliage_meta_cache.remove(&k);
+                    self.drop_plant(k);
                     if let Some(v_entry) = self.pool_map.remove(&PoolKey::FoliageVoxel(k)) {
                         self.free_entry_spans(v_entry);
                         freed_bytes = freed_bytes.saturating_add(v_entry.bytes);
@@ -763,7 +768,7 @@ impl NaniteWorldCompiler {
                     }
                 }
                 PoolKey::FoliageVoxel(k) => {
-                    self.foliage_meta_cache.remove(&k);
+                    self.drop_plant(k);
                     if let Some(t_entry) = self.pool_map.remove(&PoolKey::FoliageTri(k)) {
                         self.free_entry_spans(t_entry);
                         freed_bytes = freed_bytes.saturating_add(t_entry.bytes);
@@ -818,6 +823,7 @@ impl NaniteWorldCompiler {
         self.precomputed.plants.clear();
         self.warmup.reset();
         self.tree_jobs.clear();
+        self.view_jobs.clear();
         self.frame_shapes.clear();
         self.fixed_copies.clear();
         self.frame_skinned.clear();
@@ -945,6 +951,7 @@ impl NaniteWorldCompiler {
         self.precomputed.skinned.clear();
         self.precomputed.plants.clear();
         self.accept_tree_level();
+        self.accept_views();
     }
 
     /// Rigid shapes that required runtime cluster construction this frame.
@@ -1961,11 +1968,11 @@ impl NaniteWorldCompiler {
                         let tip = if p.motion == 0 || !windy { 0 } else {
                             fades.base(bone_matrices, p.wind_base, p.motion) + 3
                         };
-                        instances.push(
-                            GpuInstanceTransform::from_matrix(model, sub.object_id, true)
-                                .with_skin(tip, 1)
-                                .with_material(voxel_mat_idx, 0),
-                        );
+                        let mut transform = GpuInstanceTransform::from_matrix(model, sub.object_id, true)
+                            .with_skin(tip, 1)
+                            .with_material(voxel_mat_idx, 0);
+                        impostors::bind(&mut transform, p.tile, meta.views);
+                        instances.push(transform);
 
                         let mut brick = GpuVoxelBrick::from_voxel_brick(&meta.voxel_brick);
                         brick.mask_and_ids[2] = inst_idx;
