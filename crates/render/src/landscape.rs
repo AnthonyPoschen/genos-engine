@@ -315,6 +315,14 @@ impl World {
         std::mem::swap(&mut self.normal_atlas, &mut old.normal_atlas);
         std::mem::swap(&mut self.occlusion, &mut old.occlusion);
         let start = self.objects.len();
+        for (index, scale) in std::mem::take(&mut old.lod_scales) {
+            if range.contains(&index) {
+                self.lod_scales.insert(start + (index - range.start), scale);
+            } else {
+                let offset = if index >= range.end { range.len() } else { 0 };
+                old.lod_scales.insert(index - offset, scale);
+            }
+        }
         if !old.cooked_dags.is_empty() {
             for (index, dag) in std::mem::take(&mut old.cooked_dags) {
                 if range.contains(&index) {

@@ -143,6 +143,9 @@ impl NaniteWorldCompiler {
         let batch = surface.and_then(|slot| world.plants.get(&slot));
         let kind = batch.map_or(BatchKind::Plant, |b| b.kind);
         let mut material = plant_material(input, kind);
+        let lod_scale = input.obj_index.map_or(1., |i| world.lod_scale(i));
+        let focal_px = input.focal_px * lod_scale;
+        let magnification = input.magnification * lod_scale;
         let is_branched = input.branches.head > 0 || input.branches.tail > 0;
         let total = input.placements.len();
         if !is_branched {
@@ -160,8 +163,8 @@ impl NaniteWorldCompiler {
                 material,
                 input.placements,
                 input.eye,
-                input.focal_px,
-                input.magnification,
+                focal_px,
+                magnification,
                 kind,
                 Some(&TreeSource { source, first: 0, forward: input.forward }),
             );
@@ -196,8 +199,8 @@ impl NaniteWorldCompiler {
                 material,
                 &input.placements[..orig_count],
                 input.eye,
-                input.focal_px,
-                input.magnification,
+                focal_px,
+                magnification,
                 kind,
                 Some(&TreeSource { source, first: 0, forward: input.forward }),
             );
@@ -213,8 +216,8 @@ impl NaniteWorldCompiler {
                 material,
                 &input.placements[orig_count..],
                 input.eye,
-                input.focal_px,
-                input.magnification,
+                focal_px,
+                magnification,
                 kind,
                 Some(&TreeSource { source, first: head, forward: input.forward }),
             );

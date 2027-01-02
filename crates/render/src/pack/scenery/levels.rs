@@ -14,6 +14,7 @@ type Cuts = Arc<[(f32, Vec<usize>)]>;
 #[derive(Debug)]
 struct Branch {
     bounds: Bounds,
+    lod_scale: f32,
     cuts: Cuts,
     placement: usize,
     children: Vec<Branch>,
@@ -55,7 +56,7 @@ impl Index {
         let mut cuts = HashMap::new();
         for layout in &world.object_levels {
             let base = layout.base;
-            let mut bind = |levels: &Cuts, anchor: usize, bounds: Bounds| {
+            let mut bind = |levels: &Cuts, anchor: usize, bounds: Bounds, lod_scale: f32| {
                 let key = (base, levels.as_ptr());
                 let choices = cuts.entry(key).or_insert_with(|| -> Cuts {
                     levels
@@ -77,10 +78,11 @@ impl Index {
                 let placement = self.instances.len();
                 if let DrawKind::Mesh { pose, .. } = &world.objects[anchor].kind {
                     self.instances
-                        .push(FixedTerrainInstance::placement(*pose, bounds));
+                        .push(FixedTerrainInstance::placement(*pose, bounds, lod_scale));
                 }
                 Branch {
                     bounds,
+                    lod_scale,
                     cuts: choices.clone(),
                     placement,
                     children: vec![],
@@ -104,7 +106,8 @@ impl Index {
                             .iter()
                             .filter_map(|&id| world.fixed_scenery[base + id]),
                     );
-                    let mut child = bind(&part.levels, base + part.draws[0], bounds);
+                    let scale = part.draws.iter().map(|&i| world.lod_scale(base + i)).fold(0., f32::max);
+                    let mut child = bind(&part.levels, base + part.draws[0], bounds, scale);
                     for &id in &part.draws {
                         let index = base + id;
                         grouped[index] = true;
@@ -118,7 +121,8 @@ impl Index {
                     children.swap_remove(0)
                 } else {
                     let bounds = enclosing(children.iter().map(|b| b.bounds));
-                    let mut root = bind(&group.levels, base + group.parts[0].draws[0], bounds);
+                    let scale = children.iter().map(|b| b.lod_scale).fold(0., f32::max);
+                    let mut root = bind(&group.levels, base + group.parts[0].draws[0], bounds, scale);
                     root.children = children;
                     root
                 };
@@ -178,7 +182,7 @@ impl Hierarchy {
             if let Some((_, ids)) = branch
                 .cuts
                 .iter()
-                .find(|(pixels, _)| diameter * p.focal <= *pixels * nearest)
+                .find(|(pixels, _)| diameter * p.focal * branch.lod_scale <= *pixels * nearest)
             {
                 let span = diameter * p.focal / nearest;
                 for &id in ids {

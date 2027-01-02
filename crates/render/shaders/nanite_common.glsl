@@ -27,6 +27,7 @@ const uint NANITE_INST_FLAG_STAT_TRACKED = 16u;
 const uint NANITE_INST_FLAG_VIEWMODEL = 32u;
 const uint NANITE_INST_FLAG_TERRAIN_BOUNDS = 64u;
 const uint NANITE_INST_FLAG_WIND_BOUNDS = 128u; // meta.zw = rotation and midpoint shift bounds
+const uint NANITE_INST_FLAG_LOD_SCALE = 256u; // rigid instances use col0.w as a scale
 const uint NANITE_MAT_TERRAIN = 1u << 24u;
 const float NANITE_SCOPE_PORTAL_EPS = 1.0e-5;
 
@@ -78,7 +79,7 @@ uint cluster_vert_count(GpuClusterRecord r) {
 
 // 80-byte std430 full-affine per-instance transform (5 x vec4).
 struct GpuInstanceTransform {
-    vec4 col0;  // xyz = basis X column, w = uintBitsToFloat(skin_base)
+    vec4 col0;  // xyz = basis X column, w = uintBitsToFloat(skin_base) or rigid LOD scale
     vec4 col1;  // xyz = basis Y column, w = uintBitsToFloat(skin_count_and_flags) (low 16 = skin_count, high 16 = flags: bit 0 = two_sided)
     vec4 col2;  // xyz = basis Z column, w = uintBitsToFloat(object_id) (NANITE_INVALID_ID means fallback inst_idx + 1u)
     vec4 col3;  // xyz = world translation, w = conservative max axis scale (> 0)
@@ -99,7 +100,7 @@ uint nanite_inst_object_id(GpuInstanceTransform t, uint inst_idx) {
 }
 
 uint nanite_inst_skin_base(GpuInstanceTransform t) {
-    return floatBitsToUint(t.col0.w);
+    return (floatBitsToUint(t.col1.w) & (NANITE_INST_FLAG_LOD_SCALE << 16u)) == 0u ? floatBitsToUint(t.col0.w) : 0u;
 }
 
 uint nanite_inst_skin_count(GpuInstanceTransform t) {

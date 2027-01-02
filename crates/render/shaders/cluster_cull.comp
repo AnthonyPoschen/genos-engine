@@ -390,6 +390,9 @@ void cull_child(uvec2 pair, bool alive, bool checked) {
             bool skip_viewmodel = ((u.inst_and_residency.w & 1u) != 0u)
                 && ((inst_flags & NANITE_INST_FLAG_VIEWMODEL) != 0u);
             float lod_error_px = u.viewport_and_lod.z;
+            if ((inst_flags & NANITE_INST_FLAG_LOD_SCALE) != 0u) {
+                lod_error_px = min(lod_error_px / inst.col0.w, 1e29);
+            }
             uint asset_id = rec.asset_and_mip >> 16u;
 
             // Karis 2021 crack-free DAG cut: evaluate self_error against the shared group

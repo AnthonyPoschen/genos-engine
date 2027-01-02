@@ -266,6 +266,7 @@ struct CachedExplicit {
 #[derive(Clone, Copy)]
 struct ShapeSubmission {
     copies: terrain::Copies,
+    lod_scale: f32,
     leader: Option<usize>,
     cache_key: u64,
     slice: PoolSlice,
@@ -293,6 +294,7 @@ struct SkinnedSubmission {
 
 struct CookedSubmission {
     slice: PoolSlice,
+    lod_scale: f32,
     model: [f32; 16],
     object_id: u32,
     two_sided: bool,
@@ -1379,6 +1381,7 @@ impl NaniteWorldCompiler {
                 let DrawKind::Mesh { pose, .. } = &object.kind else { continue };
                 self.frame_shapes.push(ShapeSubmission {
                     model: *pose,
+                    lod_scale: world.lod_scale(index),
                     tracked: input.opaque_batch_track && distant_rigid(object, input.eye, material_flags),
                     ..source
                 });
@@ -1421,6 +1424,7 @@ impl NaniteWorldCompiler {
         .with_occlusion_rect(occlusion_rect);
 
         let viewmodel = (input.material_flags & crate::world::MAT_VIEWMODEL) != 0;
+        let lod_scale = input.obj_index.map_or(1., |i| world.lod_scale(i));
         // Fast path: cooked `.gcook` v3 ClusterDag attached to this object (root-first streaming).
         if let Some(dag) = input.obj_index.and_then(|i| world.cooked_dag(i)) {
             let dag_addr = std::ptr::from_ref(dag.as_ref()).addr();
@@ -1428,6 +1432,7 @@ impl NaniteWorldCompiler {
             if let Some(&slot) = self.frame_cooked_map.get(&(dag_addr, model_bits)) {
                 if let Some(existing) = self.frame_cooked.get_mut(slot) {
                     existing.materials.push(material);
+                    existing.lod_scale = existing.lod_scale.max(lod_scale);
                     existing.two_sided |= input.two_sided;
                     existing.viewmodel |= viewmodel;
                 }
@@ -1452,6 +1457,7 @@ impl NaniteWorldCompiler {
                 let mat_idx = self.intern_frame_material(material);
                 self.frame_shapes.push(ShapeSubmission {
                     copies: terrain::Copies::default(), leader: None,
+                    lod_scale,
                     cache_key: input.key, slice, model: input.model, object_id: input.object_id,
                     mat_idx, two_sided: input.two_sided, tracked: input.tracked, viewmodel,
                     grass_cover: input.grass_cover,
@@ -1461,6 +1467,7 @@ impl NaniteWorldCompiler {
             let slot = self.frame_cooked.len();
             self.frame_cooked.push(CookedSubmission {
                 slice,
+                lod_scale,
                 model: input.model,
                 object_id: input.object_id,
                 two_sided: input.two_sided,
@@ -1549,6 +1556,7 @@ impl NaniteWorldCompiler {
         let mat_idx = self.intern_frame_material(material);
         self.frame_shapes.push(ShapeSubmission {
             copies: terrain::Copies::default(), leader: None,
+            lod_scale,
             cache_key,
             slice,
             model: input.model,
@@ -1802,6 +1810,8 @@ impl NaniteWorldCompiler {
             }
             if sub.grass_cover != 0 {
                 xform = xform.with_skin(sub.grass_cover, 0);
+            } else {
+                xform = xform.with_rigid_lod_scale(sub.lod_scale);
             }
             if sub.tracked {
                 tracked_candidates = tracked_candidates.saturating_add(1);
@@ -1884,6 +1894,7 @@ impl NaniteWorldCompiler {
                 relative_z,
             )
             .with_material(mat_base, mat_count.saturating_sub(1));
+            xform = xform.with_rigid_lod_scale(sub.lod_scale);
             if sub.viewmodel {
                 let prev = xform.col1[3].to_bits();
                 xform.col1[3] = f32::from_bits(prev | (NANITE_INST_FLAG_VIEWMODEL << 16));

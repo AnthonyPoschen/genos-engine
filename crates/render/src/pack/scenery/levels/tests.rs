@@ -119,6 +119,50 @@ fn object_levels_select_parts_then_assembly_and_restore_originals_on_zoom() -> R
 }
 
 #[test]
+fn lod_scale_changes_only_the_selected_placements_and_resets_live() -> Result<(), LoadError> {
+    let mut p = panels()?;
+    let fine = p.originals[2];
+    let coarse = p.originals[3];
+    assert_eq!(p.selected(24., 1.), [p.medium; 4]);
+    p.world.set_lod_scale(fine, 2.).unwrap();
+    p.world.set_lod_scale(coarse, 0.25).unwrap();
+    assert_eq!(p.selected(24., 1.), [fine, p.medium, p.medium, p.far]);
+    assert_eq!(p.selected(24., 0.125), p.originals);
+    p.world.set_lod_scale(fine, 1.).unwrap();
+    assert_eq!(p.selected(24., 1.), [p.medium, p.medium, p.medium, p.far]);
+    p.world.set_lod_scale(coarse, 1.).unwrap();
+    assert_eq!(p.selected(24., 1.), [p.medium; 4]);
+    Ok(())
+}
+
+#[test]
+fn lod_scale_keeps_the_most_detailed_member_out_of_a_coarse_assembly() -> Result<(), LoadError> {
+    let mut p = panels()?;
+    let (left, right) = (p.originals[0], p.originals[1]);
+    for (fine, coarse) in [(left, right), (right, left)] {
+        p.world.set_lod_scale(coarse, 0.25).unwrap();
+        p.world.set_lod_scale(fine, 16.).unwrap();
+        assert_eq!(p.selected(128., 1.), [fine, p.far, p.far, p.far]);
+        p.world.set_lod_scale(fine, 1.).unwrap();
+        assert_eq!(p.selected(128., 1.), [p.far, p.far, p.pair]);
+    }
+    Ok(())
+}
+
+#[test]
+fn invalid_lod_scales_leave_the_previous_detail_intact() -> Result<(), LoadError> {
+    let mut p = panels()?;
+    let draw = p.originals[2];
+    p.world.set_lod_scale(draw, 2.).unwrap();
+    for scale in [0., -1., f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert!(p.world.set_lod_scale(draw, scale).is_err());
+    }
+    assert!(p.world.set_lod_scale(p.world.objects.len(), 2.).is_err());
+    assert_eq!(p.selected(24., 1.), [draw, p.medium, p.medium, p.medium]);
+    Ok(())
+}
+
+#[test]
 fn releasing_one_member_retires_the_assembly_and_keeps_unrelated_copies() -> Result<(), LoadError> {
     let mut p = panels()?;
     assert_eq!(p.selected(128., 1.), [p.far, p.far, p.pair]);

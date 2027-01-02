@@ -74,10 +74,10 @@ fn streaming_both_levels_retains_the_correct_fork_and_scope_detail() {
         .map(|p| p.record)
         .collect::<Vec<_>>();
     let mut compiler = NaniteWorldCompiler::default();
-    let draw = |compiler: &mut NaniteWorldCompiler, focal_px| {
+    let draw = |world: &World, compiler: &mut NaniteWorldCompiler, focal_px| {
         compiler.begin_frame();
         compiler.push_plant_batch(
-            &world,
+            world,
             &NanitePlantInput {
                 forward: [0., 0., 1.],
                 magnification: focal_px / 1000.,
@@ -100,14 +100,14 @@ fn streaming_both_levels_retains_the_correct_fork_and_scope_detail() {
                 eye: [0.; 3],
             },
         );
-        compiler.finish_frame(&world, [0.; 3], 0., 0., [0., 0., 1.], None)
+        compiler.finish_frame(world, [0.; 3], 0., 0., [0., 0., 1.], None)
     };
     let mut clusters = Vec::new();
     let mut vertices = Vec::new();
     let timeout = std::time::Instant::now() + std::time::Duration::from_secs(10);
     let mut full = None;
     loop {
-        let frame = draw(&mut compiler, 1000.);
+        let frame = draw(&world, &mut compiler, 1000.);
         if let Some(delta) = frame.pool_delta {
             clusters.extend(delta.clusters);
             vertices.extend(delta.vertices);
@@ -137,7 +137,16 @@ fn streaming_both_levels_retains_the_correct_fork_and_scope_detail() {
         );
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
-    let zoom = draw(&mut compiler, 8000.);
+    let zoom = draw(&world, &mut compiler, 8000.);
     assert_eq!(zoom.plant_work.trees, [4, 0, 0]);
     assert_eq!(zoom.candidates.len(), full.unwrap());
+
+    world.set_lod_scale(index, 0.125).unwrap();
+    let reduced = draw(&world, &mut compiler, 8000.);
+    assert_eq!(reduced.plant_work.trees, [0, 2, 2]);
+    assert!(reduced.candidates.len() < zoom.candidates.len());
+    world.set_lod_scale(index, 8.).unwrap();
+    let detailed = draw(&world, &mut compiler, 1000.);
+    assert_eq!(detailed.plant_work.trees, [4, 0, 0]);
+    assert_eq!(detailed.candidates.len(), zoom.candidates.len());
 }

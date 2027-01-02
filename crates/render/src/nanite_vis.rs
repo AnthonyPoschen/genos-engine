@@ -296,7 +296,7 @@ const _: () = assert!(size_of::<GpuVisibleCluster>() == 8);
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GpuInstanceTransform {
-    /// `xyz` = basis X column, `w` = `f32::from_bits(skin_base)`.
+    /// `xyz` = basis X column. `w` holds the skin offset bits or a flagged rigid LOD scale.
     pub col0: [f32; 4],
     /// `xyz` = basis Y column, `w` = `f32::from_bits((flags << 16) | skin_count)`.
     pub col1: [f32; 4],
@@ -310,6 +310,7 @@ pub struct GpuInstanceTransform {
 }
 
 const _: () = assert!(size_of::<GpuInstanceTransform>() == 80);
+const NANITE_INST_FLAG_LOD_SCALE: u32 = 256;
 
 impl Default for GpuInstanceTransform {
     fn default() -> Self {
@@ -388,11 +389,29 @@ impl GpuInstanceTransform {
         }
     }
 
+    pub(crate) fn with_rigid_lod_scale(mut self, scale: f32) -> Self {
+        if scale.to_bits() != 1_f32.to_bits() {
+            self.col0[3] = scale;
+            self.col1[3] = f32::from_bits(self.col1[3].to_bits() | (NANITE_INST_FLAG_LOD_SCALE << 16));
+        }
+        self
+    }
+
+    /// Return the detail scale supplied to the cluster culler for this rigid instance.
+    #[must_use]
+    pub const fn lod_scale(&self) -> f32 {
+        if self.col1[3].to_bits() & (NANITE_INST_FLAG_LOD_SCALE << 16) != 0 {
+            self.col0[3]
+        } else {
+            1.
+        }
+    }
+
     /// Attach a skinning palette range (`skin_base`, `skin_count`) to this instance transform.
     #[must_use]
     pub const fn with_skin(mut self, skin_base: u32, skin_count: u16) -> Self {
         self.col0[3] = f32::from_bits(skin_base);
-        let flags = self.col1[3].to_bits() & 0xFFFF_0000;
+        let flags = self.col1[3].to_bits() & 0xFFFF_0000 & !(NANITE_INST_FLAG_LOD_SCALE << 16);
         let lo = skin_count.to_le_bytes();
         let count_u32 = u32::from_le_bytes([lo[0], lo[1], 0, 0]);
         self.col1[3] = f32::from_bits(flags | count_u32);
@@ -485,7 +504,11 @@ impl GpuInstanceTransform {
     /// Return the unpacked skin palette base index.
     #[must_use]
     pub const fn skin_base(&self) -> u32 {
-        self.col0[3].to_bits()
+        if self.col1[3].to_bits() & (NANITE_INST_FLAG_LOD_SCALE << 16) == 0 {
+            self.col0[3].to_bits()
+        } else {
+            0
+        }
     }
 
     /// Return the unpacked skin bone count.

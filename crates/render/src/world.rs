@@ -670,6 +670,7 @@ pub struct World {
     // Indexed by object, just like the per-frame visibility lists. Entries
     // beyond the last assigned draw implicitly refer to their own object.
     texture_groups: Vec<usize>,
+    pub(crate) lod_scales: std::collections::HashMap<usize, f32>,
     /// First 12 shapes cast per-frame sun and diffuse shadows in cone lighting.
     pub moving_occluders: Vec<MovingOccluder>,
     /// First two projectors illuminate opaque surfaces each frame.
@@ -938,6 +939,7 @@ impl World {
             scene,
             objects,
             texture_groups: Vec::new(),
+            lod_scales: std::collections::HashMap::new(),
             moving_occluders: Vec::new(),
             projectors: Vec::new(),
             reflectors: Vec::new(),
@@ -968,6 +970,43 @@ impl World {
             cooked_dags: std::collections::HashMap::new(),
             identity,
         }
+    }
+
+    /// Scale projected size for detail selection on one draw. Values above 1
+    /// retain more detail. Use 1 to restore the default. A placement with
+    /// multiple material draws uses the largest scale for its authored
+    /// replacement, so set every draw to simplify the placement earlier.
+    /// Applies to rigid cluster cuts, authored levels and plant batches with
+    /// alternatives. It leaves physical bounds and texture demand unchanged.
+    ///
+    /// # Errors
+    /// Rejects missing draws and scales that are not finite and positive.
+    pub fn set_lod_scale(&mut self, index: usize, scale: f32) -> Result<(), String> {
+        if index >= self.objects.len() {
+            return Err(format!("missing draw {index}"));
+        }
+        if !scale.is_finite() || scale <= 0. {
+            return Err("expected a finite positive LOD scale".into());
+        }
+        if self.lod_scale(index).to_bits() == scale.to_bits() {
+            return Ok(());
+        }
+        if scale.to_bits() == 1_f32.to_bits() {
+            self.lod_scales.remove(&index);
+        } else {
+            self.lod_scales.insert(index, scale);
+        }
+        if self.fixed_scenery.get(index).is_some_and(Option::is_some) {
+            self.scenery.take();
+            self.scenery_revision = std::sync::Arc::default();
+        }
+        Ok(())
+    }
+
+    /// Return the draw's detail scale, or 1 if no override is active.
+    #[must_use]
+    pub fn lod_scale(&self, index: usize) -> f32 {
+        self.lod_scales.get(&index).copied().unwrap_or(1.)
     }
 
     /// Return the pre-cooked `.gcook` v3 [`genos_load::ClusterDag`] for `object_index`, if any.

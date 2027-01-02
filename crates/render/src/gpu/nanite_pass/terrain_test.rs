@@ -69,6 +69,61 @@ fn test_cluster() -> GpuClusterRecord {
 }
 
 #[test]
+fn gpu_selects_lod_per_rigid_instance_of_a_shared_mesh() -> Result<(), String> {
+    let mut renderer = Renderer::open_offscreen(256, 128)?;
+    let mut pass = std::mem::take(&mut renderer.gpu.nanite_pass);
+    let mut parent = test_cluster();
+    parent.cone_apex_self_error[3] = 0.2;
+    parent.child_group_id = 0;
+    parent.asset_and_mip = 1;
+    let child = GpuClusterRecord {
+        parent_error: parent.cone_apex_self_error[3],
+        tri_and_vert_count: GpuClusterRecord::pack_tri_vert_count(4, 6),
+        ..test_cluster()
+    };
+    let clusters = [parent, child, child];
+    let placement = |x| GpuInstanceTransform {
+        col3: [x, 0., -16., 1.],
+        ..Default::default()
+    };
+    let left = placement(-1.);
+    let right = placement(1.);
+    let coarse = left.with_rigid_lod_scale(0.5);
+    let fine = right.with_rigid_lod_scale(2.);
+
+    // Parent error projects to 1.43 px. The parent routes to hardware
+    // and its two denser children route to software.
+    for (lod_error_px, instances, expected) in [
+        (1., [left, right], (0, 4)),
+        (1., [coarse, right], (1, 2)),
+        (2., [left, right], (2, 0)),
+        (2., [left, fine], (1, 2)),
+        (1., [coarse.with_skin(7, 1), right], (0, 4)),
+    ] {
+        let input = NaniteGpuFrameInput {
+            width: 256,
+            height: 128,
+            instances: &[],
+            clusters: &clusters,
+            view_proj: perspective_reversed_z(60_f32.to_radians(), 2., 0.1),
+            eye: [0.; 3],
+            lod_error_px,
+            sw_raster_tri_px: 16.,
+        };
+        let result = renderer
+            .gpu
+            .execute_cull_only(&mut pass, &input, &instances, 1, String::new())?;
+        assert_eq!(
+            (result.hw_draw_count, result.sw_cluster_count),
+            expected,
+            "LOD error {lod_error_px} px, instances {instances:?}",
+        );
+    }
+    renderer.gpu.nanite_pass = pass;
+    Ok(())
+}
+
+#[test]
 fn software_clusters_keep_pixel_hits_wind_and_zoom() -> Result<(), String> {
     use crate::nanite_world::NANITE_INST_FLAG_WIND_BOUNDS;
     let mut renderer = Renderer::open_offscreen(256, 128)?;

@@ -37,11 +37,13 @@ impl FixedTerrainInstance {
         let Some(bounds) = world.fixed_scenery[index] else {
             return Self::default();
         };
-        Self::placement(*pose, bounds)
+        Self::placement(*pose, bounds, world.lod_scale(index))
     }
 
-    pub(crate) fn placement(pose: [f32; 16], bounds: Bounds) -> Self {
-        let transform = GpuInstanceTransform::from_matrix(pose, 0, false).with_terrain_bounds(bounds);
+    pub(crate) fn placement(pose: [f32; 16], bounds: Bounds, lod_scale: f32) -> Self {
+        let transform = GpuInstanceTransform::from_matrix(pose, 0, false)
+            .with_terrain_bounds(bounds)
+            .with_rigid_lod_scale(lod_scale);
         let [x, y, z] = bounds.center;
         let radius = bounds.half.iter().copied().fold(0.0_f32, f32::max);
         Self {

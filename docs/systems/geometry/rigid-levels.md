@@ -102,6 +102,37 @@ For ordinary static copies, the renderer groups placements by size and
 in 32 m patches before submitting the copies. Camera clearance still uses
 all members. A hidden patch can contain the closest collision surface.
 
+## Adjust one placement
+
+Use `world.set_lod_scale(draw, scale)?` on the draw index returned when
+placing the object. The scale multiplies its projected size for level
+selection. Read it with `world.lod_scale(draw)`. A scale of 2 keeps
+detail twice as far away at the same field of view. At 0.5 an 80 pixel
+replacement can appear at 160 pixels. A scale of 1 clears the override.
+The setter rejects missing draws, zero, negative and nonfinite values.
+Set all the material draws of a model together. The largest member scale
+governs an authored replacement or a whole assembly. Children resume their
+own scales when the assembly opens.
+
+The override applies to authored levels, rigid cluster error tests and
+plant draws that have detail alternatives. A plant draw shares its scale
+across its placements. The close tree guard still applies. The override
+does not add levels to a flat mesh, affect a skin palette or change
+collision, culling bounds or the pixel span used for texture streaming.
+
+On a connected cooked surface, the culler compares each group's projected
+error against the scaled tolerance. Nearby groups can refine while distant
+groups remain coarse. Shared boundary vertices keep their positions.
+Whole-object replacements switch as units. Keep real openings and outline
+changes in geometry. Check temporal popping separately from cracks.
+
+Run `cargo test -p genos-cook --test cluster_dag_seams` to follow a moving
+mixed-level boundary along a continuous 128 m strip. Run
+`cargo test -p genos-render --lib gpu_selects_lod_per_rigid_instance`
+for two placements sharing one mesh, and
+`cargo test -p genos-render --lib lod_scale` for resets, assembly members
+and invalid inputs.
+
 ## Check material transitions
 
 A template lives at a hidden origin. Only its selected copies should request
