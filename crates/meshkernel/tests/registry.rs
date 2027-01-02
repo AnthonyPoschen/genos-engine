@@ -67,7 +67,9 @@ fn unwrap_uvs_within_is_any_and_check_runs() {
     let unwrap = registry::get("unwrap_uvs").expect("unwrap_uvs");
     let within = unwrap.params.iter().find(|p| p.name == "within").expect("within");
     assert_eq!(within.ty, genos_meshkernel::document::registry::ParamType::Any);
-    assert_eq!(registry::schema().len(), 172);
+    assert_eq!(registry::schema().len(), 180);
+    assert!(registry::get("links").is_some());
+    assert!(registry::get("set_socket").is_some());
     assert!(registry::get("add_bone").is_some());
     assert!(registry::get("fit_to_layer").is_some());
     assert!(registry::get("sample_clip").is_some());

@@ -115,6 +115,7 @@ fn registered() -> impl Iterator<Item = &'static Command> {
         .chain(super::sculpt::COMMANDS.iter())
         .chain(super::INSPECT.iter())
         .chain(super::select_registry::COMMANDS.iter())
+        .chain(super::links_registry::COMMANDS.iter())
 }
 
 /// Old names. A call with one of these errors `culled; use X`.

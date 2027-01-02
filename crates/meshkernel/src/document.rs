@@ -28,6 +28,7 @@ mod rig;
 mod sculpt;
 mod select;
 mod select_registry;
+mod links_registry;
 mod view;
 mod fit;
 pub(crate) use view::with_clip_sets;
