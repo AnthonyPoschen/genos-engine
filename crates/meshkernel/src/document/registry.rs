@@ -110,6 +110,7 @@ fn registered() -> impl Iterator<Item = &'static Command> {
         .chain(super::retopo::COMMANDS.iter())
         .chain(super::bake::COMMANDS.iter())
         .chain(super::rig::COMMANDS.iter())
+        .chain(super::fit::COMMANDS.iter())
 }
 
 /// Old names. A call with one of these errors `culled; use X`.

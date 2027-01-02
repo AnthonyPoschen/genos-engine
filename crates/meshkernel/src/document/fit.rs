@@ -5,6 +5,47 @@
 use super::*;
 use super::view::{wear_choices, worn_json};
 
+fn handle(mesh: &mut Mesh, name: &str, command: &Value, _lookup: &super::registry::Lookup<'_>) -> Result<Value, String> {
+    run_fit(mesh, name, command)?.ok_or_else(|| format!("{name} is not a native command"))
+}
+
+const SOCKETS_PARAMS: &[super::registry::Param] = &[
+    super::registry::Param { name: "command", ty: super::registry::ParamType::Text, required: true },
+    super::registry::Param { name: "wear", ty: super::registry::ParamType::Any, required: false },
+    super::registry::Param { name: "clip", ty: super::registry::ParamType::Text, required: false },
+    super::registry::Param { name: "time", ty: super::registry::ParamType::Number, required: false },
+];
+const FIT_TO_LAYER_PARAMS: &[super::registry::Param] = &[
+    super::registry::Param { name: "command", ty: super::registry::ParamType::Text, required: true },
+    super::registry::Param { name: "parts", ty: super::registry::ParamType::Any, required: false },
+    super::registry::Param { name: "under", ty: super::registry::ParamType::Any, required: false },
+    super::registry::Param { name: "option", ty: super::registry::ParamType::Object, required: true },
+    super::registry::Param { name: "wear", ty: super::registry::ParamType::Any, required: false },
+    super::registry::Param { name: "name", ty: super::registry::ParamType::Text, required: false },
+    super::registry::Param { name: "thickness", ty: super::registry::ParamType::Number, required: false },
+    super::registry::Param { name: "gap", ty: super::registry::ParamType::Number, required: false },
+    super::registry::Param { name: "reach", ty: super::registry::ParamType::Number, required: false },
+    super::registry::Param { name: "smooth", ty: super::registry::ParamType::Any, required: false },
+    super::registry::Param { name: "rigid", ty: super::registry::ParamType::Any, required: false },
+    super::registry::Param { name: "attach", ty: super::registry::ParamType::Number, required: false },
+];
+const CONTACT_CHECK_PARAMS: &[super::registry::Param] = &[
+    super::registry::Param { name: "command", ty: super::registry::ParamType::Text, required: true },
+    super::registry::Param { name: "parts", ty: super::registry::ParamType::Any, required: false },
+    super::registry::Param { name: "except", ty: super::registry::ParamType::Any, required: false },
+    super::registry::Param { name: "under", ty: super::registry::ParamType::Any, required: false },
+    super::registry::Param { name: "wear", ty: super::registry::ParamType::Any, required: false },
+    super::registry::Param { name: "reach", ty: super::registry::ParamType::Number, required: false },
+];
+
+/// Fit commands.
+pub(super) static COMMANDS: &[super::registry::Command] = &[
+    super::registry::Command { name: "sockets", params: SOCKETS_PARAMS, kind: super::registry::Kind::Read, lock: super::registry::LockRule::Subject, doc: "List resolved sockets, optionally posed by a clip.", handler: handle },
+    super::registry::Command { name: "fit_to_layer", params: FIT_TO_LAYER_PARAMS, kind: super::registry::Kind::Edit, lock: super::registry::LockRule::Subject, doc: "Fit named parts to a worn layer.", handler: handle },
+    super::registry::Command { name: "contact_check", params: CONTACT_CHECK_PARAMS, kind: super::registry::Kind::Read, lock: super::registry::LockRule::Subject, doc: "Measure contact between parts and a layer.", handler: handle },
+];
+
+
 pub(super) fn run_fit(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Value>, String> {
     Ok(Some(match name {
         "sockets" => {
