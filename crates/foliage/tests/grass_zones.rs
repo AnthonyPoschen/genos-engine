@@ -208,3 +208,83 @@ fn circle_cut_removes_overhanging_tufts_in_the_next_tile() -> Result<(), String>
     assert_eq!(reopened.clumps().collect::<Vec<_>>(), kept);
     Ok(())
 }
+
+#[test]
+fn a_one_metre_disc_keeps_a_clump_inside_the_wind_radius() -> Result<(), String> {
+    let mut field = Grass::terrain(Vec3::ZERO);
+    field.apply(
+        genos_foliage::grass::Stroke {
+            center: [0., 0.],
+            radius: 1.,
+            seed: 13,
+            length: [0.25, 0.65],
+            width: 0.025,
+            density: 64,
+        },
+        flat,
+    )?;
+    let clumps: Vec<_> = field.clumps().collect();
+    assert!(!clumps.is_empty(), "a painted disc still shows grass");
+    for c in &clumps {
+        let radius = c.grass_radius().unwrap_or(c.height);
+        assert!(c.root.x.hypot(c.root.z) + radius <= 1. + 1.0e-4);
+        assert!((0.24999..=0.65).contains(&c.height));
+    }
+    Ok(())
+}
+
+fn small_disc(center: [f32; 2], seed: u32) -> genos_foliage::grass::Stroke {
+    genos_foliage::grass::Stroke {
+        center,
+        radius: 1.,
+        seed,
+        length: [0.25, 0.65],
+        width: 0.025,
+        density: 64,
+    }
+}
+
+fn covers(clumps: &[genos_foliage::grass::Clump], center: [f32; 2]) -> bool {
+    clumps.iter().any(|c| {
+        let radius = c.grass_radius().unwrap_or(c.height);
+        (c.root.x - center[0]).hypot(c.root.z - center[1]) + radius <= 1. + 1.0e-4
+    })
+}
+
+#[test]
+fn each_small_disc_keeps_its_own_centre_clump() -> Result<(), String> {
+    let mut field = Grass::terrain(Vec3::ZERO);
+    field.apply(small_disc([2., 2.], 13), flat)?;
+    field.apply(small_disc([8., 8.], 17), flat)?;
+    let clumps: Vec<_> = field.clumps().collect();
+    assert!(covers(&clumps, [2., 2.]), "the first small disc still shows grass");
+    assert!(covers(&clumps, [8., 8.]), "the second small disc still shows grass");
+    Ok(())
+}
+
+#[test]
+fn a_later_patch_does_not_drop_a_small_disc_centre_clump() -> Result<(), String> {
+    let mut field = Grass::terrain(Vec3::ZERO);
+    field.apply(small_disc([2., 2.], 13), flat)?;
+    field.apply(
+        genos_foliage::grass::Stroke {
+            center: [10., 10.],
+            radius: 3.,
+            seed: 19,
+            length: [0.1, 0.2],
+            width: 0.01,
+            density: 225,
+        },
+        flat,
+    )?;
+    let clumps: Vec<_> = field.clumps().collect();
+    assert!(
+        covers(&clumps, [2., 2.]),
+        "an unrelated patch in the same tile keeps the small disc"
+    );
+    assert!(
+        clumps.iter().any(|c| (c.root.x - 10.).hypot(c.root.z - 10.) <= 3.),
+        "the later patch still places sampled clumps"
+    );
+    Ok(())
+}

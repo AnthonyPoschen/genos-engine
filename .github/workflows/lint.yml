@@ -180,12 +180,21 @@ jobs:
       matrix:
         shard: [1, 2, 3]
     name: unit-tests (${{ matrix.shard }}/${{ strategy.job-total }})
+    env:
+      # House /runner-work is 80Gi. A full-debuginfo workspace test build
+      # measured 97G and the shards died while rust-lld opened paths under
+      # target/debug/build. line-tables-only measured 30G, under the 50.4Gi
+      # the last green shard left on that volume. Incremental caches are off
+      # so a shard does not keep a second copy of the build.
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - name: lavapipe and a headless Weston
         run: |
-          bash scripts/ci-apt.sh mesa-vulkan-drivers weston libwayland-dev wayland-protocols libxkbcommon-dev libvulkan-dev libx11-dev libxi-dev libxfixes-dev pkg-config glslc glslang-tools spirv-tools libasound2-dev build-essential
+          bash scripts/ci-apt.sh mesa-vulkan-drivers weston libwayland-dev wayland-protocols libxkbcommon-dev libvulkan-dev libx11-dev libxi-dev libxfixes-dev pkg-config glslc glslang-tools spirv-tools libasound2-dev build-essential sqlite3
       - name: cargo-nextest 0.9.152
         run: |
           curl -fsSL -o "$RUNNER_TEMP/cargo-nextest.tgz" https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.152/cargo-nextest-0.9.152-x86_64-unknown-linux-musl.tar.gz

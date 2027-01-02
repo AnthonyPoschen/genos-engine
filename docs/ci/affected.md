@@ -68,6 +68,16 @@ in `genos-render`, `genos-stress`, `genos-debug` (except a whitelist), and
 `LP_NUM_THREADS=1`. Each shard runs one test process at a time (the `ci`
 profile in `.config/nextest.toml`), because a house pod has 16 GiB.
 
+The house volume `/runner-work` is 80Gi, and the runner keeps 25Gi free.
+A workspace `cargo test --no-run` with the default debuginfo measured 97G
+on rustc 1.101 and does not fit. The `unit-tests` job sets
+`CARGO_PROFILE_DEV_DEBUG=line-tables-only`,
+`CARGO_PROFILE_TEST_DEBUG=line-tables-only`, and `CARGO_INCREMENTAL=0`.
+That build measured 30G. The shard prints `df` and the `target` size at
+the start and on exit. The apt step installs `sqlite3`, which the lint job
+already installs: `flora_coverage` calls `sqlite3`, and a shard without it
+fails with `No such file or directory`.
+
 A `harness = false` test target must answer the libtest list protocol, as
 `crates/bake/tests/materials_gate.rs` does: `--list` prints `<name>: test`,
 `--list --ignored` prints nothing, and a name filter that does not match exits
@@ -97,7 +107,11 @@ run on every pull request.
 
 `lint` and `noise-gate` always run, so the required names always report. When
 `noise-gate` does not apply it runs one echo step on a GitHub-hosted runner
-instead of a house runner. `gate-knockout` does the same. `unit-tests`,
+instead of a house runner. `gate-knockout` does the same. The house
+`gate-knockout` job sets the unit-test debuginfo variables, `CARGO_BUILD_JOBS=4`,
+and `LP_NUM_THREADS=4`. `scripts/ci-gate-knockout.sh` removes `target/` at the
+start and between the guards-on phase and the knockout phase, and prints
+`du -sh /runner-work` and `memory.peak` at those boundaries. `unit-tests`,
 `gpu-integrity` and `quit-gap` skip at job level. The `window-*` jobs are not
 required checks and skip at job level.
 

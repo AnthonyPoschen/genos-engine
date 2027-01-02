@@ -439,6 +439,78 @@ impl Grass {
                 break;
             }
         }
+        // A disc smaller than the wind radius can reject every sampled root
+        // even when the centre still holds a shortest-length tuft. Rescue each
+        // such disc on its own: another stroke in the same tile must not hide it.
+        if tier != DETAIL {
+            let (size, _, cap) = LEVELS[usize::from(tier)];
+            let cap = usize::try_from(cap).unwrap_or(usize::MAX);
+            for (slot, (id, mask)) in ids.iter().enumerate().rev() {
+                if tile.len() == cap {
+                    break;
+                }
+                let id = *id;
+                let stroke = self.ground_cover(id);
+                if stroke.density == 0 {
+                    continue;
+                }
+                let Some([x, z]) = mask.disc_center() else {
+                    continue;
+                };
+                if tile.iter().any(|c| mask.contains(c.root.x, c.root.z)) {
+                    continue;
+                }
+                if x < origin[0] || x >= origin[0] + size || z < origin[1] || z >= origin[1] + size {
+                    continue;
+                }
+                if ids[slot + 1..]
+                    .iter()
+                    .any(|(_, later)| later.contains(x, z))
+                {
+                    continue;
+                }
+                let hash = mix(x.to_bits() ^ mix(z.to_bits()) ^ stroke.seed);
+                let Some((mesh, mut height, form)) = self.ground_mesh(
+                    id,
+                    tier,
+                    Stream::Ground,
+                    [x, z],
+                    hash,
+                    stroke.length[1],
+                ) else {
+                    continue;
+                };
+                let mut clump = Clump::seeded(Vec3::new(x, 0., z), mesh, height, form, hash);
+                let Some(mut radius) = clump.grass_radius() else {
+                    continue;
+                };
+                let rounding = x.abs().max(z.abs()) * f32::EPSILON;
+                let clearance = mask.clearance(x, z) - rounding;
+                if radius > clearance && stroke.length[1] > stroke.length[0] {
+                    let ratio = stroke.length[0] / stroke.length[1];
+                    height *= ratio;
+                    clump.height = height;
+                    radius *= ratio;
+                }
+                if radius > clearance
+                    || ids[slot + 1..]
+                        .iter()
+                        .any(|(_, later)| later.clearance(x, z) < radius + rounding)
+                {
+                    continue;
+                }
+                if self.exclusions.as_ref().is_some_and(|e| {
+                    e.blocks([x, z], clump.grass_radius().unwrap_or(clump.height), false)
+                }) {
+                    continue;
+                }
+                let Some(y) = ground(x, z).filter(|y| y.is_finite()) else {
+                    continue;
+                };
+                clump.root.y = y;
+                tile.push(clump);
+            }
+        }
 
         tile
     }

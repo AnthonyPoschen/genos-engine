@@ -14,6 +14,20 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 
+# House runners have 80Gi on /runner-work. Print the volume and the target
+# size so a missing object under target/ is visible as a full disk.
+report_disk() {
+  echo "ci-unit-tests: disk"
+  df -h . || true
+  if [[ -d target ]]; then
+    du -sh target || true
+  fi
+}
+if [[ -z "${GE_DRY_RUN:-}" ]]; then
+  trap report_disk EXIT
+  report_disk
+fi
+
 affected=${GE_AFFECTED_CRATES:-all}
 shard=${GE_SHARD:-1/1}
 if ! [[ "$shard" =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] || ((BASH_REMATCH[1] > BASH_REMATCH[2])); then
