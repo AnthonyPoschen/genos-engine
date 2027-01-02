@@ -113,6 +113,8 @@ pub(crate) struct Batch {
     pub(crate) family: usize,
     pub(crate) kind: BatchKind,
     pub(crate) albedo: super::plants::Albedo,
+    /// Contiguous placement IDs with permanent lighting geometry, independent of preview shadows.
+    pub(crate) shadow_slots: u16,
     pub(crate) index: Arc<Index>,
     pub(crate) members: Vec<u16>,
 }
@@ -149,6 +151,7 @@ impl Batch {
             family,
             kind: BatchKind::Plant,
             albedo: super::plants::Albedo::default(),
+            shadow_slots: 0,
             index: Arc::new(index),
             members,
         }

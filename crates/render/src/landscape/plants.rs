@@ -31,8 +31,7 @@ impl World {
         plants: &[crate::foliage::Plant],
     ) -> Result<(), String> {
         let object = self.add_plants(mesh.vertices, mesh.normals, mesh.colors, plants)?;
-        let count = u16::try_from(plants.len()).map_err(|_| "too many terrain plants")?;
-        self.add_plant_shadows(object, 0..count);
+        self.ensure_tree_shadows(object);
         Ok(())
     }
 
@@ -77,22 +76,38 @@ impl World {
         if previous != self.landscape.len() {
             self.scenery_revision = Default::default();
         }
+        let DrawKind::Mesh { surface: Some(slot), .. } = self.objects[object].kind else { unreachable!() };
+        self.plants.get_mut(&slot).unwrap_or_else(|| unreachable!("terrain batch")).shadow_slots = kept;
         if plants.is_empty() {
             self.objects[object].hidden = true;
         } else {
             crate::foliage::plants::replant(self, object, plants);
-            if kept < count {
-                self.add_plant_shadows(object, kept..count);
-            }
+            self.ensure_tree_shadows(object);
         }
     }
 
-    fn add_plant_shadows(&mut self, object: usize, ids: impl Iterator<Item = u16>) {
-        let Some(mut source) = self.landscape_caster(object) else { return };
-        // A plant is compact. Keep one world bound per placement and share
-        // the entire local triangle tree, even for a dense crown.
-        let bounds = source.roots.iter().fold(genos_mesh::Aabb::EMPTY, |b, (_, r)| b.union(r));
-        source.roots = [(0, bounds)].into();
+    /// Streaming keeps its highest placement count. Hidden and out-of-range IDs
+    /// have no pose, so shrinking or moving a group only changes instances.
+    pub(crate) fn ensure_tree_shadows(&mut self, object: usize) {
+        let DrawKind::Mesh { surface: Some(slot), .. } = self.objects[object].kind else { return };
+        let Some(batch) = self.plants.get(&slot) else { return };
+        let start = batch.shadow_slots;
+        let end = u16::try_from(batch.index.plants.len()).unwrap_or_else(|_| unreachable!("plant batch size"));
+        if start >= end {
+            return;
+        }
+        let source = if start == 0 {
+            self.landscape_caster(object).map(super::Caster::compact)
+        } else {
+            self.landscape.iter().rev().find(|p| p.object == object && p.plant.is_some()).cloned()
+        };
+        if let Some(source) = source {
+            self.plants.get_mut(&slot).unwrap_or_else(|| unreachable!("plant batch")).shadow_slots = end;
+            self.append_plant_shadows(&source, start..end);
+        }
+    }
+
+    fn append_plant_shadows(&mut self, source: &super::Caster, ids: impl Iterator<Item = u16>) {
         self.landscape.extend(ids.map(|id| {
             let mut part = source.clone();
             part.plant = Some(id);
@@ -101,14 +116,18 @@ impl World {
     }
 
     /// Refresh rest-pose shadows after replanting a small preview.
-    /// Trace up to 2048 of the tallest placements at least half a metre high.
+    /// Trace up to 2048 tall preview plants in addition to terrain and streamed trees.
     pub fn refresh_plant_shadows(&mut self) {
         const LIMIT: usize = 2048;
         self.scenery_revision = Default::default();
-        self.landscape.retain(|part| part.plant.is_none());
+        let permanent = |object: &Object| matches!(object.kind, DrawKind::Mesh { surface: Some(slot), .. }
+            if self.plants.get(&slot).is_some_and(|b| b.shadow_slots > 0));
+        self.landscape.retain(|part| {
+            part.plant.is_none() || self.objects.get(part.object).is_some_and(permanent)
+        });
         let mut tall = Vec::new();
         for (index, object) in self.objects.iter().enumerate() {
-            if object.hidden {
+            if object.hidden || permanent(object) {
                 continue;
             }
             let Some(batch) = batch(self, object) else { continue };
@@ -125,7 +144,9 @@ impl World {
             tall.sort_unstable_by_key(|&(index, id, _)| (index, id));
         }
         for group in tall.chunk_by(|a, b| a.0 == b.0) {
-            self.add_plant_shadows(group[0].0, group.iter().map(|&(_, id, _)| id));
+            if let Some(source) = self.landscape_caster(group[0].0) {
+                self.append_plant_shadows(&source.compact(), group.iter().map(|&(_, id, _)| id));
+            }
         }
     }
 }
@@ -196,6 +217,33 @@ fn replanted_crowns_keep_their_colors_for_billboards_and_beam_hits() -> Result<(
 }
 
 #[test]
+fn streamed_tree_shadows_follow_batch_growth_and_retire_unused_placements() -> Result<(), String> {
+    use crate::foliage::{GrassDraw, PlantMesh};
+    use genos_foliage::grass::Clump;
+    use genos_math::Vec3;
+    let mut world = World::from_scene(genos_scene::Scene::empty(genos_scene::Floor {
+        position: Vec3::ZERO, half_x: 1., half_z: 1., color: [0.; 3],
+    }));
+    let mut draw = GrassDraw::default();
+    draw.register_mesh("tree", PlantMesh {
+        vertices: vec![[0.; 3], [1., 1., 0.], [0., 1., 0.]],
+        normals: vec![[0., 0., 1.]; 3],
+        colors: vec![[1.; 3]; 3],
+    })?;
+    let trees = [1., 2., 3.].map(|x| Clump {
+        root: Vec3::new(x, 0., 0.), height: 3., yaw: 0., variant: 0, mesh: Some("tree".into()),
+    });
+    for batch in [&trees[..1], &trees[..], &trees[2..], &trees[..0], &trees[..2]] {
+        draw.replant_trees(&mut world, batch.iter());
+        world.refresh_plant_shadows();
+        let scene = super::Landscape::new(&world);
+        let roots = scene.parts.iter().filter_map(|part| scene.pose(part)).map(|pose| pose[12]);
+        assert!(roots.eq(batch.iter().map(|plant| plant.root.x)));
+    }
+    Ok(())
+}
+
+#[test]
 fn preview_shadows_follow_tall_plants_and_retire_hidden_batches() -> Result<(), String> {
     use super::Landscape;
     use crate::{foliage::Plant, world::transform_pose};
@@ -240,6 +288,10 @@ fn preview_shadows_follow_tall_plants_and_retire_hidden_batches() -> Result<(), 
     world.refresh_plant_shadows();
     world.objects[object].hidden = false;
     assert!(tips(&world).is_empty());
+    world.refresh_plant_shadows();
+    world.objects.truncate(object);
+    world.refresh_plant_shadows();
+    assert!(tips(&world).is_empty());
     Ok(())
 }
 
@@ -273,6 +325,7 @@ fn terrain_shadows_include_small_shrubs_beyond_the_preview_budget() -> Result<()
         yaw: std::f32::consts::FRAC_PI_2,
     }])?;
 
+    world.refresh_plant_shadows();
     let scene = super::Landscape::new(&world);
     let mut tips = scene.parts.iter().filter_map(|part| scene.pose(part))
         .map(|pose| crate::world::transform_pose(&pose, [1., 1., 0.]));

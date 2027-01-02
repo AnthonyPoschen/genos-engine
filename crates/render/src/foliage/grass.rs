@@ -346,6 +346,11 @@ impl GrassDraw {
             }
         }
         self.upload(world, &groups, BatchKind::Plant, BTreeMap::new());
+        for slots in &self.slots {
+            for &object in &slots.objects[..slots.active] {
+                world.ensure_tree_shadows(object);
+            }
+        }
     }
 
     fn upload(

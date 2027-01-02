@@ -2,7 +2,7 @@ mod species;
 use super::{bounds, perpendicular, surface, xyz, Geometry, PlantMesh};
 use crate::world::{BoneDualQuat, Bounds, World};
 use genos_foliage::tree::{Segment, Tree};
-use genos_math::{Quat, Vec3};
+use genos_math::{Mat4, Quat, Vec3};
 use std::f32::consts::TAU;
 use std::sync::Arc;
 
@@ -17,27 +17,31 @@ pub struct TreeDraw {
 
 impl TreeDraw {
     pub fn new(world: &mut World, tree: &Tree) -> Self {
-        let mesh = tree_mesh(tree);
+        let mut draw = Self::slot(world, tree);
+        draw.replant(world, tree);
+        draw
+    }
+
+    fn slot(world: &mut World, tree: &Tree) -> Self {
         let skin = world.skins.len();
-        world
-            .skins
-            .push(vec![BoneDualQuat::IDENTITY; tree.segments().len()]);
+        world.skins.push(Vec::new());
         let object = world.objects.len();
         let material = surface(world, 0);
         world
             .objects
-            .push(mesh.object(extent(tree), material, skin));
+            .push(Geometry::default().object(extent(tree), material, skin));
         Self {
             object,
             skin,
-            rest: tree.segments().to_vec(),
-            revision: tree.revision(),
+            rest: Vec::new(),
+            revision: 0,
             species: None,
         }
     }
 
     /// Release the resident geometry while keeping the draw slot for reuse.
     pub fn release(&mut self, world: &mut World) {
+        world.remove_branch_shadows(self.object);
         let material = surface(world, 0);
         world.objects[self.object] =
             Geometry::default().object(world.objects[self.object].bounds, material, self.skin);
@@ -48,11 +52,21 @@ impl TreeDraw {
 
     pub fn replant(&mut self, world: &mut World, tree: &Tree) {
         self.species = None;
+        let rest = tree.rest_segments();
+        self.bind(world, tree, tree_mesh(&rest), rest);
+    }
+
+    fn bind(&mut self, world: &mut World, tree: &Tree, mesh: Geometry, rest: Vec<Segment>) {
+        if !self.rest.is_empty() {
+            world.remove_branch_shadows(self.object);
+        }
         let material = surface(world, 0);
-        world.objects[self.object] = tree_mesh(tree).object(extent(tree), material, self.skin);
-        world.skins[self.skin] = vec![BoneDualQuat::IDENTITY; tree.segments().len()];
-        self.rest = tree.segments().to_vec();
+        world.objects[self.object] = mesh.object(extent(tree), material, self.skin);
+        world.skins[self.skin] = vec![BoneDualQuat::IDENTITY; rest.len()];
+        self.rest = rest;
         self.revision = tree.revision();
+        world.bind_branch_shadows(self.object, &self.rest);
+        self.sync(world, tree);
     }
 
     /// Bind a normalized mesh to a tree in any state, including a fallen tree.
@@ -63,20 +77,7 @@ impl TreeDraw {
         yaw: f32,
         height: f32,
     ) -> Self {
-        let skin = world.skins.len();
-        world.skins.push(Vec::new());
-        let object = world.objects.len();
-        let material = surface(world, 0);
-        world
-            .objects
-            .push(Geometry::default().object(extent(tree), material, skin));
-        let mut draw = Self {
-            object,
-            skin,
-            rest: Vec::new(),
-            revision: 0,
-            species: None,
-        };
+        let mut draw = Self::slot(world, tree);
         draw.replant_plant(world, tree, mesh, yaw, height);
         draw
     }
@@ -89,18 +90,21 @@ impl TreeDraw {
         yaw: f32,
         height: f32,
     ) {
-        self.rest = tree.rest_segments();
-        self.revision = tree.revision();
-        let (geometry, binding) = species::bind(mesh, yaw, height, &self.rest);
+        let rest = tree.rest_segments();
+        let (geometry, binding) = species::bind(mesh, yaw, height, &rest);
         self.species = Some(binding);
-        let material = surface(world, 0);
-        world.objects[self.object] = geometry.object(extent(tree), material, self.skin);
-        world.skins[self.skin] = vec![BoneDualQuat::IDENTITY; self.rest.len()];
-        self.sync(world, tree);
+        self.bind(world, tree, geometry, rest);
     }
 
     pub fn sync(&mut self, world: &mut World, tree: &Tree) {
-        if self.revision != tree.revision() || self.rest.len() != tree.segments().len() {
+        if self.revision != tree.revision()
+            || self.rest.len() != tree.segments().len()
+            || self
+                .rest
+                .iter()
+                .zip(tree.segments())
+                .any(|(a, b)| a.detached != b.detached)
+        {
             let hidden = world.objects[self.object].hidden;
             if let Some(binding) = &self.species {
                 self.replant_plant(
@@ -116,6 +120,9 @@ impl TreeDraw {
             self.set_hidden(world, hidden);
             return;
         }
+        if let crate::DrawKind::SkinnedMesh { pose, .. } = &mut world.objects[self.object].kind {
+            *pose = Mat4::from_translation(tree.root()).cols;
+        }
         for (index, ((bone, rest), pose)) in world.skins[self.skin]
             .iter_mut()
             .zip(&self.rest)
@@ -124,7 +131,7 @@ impl TreeDraw {
         {
             let from = (rest.end - rest.start).normalize();
             let to = (pose.end - pose.start).normalize();
-            let roll = if self.species.is_some() && pose.detached {
+            let roll = if pose.detached {
                 tree.fallen_rotation(index)
             } else {
                 Quat::IDENTITY
@@ -145,7 +152,7 @@ impl TreeDraw {
                 let v = a * rotation.w + b * roll.w + a.cross(b);
                 Quat::new(v.x, v.y, v.z, roll.w * rotation.w - a.dot(b)).normalize()
             };
-            let shift = pose.start - rotation.rotate(rest.start);
+            let shift = (pose.start - tree.root()) - rotation.rotate(rest.start);
             let v = Vec3::new(rotation.x, rotation.y, rotation.z);
             let dual = (shift * rotation.w + shift.cross(v)) * 0.5;
             *bone = BoneDualQuat {
@@ -170,9 +177,9 @@ impl TreeDraw {
     }
 }
 
-fn tree_mesh(tree: &Tree) -> Geometry {
+fn tree_mesh(rest: &[Segment]) -> Geometry {
     let mut mesh = Geometry::default();
-    for (index, &segment) in tree.segments().iter().enumerate() {
+    for (index, &segment) in rest.iter().enumerate() {
         let joint = u16::try_from(index).unwrap_or_default();
         trunk(&mut mesh, segment, joint);
         if segment.leaf {
@@ -298,6 +305,7 @@ mod tests {
             vertices,
             joints,
             colors,
+            pose,
             ..
         } = &world.objects[draw.object].kind
         else {
@@ -314,7 +322,9 @@ mod tests {
                 } = world.skins[draw.skin][usize::from(joint[0])];
                 let q = Vec3::new(i, j, k);
                 let t = Vec3::new(a, b, c);
-                Quat::new(i, j, k, w).rotate(Vec3::new(x, y, z)) + (t * w - q * d + q.cross(t)) * 2.
+                let local = Quat::new(i, j, k, w).rotate(Vec3::new(x, y, z))
+                    + (t * w - q * d + q.cross(t)) * 2.;
+                Mat4::from_cols(*pose).transform_point(local)
             })
             .collect()
     }

@@ -18,7 +18,7 @@ pub(crate) struct RayScene {
 impl Caster {
     // The fine grid reserves zero for surfaces without a unique mesh owner.
     pub(crate) fn surface_owner(&self) -> u16 {
-        if self.plant.is_some() {
+        if self.plant.is_some() || self.branch.is_some() {
             return 0;
         }
         u16::try_from(self.object)

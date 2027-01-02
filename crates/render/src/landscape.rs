@@ -17,6 +17,7 @@ pub(crate) struct Caster {
     pub(crate) albedo: u32,
     source: u64,
     pub(crate) plant: Option<u16>,
+    branch: Option<branches::Branch>,
     pub(crate) key: u64,
     pub(crate) roof: std::sync::OnceLock<crate::cone_field::RoofArea>,
     pub(crate) detail: bool,
@@ -26,6 +27,13 @@ pub(crate) struct Caster {
 }
 
 impl Caster {
+    // One bound per compact placement. Keep the local triangle tree and its gaps.
+    fn compact(mut self) -> Self {
+        let bounds = self.roots.iter().fold(Aabb::EMPTY, |b, (_, r)| b.union(r));
+        self.roots = [(0, bounds)].into();
+        self
+    }
+
     pub(crate) fn imported_albedo(&self, world: &World) -> Option<u32> {
         (self.plant.is_some() || self.source == world.albedo_source(self.object)).then_some(self.albedo)
     }
@@ -253,6 +261,14 @@ impl World {
         }) {
             return None;
         }
+        let albedo = self.caster_albedo(object, texture_mean);
+        Some(self.triangle_caster(object, vertices, texcoords, colors, albedo))
+    }
+
+    fn triangle_caster(
+        &self, object: usize, vertices: &[[f32; 3]], texcoords: &[[f32; 2]],
+        colors: &[[f32; 3]], albedo: u32,
+    ) -> Caster {
         let faces = vertices.as_chunks::<3>().0;
         let boxes: Vec<_> = faces
             .iter()
@@ -277,23 +293,23 @@ impl World {
         triangles.hash(&mut hash);
         let tree_key = hash.finish();
         // The tree may reorder faces. Snapshot UVs and tints follow source order.
-        for vertex in vertices.iter() { vertex.map(f32::to_bits).hash(&mut hash); }
-        for uv in texcoords.iter() { uv.map(f32::to_bits).hash(&mut hash); }
-        for tint in colors.iter() { tint.map(f32::to_bits).hash(&mut hash); }
-        let albedo = self.caster_albedo(object, texture_mean);
+        for vertex in vertices { vertex.map(f32::to_bits).hash(&mut hash); }
+        for uv in texcoords { uv.map(f32::to_bits).hash(&mut hash); }
+        for tint in colors { tint.map(f32::to_bits).hash(&mut hash); }
         albedo.hash(&mut hash);
-        Some(Caster {
+        Caster {
             object,
             albedo,
             source: self.albedo_source(object),
             plant: None,
+            branch: None,
             key: hash.finish(),
             roof: std::sync::OnceLock::new(),
             detail: false,
             tree_key,
             triangles: Arc::new(Tree::Owned(triangles.into())),
             roots: roots.into(),
-        })
+        }
     }
 
     /// Mark a visible repeated terrain draw as fixed until the stream is replaced.
@@ -411,12 +427,13 @@ impl<'a> Landscape<'a> {
 
     fn pose(&self, part: &Caster) -> Option<[f32; 16]> {
         let object = self.world.objects.get(part.object)?;
-        let DrawKind::Mesh { pose, .. } = &object.kind else {
-            return None;
-        };
         if object.hidden {
             return None;
         }
+        if let Some(branch) = part.branch {
+            return branch.pose(self.world, &object.kind);
+        }
+        let DrawKind::Mesh { pose, .. } = &object.kind else { return None };
         match part.plant {
             Some(id) => plants::pose(self.world, object, id),
             None => Some(*pose),
@@ -502,8 +519,7 @@ impl<'a> Landscape<'a> {
     }
 }
 
-/// Each layer is a forest in the existing stackless format. A draw leaves
-/// the static tree once, on first motion, until the geometry changes.
+mod branches;
 mod changes;
 mod paging;
 mod rays;
@@ -512,6 +528,8 @@ mod plants;
 pub(crate) use paging::Tree;
 pub use paging::ShadowStream;
 
+/// Each layer is a forest in the existing stackless format. A draw leaves
+/// the static tree once, on first motion, until the geometry changes.
 #[derive(Default)]
 pub(crate) struct InstanceTrees {
     geometry: u64,
@@ -658,6 +676,7 @@ fn repeated_casters_share_only_identical_triangle_words() {
         albedo: 0,
         source: 0,
         plant: None,
+        branch: None,
         key: u64::from(word(object)),
         tree_key: 7,
         roof: std::sync::OnceLock::new(),

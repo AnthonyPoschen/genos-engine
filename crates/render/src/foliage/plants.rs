@@ -235,6 +235,7 @@ pub(super) fn install(world: &mut World, object: usize, (bounds, mut batch): (Bo
     };
     batch.kind = old.kind;
     batch.albedo = old.albedo;
+    batch.shadow_slots = old.shadow_slots;
     *old = batch;
 }
 

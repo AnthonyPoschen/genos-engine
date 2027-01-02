@@ -238,6 +238,105 @@ fn add_distant_lamps(world: &mut World, centre: genos_scene::Vec3) {
 }
 
 #[test]
+fn replanting_standing_trees_updates_sun_and_beams_on_the_first_frame() {
+    use genos_foliage::{Wind, grass::Clump, tree::Tree};
+    use genos_render::foliage::{GrassDraw, PlantMesh, TreeDraw};
+    use genos_scene::Vec3;
+
+    let (_gpu, mut owner) = open();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    let width = usize::try_from(renderer.width()).expect("width");
+    let offset = usize::try_from(renderer.height() / 6).expect("offset");
+    let targets = |frame: super::PresentedFrame| {
+        let light = frame.luma();
+        let mid = light.len() / 2 + width / 2;
+        [light[mid - offset], light[mid + offset]]
+    };
+    let view = DebugView { mode: ViewMode::Direct, ..DebugView::default() };
+
+    for name in ["sun", "flashlight", "headlight"] {
+        let (mut world, mut camera, centre, caster) = panel_scene(false);
+        world.objects[caster].hidden = true;
+        camera.view_tan = 2. / 3.;
+        // The wall is 3 m away, so the samples are at x = ±2/3 m.
+        // The crown is above the camera frustum, halfway to either beam.
+        let x = if name == "sun" {
+            2. / 3.
+        } else {
+            let lamp = world.scene.light_mut(0);
+            lamp.position = centre + Vec3::new(0., 3.6, 3.6);
+            lamp.direction = Vec3::ZERO;
+            lamp.color = [2.; 3];
+            let axis = Vec3::new(0., -1., -1.);
+            if name == "flashlight" {
+                assert!(world.scene.aim_spotlight(0, axis, 25., 25.));
+            } else {
+                assert!(world.scene.aim_headlight(0, axis, 25., 25.));
+            }
+            1. / 3.
+        };
+        let clear = targets(settled(window, renderer, &world, &camera, view));
+        assert!(clear.iter().all(|&v| v > 40.), "{name} unobstructed wall {clear:?}");
+
+        let mut trees = GrassDraw::default();
+        let [a, b, c, d] = panel(0., 0.5, 0., 0.5);
+        let crown = || PlantMesh {
+            vertices: vec![a, b, c, a, c, d],
+            normals: vec![[0., 0., 1.]; 6],
+            colors: vec![[0.1, 0.7, 0.1]; 6],
+        };
+        let mut check = |world: &genos_render::World, state: &str, blocked: Option<usize>| {
+            let first = targets(super::PresentedFrame::from_draw(window, renderer, world, &camera));
+            for (i, (&value, &lit)) in first.iter().zip(&clear).enumerate() {
+                let valid = if blocked == Some(i) {
+                    value < lit * 0.25
+                } else {
+                    (value - lit).abs() < lit * 0.1
+                };
+                assert!(
+                    valid,
+                    "{name} {state} first frame {first:?}, clear {clear:?}, expected shadow at \
+                     {blocked:?} (guard {})",
+                    genos_render::LANDSCAPE_SUN
+                );
+            }
+        };
+        trees.register_mesh("tree", crown()).expect("tree mesh");
+        for (state, position, blocked) in [
+            ("plant", Some(-x), Some(0)),
+            ("move", Some(x), Some(1)),
+            ("clear", None, None),
+            ("restore", Some(-x), Some(0)),
+        ] {
+            let tree = position.map(|x| Clump {
+                root: centre + Vec3::new(x, 1.4, 1.8),
+                height: 0.8,
+                yaw: 0.,
+                variant: 0,
+                mesh: Some("tree".into()),
+            });
+            trees.replant_trees(&mut world, tree.iter());
+            check(&world, state, blocked);
+        }
+
+        // The impact switches the same crown from a shared placement to a
+        // skinned tree. Its old shadow must disappear as soon as it falls.
+        trees.replant_trees(&mut world, std::iter::empty());
+        let root = centre + Vec3::new(-x, 1.4, 1.8);
+        let mut tree = Tree::new(root, 0.8, 123);
+        let mut draw = TreeDraw::new_plant(&mut world, &tree, std::sync::Arc::new(crown()), 0., 0.8);
+        check(&world, "bind", Some(0));
+        assert_eq!(tree.hit(root, Vec3::X * -10000.), Some(0));
+        tree.step(0.5, 0., &Wind::default(), &[]);
+        draw.sync(&mut world, &tree);
+        check(&world, "fall", None);
+        draw.release(&mut world);
+        check(&world, "unload", None);
+    }
+}
+
+#[test]
 fn moving_spotlights_reach_the_new_target_on_the_first_frame() {
     use genos_scene::{Scene, Vec3};
 

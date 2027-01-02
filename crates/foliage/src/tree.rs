@@ -170,6 +170,12 @@ impl Tree {
         index
     }
 
+    /// World origin of the upright skeleton, even after the trunk detaches.
+    #[must_use]
+    pub fn root(&self) -> Vec3 {
+        self.root
+    }
+
     /// Parent before child, with stable indices through a break. The trunk starts at index 0.
     #[must_use]
     pub fn segments(&self) -> &[Segment] {

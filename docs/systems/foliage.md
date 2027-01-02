@@ -1010,7 +1010,21 @@ past the paint boundary and outer blades can sit above or below the
 terrain on steep slopes. Geometry storage scales with the number of
 variants and instance data scales with the resident placements.
 The grass shares the scene's draw and shape budgets. A tree has its own mesh.
-Foliage receives lighting and currently contributes no traced occlusion.
+Standing tree batches and streamed canopy models share a triangle tree per
+model. Every placement can block sunlight and lamp rays, even outside
+the view or when the player sees a billboard. The 2,048-plant preview
+limit only applies to extra preview plants. Ordinary grass blades have
+no individual shadow mesh.
+
+Wind leaves the shadow geometry at rest. Cutting a tree keeps a fixed
+stump and gives each detached joint its current transform. These surfaces
+can block rays and return colour at beam hits. They have no separate GI
+reflector grid. Run `cargo test -p genos-render --lib tree_shadows` to check
+branch gaps, streaming, cuts and removal. Run
+`cargo test -p genos-render --test gate_presented replanting_standing_trees`
+to check the first picture after placing, moving, clearing and restoring
+a tree under the sun, a flashlight and a headlight.
+
 Terrain changes reproject paint on the frame thread. A fallen assembly
 rests on a horizontal plane at the tree base. The [editor car](editor/README.md#vehicle-contacts)
 uses two-way contact with standing wood. Cut stumps and fallen assemblies
