@@ -181,6 +181,11 @@ See the [viewer integration](../../debug/geometry/src/main.rs) and [replay loop]
    The errors start at zero and increase in units of plant height.
    The [viewer thresholds](geometry.md#screen-space-vegetation) use a one-pixel target.
    A plant in the lens can gain detail. The reticle gets up to twice the selection weight of the rim.
+   For imported shrubs in a ground batch the cluster renderer uses the nearest edge of the plant's bounds.
+   Within 48 m it keeps the full mesh. Beyond that, projected spans of 80, 40 and 18 pixels select
+   progressively cheaper meshes. At 8 pixels it can use a shared 4 × 4 × 4 volume.
+   The volume can fill narrow gaps. Inspect both the distant skyline and the same sites through an optic.
+   Run `cargo test -p genos-render --lib zoom_changes_triangle_cost` to check all five levels and every root.
 2. **Test visibility.** The [spatial index](foliage.md#plant-visibility) groups up to 16 sites per leaf.
    Bounds include coarse branches, crowns and maximum wind sway. The terrain must hide the entire width and height before rejection.
    A visible crown above a ridge keeps the tree. For a static grid, register `TerrainOccluder` after the terrain draw.

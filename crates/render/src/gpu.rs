@@ -1509,7 +1509,6 @@ impl Renderer {
                             &crate::nanite_world::NanitePlantInput {
                                 forward: pack.view_forward,
                                 focal_px: if camera.parallel_half > 0. || !single_view { f32::INFINITY } else { foliage_focal },
-                                magnification: zoom_factor,
                                 key: *key,
                                 object_id,
                                 color: *color,

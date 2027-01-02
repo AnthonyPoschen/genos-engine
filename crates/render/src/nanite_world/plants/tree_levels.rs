@@ -80,7 +80,6 @@ fn streaming_both_levels_retains_the_correct_fork_and_scope_detail() {
             world,
             &NanitePlantInput {
                 forward: [0., 0., 1.],
-                magnification: focal_px / 1000.,
                 focal_px,
                 key: 1,
                 object_id: 1,
@@ -182,14 +181,13 @@ fn plant_wind_fades_with_projected_size_and_returns_on_zoom() {
     };
     let placement = world.plants[&slot].iter().next().unwrap().record;
     let mut compiler = NaniteWorldCompiler::default();
-    let mut draw = |world: &World, span_px: f32, magnification| {
+    let mut draw = |world: &World, span_px: f32, zoom: f32| {
         compiler.begin_frame();
         compiler.push_plant_batch(
             world,
             &NanitePlantInput {
                 forward: [0., 0., 1.],
-                magnification,
-                focal_px: span_px * depth,
+                focal_px: span_px * depth * zoom,
                 key: 1,
                 object_id: 1,
                 color: [1.; 3],
@@ -225,7 +223,7 @@ fn plant_wind_fades_with_projected_size_and_returns_on_zoom() {
         assert!(sway.normalize().dot(full.1.normalize()) > 0.99);
     }
     assert_eq!(draw(&world, 8., 1.), (1, Vec3::ZERO));
-    assert_eq!(draw(&world, 48., 6.), full);
+    assert_eq!(draw(&world, 8., 6.), full);
     world.set_lod_scale(index, 0.125).unwrap();
     assert_eq!(draw(&world, 20., 1.), low);
     world.set_lod_scale(index, 8.).unwrap();
