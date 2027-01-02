@@ -201,6 +201,9 @@ fn scoped_stroke<'a>(
     let log = mesh.end_command_log();
     let (label, mut reply, mut moves) = ran?;
     let (held, most) = hold_lock(mesh, &mut moves, &log, &weights);
+    if held > 0 && moved(mesh, &log).is_empty() {
+        return Err(mesh.fully_held_refusal(&named, held));
+    }
     if held > 0 {
         push(&mut reply, "locked_held", object([("vertices", size(held)), ("max_distance", float(most))]));
     }
