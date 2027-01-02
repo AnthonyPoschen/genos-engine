@@ -1478,6 +1478,123 @@ pub fn half_to_f32(h: u16) -> f32 {
     sign * (1.0 + mantissa / 1024.0) * 2f32.powi(exponent - 15)
 }
 
+/// One cascade's probe counts from the last frame (`lighting.cone_stats`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ConeCascadeStats {
+    /// Probes the hash held (kept plus dropped in compact).
+    pub probes: u32,
+    /// The cascade's probe table size.
+    pub cap: u32,
+    /// Probes past the cap: compact gave them no record, so nothing traced them.
+    pub dropped_compact: u32,
+    /// Pixels whose probe found no hash slot (the slot chain was full).
+    pub dropped_insert: u32,
+    pub cones_traced: u32,
+    pub cones_closed: u32,
+    /// Cones kept from last frame (their probe traces one frame in a few).
+    pub cones_kept: u32,
+    /// Probes whose voxel the field had no surface for, seated at the cell's
+    /// centre (a mover, or a level past the field's coarsest).
+    pub seat_fallbacks: u32,
+}
+
+/// What one pixel read in the shade (`cone_pick`): the levels it blends and
+/// the probes about it at each.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ConePick {
+    /// The two probe levels and the upper one's weight (equal when it reads one).
+    pub lo: u32,
+    pub hi: u32,
+    pub hi_weight: f32,
+    pub position: [f32; 3],
+    pub normal: [f32; 3],
+    /// The axis way the pixel faces (0..6): the probes it reads are that way's.
+    pub face: u32,
+    /// The sun share the field's voxels about the pixel hold.
+    pub field_sun: f32,
+    /// The irradiance the probes gave the pixel.
+    pub irradiance: [f32; 3],
+    /// The upper level first, then the lower when the pixel blends two.
+    pub levels: Vec<ConePickLevel>,
+}
+
+/// One level of a [`ConePick`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct ConePickLevel {
+    pub lod: u32,
+    /// Probes the pixel read (after the weights and the seat preference).
+    pub kept: u32,
+    /// The pixel's own cell at this level.
+    pub own: [i32; 3],
+    /// The eight cells about the pixel, in trilinear order.
+    pub probes: Vec<ConePickProbe>,
+    /// The own probe's first cones: their way, light (luma; -1 for none) and
+    /// the share of each that passes.
+    pub own_dirs: Vec<ConePickCone>,
+    /// The own probe's next-cascade probes the merge reads: seat and weight.
+    pub own_up: Vec<([f32; 3], f32)>,
+}
+
+/// One cone of a picked pixel's own probe.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ConePickCone {
+    pub way: [f32; 3],
+    pub luma: f32,
+    pub open: f32,
+}
+
+/// A candidate probe of a picked pixel: none in the hash at that cell and
+/// face, one the field had no seat for (at the cell's centre), or one seated
+/// on its face's surface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConePickState {
+    Absent,
+    Unseated,
+    Seated,
+}
+
+/// One of the eight probes about a picked pixel.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ConePickProbe {
+    /// Whether a probe is in the hash at that cell and face, and seated.
+    pub state: ConePickState,
+    /// The cell is the pixel's own.
+    pub own: bool,
+    /// The field holds a surface facing the pixel's way in that cell.
+    pub surface: bool,
+    pub probe: u32,
+    /// The trilinear weight, before what passes.
+    pub weight: f32,
+    /// The share that passes from the pixel to the seat; -1 when not tested
+    /// (no probe, or an unseated one that is not the pixel's own).
+    pub passed: f32,
+    /// The probe's directions that hold no light, and those that hold some.
+    pub dark_dirs: u32,
+    pub lit_dirs: u32,
+    /// The mean luma over all its directions.
+    pub mean_luma: f32,
+    /// The mean share its own cones passed on to the next cascade (0: every
+    /// cone met a surface inside cascade 0's reach).
+    pub mean_open: f32,
+    /// The mean luma of the directions that leave its surface: the light a
+    /// flat pixel on it reads.
+    pub outward_luma: f32,
+    pub seat: [f32; 3],
+}
+
+/// One probe of a cascade as the GPU wrote it last frame (`lighting.cone_probes`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ConeProbe {
+    pub key: u32,
+    pub lod: u32,
+    /// The axis way its pixels face (0..6: +x, -x, +y, -y, +z, -z): each side
+    /// of a voxel's surface has its own probe.
+    pub face: u32,
+    pub cell: [i32; 3],
+    pub pixels: u32,
+    pub seat: [f32; 3],
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1703,121 +1820,4 @@ mod tests {
             assert!((back - x).abs() <= x * 0.001 + 1.0e-6, "{x} -> {back}");
         }
     }
-}
-
-/// One cascade's probe counts from the last frame (`lighting.cone_stats`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ConeCascadeStats {
-    /// Probes the hash held (kept plus dropped in compact).
-    pub probes: u32,
-    /// The cascade's probe table size.
-    pub cap: u32,
-    /// Probes past the cap: compact gave them no record, so nothing traced them.
-    pub dropped_compact: u32,
-    /// Pixels whose probe found no hash slot (the slot chain was full).
-    pub dropped_insert: u32,
-    pub cones_traced: u32,
-    pub cones_closed: u32,
-    /// Cones kept from last frame (their probe traces one frame in a few).
-    pub cones_kept: u32,
-    /// Probes whose voxel the field had no surface for, seated at the cell's
-    /// centre (a mover, or a level past the field's coarsest).
-    pub seat_fallbacks: u32,
-}
-
-/// What one pixel read in the shade (`cone_pick`): the levels it blends and
-/// the probes about it at each.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ConePick {
-    /// The two probe levels and the upper one's weight (equal when it reads one).
-    pub lo: u32,
-    pub hi: u32,
-    pub hi_weight: f32,
-    pub position: [f32; 3],
-    pub normal: [f32; 3],
-    /// The axis way the pixel faces (0..6): the probes it reads are that way's.
-    pub face: u32,
-    /// The sun share the field's voxels about the pixel hold.
-    pub field_sun: f32,
-    /// The irradiance the probes gave the pixel.
-    pub irradiance: [f32; 3],
-    /// The upper level first, then the lower when the pixel blends two.
-    pub levels: Vec<ConePickLevel>,
-}
-
-/// One level of a [`ConePick`].
-#[derive(Clone, Debug, PartialEq)]
-pub struct ConePickLevel {
-    pub lod: u32,
-    /// Probes the pixel read (after the weights and the seat preference).
-    pub kept: u32,
-    /// The pixel's own cell at this level.
-    pub own: [i32; 3],
-    /// The eight cells about the pixel, in trilinear order.
-    pub probes: Vec<ConePickProbe>,
-    /// The own probe's first cones: their way, light (luma; -1 for none) and
-    /// the share of each that passes.
-    pub own_dirs: Vec<ConePickCone>,
-    /// The own probe's next-cascade probes the merge reads: seat and weight.
-    pub own_up: Vec<([f32; 3], f32)>,
-}
-
-/// One cone of a picked pixel's own probe.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ConePickCone {
-    pub way: [f32; 3],
-    pub luma: f32,
-    pub open: f32,
-}
-
-/// A candidate probe of a picked pixel: none in the hash at that cell and
-/// face, one the field had no seat for (at the cell's centre), or one seated
-/// on its face's surface.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ConePickState {
-    Absent,
-    Unseated,
-    Seated,
-}
-
-/// One of the eight probes about a picked pixel.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ConePickProbe {
-    /// Whether a probe is in the hash at that cell and face, and seated.
-    pub state: ConePickState,
-    /// The cell is the pixel's own.
-    pub own: bool,
-    /// The field holds a surface facing the pixel's way in that cell.
-    pub surface: bool,
-    pub probe: u32,
-    /// The trilinear weight, before what passes.
-    pub weight: f32,
-    /// The share that passes from the pixel to the seat; -1 when not tested
-    /// (no probe, or an unseated one that is not the pixel's own).
-    pub passed: f32,
-    /// The probe's directions that hold no light, and those that hold some.
-    pub dark_dirs: u32,
-    pub lit_dirs: u32,
-    /// The mean luma over all its directions.
-    pub mean_luma: f32,
-    /// The mean share its own cones passed on to the next cascade (0: every
-    /// cone met a surface inside cascade 0's reach).
-    pub mean_open: f32,
-    /// The mean luma of the directions that leave its surface: the light a
-    /// flat pixel on it reads.
-    pub outward_luma: f32,
-    pub seat: [f32; 3],
-}
-
-/// One probe of a cascade as the GPU wrote it last frame (`lighting.cone_probes`).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ConeProbe {
-    pub key: u32,
-    pub lod: u32,
-    /// The axis way its pixels face (0..6: +x, -x, +y, -y, +z, -z): each side
-    /// of a voxel's surface has its own probe.
-    pub face: u32,
-    pub cell: [i32; 3],
-    pub pixels: u32,
-    pub seat: [f32; 3],
 }

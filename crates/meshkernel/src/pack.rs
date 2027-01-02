@@ -217,7 +217,7 @@ impl Mesh {
                         uv += 0.5 * (uv_a[0] * uv_b[1] - uv_a[1] * uv_b[0]).abs();
                     }
                 }
-                (surface > 0.0 && uv > 0.0).then(|| uv / surface)
+                (surface > 0.0 && uv > 0.0).then_some(uv / surface)
             })
             .collect();
         let mut sorted: Vec<f64> = ratios.iter().flatten().copied().collect();

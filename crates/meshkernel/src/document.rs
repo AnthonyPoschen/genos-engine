@@ -22,6 +22,7 @@ mod groups;
 mod inspect;
 mod light;
 mod parts;
+pub mod registry;
 mod retopo;
 mod rig;
 mod sculpt;
@@ -162,11 +163,7 @@ impl Mesh {
         command: &Value,
         lookup: &(dyn Fn(&str) -> Option<&'a Self> + 'a),
     ) -> Result<(String, Value), String> {
-        let stitching = command.get("op").and_then(Value::as_str) == Some("stitch");
-        let exempt = matches!(
-            command.get("command").and_then(Value::as_str),
-            Some("group" | "save" | "load" | "bake_maps" | "build_game_mesh")
-        ) && !stitching;
+        let exempt = !registry::lock_subject(command);
         // `within` as a group name or list of names is the per-command lock.
         // `unwrap_uvs` already uses `within` as an object of limits (or false);
         // those values are left on the command and are not a group scope.
@@ -559,8 +556,11 @@ fn run<'a>(
     if name == "add_template" {
         return Ok((name.to_owned(), add_template_cmd(mesh, command)?));
     }
-    if name == "group" {
-        return Ok((name.to_owned(), groups::run_group(mesh, command)?));
+    if let Some(entry) = registry::culled(name) {
+        return Err(format!("{} is culled; use {}", entry.name, entry.instead));
+    }
+    if let Some(entry) = registry::get(name) {
+        return Ok((name.to_owned(), (entry.handler)(mesh, name, command, lookup)?));
     }
     if let Some(reply) = run_surface(mesh, name, command)? {
         return Ok((name.to_owned(), reply));
