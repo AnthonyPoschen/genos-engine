@@ -24,6 +24,17 @@ impl Candidates {
         self.count
     }
 
+    // A static instance can switch mesh slices without changing its
+    // transform or material. The previous depth belongs to the old slice.
+    pub(super) fn depth_key(&self, seed: u64) -> u64 {
+        let mut key = seed ^ u64::try_from(self.count).unwrap_or(u64::MAX);
+        for &[a, b] in &self.data {
+            let word = u64::from(a) | (u64::from(b) << 32);
+            key = (key.rotate_left(5) ^ word).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+        key.max(1)
+    }
+
     pub(super) fn reserve(&mut self, total: usize, runs: usize, explicit: usize) {
         let directory = total.div_ceil(BLOCK) * 2;
         // Each boundary can force at most one block to use literal pairs.

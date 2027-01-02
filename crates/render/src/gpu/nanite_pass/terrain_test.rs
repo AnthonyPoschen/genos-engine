@@ -234,3 +234,58 @@ fn crown_detail_tracks_the_first_frame_after_turning_around() -> Result<(), Stri
     }
     Ok(())
 }
+
+#[test]
+fn uncovered_branches_match_the_first_unoccluded_frame() -> Result<(), String> {
+    use crate::{DebugView, ViewMode, World, foliage::Plant};
+    use genos_scene::{Camera, Floor, Scene, Vec3};
+
+    let mut renderer = Renderer::open_offscreen(256, 128)?;
+    renderer.set_debug_view(DebugView { mode: ViewMode::Albedo, lamp: 0 });
+    let mut world = World::from_scene(Scene::empty(Floor {
+        position: Vec3::ZERO, half_x: 1., half_z: 1., color: [0.; 3],
+    }));
+    let mut sheet = |steps: u16, color, copies: &[Plant]| {
+        let mut vertices = Vec::new();
+        for y in 0..steps {
+            for x in 0..steps {
+                let p = |dx, dy| [
+                    f32::from(x + dx) / f32::from(steps) - 0.5,
+                    f32::from(y + dy) / f32::from(steps),
+                    0.,
+                ];
+                vertices.extend([p(0,0),p(1,0),p(0,1),p(0,1),p(1,0),p(1,1)]);
+            }
+        }
+        let n = vertices.len();
+        world.add_plants(vertices, vec![[0., 0., 1.]; n], vec![color; n], copies)
+    };
+    let plants: [_; 12] = std::array::from_fn(|i| Plant {
+        root: Vec3::new(f32::from(u16::try_from(i).unwrap()) - 5.5, 1., 0.),
+        height: 0.95,
+        yaw: 0.,
+    });
+    sheet(32, [0., 1., 0.], &plants)?;
+    let wall = sheet(1, [1., 0., 0.], &[Plant {
+        root: Vec3::new(0., -3., 4.), height: 10., yaw: 0.,
+    }])?;
+    let camera = Camera::new(0., 8., 0.);
+    let mut draw = |world: &World, use_depth: bool| -> Result<Vec<bool>, String> {
+        renderer.gpu.nanite_pass.hiz_disabled = !use_depth;
+        let image = renderer.draw(world, &camera, true)?.unwrap();
+        Ok(image.chunks_exact(4).map(|p| p[1] > 150 && p[0] < 50 && p[2] < 50).collect())
+    };
+    world.objects[wall].hidden = true;
+    let reference = draw(&world, false)?;
+    let green = reference.iter().filter(|&&p| p).count();
+    assert!(green > 400, "missing reference foliage ({green} pixels)");
+    world.objects[wall].hidden = false;
+    for _ in 0..2 {
+        let covered = draw(&world, true)?;
+        assert!(!covered.contains(&true), "wall must hide every branch");
+    }
+    world.objects[wall].hidden = true;
+    let first = draw(&world, true)?;
+    assert!(first == reference, "the previous occluder left a hole");
+    Ok(())
+}

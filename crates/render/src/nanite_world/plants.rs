@@ -81,7 +81,7 @@ impl NaniteWorldCompiler {
         if let Some(slot) = self.tree_jobs.iter().position(|job| job.handle.is_finished()) {
             let job = self.tree_jobs.swap_remove(slot);
             if let Ok(built) = job.handle.join() {
-                self.install_plant(job.key, BatchKind::Plant, built);
+                self.install_plant(job.key, built);
             }
         }
     }
@@ -242,7 +242,7 @@ impl NaniteWorldCompiler {
         kind: BatchKind,
         tree_source: Option<&TreeSource<'_>>,
     ) -> usize {
-        self.cache_plant(cache_key, kind, || {
+        self.cache_plant(cache_key, || {
             build_foliage_clusters(vertices, normals, colors, 0)
         });
         let Some(meta) = self.foliage_meta_cache.get(&cache_key) else {
@@ -330,7 +330,7 @@ impl NaniteWorldCompiler {
                 tri_placements.extend(group);
                 continue;
             }
-            self.cache_plant(key, kind, || {
+            self.cache_plant(key, || {
                 if kind == BatchKind::Shrub {
                     reduced::shrub(vertices, normals, colors, level)
                 } else {
@@ -365,7 +365,7 @@ impl NaniteWorldCompiler {
         accepted
     }
 
-    fn cache_plant(&mut self, cache_key: u64, kind: BatchKind, generate: impl FnOnce() -> CachedFoliageMesh) {
+    fn cache_plant(&mut self, cache_key: u64, generate: impl FnOnce() -> CachedFoliageMesh) {
         if self.foliage_meta_cache.contains_key(&cache_key) {
             if let Some(entry) = self.pool_map.get_mut(&PoolKey::FoliageTri(cache_key)) {
                 entry.last_used_frame = self.frame_seq;
@@ -379,19 +379,15 @@ impl NaniteWorldCompiler {
                 .plants
                 .remove(&cache_key)
                 .unwrap_or_else(|| generate().with_visibility());
-            self.install_plant(cache_key, kind, built);
+            self.install_plant(cache_key, built);
         }
     }
 
-    fn install_plant(&mut self, cache_key: u64, kind: BatchKind, mut built: CachedFoliageMesh) {
+    fn install_plant(&mut self, cache_key: u64, mut built: CachedFoliageMesh) {
         if built.clusters.is_empty() {
             return;
         }
-        let mut branches = if kind == BatchKind::Plant {
-            super::branches::partition(&mut built.clusters)
-        } else {
-            Box::default()
-        };
+        let mut branches = super::branches::partition(&mut built.clusters);
         let tri_alloc = self.append_clusters_to_pool(
             &built.clusters,
             &built.vertices,

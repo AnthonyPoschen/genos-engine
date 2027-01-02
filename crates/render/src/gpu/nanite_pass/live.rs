@@ -225,7 +225,7 @@ impl Gpu {
         let free_mb = u64_to_f64(meta.pool_free_bytes) / (1024.0 * 1024.0);
         let strm_mb = u64_to_f64(meta.stream_bytes) / (1024.0 * 1024.0);
         Some(format!(
-            "NANITE_MS total={:.3} legacy={:.3} setup={:.3} cull={:.3} hw={:.3} sw={:.3} hiz1={:.3} p2_cull={:.3} p2_rast={:.3} vox={:.3} depth={:.3} hiz={:.3} cls={:.3} shade={:.3} | cand={} cand_bytes={} vis={} hw_cnt={} sw_cnt={} post={} p2_hw={} p2_sw={} vox_cnt={} inst={} mats={} pool_cl={} pool_mb={:.1}/{:.1} free_mb={:.1} evict={} bg={} reqs={} strm_mb={:.1} hiz_on={} | leg_d={} strand={} cut={} occ={} det={} fin={} oth={} plant_cand={} branches={} plant_full={} plant_mid={} plant_far={} proxy_parts={} proxy_cand={} frame={frame}",
+            "NANITE_MS total={:.3} legacy={:.3} setup={:.3} cull={:.3} hw={:.3} sw={:.3} hiz1={:.3} p2_cull={:.3} p2_rast={:.3} vox={:.3} depth={:.3} hiz={:.3} cls={:.3} shade={:.3} | cand={} cand_bytes={} vis={} hw_cnt={} sw_cnt={} post={} p2_hw={} p2_sw={} vox_cnt={} inst={} mats={} pool_cl={} pool_mb={:.1}/{:.1} free_mb={:.1} evict={} bg={} reqs={} strm_mb={:.1} hiz_on={} | leg_d={} strand={} cut={} occ={} det={} fin={} oth={} plant_cand={} branches={} folded={} plant_full={} plant_mid={} plant_far={} proxy_parts={} proxy_cand={} frame={frame}",
             nan_tot,
             legacy_ms,
             nan_setup,
@@ -269,6 +269,7 @@ impl Gpu {
             meta.legacy_other_tris,
             meta.plant_work.candidates,
             meta.plant_work.branches,
+            meta.plant_work.folded,
             meta.plant_work.trees[0],
             meta.plant_work.trees[1],
             meta.plant_work.trees[2],
@@ -405,10 +406,10 @@ impl Gpu {
         if bufs.residency.size < residency_bytes || bufs.req_seen.size < residency_bytes {
             return true;
         }
-        let total_work = u32::try_from(frame.candidates.len()).unwrap_or(u32::MAX);
+        let expanded = frame.expanded_candidates();
         let voxel_count = u32::try_from(frame.voxel_bricks.len()).unwrap_or(u32::MAX);
-        let work_u64 = u64::from(total_work.max(1));
-        let vis_work_u64 = u64::from(total_work)
+        let work_u64 = u64::from(expanded.max(1));
+        let vis_work_u64 = u64::from(expanded)
             .saturating_add(u64::from(voxel_count))
             .max(1);
         let max_hw_cap = (u64::from(self.max_storage_range) / DRAW_INDIRECT_BYTES)
@@ -565,12 +566,17 @@ impl Gpu {
         let pool_epoch_changed = pass.bufs.pool_epoch != frame.pool_epoch;
         let geometry_or_instances_changed = pool_epoch_changed
             || frame.pool_delta.is_some()
+            || frame.residency_words.is_some()
+            || frame.instances_hash == 0
+            || pass.bufs.uploaded_lod_error_px.to_bits() != frame.lod_error_px.to_bits()
+            || pass.bufs.uploaded_sw_raster_tri_px.to_bits() != frame.sw_raster_tri_px.to_bits()
             || pass.bufs.uploaded_instances_hash != frame.instances_hash;
 
         let (pool_copies, upload_color, upload_normal) =
             self.upload_compiled_frame(pass, frame, slot)?;
 
         let total_work = pass.bufs.uploaded_candidate_count;
+        let expanded = frame.expanded_candidates();
         let voxel_count = pass.bufs.uploaded_voxel_count;
         if total_work == 0 && voxel_count == 0 {
             if interleave_legacy {
@@ -596,8 +602,8 @@ impl Gpu {
             .max(16);
         let bin_pixels_bytes = pixel_count.saturating_mul(4).max(16);
 
-        let work_u64 = u64::from(total_work.max(1));
-        let vis_work_u64 = u64::from(total_work)
+        let work_u64 = u64::from(expanded.max(1));
+        let vis_work_u64 = u64::from(expanded)
             .saturating_add(u64::from(voxel_count))
             .max(1);
         let max_hw_cap = (u64::from(self.max_storage_range) / DRAW_INDIRECT_BYTES)
@@ -638,6 +644,7 @@ impl Gpu {
             instance_count,
             total_work,
             frame.candidates.shift,
+            expanded,
             group_residency_offset,
             max_hw_u32,
             max_sw_u32,
@@ -961,6 +968,7 @@ impl Gpu {
         instance_count: u32,
         total_work: u32,
         candidate_shift: u32,
+        expanded: u32,
         group_residency_offset: u32,
         max_hw_u32: u32,
         max_sw_u32: u32,
@@ -1145,7 +1153,7 @@ impl Gpu {
                 counts_and_hiz: [0, hiz_w, hiz_h, MAX_PAGE_REQUESTS],
                 scale_and_capacities: [1.0, 1.0, u32_to_f32(max_hw_u32), u32_to_f32(max_sw_u32)],
                 inst_and_residency: [instance_count, total_work, group_residency_offset, cull_flags],
-                raster_size: [width, height, candidate_shift, 0],
+                raster_size: [width, height, candidate_shift, expanded],
                 pixel_axes: super::buffers::pixel_axes(&raw_vp, [width, height]),
             };
             let sw_ubo = SwRasterUniforms {

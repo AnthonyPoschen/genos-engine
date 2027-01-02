@@ -248,14 +248,6 @@ struct CachedFoliageMeta {
     voxel_brick: crate::nanite_raster::VoxelBrick,
 }
 
-impl CachedFoliageMeta {
-    fn branch_runs(&self, placements: usize) -> usize {
-        // A sparse batch fits better in one repeated slice. Its children
-        // still share the same GPU bounds and placement.
-        if placements < 8 { 1 } else { self.branches.len().max(1) }
-    }
-}
-
 struct CachedExplicit {
     cluster_slice: PoolSlice,
     vertex_span: PoolSpan,
@@ -402,6 +394,7 @@ pub(crate) struct NaniteSkinnedInput<'a> {
 pub(crate) struct PlantWork {
     pub(crate) candidates: usize,
     pub(crate) branches: usize,
+    pub(crate) folded: usize,
     pub(crate) trees: [usize; 3],
 }
 
@@ -1752,9 +1745,7 @@ impl NaniteWorldCompiler {
         for batch in &self.frame_plants {
             if let Some(meta) = self.foliage_meta_cache.get(&batch.cache_key) {
                 let count = batch.tri_placements.len();
-                plant_runs += meta.branch_runs(count);
-                out.plant_work.candidates += count * usize::try_from(meta.tri_slice.cluster_count).unwrap_or(0);
-                out.plant_work.branches += count * meta.branches.len();
+                plant_runs += meta.count_candidates(count, &mut out.plant_work);
                 if let Some(level) = batch.tree_level {
                     out.plant_work.trees[level] += count;
                 }
@@ -1923,13 +1914,7 @@ impl NaniteWorldCompiler {
                 tri_mat.extra_flags[2..].fill(0);
                 let mat_idx = intern_material(materials, &mut self.frame_material_map, tri_mat);
                 let first = u32::try_from(instances.len()).unwrap_or(0);
-                if meta.branch_runs(sub.tri_placements.len()) == 1 {
-                    candidates.append(first, sub.tri_placements.len(), meta.tri_slice);
-                } else {
-                    for &branch in &meta.branches {
-                        candidates.append(first, sub.tri_placements.len(), branch);
-                    }
-                }
+                meta.append_candidates(candidates, first, sub.tri_placements.len());
                 for p in &sub.tri_placements {
                     let model = plant_model_matrix(p.root, p.height, p.cos_yaw, p.sin_yaw);
                     let mut xform =
@@ -2085,7 +2070,13 @@ impl NaniteWorldCompiler {
         let stream_stats = self.stream.stats();
 
         let has_work = has_rigid || has_explicit_work;
-        out.instances_hash = compute_instances_hash(&out.instances, &out.materials);
+        // A pose can change without changing an instance transform or
+        // its wind envelope. Zero forces the current-depth second pass.
+        out.instances_hash = if has_skinned || (windy && has_plants) {
+            0
+        } else {
+            out.candidates.depth_key(compute_instances_hash(&out.instances, &out.materials))
+        };
         out.pool_epoch = self.pool_epoch;
         out.pool_delta = pool_delta;
         out.residency_words = residency_words;

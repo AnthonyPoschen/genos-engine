@@ -1,9 +1,65 @@
 //! A species owns the branch geometry. Every placement instances its branches
 //! with the tree's transform, material and wind. Keep these relative until the
 //! pool allocates the tree, so eviction never leaves stale child offsets.
-use super::{GpuClusterRecord, PoolSlice};
+use super::{
+    CachedFoliageMeta, GpuClusterRecord, NaniteFrameUpload, PlantWork, PoolSlice,
+    candidates::Candidates,
+};
 
 const BRANCH_CLUSTERS: usize = 16;
+
+// A cluster record occupies far more than two bytes. Its index in a
+// Vulkan storage buffer cannot use bit 31. Strip it before a pool lookup.
+const BRANCH: u32 = 1 << 31;
+
+impl PoolSlice {
+    fn branch_token(self) -> Self {
+        debug_assert!(self.cluster_base < BRANCH);
+        Self {
+            cluster_base: self.cluster_base | BRANCH,
+            cluster_count: 1,
+        }
+    }
+}
+
+impl CachedFoliageMeta {
+    fn group_branches(&self, placements: usize) -> bool {
+        // Avoid a run per branch for sparse species.
+        placements >= 8 && !self.branches.is_empty()
+    }
+
+    pub(super) fn count_candidates(&self, copies: usize, work: &mut PlantWork) -> usize {
+        let leaves = copies * usize::try_from(self.tri_slice.cluster_count).unwrap_or(0);
+        if self.group_branches(copies) {
+            let parents = copies * self.branches.len();
+            work.branches += parents;
+            work.candidates += parents;
+            work.folded += leaves - parents;
+            self.branches.len()
+        } else {
+            work.candidates += leaves;
+            1
+        }
+    }
+
+    pub(super) fn append_candidates(&self, out: &mut Candidates, first: u32, copies: usize) {
+        if self.group_branches(copies) {
+            for &branch in &self.branches {
+                out.append(first, copies, branch.branch_token());
+            }
+        } else {
+            out.append(first, copies, self.tri_slice);
+        }
+    }
+}
+
+impl NaniteFrameUpload {
+    // The dispatch counts parents. Every output queue must still fit all
+    // children, including the first frame after an occluder disappears.
+    pub(crate) fn expanded_candidates(&self) -> u32 {
+        u32::try_from(self.candidates.len() + self.plant_work.folded).unwrap_or(u32::MAX)
+    }
+}
 
 pub(super) fn partition(clusters: &mut [GpuClusterRecord]) -> Box<[PoolSlice]> {
     // The first word is an exact format tag shared with cluster_cull.comp.
@@ -66,7 +122,6 @@ fn split(clusters: &mut [GpuClusterRecord], first: u32, branches: &mut Vec<PoolS
 
 #[test]
 fn instanced_branches_keep_every_cluster_under_its_own_root_and_bound() {
-    use super::candidates::Candidates;
     use crate::foliage::nanite_foliage::build_foliage_clusters;
 
     let mut vertices = Vec::new();
@@ -85,18 +140,26 @@ fn instanced_branches_keep_every_cluster_under_its_own_root_and_bound() {
     let branches = partition(&mut mesh.clusters);
     assert!(branches.len() > 1);
     let mut candidates = Candidates::default();
-    candidates.reserve(n * 15, branches.len(), 0);
+    let copies = 256;
+    candidates.reserve(branches.len() * copies, branches.len(), 0);
     for &branch in &branches {
-        candidates.append(5, 15, branch);
+        candidates.append(5, copies, branch.branch_token());
     }
-    let mut actual = vec![Vec::new(); 15];
+    assert!(candidates.len() < n * copies);
+    let mut actual = vec![Vec::new(); copies];
     for i in 0..candidates.len() {
-        let [root, child] = candidates.decoded(i);
-        let cluster = &mesh.clusters[usize::try_from(child).unwrap()];
-        actual[usize::try_from(root - 5).unwrap()].push(cluster.index_offset);
-        let [a, b, c, r] = cluster.bounds_center_radius;
-        let [x, y, z, limit] = cluster.parent_bounds_center_radius;
-        assert!(genos_math::Vec3::new(a - x, b - y, c - z).length() + r <= limit);
+        let [root, token] = candidates.decoded(i);
+        assert_ne!(token & BRANCH, 0);
+        let start = usize::try_from(token & !BRANCH).unwrap();
+        let parent = mesh.clusters[start];
+        let span = parent.cone_axis_cutoff[2] as usize;
+        assert_eq!(span & 255, 0);
+        let [x, y, z, limit] = parent.parent_bounds_center_radius;
+        for cluster in &mesh.clusters[start..start + (span >> 8)] {
+            actual[usize::try_from(root - 5).unwrap()].push(cluster.index_offset);
+            let [a, b, c, r] = cluster.bounds_center_radius;
+            assert!(genos_math::Vec3::new(a - x, b - y, c - z).length() + r <= limit);
+        }
     }
     expected.sort_unstable();
     for mut tree in actual {

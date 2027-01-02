@@ -1453,6 +1453,30 @@ The extra storage belongs to the species and detail level. Compare
 `pool_mb` and `strm_mb` alongside the two raster times. Use the
 cluster header for triangle counts because the index span includes both streams.
 
+### Reject foliage before expanding clusters
+
+The [species cache](../../crates/render/src/nanite_world/branches.rs)
+partitions compact meshes of at least 16 clusters into spatial groups of
+8 to 16. With at least eight copies, the first pass receives one candidate
+per group and placement. The high bit of the cluster index tags its first
+record. The record supplies the conservative sphere and child count.
+Sparse batches still submit individual clusters.
+
+A failed previous-depth test defers the tagged group intact. Current depth
+can reject it. Survivors expand in workgroup memory and still pass their
+individual visibility and residency tests. Skin or wind animation, residency
+updates, changed mesh selection and raster settings invalidate the static
+depth shortcut. Output queues reserve the full expanded capacity.
+
+In `NANITE_MS`, `cand` and `plant_cand` count first-pass inputs.
+`branches` counts tagged inputs and `folded` counts the additional
+children they represent. Compare `cand + folded` against the old flat
+submission. `post` can exceed `cand` because a surviving group may
+defer several individual children. Compare `cull + p2_cull` alongside
+`sw`, `shade` and whole-frame time. Test the first frame after removing
+an occluder with
+`cargo test -p genos-render --lib uncovered_branches_match_the_first_unoccluded_frame`.
+
 ## Warm geometry before a turn
 
 In a terrain world, Nanite scans nearby objects in all directions at rest.

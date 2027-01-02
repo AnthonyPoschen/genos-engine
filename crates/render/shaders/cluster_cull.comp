@@ -40,7 +40,7 @@ layout(std140, binding = 0) uniform ClusterCullUniforms {
     uvec4 counts_and_hiz;      // x = clusters_per_mesh (0 = read Candidates), y = hiz_w, z = hiz_h, w = max_requests
     vec4 scale_and_capacities; // x = global_scale, y = scope_ppd, z = max_hw_draws, w = max_sw_clusters
     uvec4 inst_and_residency;  // x = instance_count, y = total_work, z = group_residency_offset, w = flags (bit0=zoomed, bit1=ortho, bit2=curved)
-    uvec4 raster_size;         // xy = pixels, z = log2 candidates per block (0 = literal)
+    uvec4 raster_size;         // xy = pixels, z = log2 block (0 = literal), w = expanded count
     vec4 pixel_axes[2];        // projected AABB diameter per unit half extent, pivot allowance
 } u;
 
@@ -154,14 +154,17 @@ void project_sphere(inout vec3 center, inout float radius, vec3 eye) {
 
 // Only the software rasterizer samples a known 1/16 pixel grid. Expand
 // the projected cluster for wind, curvature and half a snap interval.
-bool visible_samples(GpuInstanceTransform inst, vec3 center, float radius, vec3 local_center,
-                     out bool occluded, out bool depth_only) {
-    depth_only = false;
-    occluded = false;
+float wind_radius(GpuInstanceTransform inst, vec3 center, float radius, vec3 local_center) {
     vec2 wind = uintBitsToFloat(inst.meta.zw);
     radius += nanite_inst_scale(inst) * (wind.x * length(local_center - vec3(0.0, 0.5, 0.0)) + wind.y);
     // Include rounding of wind, world translations and the view transform.
     radius += 0.000002 * (1.0 + radius + length(center) + length(u.cam_pos_and_near.xyz));
+    return radius;
+}
+
+bool visible_samples(vec3 center, float radius, out bool occluded, out bool depth_only) {
+    depth_only = false;
+    occluded = false;
     project_sphere(center, radius, u.cam_pos_and_near.xyz);
     vec4 clip = u.view_proj * vec4(center, 1.0);
     mat4 rows = transpose(u.view_proj);
@@ -337,36 +340,12 @@ uvec2 live_candidate(uint idx) {
     return candidates[at + 1u] + uvec2(instance, offset - instance * run.y);
 }
 
-// Only the current depth pyramid can discard an entire branch. Post
-// compaction can put unrelated trees in the same group, so match both
-// the parent placement and the shared branch geometry before skipping.
-const uint BRANCH_LANES = 8u;
-shared uvec3 hidden_branch[64u / BRANCH_LANES];
-
-uvec3 branch_rejection(uvec2 pair) {
-    GpuClusterRecord rec = clusters[pair.y];
-    if (rec.cone_axis_cutoff.x != 2.0 || rec.cone_axis_cutoff.z <= 0.0) return uvec3(0u);
-    GpuInstanceTransform inst = instances[pair.x];
-    if ((nanite_inst_flags(inst) & NANITE_INST_FLAG_WIND_BOUNDS) == 0u) return uvec3(0u);
-    vec4 bound = rec.parent_bounds_center_radius;
-    vec3 center = nanite_transform_point(inst, bound.xyz);
-    float radius = bound.w * nanite_inst_scale(inst);
-    bool occluded, depth_only;
-    if (visible_samples(inst, center, radius, bound.xyz, occluded, depth_only) || !occluded) return uvec3(0u);
-    uint span = uint(rec.cone_axis_cutoff.z);
-    return uvec3(pair.x, pair.y - (span & 255u), span >> 8u);
-}
-
-void main() {
-    uint idx = gl_GlobalInvocationID.x;
+void cull_child(uvec2 pair, bool alive, bool checked) {
     uint lane = gl_LocalInvocationIndex;
     uint pass_mode = pc.pass_mode;
-    uint work_limit = (pass_mode == 2u) ? pass2_post_count : u.inst_and_residency.y;
     uint max_vis_cap = min(max(max_visible_clusters, 1u), 0x00FFFFFFu);
-    bool alive = idx < work_limit;
-
-    uint inst_idx = 0u;
-    uint cluster_idx = 0u;
+    uint inst_idx = pair.x;
+    uint cluster_idx = pair.y;
     uint is_hw = 0u;
     uint is_sw = 0u;
     uint plant = 0u;
@@ -378,33 +357,7 @@ void main() {
     uint index_offset = 0u;
     uint vertex_offset = 0u;
 
-    if (pass_mode == 2u) {
-        uvec2 pair = alive ? post_candidates[idx] : uvec2(0u);
-        inst_idx = pair.x;
-        cluster_idx = pair.y;
-        if (u.scale_and_capacities.x == 1.0 && (u.inst_and_residency.w & 2u) == 0u) {
-            uint group = lane / BRANCH_LANES;
-            if ((lane % BRANCH_LANES) == 0u) {
-                hidden_branch[group] = alive ? branch_rejection(pair) : uvec3(0u);
-            }
-            barrier();
-            uvec3 skip = hidden_branch[group];
-            if (inst_idx == skip.x && cluster_idx - skip.y < skip.z) alive = false;
-        }
-    }
     if (alive) {
-        if (pass_mode != 2u) {
-            uint clusters_per_mesh = u.counts_and_hiz.x;
-            if (clusters_per_mesh > 0u) {
-                inst_idx = idx / clusters_per_mesh;
-                cluster_idx = idx % clusters_per_mesh;
-            } else {
-                uvec2 cand = live_candidate(idx);
-                inst_idx = cand.x;
-                cluster_idx = cand.y;
-            }
-        }
-
         GpuClusterRecord rec = clusters[cluster_idx];
         GpuInstanceTransform inst = instances[inst_idx];
         uint inst_flags = nanite_inst_flags(inst);
@@ -423,9 +376,15 @@ void main() {
             inst.col3.w *= abs(global_scale);
         }
         float scale = nanite_inst_scale(inst);
+        vec3 center = nanite_transform_point(inst, rec.bounds_center_radius.xyz);
+        float rest_radius = rec.bounds_center_radius.w * scale;
+        float radius = rest_radius;
+        if ((inst_flags & NANITE_INST_FLAG_WIND_BOUNDS) != 0u) {
+            radius = wind_radius(inst, center, radius, rec.bounds_center_radius.xyz);
+        }
         bool draw_cluster = false;
 
-        if (pass_mode == 2u) {
+        if (checked) {
             draw_cluster = true;
         } else if ((inst_flags & NANITE_INST_FLAG_TERRAIN_BOUNDS) == 0u || !subpixel_terrain(inst)) {
             bool skip_viewmodel = ((u.inst_and_residency.w & 1u) != 0u)
@@ -466,8 +425,6 @@ void main() {
             }
 
             if (draw_cluster) {
-                vec3 center = nanite_transform_point(inst, rec.bounds_center_radius.xyz);
-                float radius = rec.bounds_center_radius.w * scale;
                 if (!sphere_in_frustum(center, radius)) {
                     draw_cluster = false;
                 }
@@ -506,25 +463,23 @@ void main() {
         }
 
         if (draw_cluster) {
-            vec3 center = nanite_transform_point(inst, rec.bounds_center_radius.xyz);
-            float radius = rec.bounds_center_radius.w * scale;
             float dist_center = length(center - u.cam_pos_and_near.xyz);
             // Split between HW raster queue (large triangles or near-plane clips)
             // and SW raster queue.
             tri_count = cluster_tri_count(rec);
             float near_plane = u.cam_pos_and_near.w;
             bool near_clip = (dist_center - radius) <= (near_plane * 1.5);
-            float d = max(dist_center - radius, near_plane);
-            float proj_r_px = (radius * u.viewport_and_lod.x) / (2.0 * d * max(u.viewport_and_lod.y, 1e-5));
+            float d = max(dist_center - rest_radius, near_plane);
+            float proj_r_px = (rest_radius * u.viewport_and_lod.x) / (2.0 * d * max(u.viewport_and_lod.y, 1e-5));
             float tri_area_px = (PI * proj_r_px * proj_r_px) / max(float(tri_count), 1.0);
 
             bool software = !near_clip && tri_area_px <= u.viewport_and_lod.w;
             if (software && (inst_flags & NANITE_INST_FLAG_WIND_BOUNDS) != 0u) {
                 bool occluded;
-                is_sw = uint(visible_samples(inst, center, radius, rec.bounds_center_radius.xyz, occluded, depth_only));
+                is_sw = uint(visible_samples(center, radius, occluded, depth_only));
                 const uint plant_flags = NANITE_INST_FLAG_WIND_BOUNDS | NANITE_INST_FLAG_WIND_MAT4 | NANITE_INST_FLAG_TWO_SIDED;
                 if (depth_only && inst_flags == plant_flags && rec.cone_axis_cutoff.x == 2.0
-                    && min(work_limit, max_vis_cap) <= uint(sw_queue.length())) {
+                    && min(max(u.raster_size.w, u.inst_and_residency.y), max_vis_cap) <= uint(sw_queue.length())) {
                     plant = is_sw;
                     index_offset = rec.index_offset + 3u * tri_count;
                     plant_vertices = uint(rec.cone_axis_cutoff.y);
@@ -610,5 +565,72 @@ void main() {
         if (sw_slot < uint(u.scale_and_capacities.w)) {
             sw_queue[sw_slot >> 2u][sw_slot & 3u] = vis_slot | (depth_only ? NANITE_SW_DEPTH_ONLY : 0u);
         }
+    }
+}
+
+// Each tagged candidate represents one placement of a spatial branch.
+// The low byte counts branch inputs, the high byte counts survivors.
+// A workgroup needs at most 64 slots and can expand four branches at once.
+const uint BRANCH = 0x80000000u;
+shared uint branch_counts;
+shared uvec3 survivors[64];
+
+void visit_branch(uvec2 pair) {
+    uint first = pair.y & ~BRANCH;
+    GpuClusterRecord rec = clusters[first];
+    bool expand = true;
+    if (u.scale_and_capacities.x == 1.0 && (u.inst_and_residency.w & 2u) == 0u) {
+        GpuInstanceTransform inst = instances[pair.x];
+        vec4 bound = rec.parent_bounds_center_radius;
+        vec3 center = nanite_transform_point(inst, bound.xyz);
+        float radius = bound.w * nanite_inst_scale(inst);
+        bool occluded, depth_only;
+        radius = wind_radius(inst, center, radius, bound.xyz);
+        expand = visible_samples(center, radius, occluded, depth_only);
+        // The old pyramid can only defer the whole branch. The new one
+        // must prove it is still hidden before any child can be lost.
+        if (occluded && pc.pass_mode == 1u) {
+            uint slot = atomicAdd(post_count, 1u);
+            if (slot < max_post_candidates) post_candidates[slot] = pair;
+        }
+    }
+    uint slot = atomicAdd(branch_counts, expand ? 257u : 1u) >> 8u;
+    if (expand) survivors[slot] = uvec3(pair.x, first, uint(rec.cone_axis_cutoff.z) >> 8u);
+}
+
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    uint lane = gl_LocalInvocationIndex;
+    bool post = pc.pass_mode == 2u;
+    uint limit = post ? pass2_post_count : u.inst_and_residency.y;
+    bool alive = idx < limit;
+    if (lane == 0u) branch_counts = 0u;
+    barrier();
+    uvec2 pair = uvec2(0u);
+    if (alive) {
+        uint width = u.counts_and_hiz.x;
+        if (post) pair = post_candidates[idx];
+        else if (width != 0u) pair = uvec2(idx / width, idx % width);
+        else pair = live_candidate(idx);
+    }
+    bool branch = (pair.y & BRANCH) != 0u;
+    if (branch) visit_branch(pair);
+    barrier();
+    uint count = branch_counts >> 8u;
+    uint active_lanes = min(64u, limit - min(limit, gl_WorkGroupID.x * 64u));
+    uint direct = uint((branch_counts & 255u) < active_lanes);
+    for (uint wave = 0u; wave < direct + (count + 3u) / 4u; ++wave) {
+        bool leaf = wave < direct;
+        uvec2 child = pair;
+        bool valid = alive && !branch;
+        if (!leaf) {
+            uint slot = (wave - direct) * 4u + lane / 16u;
+            uvec3 group = survivors[min(slot, count - 1u)];
+            child = group.xy + uvec2(0u, lane % 16u);
+            valid = slot < count && lane % 16u < group.z;
+        }
+        // Only individual post entries have already passed the DAG cut.
+        cull_child(child, valid, post && leaf);
+        barrier();
     }
 }
