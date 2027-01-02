@@ -3,6 +3,43 @@
 #[allow(clippy::wildcard_imports, reason = "handlers share the parent's helpers")]
 use super::*;
 
+fn handle(mesh: &mut Mesh, name: &str, command: &Value, _lookup: &super::registry::Lookup<'_>) -> Result<Value, String> {
+    run(mesh, name, command)?.ok_or_else(|| format!("{name} is not a native command"))
+}
+
+const RETOPO_PARAMS: &[super::registry::Param] = &[
+    super::registry::Param { name: "command", ty: super::registry::ParamType::Text, required: true },
+    super::registry::Param { name: "faces", ty: super::registry::ParamType::Integer, required: false },
+    super::registry::Param { name: "target_faces", ty: super::registry::ParamType::Integer, required: false },
+    super::registry::Param { name: "edge", ty: super::registry::ParamType::Number, required: false },
+    super::registry::Param { name: "guides", ty: super::registry::ParamType::Any, required: false },
+    super::registry::Param { name: "guide_vertices", ty: super::registry::ParamType::Ids, required: false },
+    super::registry::Param { name: "keep_rings", ty: super::registry::ParamType::Any, required: false },
+    super::registry::Param { name: "boundary", ty: super::registry::ParamType::Any, required: false },
+    super::registry::Param { name: "part", ty: super::registry::ParamType::Text, required: false },
+    super::registry::Param { name: "save", ty: super::registry::ParamType::Any, required: false },
+    super::registry::Param { name: "source", ty: super::registry::ParamType::Any, required: false },
+];
+
+const RETOPO_STRIP_PARAMS: &[super::registry::Param] = &[
+    super::registry::Param { name: "command", ty: super::registry::ParamType::Text, required: true },
+    super::registry::Param { name: "guide", ty: super::registry::ParamType::Any, required: false },
+    super::registry::Param { name: "vertices", ty: super::registry::ParamType::Ids, required: false },
+    super::registry::Param { name: "segments", ty: super::registry::ParamType::Integer, required: false },
+    super::registry::Param { name: "width", ty: super::registry::ParamType::Number, required: false },
+    super::registry::Param { name: "rows", ty: super::registry::ParamType::Integer, required: false },
+    super::registry::Param { name: "closed", ty: super::registry::ParamType::Bool, required: false },
+    super::registry::Param { name: "part", ty: super::registry::ParamType::Text, required: false },
+    super::registry::Param { name: "save", ty: super::registry::ParamType::Any, required: false },
+];
+
+/// Retopo commands.
+pub(super) static COMMANDS: &[super::registry::Command] = &[
+    super::registry::Command { name: "retopo", params: RETOPO_PARAMS, kind: super::registry::Kind::Edit, lock: super::registry::LockRule::Subject, doc: "Retopologise the mesh or a part toward a face or edge target.", handler: handle },
+    super::registry::Command { name: "retopo_strip", params: RETOPO_STRIP_PARAMS, kind: super::registry::Kind::Edit, lock: super::registry::LockRule::Subject, doc: "Retopologise a strip of quads along a guide.", handler: handle },
+];
+
+
 pub(super) fn run(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Value>, String> {
     Ok(Some(match name {
         "retopo" => retopo_command(mesh, command)?,
