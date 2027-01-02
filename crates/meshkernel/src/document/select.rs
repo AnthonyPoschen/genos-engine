@@ -9,7 +9,7 @@ use super::view::{axes_of, into_part, limit_json, limit_lines, view_copy, wear_c
     clippy::too_many_lines,
     reason = "each arm is one command in a dispatch table"
 )]
-pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Value>, String> {
+pub(crate) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Value>, String> {
     let none = Change::default();
     let reply = match name {
         "select_mode" => {
