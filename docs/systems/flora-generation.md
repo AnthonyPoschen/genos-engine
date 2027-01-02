@@ -162,6 +162,12 @@ See the [viewer integration](../../debug/geometry/src/main.rs) and [replay loop]
 - **Idle movement.** Strength 0 freezes the plant, 0.2 gives a light sway and 1 gives full sway.
   Two waves drive a [cubic bend](../../crates/render/shaders/strands.glsl). The root and its tangent stay fixed.
   The normal follows the bend. Both projections share the phase and pose. Limbs follow the stem without individual physics.
+- **Projected wind in the cluster renderer.** Estimate the size of each plant from its extent, camera-space depth and the focal length of the most magnified view.
+  Motion stops at 12 projected pixels, eases in with a smoothstep and reaches full strength at 40 pixels.
+  A scope restores wind at the current phase. The transition uses 32 strength steps shared across the 16 phase buckets.
+  Lower joints rotate less than upper ones. Rigid detail and rocks stay still.
+  The physical span controls motion even when a draw overrides its geometry level. Parallel and shared mirror views conservatively keep full motion.
+  Run `cargo test -p genos-render --lib plant_wind_fades` to check the tip and root as the lens changes.
 - **Quality.** `economy_levels()` replaces only the finest woody meshes.
   Broader sprays and simpler leaves preserve much of the projected area. Gaps can still move.
   Grass keeps its finest blades and seed heads in both quality modes. Lower levels use fewer, wider blades.

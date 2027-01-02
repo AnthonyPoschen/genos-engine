@@ -41,6 +41,7 @@ fn tree_level(
 }
 
 struct TreeSource<'a> {
+    wind_focal: f32,
     source: &'a DrawKind,
     first: usize,
     forward: [f32; 3],
@@ -166,7 +167,7 @@ impl NaniteWorldCompiler {
                 focal_px,
                 magnification,
                 kind,
-                Some(&TreeSource { source, first: 0, forward: input.forward }),
+                Some(&TreeSource { wind_focal: input.focal_px, source, first: 0, forward: input.forward }),
             );
         }
 
@@ -202,7 +203,7 @@ impl NaniteWorldCompiler {
                 focal_px,
                 magnification,
                 kind,
-                Some(&TreeSource { source, first: 0, forward: input.forward }),
+                Some(&TreeSource { wind_focal: input.focal_px, source, first: 0, forward: input.forward }),
             );
         }
         if alt_count > 0 && head < vertices.len() {
@@ -219,7 +220,7 @@ impl NaniteWorldCompiler {
                 focal_px,
                 magnification,
                 kind,
-                Some(&TreeSource { source, first: head, forward: input.forward }),
+                Some(&TreeSource { wind_focal: input.focal_px, source, first: head, forward: input.forward }),
             );
         }
         accepted
@@ -269,23 +270,29 @@ impl NaniteWorldCompiler {
             let dy = root[1] - eye[1];
             let dz = root[2] - eye[2];
             let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+            let depth = tree_source.map_or(dist, |source| {
+                let [x, y, z] = source.forward;
+                dx * x + dy * y + dz * z
+            });
             let tree = if kind == BatchKind::Plant && has_clusters && meta.tri_slice.cluster_count > 1 {
-                let depth = tree_source.map_or(dist, |source| {
-                    let [x, y, z] = source.forward;
-                    dx * x + dy * y + dz * z
-                });
                 tree_level(root, depth, height * meta.voxel_brick.extent, focal_px,
                     has_voxels, meta.tri_slice.cluster_count)
             } else {
                 TreeLevel::Full
+            };
+            let motion = if matches!(kind, BatchKind::Rigid | BatchKind::Rock) {
+                0
+            } else {
+                super::wind::level(height * meta.voxel_brick.extent, depth,
+                    tree_source.map_or(focal_px, |s| s.wind_focal))
             };
             let item = PlantPlacement {
                 root,
                 height,
                 cos_yaw,
                 sin_yaw,
-                settled: matches!(kind, BatchKind::Rigid | BatchKind::Rock) || (kind == BatchKind::Grass && dist > 260.),
-                wind_base: wind_bucket_base(root, cos_yaw, sin_yaw),
+                motion,
+                wind_base: if motion == 0 { 0 } else { wind_bucket_base(root, cos_yaw, sin_yaw) },
             };
             // Both views share these placements. The active scope contributes
             // its magnified focal length, promoting the same roots to full detail.
@@ -495,7 +502,7 @@ fn distant_forks_use_only_their_own_brick_bounds_and_colors() {
 }
 
 #[test]
-fn distant_crowns_share_wind_and_keep_sky_gaps_in_the_lighting_upload() {
+fn tiny_crowns_stay_still_and_keep_sky_gaps_in_the_lighting_upload() {
     use crate::foliage::nanite_foliage::WIND_BONE_TABLE_LEN;
     use genos_math::Vec3;
 
@@ -526,7 +533,8 @@ fn distant_crowns_share_wind_and_keep_sky_gaps_in_the_lighting_upload() {
     assert_eq!(brick.meta[2], super::INVALID_GPU_ID);
     let instance = &gust.instances[usize::try_from(brick.mask_and_ids[2]).unwrap()];
     let tip = usize::try_from(instance.col0[3].to_bits()).unwrap();
-    assert_ne!(calm.bone_matrices[tip], gust.bone_matrices[tip]);
+    assert_eq!(gust.bone_matrices[tip], crate::identity_pose());
+    assert_eq!(calm.bone_matrices[tip], gust.bone_matrices[tip]);
     assert!(gust.pool_delta.is_none(), "wind must reuse the species geometry");
 
     let pool = calm.pool_delta.unwrap();

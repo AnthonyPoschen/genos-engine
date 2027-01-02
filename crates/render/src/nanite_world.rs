@@ -10,6 +10,7 @@ mod branches;
 mod candidates;
 mod plants;
 mod terrain;
+mod wind;
 pub(crate) use terrain::FixedTerrainInstance;
 
 use std::collections::hash_map::DefaultHasher;
@@ -308,7 +309,7 @@ struct PlantPlacement {
     cos_yaw: f32,
     sin_yaw: f32,
     wind_base: u32,
-    settled: bool,
+    motion: u8,
 }
 
 struct PlantBatchSubmission {
@@ -1776,7 +1777,7 @@ impl NaniteWorldCompiler {
         if has_plants {
             out.bone_matrices
                 .extend_from_slice(&build_wind_bone_palettes(world.plant_wind));
-            if windy && self.frame_plants.iter().any(|sub| sub.tri_placements.iter().any(|p| !p.settled)) {
+            if windy && self.frame_plants.iter().any(|sub| sub.tri_placements.iter().any(|p| p.motion == wind::FULL)) {
                 crate::foliage::nanite_foliage::append_wind_blends(&mut out.bone_matrices);
             }
         }
@@ -1911,6 +1912,7 @@ impl NaniteWorldCompiler {
         let plant_flags_hi = (NANITE_INST_FLAG_TWO_SIDED
             | NANITE_INST_FLAG_WIND_MAT4
             | NANITE_INST_FLAG_WIND_BOUNDS) << 16;
+        let mut fades = wind::FadeChains::new();
         let mut bounds = [[0; 2]; WIND_PHASE_BUCKETS];
         for (bound, chain) in bounds.iter_mut().zip(bone_matrices.chunks_exact(WIND_BONES_PER_CHAIN)) {
             *bound = wind_bounds(chain);
@@ -1927,15 +1929,17 @@ impl NaniteWorldCompiler {
                 let first = u32::try_from(instances.len()).unwrap_or(0);
                 meta.append_candidates(candidates, first, sub.tri_placements.len());
                 for p in &sub.tri_placements {
+                    let fixed = p.motion == 0 || !windy;
+                    let base = if fixed { 0 } else { fades.base(bone_matrices, p.wind_base, p.motion) };
                     let model = plant_model_matrix(p.root, p.height, p.cos_yaw, p.sin_yaw);
                     let mut xform =
                         make_instance_transform(model, sub.object_id, true, eye, relative_z)
-                            .with_skin(p.wind_base, if p.settled || !windy { 1 } else { wind_chain_len })
+                            .with_skin(base, if fixed { 1 } else { wind_chain_len })
                             .with_material(mat_idx, 0);
                     xform.col1[3] =
                         f32::from_bits(plant_flags_hi | (xform.col1[3].to_bits() & 0xFFFF));
                     let bucket = usize::try_from(p.wind_base).unwrap_or(0) / WIND_BONES_PER_CHAIN;
-                    xform.meta[2..].copy_from_slice(if p.settled { &[0, 0] } else { &bounds[bucket] });
+                    xform.meta[2..].copy_from_slice(if fixed { &[0, 0] } else { &bounds[bucket] });
                     instances.push(xform);
                 }
             }
@@ -1955,9 +1959,12 @@ impl NaniteWorldCompiler {
                             model[13] -= eye[1];
                             model[14] -= eye[2];
                         }
+                        let tip = if p.motion == 0 || !windy { 0 } else {
+                            fades.base(bone_matrices, p.wind_base, p.motion) + 3
+                        };
                         instances.push(
                             GpuInstanceTransform::from_matrix(model, sub.object_id, true)
-                                .with_skin(p.wind_base + 3, 1)
+                                .with_skin(tip, 1)
                                 .with_material(voxel_mat_idx, 0),
                         );
 

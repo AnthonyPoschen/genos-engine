@@ -228,7 +228,8 @@ pub(crate) fn build_wind_bone_palettes(wind: PlantWind) -> Vec<[f32; 16]> {
     }
 
     let pivots = [0.25_f32, 0.55, 0.80];
-    let weights = [0.35_f32, 0.55, 0.65];
+    // Stiffen the lower stem while retaining the total tip rotation.
+    let weights = [0.14_f32, 0.63, 0.78];
 
     for bucket in 0..WIND_PHASE_BUCKETS {
         let bucket_f = f32::from(u8::try_from(bucket).unwrap_or(0));

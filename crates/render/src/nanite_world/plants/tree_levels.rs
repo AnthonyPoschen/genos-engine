@@ -150,3 +150,84 @@ fn streaming_both_levels_retains_the_correct_fork_and_scope_detail() {
     assert_eq!(detailed.plant_work.trees, [4, 0, 0]);
     assert_eq!(detailed.candidates.len(), zoom.candidates.len());
 }
+
+#[test]
+fn plant_wind_fades_with_projected_size_and_returns_on_zoom() {
+    let mut world = World::from_scene(genos_scene::Scene::empty(genos_scene::Floor {
+        position: Vec3::ZERO,
+        half_x: 1.,
+        half_z: 1.,
+        color: [0.; 3],
+    }));
+    world.set_plant_wind(0., 1.);
+    let depth = 100.;
+    let index = world
+        .add_plants(
+            vec![[-0.25, 0., 0.], [0.25, 0., 0.], [0., 1., 0.]],
+            vec![[0., 0., 1.]; 3],
+            vec![[0., 1., 0.]; 3],
+            &[Plant {
+                root: Vec3::new(0., 0., depth),
+                height: 1.,
+                yaw: 0.,
+            }],
+        )
+        .unwrap();
+    let DrawKind::Mesh {
+        surface: Some(slot),
+        ..
+    } = world.objects[index].kind
+    else {
+        panic!("missing planted mesh");
+    };
+    let placement = world.plants[&slot].iter().next().unwrap().record;
+    let mut compiler = NaniteWorldCompiler::default();
+    let mut draw = |world: &World, span_px: f32, magnification| {
+        compiler.begin_frame();
+        compiler.push_plant_batch(
+            world,
+            &NanitePlantInput {
+                forward: [0., 0., 1.],
+                magnification,
+                focal_px: span_px * depth,
+                key: 1,
+                object_id: 1,
+                color: [1.; 3],
+                emission: [0.; 3],
+                roughness: 0.9,
+                metallic: 0.,
+                material_flags: 0,
+                obj_index: Some(index),
+                placements: &[placement],
+                branches: CopyRanges::default(),
+                eye: [0.; 3],
+            },
+        );
+        let frame = compiler.finish_frame(world, [0.; 3], 0., 0., [0., 0., 1.], None);
+        let instance = frame.instances[0];
+        let base = usize::try_from(instance.skin_base()).unwrap();
+        let count = instance.skin_count();
+        assert_eq!(frame.bone_matrices[base], crate::identity_pose());
+        let tip = frame.bone_matrices[base + usize::try_from(count - 1).unwrap()];
+        (
+            count,
+            genos_math::Mat4::from_cols(tip).transform_point(Vec3::Y) - Vec3::Y,
+        )
+    };
+
+    let full = draw(&world, 40., 1.);
+    assert_eq!(full.0, 4);
+    let high = draw(&world, 32., 1.);
+    let low = draw(&world, 20., 1.);
+    assert_eq!((high.0, low.0), (4, 4));
+    assert!(low.1.length() < high.1.length() && high.1.length() < full.1.length());
+    for sway in [low.1, high.1] {
+        assert!(sway.normalize().dot(full.1.normalize()) > 0.99);
+    }
+    assert_eq!(draw(&world, 8., 1.), (1, Vec3::ZERO));
+    assert_eq!(draw(&world, 48., 6.), full);
+    world.set_lod_scale(index, 0.125).unwrap();
+    assert_eq!(draw(&world, 20., 1.), low);
+    world.set_lod_scale(index, 8.).unwrap();
+    assert_eq!(draw(&world, 8., 1.), (1, Vec3::ZERO));
+}
