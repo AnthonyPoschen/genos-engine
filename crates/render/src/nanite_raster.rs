@@ -306,6 +306,18 @@ pub fn voxelize_triangles(
     material_id: u32,
     bone_index: u16,
 ) -> VoxelBrick {
+    voxelize_with_samples(positions, indices, material_id, bone_index, |_, _, _| {})
+}
+
+/// Reuse the occupancy walk to bake a small colour volume. Report each
+/// triangle once, with its touched cells and twice its area.
+pub(crate) fn voxelize_with_samples(
+    positions: &[[f32; 3]],
+    indices: &[u32],
+    material_id: u32,
+    bone_index: u16,
+    mut sample: impl FnMut([u32; 3], u64, f32),
+) -> VoxelBrick {
     let mut bmin = [f32::INFINITY; 3];
     let mut bmax = [f32::NEG_INFINITY; 3];
     let mut any_vertex = false;
@@ -359,6 +371,7 @@ pub fn voxelize_triangles(
         normal_acc[1] += n[1];
         normal_acc[2] += n[2];
 
+        let mut cells = 0_u64;
         // Sample triangle surface on a 5x5 barycentric lattice to mark intersected cells
         // without filling empty sky gaps between separate leaves.
         for iu in 0..=4_u8 {
@@ -377,9 +390,11 @@ pub fn voxelize_triangles(
                 let bit = u32::try_from(cx).unwrap_or(0)
                     + u32::try_from(cy).unwrap_or(0) * 4
                     + u32::try_from(cz).unwrap_or(0) * 16;
-                mask |= 1_u64 << bit;
+                cells |= 1_u64 << bit;
             }
         }
+        mask |= cells;
+        sample(*tri, cells, (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt());
     }
 
     let unit_n = normalize3(normal_acc);

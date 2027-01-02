@@ -531,11 +531,22 @@ void main() {
         vec3 tint = crown
             ? lighting_unpack_rgb9e5(row < 2u ? mat.extra_flags.z : mat.extra_flags.w)
             : vec3(0.72 + 0.12 * float(row));
+        // The geometry can switch before the pigment is subpixel. Filter the
+        // colour volume toward the canopy average as the last cells shrink.
+        float sky = 1.;
+        if (crown) {
+            vec4 surface = unpackUnorm4x8(indices[rec.index_offset + cell]);
+            vec3 vertical = vec3(u.view_proj[0].y, u.view_proj[1].y, u.view_proj[2].y);
+            float focal = length(vertical) * 0.5 * float(u.viewport_and_bin.y);
+            float span = rec.bounds_center_radius.w * (2. / sqrt(3.)) * nanite_inst_scale(inst);
+            float depth = max(dot(voxel_from_eye, u.view_forward_and_ortho.xyz), 1.e-5);
+            tint = mix(tint, surface.rgb, smoothstep(2., 7., span * focal / depth));
+            sky = surface.a;
+        }
         vec3 albedo = clamp(mat.base_color_factor.rgb * tint, vec3(0.0), vec3(1.0));
         bool leaf = crown && (mat.extra_flags.y & 2u) != 0u && green_leaf(albedo);
         if (leaf) {
-            uint sky = indices[rec.index_offset + (cell >> 2u)];
-            albedo *= unpackUnorm4x8(sky)[cell & 3u];
+            albedo *= sky;
         }
         float film = weather_surface(voxel_center + u.world_origin_and_pad.xyz, normal, true, 0u, 0.0,
                         albedo, normal, roughness, metallic);

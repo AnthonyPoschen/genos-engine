@@ -25,7 +25,7 @@ fn tree_level(
         u16::try_from(seed.wrapping_mul(0x9e37_79b9) >> 16).unwrap_or_default(),
     ) / 65535.;
     let projected = extent * focal_px;
-    if crown && projected < distance * (8. + 6. * rank) {
+    if crown && projected < distance * (7. + 5. * rank) {
         return TreeLevel::Crown;
     }
     // Keep the nearest possible edge in the finer level. Both eyes and
@@ -402,7 +402,7 @@ impl NaniteWorldCompiler {
             branch.cluster_base += tri_alloc.slice.cluster_base;
         }
         let voxel_alloc = if built.voxel_brick.occupied_count() > 0 {
-            Some(self.append_clusters_to_pool(&[built.voxel_cluster], &[], &built.voxel_sky, false))
+            Some(self.append_clusters_to_pool(&[built.voxel_cluster], &[], built.voxel_surface.as_slice(), false))
         } else {
             None
         };
@@ -429,7 +429,7 @@ impl NaniteWorldCompiler {
                     slice: va.slice,
                     vertex_span: va.vertex_span,
                     index_span: va.index_span,
-                    bytes: cluster_payload_bytes(1, 0, built.voxel_sky.len()),
+                    bytes: cluster_payload_bytes(1, 0, built.voxel_surface.len()),
                     last_used_frame: self.frame_seq,
                     pinned: false,
                 },
@@ -533,7 +533,9 @@ fn distant_crowns_share_wind_and_keep_sky_gaps_in_the_lighting_upload() {
     let pool = calm.pool_delta.unwrap();
     let rec = pool.clusters[usize::try_from(brick.mask_and_ids[3]).unwrap()];
     let start = usize::try_from(rec.index_offset).unwrap();
-    let sky = pool.indices[start..start + 16].iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>();
+    let cells = &pool.indices[start..start + 64];
+    let sky = cells.iter().map(|v| v.to_le_bytes()[3]).collect::<Vec<_>>();
+    assert_eq!(&cells[0].to_le_bytes()[..3], &[0, 255, 0]);
     assert_eq!(&brick.mask_and_ids[..2], &[0x1001, 0]);
     assert!(sky[0] > 0 && sky[0] < sky[12], "lower leaves need overhead shade");
     assert_eq!(sky[12], 255);

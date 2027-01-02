@@ -6,7 +6,7 @@ pub(crate) mod visibility;
 use genos_math::floor_i32;
 
 use crate::foliage::plants::PlantWind;
-use crate::nanite_raster::{voxelize_triangles, VoxelBrick};
+use crate::nanite_raster::{voxelize_with_samples, VoxelBrick};
 use crate::nanite_scene::build_runtime_clusters;
 use crate::nanite_vis::{GpuClusterRecord, INVALID_GPU_ID};
 use crate::world::identity_pose;
@@ -36,8 +36,8 @@ pub struct CachedFoliageMesh {
     pub indices: Vec<u32>,
     pub voxel_brick: VoxelBrick,
     pub voxel_cluster: GpuClusterRecord,
-    /// One sky visibility byte per cell in voxel mask order. Empty cells use zero.
-    pub voxel_sky: [u32; 16],
+    /// Linear reflectance and sky visibility, in voxel mask order.
+    pub voxel_surface: Box<[u32; 64]>,
     pub avg_color: [f32; 3],
 }
 
@@ -59,6 +59,55 @@ pub fn build_foliage_clusters(
 ) -> CachedFoliageMesh {
     let uv = super::blade::coordinates(positions, colors);
     with_coordinates(positions, positions, normals, colors, &uv, material_id)
+}
+
+// A broad leaf and a tessellated twig should contribute by area, independent
+// of the number of triangles used to model them.
+fn accumulate_tint(
+    volume: &mut [[f32; 4]; 64],
+    colors: &[[f32; 3]],
+    tri: [u32; 3],
+    mut cells: u64,
+    area: f32,
+) {
+    if cells == 0 || area <= 0. {
+        return;
+    }
+    let weight = area / f32::from(u8::try_from(cells.count_ones()).unwrap_or(1));
+    let mut sample = [0.; 3];
+    for index in tri {
+        let Some(color) = colors.get(usize::try_from(index).unwrap_or(usize::MAX)) else { return };
+        for k in 0..3 {
+            sample[k] += color[k] * (weight / 3.);
+        }
+    }
+    while cells != 0 {
+        let cell = &mut volume[usize::try_from(cells.trailing_zeros()).unwrap_or(0)];
+        for k in 0..3 {
+            cell[k] += sample[k];
+        }
+        cell[3] += weight;
+        cells &= cells - 1;
+    }
+}
+
+fn mean_albedo(colors: &[[f32; 3]]) -> [f32; 3] {
+    if colors.is_empty() {
+        [0.25, 0.45, 0.15]
+    } else {
+        let mut sum = [0.0_f64; 3];
+        for c in colors {
+            sum[0] += f64::from(c[0]);
+            sum[1] += f64::from(c[1]);
+            sum[2] += f64::from(c[2]);
+        }
+        let inv = 1.0 / f64::from(u32::try_from(colors.len()).unwrap_or(1).max(1));
+        [
+            genos_math::f32_from_f64(sum[0] * inv).clamp(0.0, 1.0),
+            genos_math::f32_from_f64(sum[1] * inv).clamp(0.0, 1.0),
+            genos_math::f32_from_f64(sum[2] * inv).clamp(0.0, 1.0),
+        ]
+    }
 }
 
 fn with_coordinates(
@@ -86,7 +135,7 @@ fn with_coordinates(
                 reserved: 0,
             },
             voxel_cluster: empty_voxel_cluster(material_id),
-            voxel_sky: [0; 16],
+            voxel_surface: Box::new([0; 64]),
             avg_color: [0.25, 0.45, 0.15],
         };
     }
@@ -106,38 +155,29 @@ fn with_coordinates(
     let seq_indices: Vec<u32> = (0..positions.len())
         .map(|i| u32::try_from(i).unwrap_or(0))
         .collect();
-    let voxel_brick = voxelize_triangles(positions, &seq_indices, material_id, 0);
-    let voxel_sky = std::array::from_fn(|column| {
-        let y = u32::try_from(column & 3).unwrap_or(0);
-        let z = u32::try_from(column >> 2).unwrap_or(0);
-        pack_unorm4x8(std::array::from_fn(|x| {
-            let x = u32::try_from(x).unwrap_or(0);
-            if !voxel_brick.is_occupied(x, y, z) {
-                return 0.;
-            }
-            let [x, y, z] = voxel_brick.cell_center(x, y, z);
-            let ceiling = y + voxel_brick.extent * 0.125;
-            cover.visibility(genos_math::Vec3::new(x, ceiling, z))
-        }))
+    let mut volume = [[0_f32; 4]; 64];
+    let voxel_brick = voxelize_with_samples(positions, &seq_indices, material_id, 0, |tri, cells, area| {
+        accumulate_tint(&mut volume, colors, tri, cells, area);
     });
 
-    let avg_color = if colors.is_empty() {
-        [0.25, 0.45, 0.15]
-    } else {
-        let mut sum = [0.0_f64; 3];
-        for c in colors {
-            sum[0] += f64::from(c[0]);
-            sum[1] += f64::from(c[1]);
-            sum[2] += f64::from(c[2]);
+    let avg_color = mean_albedo(colors);
+    let voxel_surface = std::array::from_fn(|i| {
+        let id = u32::try_from(i).unwrap_or(0);
+        let (x, y, z) = (id & 3, (id >> 2) & 3, id >> 4);
+        if !voxel_brick.is_occupied(x, y, z) {
+            return 0;
         }
-        let inv = 1.0 / f64::from(u32::try_from(colors.len()).unwrap_or(1).max(1));
-        [
-            genos_math::f32_from_f64(sum[0] * inv).clamp(0.0, 1.0),
-            genos_math::f32_from_f64(sum[1] * inv).clamp(0.0, 1.0),
-            genos_math::f32_from_f64(sum[2] * inv).clamp(0.0, 1.0),
-        ]
-    };
-
+        let [x, y, z] = voxel_brick.cell_center(x, y, z);
+        let ceiling = y + voxel_brick.extent * 0.125;
+        let sky = cover.visibility(genos_math::Vec3::new(x, ceiling, z));
+        let [red, green, blue, weight] = volume[i];
+        let [red, green, blue] = if weight > 0. {
+            [red / weight, green / weight, blue / weight]
+        } else {
+            avg_color
+        };
+        pack_unorm4x8([red, green, blue, sky])
+    });
     let half_ext = voxel_brick.extent * 0.5;
     let center = [
         voxel_brick.min[0] + half_ext,
@@ -169,7 +209,7 @@ fn with_coordinates(
         indices,
         voxel_brick,
         voxel_cluster,
-        voxel_sky,
+        voxel_surface: Box::new(voxel_surface),
         avg_color,
     }
 }
@@ -373,6 +413,21 @@ fn prepare_blades(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn distant_crown_keeps_colour_variation_within_a_row() {
+        let leaves = [
+            [0., 0., 0.], [0.1, 0., 0.], [0., 0., 0.1],
+            [1., 0., 0.], [0.9, 0., 0.], [1., 0., 0.1],
+        ];
+        let colors = [[0.8, 0.1, 0.]; 3].into_iter().chain([[0., 0.6, 0.2]; 3]).collect::<Vec<_>>();
+        let mesh = super::build_foliage_clusters(&leaves, &[[0., 1., 0.]; 6], &colors, 0);
+        let left = mesh.voxel_surface[0].to_le_bytes();
+        let right = mesh.voxel_surface[3].to_le_bytes();
+        assert!(left[0] > 200 && left[1] < 30);
+        assert!(right[1] > 150 && right[0] == 0);
+        assert_eq!(&mesh.voxel_surface[1..3], &[0, 0]);
+    }
 
     #[test]
     fn grass_reuses_three_templates_and_keeps_each_surviving_tip() {

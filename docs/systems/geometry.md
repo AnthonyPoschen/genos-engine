@@ -188,6 +188,16 @@ count to the colour count omits that later depth work.
 
 ## Screen-space vegetation
 
+For Nanite trees, check the final crown transition as a separate step.
+Each placement switches to its 4×4×4 crown between 7 and 12 projected
+pixels, staggered by the placement seed. The occupancy bake records
+area-weighted RGB and sky visibility together. This adds 192 bytes per
+shared crown. The shader retains the cell colours down to seven pixels,
+then blends towards the two canopy tints as the crown shrinks to two
+pixels. This blend depends on the current view and uses no frame history.
+Run `cargo test -p genos-render --lib crown` to check colour variation,
+gaps, wind and the first frame after a change in zoom.
+
 At default zoom, press V to step from the ridge to the 8× optic and then to the native 8× control.
 The mountain and nursery distance views use the same sequence. The lens covers 80% of
 the image height. The benchmark changes the fixture locally. The game optic and
