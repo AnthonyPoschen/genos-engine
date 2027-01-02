@@ -364,6 +364,15 @@ impl World {
         self.landscape_parts(scene, false)
     }
 
+    /// Render-only meshes in landscape coordinates can span many cells.
+    /// The full landscape already owns the casters and collision.
+    pub(crate) fn terrain_level_draws(&mut self, scene: &GltfScene) -> Vec<(usize, usize)> {
+        self.import_parts(scene, &crate::world::identity_pose(), false, None, None, Import::ShareTiles)
+            .into_iter()
+            .map(|part| (part.instance, part.object))
+            .collect()
+    }
+
     /// Keep large draws independently replaceable when the terrain streams detail.
     pub fn landscape_parts(
         &mut self, scene: &GltfScene, stream: bool,

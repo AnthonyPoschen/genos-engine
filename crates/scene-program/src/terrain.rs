@@ -421,11 +421,20 @@ impl Stream {
                     .add_model(&model)
                     .map_err(|err| format!("terrain model {path}: {err}"))?;
                 imported_plants::extract(world, &mut model, &mut slots)?;
-                lease.with_dags(|| damage.add_model(world, &model, fixed, &obstacles, scenery_cells.is_some(), |instance, draw| {
-                    if let Some(&slot) = slots.get(&instance) {
-                        children.bind(slot, draw);
+                let mapping = lease.with_dags(|| {
+                    damage.add_model(world, &model, fixed, &obstacles, scenery_cells.is_some(), |instance, draw| {
+                        if let Some(&slot) = slots.get(&instance) {
+                            children.bind(slot, draw);
+                        }
+                    })
+                });
+                match genos_load::load_object_levels(&dir.join(path)) {
+                    Ok(Some((levels, lease))) => {
+                        lease.with_dags(|| world.add_object_levels(&model, &mapping, &levels));
                     }
-                }));
+                    Ok(None) => {}
+                    Err(error) => eprintln!("genos: keeping original geometry for {path}: {error}"),
+                }
             }
             Ok::<_, String>(())
         })?;

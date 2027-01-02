@@ -238,6 +238,45 @@ fn calculate(
     out
 }
 
+impl FrameDemand {
+    /// Hidden prototypes have no meaningful world-space pose. Use the already
+    /// projected copies, once per selected material, including on readback.
+    pub(crate) fn with_levels(mut self, world: &World, levels: &[crate::pack::scenery::LevelView]) -> Self {
+        if levels.is_empty() { return self; }
+        let color = atlas_live(&world.color_atlas);
+        let normal = atlas_live(&world.normal_atlas);
+        for level in levels {
+            let item = &world.objects[level.object];
+            let Some(surface) = atlas_surface(world, &item.kind) else { continue };
+            let charts = [
+                (true, surface.color, &world.color_atlas),
+                (false, surface.normal, &world.normal_atlas),
+                (false, world.mesh_occlusion(&item.kind).map_or([0; 4], |m| m.rect.map(u32::from)), &world.normal_atlas),
+            ];
+            for (base, rect, atlas) in charts {
+                let Some(i) = texture_index(color, normal, base) else { continue };
+                let side = rect[2].min(rect[3]);
+                if side == 0 { continue; }
+                // Allow two face charts across the short side. Keep at least
+                // eight texels across the tile to avoid sampling its neighbours.
+                let rho = u32_to_f32(side) / (level.pixels * 2.).max(8.);
+                let derivatives = Some(Derivatives {
+                    dudx: rho / u32_to_f32(atlas.width), dvdy: rho / u32_to_f32(atlas.height),
+                    dudy: 0., dvdx: 0.,
+                });
+                let view = &mut self.views[i];
+                if !view.visible || view.derivatives.is_none_or(|d| genos_load::texel_rho(atlas.width, atlas.height, d) > rho) {
+                    view.derivatives = derivatives;
+                }
+                view.distance = if view.visible { view.distance.min(level.depth) } else { level.depth };
+                view.visible = true;
+                self.parts.push(PartDemand { texture: i, object: level.object, visible: true, derivatives });
+            }
+        }
+        self
+    }
+}
+
 struct Frame<'a> {
     world: &'a World,
     eye: [f32; 3],

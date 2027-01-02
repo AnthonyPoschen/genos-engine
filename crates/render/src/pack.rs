@@ -207,6 +207,7 @@ impl GpuOcc {
 }
 
 pub struct Pack {
+    pub(crate) level_views: Vec<scenery::LevelView>,
     pub(crate) copies: std::collections::HashMap<usize, Vec<usize>>,
     /// Visible thin panes, back to front. These never enter the opaque depth pass.
     pub glass: Vec<GpuVertex>,
@@ -589,6 +590,7 @@ pub(crate) struct PlantRaster<'a> {
 pub(crate) struct PixelExtent {
     pub(crate) axes: [[f32; 3]; 2],
     depth: [f32; 4],
+    focal: f32,
 }
 
 impl PixelExtent {
@@ -600,7 +602,11 @@ impl PixelExtent {
         let axes = std::array::from_fn(|axis| std::array::from_fn(|i| {
             (matrix[4 * i + axis].abs() + depth[i].abs()) * viewport[axis] as f32 + depth[i].abs()
         }));
-        Some(Self { axes, depth })
+        let focal = (0..2).map(|axis| {
+            let length = matrix[axis].hypot(matrix[4 + axis]).hypot(matrix[8 + axis]);
+            length * 0.5 * viewport[axis] as f32
+        }).fold(0., f32::max);
+        Some(Self { axes, depth, focal })
     }
 
     fn subpixel(&self, bounds: crate::Bounds) -> bool {
@@ -653,9 +659,11 @@ pub(crate) fn pack_frame_with_lens(
     let lens_planes = lens.map(crate::world::frustum_planes);
     let curved = (view_proj[3] != 0. || view_proj[7] != 0. || view_proj[11] != 0.).then_some(eye);
     let clustered = !prototypes.is_empty() && world.fixed_scenery.len() <= world.objects.len();
-    if clustered {
-        world.scenery_index().select(world, &planes, pixels.as_ref(), eye, &mut visible, &mut batches);
-    }
+    let level_views = if clustered {
+        world.scenery_index().select(world, &planes, pixels.as_ref(), eye, &mut visible, &mut batches)
+    } else {
+        Vec::new()
+    };
     for index in world.loose_objects(clustered) {
         let object = &world.objects[index];
         if let Some(&id) = prototypes.get(index).filter(|&&i| i != usize::MAX) {
@@ -901,6 +909,7 @@ pub(crate) fn pack_frame_with_lens(
         }
     }
     let pack = Pack {
+        level_views,
         copies: batches.into_values().collect(),
         glass,
         grid,

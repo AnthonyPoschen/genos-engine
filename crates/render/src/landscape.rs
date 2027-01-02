@@ -325,6 +325,7 @@ impl World {
                 }
             }
         }
+        self.transfer_levels(old, &range, start);
         if !old.terrain_prototypes.is_empty() {
             self.dormant = None;
             self.scenery.take();

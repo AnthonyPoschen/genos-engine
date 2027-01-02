@@ -118,7 +118,8 @@ impl Damage {
         obstacles: &Obstacles,
         stream: bool,
         mut bind_child: impl FnMut(usize, usize),
-    ) {
+    ) -> Vec<(usize, usize)> {
+        let mut fixed = Vec::new();
         for (instance, index) in world.terrain_parts(model, stream) {
             let name = model.instances[instance]
                 .node_name
@@ -158,6 +159,7 @@ impl Damage {
             else {
                 bind_child(instance, index - first);
                 world.fix_terrain_placement(index);
+                fixed.push((instance, index));
                 continue;
             };
             let object = &mut world.objects[index];
@@ -189,6 +191,7 @@ impl Damage {
                 center_y,
             });
         }
+        fixed
     }
 
     pub(super) fn cache_fragments(&self, world: &mut World, first: usize) {

@@ -204,6 +204,7 @@ const _: () = assert!(size_of::<ShadePush>() == 4);
 #[derive(Clone, Copy, Default)]
 pub(super) struct LiveProfileMeta {
     pub(super) plant_work: crate::nanite_world::PlantWork,
+    pub(super) proxy_work: [usize; 2],
     pub(super) frame: u64,
     pub(super) candidates: u32,
     pub(super) candidate_bytes: usize,

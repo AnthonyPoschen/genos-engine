@@ -1,11 +1,22 @@
 //! Static terrain broad phase. A cell can reject all of its placements
 //! before the Nanite kernel tests the individual instances and clusters.
+pub(crate) mod templates;
+mod levels;
 use super::{relief, PixelExtent};
 use crate::{nanite_world::FixedTerrainInstance, world::fully_outside, Bounds, World};
 use std::{
     collections::{BTreeMap, HashMap},
     sync::Arc,
 };
+
+/// Finest projected copy of a material template and nearest visible depth.
+/// These are computed during the same traversal that picks the geometry.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct LevelView {
+    pub object: usize,
+    pub pixels: f32,
+    pub depth: f32,
+}
 
 #[derive(Debug)]
 struct Cell {
@@ -18,6 +29,7 @@ struct Cell {
 #[derive(Debug, Default)]
 pub(crate) struct Index {
     cells: Vec<Cell>,
+    levels: levels::Hierarchy,
     members: Vec<usize>,
     runs: Vec<(usize, usize)>,
     prototypes: Vec<usize>,
@@ -131,19 +143,33 @@ impl Index {
             }
         }
         let mut slots = HashMap::new();
-        for mut members in cells.into_values() {
-            // Contiguous primitives can be copied into a batch in one operation.
+        // Keep the original prototype order, including when the model has
+        // no companion. A group and its near draws share the same slots.
+        for members in cells.values_mut() {
             members.sort_unstable_by_key(|&i| (world.terrain_prototypes[i], i));
-            let first = index.runs.len();
-            let mut end = index.members.len();
-            for run in members
-                .chunk_by(|&a, &b| world.terrain_prototypes[a] == world.terrain_prototypes[b])
-            {
-                let id = world.terrain_prototypes[run[0]];
-                let slot = *slots.entry(id).or_insert_with(|| {
+            for &i in members.iter() {
+                let id = world.terrain_prototypes[i];
+                slots.entry(id).or_insert_with(|| {
                     index.prototypes.push(id);
                     index.prototypes.len() - 1
                 });
+            }
+        }
+        let grouped = index.build_levels(world, &mut slots);
+        for mut members in cells.into_values() {
+            // Only regular draws enter the runs. Keep all bounds for camera clearance.
+            let mut regular = members.len();
+            if !grouped.is_empty() {
+                members.sort_by_key(|&i| grouped[i]);
+                regular = members.partition_point(|&i| !grouped[i]);
+            }
+            let first = index.runs.len();
+            let mut end = index.members.len();
+            for run in members[..regular]
+                .chunk_by(|&a, &b| world.terrain_prototypes[a] == world.terrain_prototypes[b])
+            {
+                let id = world.terrain_prototypes[run[0]];
+                let slot = slots[&id];
                 end += run.len();
                 index.runs.push((slot, end));
             }
@@ -180,10 +206,8 @@ impl Index {
         // cache lines, even when the glTF interleaves different primitives.
         index.slots.resize(world.fixed_scenery.len(), usize::MAX);
         let mut order = vec![Vec::new(); index.prototypes.len()];
-        let mut start = 0;
-        for &(slot, end) in &index.runs {
-            order[slot].extend_from_slice(&index.members[start..end]);
-            start = end;
+        for &i in &index.members {
+            order[slots[&world.terrain_prototypes[i]]].push(i);
         }
         index.instances.reserve_exact(index.members.len());
         for i in order.into_iter().flatten() {
@@ -218,7 +242,7 @@ impl Index {
         eye: [f32; 3],
         visible: &mut Vec<usize>,
         batches: &mut HashMap<usize, (usize, Vec<usize>)>,
-    ) {
+    ) -> Vec<LevelView> {
         let mut selected = vec![Vec::new(); self.prototypes.len()];
         for cell in &self.cells {
             let projected = world.projected_bounds(cell.bounds, eye);
@@ -266,14 +290,20 @@ impl Index {
                 }
             }
         }
-        for (&id, mut copies) in self.prototypes.iter().zip(selected) {
+        let mut views = self.levels.select(world, planes, pixels, eye, &mut selected, visible);
+        for (slot, (&id, mut copies)) in self.prototypes.iter().zip(selected).enumerate() {
             if copies.is_empty() {
                 continue;
             }
-            let leader = copies.swap_remove(0);
+            let leader = if slot >= self.levels.first_proxy { id } else { copies.swap_remove(0) };
             visible.push(leader);
             batches.insert(id, (leader, copies));
+            if slot >= self.levels.first_proxy {
+                views[slot - self.levels.first_proxy].object = id;
+            }
         }
+        views.retain(|v| v.pixels > 0.);
+        views
     }
 }
 

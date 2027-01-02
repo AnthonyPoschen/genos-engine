@@ -37,10 +37,13 @@ impl FixedTerrainInstance {
         let Some(bounds) = world.fixed_scenery[index] else {
             return Self::default();
         };
-        let transform =
-            GpuInstanceTransform::from_matrix(*pose, 0, false).with_terrain_bounds(bounds);
-        let [x, y, z] = object.bounds.center;
-        let radius = object.bounds.half.iter().copied().fold(0.0_f32, f32::max);
+        Self::placement(*pose, bounds)
+    }
+
+    pub(crate) fn placement(pose: [f32; 16], bounds: Bounds) -> Self {
+        let transform = GpuInstanceTransform::from_matrix(pose, 0, false).with_terrain_bounds(bounds);
+        let [x, y, z] = bounds.center;
+        let radius = bounds.half.iter().copied().fold(0.0_f32, f32::max);
         Self {
             transform,
             center_range: [x, y, z, (radius * 4.0).max(32.0)],
@@ -53,6 +56,7 @@ pub(super) struct Copies {
     pub start: usize,
     pub end: usize,
     pub track: bool,
+    pub proxy: bool,
 }
 
 impl ShapeSubmission {

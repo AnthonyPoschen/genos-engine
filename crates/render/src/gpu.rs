@@ -1402,7 +1402,7 @@ impl Renderer {
         checkpoint("stream");
         self.stream_parts = demand.parts;
         self.fund_stream_pages()?;
-        self.gpu.submit_transfer(self.returning_from_preview)?;
+        self.gpu.submit_transfer(self.returning_from_preview || !pack.level_views.is_empty())?;
         self.returning_from_preview = false;
         let overlay_count = overlay_verts.len() as u32;
         // The dynamic patch belongs to the frame that is about to record.
@@ -7038,6 +7038,9 @@ impl Gpu {
         } else {
             std::mem::replace(&mut self.sampled_normal, Image::empty())
         };
+        // The next view may reuse this handle. Even with the same scene
+        // identity both flights must bind the new image before sampling.
+        self.invalidate_nanite_atlas();
         self.destroy_image(&mut old);
         let image = self.make_atlas_image(width, height, format, mips)?;
         if color {
@@ -8505,7 +8508,7 @@ impl Gpu {
 
     /// Copy staging mip bytes into device images, then blit the finest resident
     /// mip into the device atlas. The fence is polled on the next tick.
-    fn submit_transfer(&mut self, returning: bool) -> Result<(), String> {
+    fn submit_transfer(&mut self, show_copies: bool) -> Result<(), String> {
         if self.transfer_cmd.is_null() || self.transfer_fence.is_null() {
             return Ok(());
         }
@@ -8561,7 +8564,7 @@ impl Gpu {
         }
         self.prepare_atlas_draw(true);
         self.prepare_atlas_draw(false);
-        let show = self.ready_to_show(returning);
+        let show = self.ready_to_show(show_copies);
         let mut last_page = None;
         for (index, level) in &show {
             if let Some(image) = self.record_mip_blit(*index, *level) {
@@ -8645,38 +8648,6 @@ impl Gpu {
         self.transfer_bytes = copied;
         self.transfer_submitted = Some(Instant::now());
         Ok(())
-    }
-
-    /// Finest usable mips whose device image already holds a copy and whose
-    /// atlas blit is stale.
-    fn ready_to_show(&self, returning: bool) -> Vec<(usize, u32)> {
-        let mut out = Vec::new();
-        for source in &self.stream_sources {
-            let Some(level) = self.streamer.finest_resident(source.index) else {
-                continue;
-            };
-            // A new sampled atlas otherwise shows its 1x1 mip for one frame.
-            // Copies earlier in this command buffer are visible to the blit,
-            // and the draw already waits for this transfer's semaphore.
-            let level = if returning && source.sampled && source.shown.is_none() {
-                (0..level).find(|&mip| self.page_copied(source.index, mip)).unwrap_or(level)
-            } else {
-                level
-            };
-            if source.shown == Some(level) {
-                continue;
-            }
-            if self.page_copied(source.index, level) {
-                out.push((source.index, level));
-            }
-        }
-        out
-    }
-
-    fn page_copied(&self, index: usize, level: u32) -> bool {
-        self.stream_pages
-            .iter()
-            .any(|page| page.index == index && page.level == level && page.copied)
     }
 
     fn uncopied_pages(&self) -> (Vec<(usize, u64)>, u64) {

@@ -686,6 +686,7 @@ pub struct World {
     pub reflection_sky: [f32; 3],
     /// Meshes the GPU software tracer sees through their SDFs (GI).
     pub fields: Vec<crate::mesh_field::FieldInstance>,
+    pub(crate) object_levels: Vec<crate::pack::scenery::templates::Layout>,
     pub(crate) terrain_prototypes: Vec<usize>,
     pub(crate) dormant: Option<std::sync::Arc<crate::pack::scenery::Dormant>>,
     pub(crate) scenery: std::sync::OnceLock<std::sync::Arc<crate::pack::scenery::Index>>,
@@ -947,6 +948,7 @@ impl World {
             fields: Vec::new(),
             gltf_surface: None,
             landscape: Vec::new(),
+            object_levels: Vec::new(),
             terrain_prototypes: Vec::new(),
             dormant: None,
             scenery: std::sync::OnceLock::new(),

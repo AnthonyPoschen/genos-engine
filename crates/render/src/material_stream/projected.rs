@@ -350,7 +350,7 @@ impl DemandCache {
     ) -> FrameDemand {
         let reference = || frame_views(world, camera, size[0], size[1], matrix, lens);
         if self.reference {
-            return reference();
+            return reference().with_levels(world, &pack.level_views);
         }
         let fast = !readback && !self.validate && world.objects.len() > LARGE_VIEW;
         let demand = calculate(world, camera, size, matrix, lens, Some((self, pack)), fast.then_some(streamer));
@@ -419,7 +419,7 @@ impl DemandCache {
                 .count();
             eprintln!("mip_check frame={} groups={} fast={} built={} compared={compared} close={close} coarser={coarser} close_losses={close_losses} finer={finer} atlas_losses={lost}",self.tick,self.groups.len(),self.hits,self.misses);
         }
-        demand
+        demand.with_levels(world, &pack.level_views)
     }
 }
 

@@ -6,6 +6,38 @@ const MODE_BYTES: usize = 48;
 pub(super) const MODE_SIZE: u64 = MODE_BYTES as u64;
 
 impl Gpu {
+    /// Finest usable mips whose device image already holds a copy and whose
+    /// atlas blit is stale.
+    pub(super) fn ready_to_show(&self, show_copies: bool) -> Vec<(usize, u32)> {
+        let mut out = Vec::new();
+        for source in &self.stream_sources {
+            let Some(level) = self.streamer.finest_resident(source.index) else {
+                continue;
+            };
+            // A newly selected mesh can introduce the first use of an atlas
+            // already showing its 1x1 mip. Copies earlier in this command
+            // buffer are visible to the blit. The draw waits on its semaphore.
+            let level = if show_copies && source.sampled {
+                (0..level).find(|&mip| self.page_copied(source.index, mip)).unwrap_or(level)
+            } else {
+                level
+            };
+            if source.shown == Some(level) {
+                continue;
+            }
+            if self.page_copied(source.index, level) {
+                out.push((source.index, level));
+            }
+        }
+        out
+    }
+
+    fn page_copied(&self, index: usize, level: u32) -> bool {
+        self.stream_pages
+            .iter()
+            .any(|page| page.index == index && page.level == level && page.copied)
+    }
+
     pub(super) fn write_atlas_mode(&self) -> Result<(), String> {
         let layouts = if crate::gate::guard(crate::gate::ATLAS_STRIPS) {
             self.atlas_layout

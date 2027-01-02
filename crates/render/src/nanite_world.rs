@@ -432,6 +432,7 @@ pub(crate) struct NaniteFrameUpload {
     pub has_work: bool,
     pub tracked_candidates: usize,
     pub plant_work: PlantWork,
+    pub proxy_work: [usize; 2],
     pub tracked_batches: usize,
     pub pool_free_bytes: u64,
     pub pool_evictions: u64,
@@ -467,6 +468,7 @@ impl NaniteFrameUpload {
         self.has_work = false;
         self.tracked_candidates = 0;
         self.plant_work = PlantWork::default();
+        self.proxy_work = [0; 2];
         self.tracked_batches = 0;
         self.pool_free_bytes = 0;
         self.pool_evictions = 0;
@@ -1349,9 +1351,30 @@ impl NaniteWorldCompiler {
                 source,
             },
         );
+        self.attach_placements(world, input, first, *material_flags);
+        true
+    }
+
+    fn attach_placements(
+        &mut self,
+        world: &World,
+        input: &NanitePackedShape<'_>,
+        first: usize,
+        material_flags: u32,
+    ) {
         if let Some(&source) = self.frame_shapes.get(first) {
             let start = self.fixed_copies.len();
             self.fixed_copies.reserve(input.copies.len());
+            // A level is a hidden mesh template. Its list contains only
+            // precomputed placement slots, never a draw at the origin.
+            if input.grouped && input.obj_index.is_some_and(|i| world.level_template(i)) {
+                self.frame_shapes[first].tracked = false;
+                self.fixed_copies.extend_from_slice(input.copies);
+                self.frame_shapes[first].copies = terrain::Copies {
+                    start, end: self.fixed_copies.len(), track: input.opaque_batch_track, proxy: true,
+                };
+                return;
+            }
             let slots = if input.copies.is_empty() { &[][..] } else { &world.scenery_index().slots };
             for &index in input.copies {
                 let slot = slots[index];
@@ -1363,20 +1386,19 @@ impl NaniteWorldCompiler {
                 let DrawKind::Mesh { pose, .. } = &object.kind else { continue };
                 self.frame_shapes.push(ShapeSubmission {
                     model: *pose,
-                    tracked: input.opaque_batch_track && distant_rigid(object, input.eye, *material_flags),
+                    tracked: input.opaque_batch_track && distant_rigid(object, input.eye, material_flags),
                     ..source
                 });
             }
             let shape = &mut self.frame_shapes[first];
             shape.copies = terrain::Copies {
                 start, end: self.fixed_copies.len(),
-                track: input.opaque_batch_track && !shape.viewmodel,
+                track: input.opaque_batch_track && !shape.viewmodel, proxy: false,
             };
             if input.grouped {
                 shape.leader = input.obj_index;
             }
         }
-        true
     }
 
     /// Push one eligible rigid opaque or alpha-masked `PackedDraw::Shape` for the current frame.
@@ -1714,7 +1736,7 @@ impl NaniteWorldCompiler {
         let shape_cands: usize = self
             .frame_shapes
             .iter()
-            .map(|s| usize::try_from(s.slice.cluster_count).unwrap_or(0) * (1 + s.copies.end - s.copies.start))
+            .map(|s| usize::try_from(s.slice.cluster_count).unwrap_or(0) * (usize::from(!s.copies.proxy) + s.copies.end - s.copies.start))
             .sum();
         let skin_cands: usize = self
             .frame_skinned
@@ -1800,8 +1822,14 @@ impl NaniteWorldCompiler {
                 let prev = xform.col1[3].to_bits();
                 xform.col1[3] = f32::from_bits(prev | (NANITE_INST_FLAG_VIEWMODEL << 16));
             }
-            instances.push(xform);
-            candidates.append(inst_idx, 1 + sub.copies.end - sub.copies.start, sub.slice);
+            let count = usize::from(!sub.copies.proxy) + sub.copies.end - sub.copies.start;
+            if sub.copies.proxy {
+                out.proxy_work[0] += count;
+                out.proxy_work[1] += count * usize::try_from(sub.slice.cluster_count).unwrap_or(0);
+            } else {
+                instances.push(xform);
+            }
+            candidates.append(inst_idx, count, sub.slice);
             if sub.copies.start != sub.copies.end {
                 let tracked = sub.append_copies(world, &self.fixed_copies, eye, relative_z, instances);
                 if tracked != 0 {

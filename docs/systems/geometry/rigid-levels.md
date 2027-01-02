@@ -96,3 +96,22 @@ at a fixed camera and inspect the same angle under lighting and in the
 albedo view. A hidden proxy at the origin would incorrectly count as
 one additional placement. Run `cargo test -p genos-render --lib pack::scenery`
 for zoom, unmatched copies and release.
+
+## Check material transitions
+
+A template lives at a hidden origin. Only its selected copies should request
+texture detail. The selector records the largest visible span and nearest
+depth per template as it batches geometry. The streamer uses these to keep
+two face charts across the short side, with a floor of eight texels across
+a tile subject to the streaming budget. When a new level first uses a
+normal map, a page copied in the same transfer can feed that draw.
+
+To reproduce the failure, put an untextured original near a lamp and give
+its replacement a textured surface with a mostly flat normal map. Zoom
+through the transition. Compare the normal view and the lit picture on
+the first frame and after streaming settles. A uniform tilt across flat
+faces can mean the normal atlas is still at its last mip. An earlier
+pallet test sampled the average of the entire shelf, including its padding.
+Run `cargo test -p genos-render --lib visible_copies_request` to check the
+streamer's request. Repeat the picture check after swapping assets in
+one renderer to catch stale atlas bindings.

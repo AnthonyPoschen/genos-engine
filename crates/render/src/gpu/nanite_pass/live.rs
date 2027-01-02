@@ -104,11 +104,15 @@ impl Gpu {
         self.invalidate_nanite_view();
     }
 
+    pub(in crate::gpu) fn invalidate_nanite_atlas(&mut self) {
+        self.nanite_pass.bufs.live_desc_key = [0; 2];
+    }
+
     pub(in crate::gpu) fn invalidate_nanite_view(&mut self) {
         self.nanite_pass.bufs.uploaded_instances_hash = 0;
         self.nanite_pass.bufs.uploaded_revision = 0;
         self.nanite_pass.bufs.shared_desc_key = 0;
-        self.nanite_pass.bufs.live_desc_key = [0; 2];
+        self.invalidate_nanite_atlas();
         self.nanite_pass.bufs.hiz_populated = false;
         self.nanite_pass.bufs.prev_view_proj = None;
         self.nanite_pass.bufs.live_feedback_pending = [false; 2];
@@ -221,7 +225,7 @@ impl Gpu {
         let free_mb = u64_to_f64(meta.pool_free_bytes) / (1024.0 * 1024.0);
         let strm_mb = u64_to_f64(meta.stream_bytes) / (1024.0 * 1024.0);
         Some(format!(
-            "NANITE_MS total={:.3} legacy={:.3} setup={:.3} cull={:.3} hw={:.3} sw={:.3} hiz1={:.3} p2_cull={:.3} p2_rast={:.3} vox={:.3} depth={:.3} hiz={:.3} cls={:.3} shade={:.3} | cand={} cand_bytes={} vis={} hw_cnt={} sw_cnt={} post={} p2_hw={} p2_sw={} vox_cnt={} inst={} mats={} pool_cl={} pool_mb={:.1}/{:.1} free_mb={:.1} evict={} bg={} reqs={} strm_mb={:.1} hiz_on={} | leg_d={} strand={} cut={} occ={} det={} fin={} oth={} plant_cand={} branches={} plant_full={} plant_mid={} plant_far={} frame={frame}",
+            "NANITE_MS total={:.3} legacy={:.3} setup={:.3} cull={:.3} hw={:.3} sw={:.3} hiz1={:.3} p2_cull={:.3} p2_rast={:.3} vox={:.3} depth={:.3} hiz={:.3} cls={:.3} shade={:.3} | cand={} cand_bytes={} vis={} hw_cnt={} sw_cnt={} post={} p2_hw={} p2_sw={} vox_cnt={} inst={} mats={} pool_cl={} pool_mb={:.1}/{:.1} free_mb={:.1} evict={} bg={} reqs={} strm_mb={:.1} hiz_on={} | leg_d={} strand={} cut={} occ={} det={} fin={} oth={} plant_cand={} branches={} plant_full={} plant_mid={} plant_far={} proxy_parts={} proxy_cand={} frame={frame}",
             nan_tot,
             legacy_ms,
             nan_setup,
@@ -268,6 +272,8 @@ impl Gpu {
             meta.plant_work.trees[0],
             meta.plant_work.trees[1],
             meta.plant_work.trees[2],
+            meta.proxy_work[0],
+            meta.proxy_work[1],
         ))
     }
 
@@ -789,6 +795,7 @@ impl Gpu {
             pass.bufs.live_profile_meta[slot] = LiveProfileMeta {
                 frame: self.presented + 1,
                 plant_work: frame.plant_work,
+                proxy_work: frame.proxy_work,
                 candidates: total_work,
                 candidate_bytes: size_of_val(frame.candidates.data.as_slice()),
                 instances: instance_count,
