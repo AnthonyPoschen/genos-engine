@@ -18,6 +18,7 @@ mod cluster_dag;
 mod format;
 pub mod ktx2;
 mod lod;
+mod lod_check;
 mod package;
 mod parallel;
 mod texture;
@@ -39,6 +40,7 @@ pub use lod::{
     lod_chain, lod_cover_budget_hits, LOD_COUNT, LOD_COVER_QUERY_BUDGET, LOD_COVER_STOP_M,
     LOD_RATIOS, LOD_TARGET_ERROR_M,
 };
+pub use lod_check::check_sidecar_lods;
 pub use package::{manifest, package, package_files, Manifest, PackageFile};
 pub use parallel::{map_by_cost, Threads};
 pub use texture::{

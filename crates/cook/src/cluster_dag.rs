@@ -5,13 +5,18 @@
 //! 2. Partitions into leaf clusters (`meshopt::build_meshlets`).
 //! 3. Bottom-up groups 4–8 spatially adjacent clusters, locks group-external
 //!    boundary vertices, simplifies by ~50% with attribute preservation
-//!    (`meshopt::simplify_with_attributes_and_locks_decoder`), enforces
+//!    (`meshopt::simplify_with_attributes_and_locks_decoder` or bounded
+//!    contractions at rigid hard edges when meshopt stalls), enforces
 //!    monotonic parent error (`parent_error = max(child_errors) + group_error`),
 //!    and re-partitions into parent clusters until a root remains.
 //! 4. Quantizes all vertex positions on one mesh-wide uniform grid so shared
 //!    borders across mixed DAG levels match bit-for-bit.
 //! 5. Packs root clusters into `root_page` and finer clusters into streamable
 //!    [`ClusterPage`]s with SHA-256 content hashes.
+
+mod caps;
+mod hard_surface;
+mod thin_boxes;
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -24,7 +29,7 @@ use genos_load::{
 /// Target byte budget per streamable cluster page (64 KiB).
 pub const STREAM_PAGE_TARGET_BYTES: usize = 64 * 1024;
 
-const CLUSTER_DAG_ALGO_VERSION: u32 = 4;
+const CLUSTER_DAG_ALGO_VERSION: u32 = 8;
 const GROUP_MIN: usize = 4;
 const GROUP_MAX: usize = 8;
 const MAX_MIP_LEVELS: u16 = 32;
@@ -94,9 +99,14 @@ pub fn build_cluster_dag(mesh: &GltfMesh, limits: ClusterLimits) -> ClusterDag {
     }
 
     let mut groups: Vec<ClusterGroup> = Vec::new();
+    let rigid = mesh
+        .primitives
+        .iter()
+        .all(|p| p.joints.is_empty() && p.weights.is_empty());
     for (&mat_idx, leaf_indices) in &material_buckets {
         build_dag_levels(
             leaf_indices,
+            rigid,
             mat_idx,
             quant_origin,
             quant_step,
@@ -481,6 +491,7 @@ fn partition_chunk(
 #[allow(clippy::too_many_arguments)]
 fn build_dag_levels(
     leaf_indices: &[usize],
+    rigid: bool,
     material_index: u32,
     quant_origin: [f32; 3],
     quant_step: f32,
@@ -490,13 +501,14 @@ fn build_dag_levels(
     groups: &mut Vec<ClusterGroup>,
 ) {
     let mut active = leaf_indices.to_vec();
+    let mut terminal = Vec::new();
     let mut force_single_group = false;
 
     for mip_level in 1..=MAX_MIP_LEVELS {
-        if active.len() <= 1 {
+        if active.is_empty() || (active.len() == 1 && (!rigid || mip_level > 1)) {
             break;
         }
-        let pos_map = build_position_map(&active, all_clusters, quant_origin, quant_step);
+        let pos_map = build_position_map(&active, &terminal, all_clusters, quant_origin, quant_step);
         let partitions = if force_single_group || active.len() <= GROUP_MAX {
             vec![active.clone()]
         } else {
@@ -507,6 +519,7 @@ fn build_dag_levels(
         for g_clusters in partitions {
             let simplified = simplify_group(
                 &g_clusters,
+                rigid,
                 &pos_map,
                 material_index,
                 mip_level,
@@ -518,10 +531,10 @@ fn build_dag_levels(
                 all_clusters,
                 groups,
             );
-            if simplified.is_empty() {
-                next_active.extend(g_clusters);
-            } else {
-                next_active.extend(simplified);
+            match simplified {
+                Some((ParentCut::Root, ids)) => terminal.extend(ids),
+                Some((ParentCut::Refinable, ids)) => next_active.extend(ids),
+                None => next_active.extend(g_clusters),
             }
         }
 
@@ -542,13 +555,14 @@ const MAX_POS_OWNERS: usize = 65;
 
 fn build_position_map(
     active: &[usize],
+    terminal: &[usize],
     all_clusters: &[BuildCluster],
     quant_origin: [f32; 3],
     quant_step: f32,
 ) -> HashMap<[i32; 3], Vec<usize>> {
     let mut pos_map: HashMap<[i32; 3], Vec<usize>> = HashMap::with_capacity(active.len().saturating_mul(16));
     let mut seen: HashSet<[i32; 3]> = HashSet::with_capacity(128);
-    for &ci in active {
+    for &ci in active.iter().chain(terminal) {
         seen.clear();
         for &p in &all_clusters[ci].positions {
             let q = quantize_pos(p, quant_origin, quant_step);
@@ -762,9 +776,15 @@ fn merge_small_groups(groups: &mut Vec<Vec<usize>>, all_clusters: &[BuildCluster
     }
 }
 
+enum ParentCut {
+    Refinable,
+    Root,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn simplify_group(
     g_clusters: &[usize],
+    rigid: bool,
     pos_map: &HashMap<[i32; 3], Vec<usize>>,
     material_index: u32,
     mip_level: u16,
@@ -775,75 +795,71 @@ fn simplify_group(
     target_single_root: bool,
     all_clusters: &mut Vec<BuildCluster>,
     groups: &mut Vec<ClusterGroup>,
-) -> Vec<usize> {
+) -> Option<(ParentCut, Vec<usize>)> {
     let external_q = collect_external_positions(g_clusters, pos_map, all_clusters, quant_origin, quant_step);
     let merged = merge_group_geometry(g_clusters, &external_q, all_clusters, quant_origin, quant_step);
     if merged.indices.len() < 3 {
-        return Vec::new();
+        return None;
     }
-
-    let group_tris = merged.indices.len() / 3;
-    let target_tris = if target_single_root {
-        (group_tris / 2).min(max_tris).max(1)
-    } else {
-        (group_tris / 2).max(1)
-    };
-    let target_indices = target_tris * 3;
 
     let geom_bounds = compute_group_bounds(&merged.positions);
     let max_target_error = (geom_bounds.radius * SIMPLIFY_MAX_ERROR_RADIUS_RATIO).max(quant_step);
     let mut group_bounds = geom_bounds;
+    let mut max_child_error = 0.0_f32;
     for &ci in g_clusters {
         group_bounds = merge_spheres(group_bounds, all_clusters[ci].self_group_bounds);
+        max_child_error = max_child_error.max(all_clusters[ci].self_error);
     }
 
-    let mut raw_error = 0.0_f32;
-    let simplified = meshopt::simplify_with_attributes_and_locks_decoder(
-        &merged.indices,
-        &merged.positions,
-        &merged.attributes,
-        &ATTR_WEIGHTS,
-        5 * std::mem::size_of::<f32>(),
-        &merged.locks,
-        target_indices,
-        max_target_error,
-        meshopt::SimplifyOptions::ErrorAbsolute,
-        Some(&mut raw_error),
-    );
-
-    if simplified.len() < 3
-        || !simplified.len().is_multiple_of(3)
-        || simplified.len() >= merged.indices.len()
-        || !raw_error.is_finite()
-        || raw_error > max_target_error
-    {
-        return Vec::new();
-    }
-
-    let max_child_error = g_clusters
-        .iter()
-        .map(|&ci| all_clusters[ci].self_error)
-        .fold(0.0_f32, f32::max);
-    let group_error = raw_error.max(quant_step);
-    let parent_error = max_child_error + group_error;
-
+    let lone_leaf = rigid && g_clusters.len() == 1 && mip_level == 1;
+    let (simplified, raw_error) = if lone_leaf {
+        (caps::simplify(&merged, quant_origin, quant_step), 2.0 * quant_step)
+    } else {
+        merged.simplify(target_single_root, max_tris, max_target_error)
+    };
     let group_id = u32::try_from(groups.len()).unwrap_or(u32::MAX);
-    let parent_clusters = partition_into_clusters(
-        &merged.positions,
-        &merged.normals,
-        &merged.uvs,
-        &simplified,
-        material_index,
-        mip_level,
-        parent_error,
-        false,
-        Some(group_id),
-        max_verts,
-        max_tris,
-    );
-    if parent_clusters.is_empty() || parent_clusters.len() >= g_clusters.len() {
-        return Vec::new();
-    }
+    let partition = |positions: &[[f32; 3]], indices: &[u32], error: f32, guarded: bool| {
+        if indices.len() < 3
+            || !indices.len().is_multiple_of(3)
+            || indices.len() >= merged.indices.len()
+            || !error.is_finite()
+            || error > max_target_error
+        {
+            return None;
+        }
+        let parent_error = max_child_error + error.max(quant_step);
+        let clusters = partition_into_clusters(
+            positions,
+            &merged.normals,
+            &merged.uvs,
+            indices,
+            material_index,
+            mip_level,
+            parent_error,
+            false,
+            Some(group_id),
+            max_verts,
+            max_tris,
+        );
+        if guarded && increases_residency(&clusters, g_clusters, all_clusters, quant_origin, quant_step) {
+            return None;
+        }
+        let cheaper_root = guarded && (lone_leaf || target_single_root)
+            && clusters.len() == g_clusters.len()
+            && indices.len() * 4 <= merged.indices.len() * 3
+            && indices.len() + 6 * 3 <= merged.indices.len();
+        (!clusters.is_empty() && (clusters.len() < g_clusters.len() || cheaper_root))
+            .then_some((clusters, parent_error))
+    };
+    let (cut, (parent_clusters, parent_error)) = partition(&merged.positions, &simplified, raw_error, lone_leaf)
+        .map(|result| (ParentCut::Refinable, result))
+        .or_else(|| {
+            if !rigid {
+                return None;
+            }
+            let (cut, coarse) = merged.contract(quant_origin, quant_step, max_target_error)?;
+            Some((cut, partition(&coarse.positions, &coarse.indices, coarse.error, true)?))
+        })?;
 
     let mut child_group_ids: Vec<u32> = Vec::new();
     let mut cluster_indices: Vec<u32> = Vec::with_capacity(g_clusters.len());
@@ -881,7 +897,7 @@ fn simplify_group(
         all_clusters.push(pc);
         new_indices.push(idx);
     }
-    new_indices
+    Some((cut, new_indices))
 }
 
 fn collect_external_positions(
@@ -914,6 +930,47 @@ struct MergedGroup {
     attributes: Vec<f32>,
     locks: Vec<bool>,
     indices: Vec<u32>,
+}
+
+impl MergedGroup {
+    fn contract(
+        &self,
+        origin: [f32; 3],
+        step: f32,
+        max_error: f32,
+    ) -> Option<(ParentCut, hard_surface::Reduction)> {
+        if let Some(coarse) = hard_surface::contract(self, origin, step, max_error) {
+            return Some((ParentCut::Refinable, coarse));
+        }
+        let root = thin_boxes::contract(self, origin, step, max_error)?;
+        Some((ParentCut::Root, root))
+    }
+
+    fn simplify(
+        &self,
+        target_single_root: bool,
+        max_tris: usize,
+        max_target_error: f32,
+    ) -> (Vec<u32>, f32) {
+        let mut target_tris = (self.indices.len() / 6).max(1);
+        if target_single_root {
+            target_tris = target_tris.min(max_tris);
+        }
+        let mut raw_error = 0.0_f32;
+        let simplified = meshopt::simplify_with_attributes_and_locks_decoder(
+            &self.indices,
+            &self.positions,
+            &self.attributes,
+            &ATTR_WEIGHTS,
+            5 * std::mem::size_of::<f32>(),
+            &self.locks,
+            target_tris * 3,
+            max_target_error,
+            meshopt::SimplifyOptions::ErrorAbsolute,
+            Some(&mut raw_error),
+        );
+        (simplified, raw_error)
+    }
 }
 
 type VertexKey = ([i32; 3], [u32; 3], [u32; 2]);
@@ -1144,6 +1201,18 @@ fn append_cluster_to_page(
     }
 }
 
+fn increases_residency(
+    parents: &[BuildCluster],
+    children: &[usize],
+    clusters: &[BuildCluster],
+    origin: [f32; 3],
+    step: f32,
+) -> bool {
+    let size = |c: &BuildCluster| estimate_cluster_bytes(c, origin, step);
+    parents.iter().map(size).sum::<usize>()
+        > children.iter().map(|&i| size(&clusters[i])).sum::<usize>()
+}
+
 fn estimate_cluster_bytes(c: &BuildCluster, quant_origin: [f32; 3], quant_step: f32) -> usize {
     let mut base = [i32::MAX; 3];
     let mut max_q = [i32::MIN; 3];
@@ -1319,3 +1388,6 @@ fn round_f32_to_i32(value: f32) -> i32 {
         mag
     }
 }
+
+#[cfg(test)]
+mod tests;

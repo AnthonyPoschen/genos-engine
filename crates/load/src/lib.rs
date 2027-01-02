@@ -36,6 +36,8 @@ mod sha256;
 mod shade;
 mod shade_mean;
 mod sidecar;
+mod object_lods;
+pub use object_lods::{ObjectLevels, ObjectTemplate, load_object_levels};
 mod skin;
 mod source;
 mod stream;

@@ -1,0 +1,98 @@
+# Rigid mesh detail levels
+
+## Cook and inspect a model
+
+Run from the engine checkout with the path to the original model.
+
+```sh
+cargo run --release --locked -p genos-cook --bin genos-cook -- \
+    --sidecar --check-lods path/to/model.glb
+```
+
+The check inspects the actual runtime file on both a fresh cook and a cache hit.
+It totals the triangles of each placed mesh across its materials. Above the
+default cluster triangle budget (128), the root cut must have fewer triangles
+than the leaves or each affected node must have a cheaper authored level.
+An assembly alone cannot cover an unmatched copy. A failed check exits
+nonzero and prints the file, node, mesh, placements and triangle counts.
+Fix the source or supply a cheaper alternative before publishing. Use the
+check in a staging directory, since it writes the sidecar before validation.
+Regular editor imports can still show the full model.
+
+A passing check establishes a reduction. It does not measure image error,
+the camera distance at which the GPU can select the cut, or frame cost.
+Content that only serves as a distant replacement can itself be a terminal
+mesh. Run this check on the original and cook the replacement separately.
+
+## When a hard surface stalls
+
+A modeled bevel can split every corner into separate normal and UV vertices.
+The default simplifier can then leave the root as expensive as the leaves.
+Cooker settings version 8 adds guarded reductions for rigid meshes.
+
+- Group wedges by position while retaining shading attributes. Lock shared
+  boundaries, check the surviving faces and include displacement and grid
+  rounding in the parent error.
+- Remove a cap centre only when the diagonal preserves its position,
+  normal and texture coordinates.
+- For a thin closed beam, a sufficiently small end can taper to a closed
+  wedge. Keep any supporting box intact and end that branch of the hierarchy.
+- Allow a cheaper terminal cut with the same number of clusters when the
+  guarded reduction saves at least a quarter of the triangles and at least
+  six triangles. Very small primitives and skinned surfaces do not need
+  artificial duplicate levels.
+
+Extra detail pages can increase disk size even as root residency falls.
+Inspect the root, full-detail leaves and stream cost separately. Re-run
+`cargo test --locked -p genos-cook` for hard seams, cap UVs, beam winding,
+buried supports, skinning, mixed cuts and the diagnostic on split materials.
+
+## Provide whole-object and assembly levels
+
+For a terrain source named `station.glb`, supply `station.lod.glb` and
+`station.lod.json` alongside it. Ship both files. A cooked release replaces
+both GLBs with their corresponding `.gcook` files and keeps the JSON.
+Use identity transforms on replacement nodes and express vertices in
+the local space of the first member. Here the panel uses proxy node 1
+up to 24 pixels and node 0 up to 80 pixels.
+
+```json
+{
+  "genos_lods": [
+    {
+      "members": [
+        ["panel.solid", [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]]
+      ],
+      "levels": [[24,1], [80,0]]
+    }
+  ]
+}
+```
+
+The index addresses mesh instances in the loader's traversal order.
+For a bank of panels, add another template with all its members in order
+and give each member its own single-object template too. After the first
+member use a column-major transform relative to the first. Only fixed
+terrain draws can match. Keep each name specific to one mesh. A missing
+member leaves the individual selections available. Unique trim meshes
+can span multiple cells. Import them in landscape metres, since the
+ordinary object importer's 80 m safety check rejects a scattered set.
+
+The renderer projects the longest bounds dimension at the nearest depth.
+This is a size heuristic, not a bound on silhouette error. It tests cells,
+then complete assemblies, then individual parts. A selected template
+supplies all its materials together and a shared list of placements. The
+Nanite path still selects clusters within each draw. Source objects own
+collision, damage and light occlusion throughout. Before changing a fixed
+placement call `release_terrain_placements`. The next selection retires
+the entire affected assembly. Near displacement and views without a
+perspective footprint use the originals.
+
+Check the import log for bound placement and assembly counts. With the
+editor's `--performance-profile`, `NANITE_MS` reports `proxy_parts` for
+submitted replacement primitive instances and `proxy_cand` for their
+cluster candidates before GPU visibility. Compare `cand - plant_cand`
+at a fixed camera and inspect the same angle under lighting and in the
+albedo view. A hidden proxy at the origin would incorrectly count as
+one additional placement. Run `cargo test -p genos-render --lib pack::scenery`
+for zoom, unmatched copies and release.

@@ -32,9 +32,9 @@ use std::time::Instant;
 
 use genos_bake::{BakeMode, BakeSettings};
 use genos_cook::{
-    cook, cook_asset, cook_sidecar, cook_source, cooked_path, decode, encode, load_cooked,
-    load_textures, map_by_cost, package_files, textures_path, AssetCook, Manifest, Outcome,
-    PackageFile, Threads,
+    check_sidecar_lods, cook, cook_asset, cook_sidecar, cook_source, cooked_path, decode, encode,
+    load_cooked, load_textures, map_by_cost, package_files, textures_path, AssetCook, Manifest,
+    Outcome, PackageFile, Threads,
 };
 
 fn main() -> std::process::ExitCode {
@@ -61,13 +61,24 @@ fn run() -> Result<(), String> {
     };
     let mut out = PathBuf::from("target/cook");
     let mut mode = Mode::Cook;
+    let mut check_lods = false;
+    let mut incompatible = None;
     let mut files = Vec::new();
     let mut textures = false;
     let mut source = None;
     let mut threads = Threads::all();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
-        let mut value = |name: &str| args.next().ok_or(format!("{name} needs a value"));
+        if arg.starts_with("--")
+            && !matches!(arg.as_str(), "--sidecar" | "--threads" | "--check-lods")
+        {
+            incompatible = Some(arg.clone());
+        }
+        let mut value = |name: &str| {
+            args.next()
+                .filter(|v| !v.starts_with("--"))
+                .ok_or(format!("{name} needs a value"))
+        };
         match arg.as_str() {
             "--out" => out = value("--out")?.into(),
             "--texel" => settings.card_texel = parse(&value("--texel")?)?,
@@ -75,6 +86,7 @@ fn run() -> Result<(), String> {
             "--verify" => mode = Mode::Verify(value("--verify")?.into()),
             "--compare" => mode = Mode::Compare,
             "--sidecar" => mode = Mode::Sidecar,
+            "--check-lods" => check_lods = true,
             "--textures" => textures = true,
             "--source" => source = Some(PathBuf::from(value("--source")?)),
             "--threads" => {
@@ -84,17 +96,25 @@ fn run() -> Result<(), String> {
                 );
             }
             "-h" | "--help" => {
-                println!("genos-cook [--out DIR] [--texel METRES] [--voxels-per-side N] [--textures] [--threads N] FILE ...\n  writes DIR/cooked/<asset>.gcook, DIR/cooked/<asset>.gmat, and mat= on the manifest\nA skinned source also writes DIR/cooked/<asset>.gskin and a skin= manifest token.\ngenos-cook --sidecar [--threads N] FILE ...\n  writes per-primitive Nanite Cluster DAG sidecar <file>.gcook next to each .glb/.gltf.\ngenos-cook --source DIR [--out DIR] [--texel METRES] [--voxels-per-side N] [--threads N]\n--source cooks a gsrc directory and always writes .gcook, .gmat, .gtex, and .gskin when the asset has a rig.\ngenos-cook --verify DIR\ngenos-cook --compare FILE ...");
+                println!("genos-cook [--out DIR] [--texel METRES] [--voxels-per-side N] [--textures] [--threads N] FILE ...\n  writes DIR/cooked/<asset>.gcook, DIR/cooked/<asset>.gmat, and mat= on the manifest\nA skinned source also writes DIR/cooked/<asset>.gskin and a skin= manifest token.\ngenos-cook --sidecar [--check-lods] [--threads N] FILE ...\n  writes per-primitive Nanite Cluster DAG sidecar <file>.gcook next to each .glb/.gltf.\n  --check-lods checks new and cached sidecars. Each placed mesh over {} triangles\n  needs fewer root triangles or a cheaper authored level for each node name.\ngenos-cook --source DIR [--out DIR] [--texel METRES] [--voxels-per-side N] [--threads N]\n--source cooks a gsrc directory and always writes .gcook, .gmat, .gtex, and .gskin when the asset has a rig.\ngenos-cook --verify DIR\ngenos-cook --compare FILE ...", genos_load::ClusterLimits::default().max_triangles);
                 return Ok(());
             }
             other if other.starts_with("--") => return Err(format!("unknown option {other}")),
             file => files.push(PathBuf::from(file)),
         }
     }
+    if check_lods {
+        if !matches!(mode, Mode::Sidecar) {
+            return Err("--check-lods requires --sidecar".into());
+        }
+        if let Some(option) = incompatible {
+            return Err(format!("--check-lods cannot be combined with {option}"));
+        }
+    }
     match mode {
         Mode::Verify(dir) => verify(&dir),
         Mode::Compare => compare(&files, &settings),
-        Mode::Sidecar => cook_sidecars(&files, threads),
+        Mode::Sidecar => cook_sidecars(&files, threads, check_lods),
         Mode::Cook => match source {
             Some(dir) if files.is_empty() => cook_one_source(&dir, &out, &settings, threads),
             Some(_) => Err("--source does not take a glTF file".into()),
@@ -164,7 +184,7 @@ fn cook_one_source(
     Ok(())
 }
 
-fn cook_sidecars(files: &[PathBuf], threads: Threads) -> Result<(), String> {
+fn cook_sidecars(files: &[PathBuf], threads: Threads, check_lods: bool) -> Result<(), String> {
     if files.is_empty() {
         return Err("no input files (try --help)".into());
     }
@@ -172,10 +192,22 @@ fn cook_sidecars(files: &[PathBuf], threads: Threads) -> Result<(), String> {
     files.sort();
     files.dedup();
     let total = Instant::now();
+    let mut failures = Vec::new();
     for file in &files {
         let start = Instant::now();
-        let (outcome, path) =
-            cook_sidecar(file, threads).map_err(|e| format!("{}: {e}", file.display()))?;
+        let (outcome, path) = match cook_sidecar(file, threads) {
+            Ok(result) => result,
+            Err(e) if check_lods => {
+                failures.push(format!("{}: {e}", file.display()));
+                continue;
+            }
+            Err(e) => return Err(format!("{}: {e}", file.display())),
+        };
+        if check_lods {
+            if let Err(error) = check_sidecar_lods(file) {
+                failures.push(error);
+            }
+        }
         let size = std::fs::metadata(&path).map_or(0, |m| m.len());
         println!(
             "{}: {} {} ({size} bytes) {:.2} ms",
@@ -191,6 +223,9 @@ fn cook_sidecars(files: &[PathBuf], threads: Threads) -> Result<(), String> {
         threads.get(),
         ms(total),
     );
+    if !failures.is_empty() {
+        return Err(failures.join("\n"));
+    }
     Ok(())
 }
 

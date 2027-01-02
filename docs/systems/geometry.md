@@ -10,6 +10,8 @@ Compare the outline at 150 m, through an 8× optic, in a native 8× view and on 
 See [Flora generation](flora-generation.md) for a first run and the
 [experiment history](geometry/flora-progress.md) for the original captures and later comparisons.
 
+See [rigid mesh detail levels](geometry/rigid-levels.md) to check imported buildings and props during a cook.
+
 ## Game use
 
 Run from the repository root with the soldier and M4 Git LFS assets present.
